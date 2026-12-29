@@ -8,7 +8,7 @@ use super::{
     comdef::{IPal4GameMenu, IPal4GameMenuImpl, IPal4MenuState},
     inventory_list::{InventoryLayers, InventoryList},
     menu_shell::Pal4MenuShell,
-    native_ui::{NativeLayout, Rect},
+    native_ui::{MenuFrameContext, NativeLayout, Rect},
     ui_action::ui_action,
 };
 
@@ -470,26 +470,29 @@ impl Pal4GameMenu {
 
     fn paint_items(
         &self,
-        ui: &ComRc<IUiHost>,
+        frame: MenuFrameContext<'_>,
         state: &mut State,
         tab: i32,
-        list_pointer: UiPointer,
-        ox: f32,
-        oy: f32,
-        scale: f32,
         mut inspection: Option<&mut InventoryLayers>,
     ) {
+        let MenuFrameContext {
+            ui,
+            origin,
+            scale,
+            pointer: list_pointer,
+            ..
+        } = frame;
         let art = if tab == 1 { self.art(1) } else { self.art(2) };
         if tab == 1 {
             self.inventory_controls.borrow().paint_category_title(
                 ui,
                 state.category,
-                [ox, oy],
+                origin,
                 scale,
             );
         } else {
             self.item_details
-                .paint_role_name(ui, &self.game, state.role, [ox, oy], scale);
+                .paint_role_name(ui, &self.game, state.role, origin, scale);
         }
         let list = art.rect(if tab == 1 { "PropertyList" } else { "List" });
         let portable = self.game.portable_save_active();
@@ -535,7 +538,7 @@ impl Pal4GameMenu {
             ui,
             tab,
             state.role,
-            [ox, oy],
+            origin,
             scale,
             state.marked,
             state.hovered,
@@ -576,7 +579,7 @@ impl Pal4GameMenu {
             state.role,
             detail,
             state.detail > 0,
-            [ox, oy],
+            origin,
             scale,
         );
         if !portable {
@@ -590,16 +593,8 @@ impl Pal4GameMenu {
             if let Some(layers) = inspection {
                 layers.preview_item = (preview > 0).then_some(preview);
             }
-            self.inventory_preview.paint(
-                ui,
-                &self.shell,
-                tab == 2,
-                preview,
-                list_pointer,
-                [ox, oy],
-                scale,
-                state.clock,
-            );
+            self.inventory_preview
+                .paint(frame, &self.shell, tab == 2, preview);
         }
     }
 }
@@ -934,21 +929,29 @@ impl Pal4GameMenu {
         if self.actions.active() && self.actions.tab() != tab {
             self.actions.reset();
         }
-        let (fitted, scale) = Rect::viewport(ui).fit(800., 600.);
-        if scale <= 0. {
+        let Some(frame) =
+            MenuFrameContext::from_viewport(ui, state.mouse, state.guard, state.clock)
+        else {
             #[cfg(feature = "agent")]
             if let Some(agent) = agent_inspection.borrow_mut().as_mut() {
                 agent.clear_frame();
             }
             return;
-        }
-        let ox = fitted.x;
-        let oy = fitted.y;
-        let x = (ui.mouse_pos_x() - ox) / scale;
-        let y = (ui.mouse_pos_y() - oy) / scale;
-        let down = ui.mouse_down(0);
-        let press = down && !state.mouse && !state.guard;
-        let release = !down && state.mouse && !state.guard;
+        };
+        let MenuFrameContext {
+            origin: [ox, oy],
+            scale,
+            pointer,
+            ..
+        } = frame;
+        let UiPointer {
+            x,
+            y,
+            down,
+            clicked: press,
+            released: release,
+            ..
+        } = pointer;
         state.guard = false;
         if self.game.field_save_active() {
             self.toolbar.borrow_mut().reset();
@@ -995,15 +998,6 @@ impl Pal4GameMenu {
                 .then(super::forging_menu::ForgingInspection::default);
             #[cfg(not(feature = "agent"))]
             let mut forging_inspection = None;
-            let pointer = UiPointer {
-                x,
-                y,
-                down,
-                clicked: press,
-                released: release,
-                wheel: ui.mouse_wheel(),
-                ..UiPointer::default()
-            };
             let (body_pointer, click, toolbar_frame) = self.toolbar.borrow_mut().update(
                 ui,
                 &self.game,
@@ -1012,6 +1006,7 @@ impl Pal4GameMenu {
                 toolbar_blocked,
                 portable,
             );
+            let body = frame.with_pointer(body_pointer);
             let shell = self.shell.inner::<Pal4MenuShell>();
             let controls = (matches!(tab, 1 | 2) || portable).then(|| {
                 self.inventory_controls.borrow_mut().update(
@@ -1045,15 +1040,9 @@ impl Pal4GameMenu {
                     .inspect_frame(&controls.frame);
             }
             if tab != 6 || portable {
-                self.toolbar.borrow().paint(
-                    ui,
-                    shell,
-                    ToolbarLayer::Info,
-                    [ox, oy],
-                    scale,
-                    state.clock,
-                    &toolbar_frame,
-                );
+                self.toolbar
+                    .borrow()
+                    .paint(frame, shell, ToolbarLayer::Info, &toolbar_frame);
                 if click == Some(ToolbarAction::Help) {
                     self.help.open(match tab {
                         0 => 2,
@@ -1066,15 +1055,9 @@ impl Pal4GameMenu {
                     });
                 }
             }
-            self.toolbar.borrow().paint(
-                ui,
-                shell,
-                ToolbarLayer::Frame,
-                [ox, oy],
-                scale,
-                state.clock,
-                &toolbar_frame,
-            );
+            self.toolbar
+                .borrow()
+                .paint(frame, shell, ToolbarLayer::Frame, &toolbar_frame);
             if (tab != 6 && tab != 3 && tab != 4 && tab != 5) || portable {
                 let index = if tab == 0 {
                     0
@@ -1086,12 +1069,9 @@ impl Pal4GameMenu {
                 if let Some(layout) = &self.layouts[index] {
                     if let Some(controls) = &controls {
                         shell.paint_retained_art(
-                            ui,
+                            frame,
                             layout,
                             index as i32,
-                            [ox, oy],
-                            scale,
-                            state.clock,
                             (
                                 self.inventory_controls.borrow().tree(tab == 2),
                                 &controls.frame,
@@ -1119,36 +1099,26 @@ impl Pal4GameMenu {
                 }
             }
             if tab != 2 {
-                self.toolbar.borrow().paint(
-                    ui,
-                    shell,
-                    ToolbarLayer::Tabs,
-                    [ox, oy],
-                    scale,
-                    state.clock,
-                    &toolbar_frame,
-                );
-            }
-            if tab != 6 || portable {
                 self.toolbar
                     .borrow()
-                    .paint_labels(ui, &self.game, [ox, oy], scale);
+                    .paint(frame, shell, ToolbarLayer::Tabs, &toolbar_frame);
+            }
+            if tab != 6 || portable {
+                self.toolbar.borrow().paint_labels(frame, &self.game);
             }
             let mut role_delta = 0;
             match tab {
                 6 => {
                     if portable {
                         self.paint_items(
-                            ui,
+                            frame.with_pointer(
+                                controls
+                                    .as_ref()
+                                    .expect("portable save prepares Items controls")
+                                    .list_pointer,
+                            ),
                             &mut state,
                             1,
-                            controls
-                                .as_ref()
-                                .expect("portable save prepares Items controls")
-                                .list_pointer,
-                            ox,
-                            oy,
-                            scale,
                             inspection.as_mut(),
                         );
                     }
@@ -1160,24 +1130,14 @@ impl Pal4GameMenu {
                     role_delta = self
                         .magic
                         .inner::<super::magic_menu::Pal4MagicMenu>()
-                        .paint_inspected(
-                            ui,
-                            [ox, oy],
-                            scale,
-                            body_pointer,
-                            state.role,
-                            magic_nodes.as_mut(),
-                        );
+                        .paint_inspected(body, state.role, magic_nodes.as_mut());
                 }
                 4 => {
                     let (direction, id) = self
                         .forging
                         .inner::<super::forging_menu::Pal4ForgingMenu>()
                         .paint_native(
-                            ui,
-                            [ox, oy],
-                            scale,
-                            body_pointer,
+                            body,
                             if self.help.active() {
                                 UiPointer::disabled()
                             } else {
@@ -1226,29 +1186,21 @@ impl Pal4GameMenu {
                     }
                 }
                 _ => self.paint_items(
-                    ui,
+                    frame.with_pointer(
+                        controls
+                            .as_ref()
+                            .expect("inventory tab prepares controls")
+                            .list_pointer,
+                    ),
                     &mut state,
                     tab,
-                    controls
-                        .as_ref()
-                        .expect("inventory tab prepares controls")
-                        .list_pointer,
-                    ox,
-                    oy,
-                    scale,
                     inspection.as_mut(),
                 ),
             }
             if tab == 2 {
-                self.toolbar.borrow().paint(
-                    ui,
-                    shell,
-                    ToolbarLayer::Tabs,
-                    [ox, oy],
-                    scale,
-                    state.clock,
-                    &toolbar_frame,
-                );
+                self.toolbar
+                    .borrow()
+                    .paint(frame, shell, ToolbarLayer::Tabs, &toolbar_frame);
             }
             let item_modal = self
                 .actions

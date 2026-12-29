@@ -18,7 +18,9 @@ use super::{
     inventory_layout::{
         InventoryListFrame, InventoryListLayout, ScrollbarGeometry, legacy_text_cells,
     },
-    native_ui::{ArtworkBindings, ListChrome, NativeLayout, Rect, Sprite, bitmap_level},
+    native_ui::{
+        ArtworkBindings, ListChrome, MenuFrameContext, NativeLayout, Rect, Sprite, bitmap_level,
+    },
     ui_action::ui_action,
 };
 
@@ -570,16 +572,13 @@ impl Pal4MenuShell {
 
     pub(super) fn paint_retained_art(
         &self,
-        ui: &ComRc<IUiHost>,
+        frame: MenuFrameContext<'_>,
         layout: &ComRc<IUiLayoutHandle>,
         kind: i32,
-        origin: [f32; 2],
-        scale: f32,
-        clock: f32,
         controls: (&UiTree, &radiance::ui::UiTreeFrame),
     ) {
         self.draw_menu_art(
-            ui,
+            frame.ui,
             layout,
             kind,
             0,
@@ -587,9 +586,9 @@ impl Pal4MenuShell {
             0,
             -1,
             -1,
-            origin,
-            scale,
-            clock,
+            frame.origin,
+            frame.scale,
+            frame.clock,
             Some(controls),
             UiPointer::disabled(),
         );

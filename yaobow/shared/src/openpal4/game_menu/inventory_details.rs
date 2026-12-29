@@ -1,7 +1,7 @@
 use crosscom::ComRc;
-use radiance::{comdef::IUiHost, ui::UiPointer};
+use radiance::comdef::IUiHost;
 
-use super::{NativeLayout, Rect, ui_action};
+use super::{MenuFrameContext, NativeLayout, Rect, ui_action};
 use crate::openpal4::comdef::{IPal4MenuShell, IPal4MenuState};
 use crate::openpal4::native_ui::Sprite;
 
@@ -167,15 +167,18 @@ impl InventoryPreview {
 
     pub(super) fn paint(
         &self,
-        ui: &ComRc<IUiHost>,
+        frame: MenuFrameContext<'_>,
         shell: &ComRc<IPal4MenuShell>,
         equipment: bool,
         item: i32,
-        pointer: UiPointer,
-        origin: [f32; 2],
-        scale: f32,
-        clock: f32,
     ) {
+        let MenuFrameContext {
+            ui,
+            origin,
+            scale,
+            pointer,
+            clock,
+        } = frame;
         if item <= 0 {
             shell.reset_preview();
             return;

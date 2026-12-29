@@ -11,7 +11,7 @@ use crate::loaders::cegui::ui_tree::{build_ui_tree, set_node_sprite};
 
 use super::{
     comdef::{IPal4MagicMenu, IPal4MagicMenuImpl, IPal4MenuState},
-    native_ui::{ArtworkBindings, NativeLayout, Rect, hit_button},
+    native_ui::{ArtworkBindings, MenuFrameContext, NativeLayout, Rect, hit_button},
     ui_action::ui_action,
 };
 
@@ -376,16 +376,19 @@ impl IPal4MagicMenuImpl for Pal4MagicMenu {
         role: i32,
     ) -> i32 {
         self.paint_inspected(
-            &ui,
-            [ox, oy],
-            scale,
-            UiPointer {
-                x,
-                y,
-                down,
-                clicked: press,
-                released: release,
-                ..UiPointer::default()
+            MenuFrameContext {
+                ui: &ui,
+                origin: [ox, oy],
+                scale,
+                pointer: UiPointer {
+                    x,
+                    y,
+                    down,
+                    clicked: press,
+                    released: release,
+                    ..UiPointer::default()
+                },
+                clock: 0.,
             },
             role,
             None,
@@ -396,13 +399,17 @@ impl IPal4MagicMenuImpl for Pal4MagicMenu {
 impl Pal4MagicMenu {
     pub(super) fn paint_inspected(
         &self,
-        ui: &ComRc<IUiHost>,
-        [ox, oy]: [f32; 2],
-        scale: f32,
-        pointer: UiPointer,
+        frame: MenuFrameContext<'_>,
         role: i32,
         inspection: Option<&mut Vec<UiNodeInspection>>,
     ) -> i32 {
+        let MenuFrameContext {
+            ui,
+            origin: [ox, oy],
+            scale,
+            pointer,
+            ..
+        } = frame;
         let mut state = self.state.borrow_mut();
         state.selected = state
             .selected
@@ -748,16 +755,19 @@ mod tests {
         let paint = |[x, y]: [f32; 2], down, press, release, role| {
             recording.calls.borrow_mut().clear();
             panel.paint_inspected(
-                &ui,
-                [120., 60.],
-                1.5,
-                UiPointer {
-                    x,
-                    y,
-                    down,
-                    clicked: press,
-                    released: release,
-                    ..UiPointer::default()
+                MenuFrameContext {
+                    ui: &ui,
+                    origin: [120., 60.],
+                    scale: 1.5,
+                    pointer: UiPointer {
+                        x,
+                        y,
+                        down,
+                        clicked: press,
+                        released: release,
+                        ..UiPointer::default()
+                    },
+                    clock: 0.,
                 },
                 role,
                 Some(&mut inspected.borrow_mut()),

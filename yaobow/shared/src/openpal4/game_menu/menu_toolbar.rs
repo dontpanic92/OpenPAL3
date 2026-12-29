@@ -5,7 +5,7 @@ use radiance::{
 };
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
-use super::{NativeLayout, ui_action};
+use super::{MenuFrameContext, NativeLayout, ui_action};
 use crate::openpal4::{comdef::IPal4MenuState, menu_shell::Pal4MenuShell, native_ui::hit_button};
 
 pub(in crate::openpal4) const TAB_NAMES: [&str; 7] = [
@@ -149,34 +149,20 @@ impl MenuToolbar {
 
     pub(super) fn paint(
         &self,
-        ui: &ComRc<IUiHost>,
+        frame: MenuFrameContext<'_>,
         shell: &Pal4MenuShell,
         layer: ToolbarLayer,
-        origin: [f32; 2],
-        scale: f32,
-        clock: f32,
         controls: &UiTreeFrame,
     ) {
         if let Some(layout) = &self.art(layer).0 {
-            shell.paint_retained_art(
-                ui,
-                layout,
-                layer as i32,
-                origin,
-                scale,
-                clock,
-                (&self.tree, controls),
-            );
+            shell.paint_retained_art(frame, layout, layer as i32, (&self.tree, controls));
         }
     }
 
-    pub(super) fn paint_labels(
-        &self,
-        ui: &ComRc<IUiHost>,
-        game: &ComRc<IPal4MenuState>,
-        origin: [f32; 2],
-        scale: f32,
-    ) {
+    pub(super) fn paint_labels(&self, frame: MenuFrameContext<'_>, game: &ComRc<IPal4MenuState>) {
+        let MenuFrameContext {
+            ui, origin, scale, ..
+        } = frame;
         self.label(ui, "staticMoney", &game.money().to_string(), origin, scale);
         self.label(
             ui,

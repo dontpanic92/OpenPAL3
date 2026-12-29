@@ -14,7 +14,7 @@ use crate::loaders::cegui::ui_tree::{
 use super::{
     comdef::{IPal4ForgingMenu, IPal4ForgingMenuImpl, IPal4MenuState},
     common_dialog::{DialogButtons, DialogResult, MenuDialogs},
-    native_ui::{ListChrome, NativeLayout, Rect, Sprite, hit_button},
+    native_ui::{ListChrome, MenuFrameContext, NativeLayout, Rect, Sprite, hit_button},
     ui_action::ui_action,
 };
 
@@ -206,10 +206,7 @@ impl Pal4ForgingMenu {
     #[allow(clippy::too_many_arguments)]
     fn prepare_layout(
         &self,
-        ui: &ComRc<IUiHost>,
-        origin: [f32; 2],
-        scale: f32,
-        pointer: UiPointer,
+        context: MenuFrameContext<'_>,
         can_act: bool,
         has_eq_caption: bool,
         state: &mut State,
@@ -291,14 +288,12 @@ impl Pal4ForgingMenu {
         let rx_body = list_body(rx_list);
         let first = self.bind_recipes(tree, rx_body, state, count);
         let (frame, events) = tree.update_frame(
-            ui,
-            origin,
-            [scale; 2],
+            context.ui,
+            context.origin,
+            [context.scale; 2],
             UiPointer {
-                x: origin[0] + pointer.x * scale,
-                y: origin[1] + pointer.y * scale,
                 wheel: 0.,
-                ..pointer
+                ..context.screen_pointer()
             },
             None,
         );
@@ -320,7 +315,7 @@ impl Pal4ForgingMenu {
         let mut action = None;
         for event in events {
             match event {
-                UiEvent::Clicked { id, name, .. } if pointer.released => {
+                UiEvent::Clicked { id, name, .. } if context.pointer.released => {
                     action = match name.as_str() {
                         "ButtonLeft" if mode > 0 => Some(ForgingAction::Role(-1)),
                         "ButtonRight" if mode > 0 => Some(ForgingAction::Role(1)),
@@ -349,7 +344,7 @@ impl Pal4ForgingMenu {
                 _ => {}
             }
         }
-        tree.paint_frame(ui, &frame);
+        tree.paint_frame(context.ui, &frame);
         if let Some(nodes) = inspection {
             *nodes = tree.inspect_frame(&frame);
         }
@@ -524,15 +519,17 @@ impl Pal4ForgingMenu {
 
     fn dialog(
         &self,
-        ui: &ComRc<IUiHost>,
-        ox: f32,
-        oy: f32,
-        scale: f32,
-        pointer: UiPointer,
+        context: MenuFrameContext<'_>,
         role: i32,
         state: &mut State,
         inspection: Option<&mut Vec<UiNodeInspection>>,
     ) {
+        let MenuFrameContext {
+            ui,
+            origin: [ox, oy],
+            scale,
+            ..
+        } = context;
         let dx = 263.5;
         let dy = 230.;
         let left = ox + dx * scale;
@@ -552,17 +549,12 @@ impl Pal4ForgingMenu {
         } else {
             DialogButtons::YesNo
         };
-        let pointer = UiPointer {
-            x: ox + pointer.x * scale,
-            y: oy + pointer.y * scale,
-            ..pointer
-        };
         let result = self.dialogs.borrow_mut().as_mut().and_then(|dialogs| {
             dialogs.get_mut(mode).run_pointer_frame_inspected(
                 ui,
                 [left, top],
                 scale,
-                pointer,
+                context.screen_pointer(),
                 inspection,
             )
         });
@@ -599,15 +591,18 @@ impl Pal4ForgingMenu {
 
     fn paint_tab(
         &self,
-        ui: &ComRc<IUiHost>,
-        ox: f32,
-        oy: f32,
-        scale: f32,
-        pointer: UiPointer,
+        context: MenuFrameContext<'_>,
         role: i32,
         state: &mut State,
         inspection: Option<&mut Vec<UiNodeInspection>>,
     ) -> (i32, i32) {
+        let MenuFrameContext {
+            ui,
+            origin: [ox, oy],
+            scale,
+            pointer,
+            ..
+        } = context;
         let art = self.art();
         let count = self.game.prescription_count(state.mode);
         if state.selected >= count {
@@ -676,10 +671,7 @@ impl Pal4ForgingMenu {
         }
         self.clamp(state);
         let action = self.prepare_layout(
-            ui,
-            [ox, oy],
-            scale,
-            pointer,
+            context,
             can_act,
             has_eq_caption,
             state,
@@ -1042,10 +1034,7 @@ impl Pal4ForgingMenu {
 
     pub(super) fn paint_native(
         &self,
-        ui: &ComRc<IUiHost>,
-        [ox, oy]: [f32; 2],
-        scale: f32,
-        pointer: UiPointer,
+        context: MenuFrameContext<'_>,
         dialog_pointer: UiPointer,
         role: i32,
         mut inspection: Option<&mut ForgingInspection>,
@@ -1057,14 +1046,10 @@ impl Pal4ForgingMenu {
         }
         let modal = state.pending != 0 || !state.feedback.is_empty();
         let result = self.paint_tab(
-            ui,
-            ox,
-            oy,
-            scale,
             if modal {
-                UiPointer::disabled()
+                context.with_pointer(UiPointer::disabled())
             } else {
-                pointer
+                context
             },
             role,
             &mut state,
@@ -1079,7 +1064,12 @@ impl Pal4ForgingMenu {
                 };
                 &mut frame.modal.insert((name, Vec::new())).1
             });
-            self.dialog(ui, ox, oy, scale, dialog_pointer, role, &mut state, nodes);
+            self.dialog(
+                context.with_pointer(dialog_pointer),
+                role,
+                &mut state,
+                nodes,
+            );
         }
         result
     }
@@ -1249,8 +1239,19 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
             wheel: ui.mouse_wheel(),
             ..UiPointer::default()
         };
-        self.paint_native(&ui, [ox, oy], scale, pointer, pointer, role, None)
-            .0
+        self.paint_native(
+            MenuFrameContext {
+                ui: &ui,
+                origin: [ox, oy],
+                scale,
+                pointer,
+                clock: 0.,
+            },
+            pointer,
+            role,
+            None,
+        )
+        .0
     }
 }
 
@@ -1408,8 +1409,18 @@ mod tests {
                 ..UiPointer::default()
             };
             let mut frame = ForgingInspection::default();
-            let (_, product) =
-                panel.paint_native(&ui, [0.; 2], 1., pointer, pointer, 0, Some(&mut frame));
+            let (_, product) = panel.paint_native(
+                MenuFrameContext {
+                    ui: &ui,
+                    origin: [0.; 2],
+                    scale: 1.,
+                    pointer,
+                    clock: 0.,
+                },
+                pointer,
+                0,
+                Some(&mut frame),
+            );
             (frame, product)
         };
         let click = |point| {

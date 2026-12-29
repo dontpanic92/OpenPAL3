@@ -1,7 +1,10 @@
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiNode, UiRect, UiSurface, UiTree, UiTreeFrame, surface::draw_visual},
+    ui::{
+        ControlKind, UiNode, UiPointer, UiRect, UiSurface, UiTree, UiTreeFrame,
+        surface::draw_visual,
+    },
 };
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
@@ -11,6 +14,58 @@ use crate::loaders::cegui::{
 };
 
 use super::{comdef::IPal4SaveSlots, ui_action::ui_action};
+
+#[derive(Clone, Copy)]
+pub(super) struct MenuFrameContext<'a> {
+    pub ui: &'a ComRc<IUiHost>,
+    pub origin: [f32; 2],
+    pub scale: f32,
+    /// Pointer in the authored menu's local coordinates, after input routing if applicable.
+    pub pointer: UiPointer,
+    pub clock: f32,
+}
+
+impl<'a> MenuFrameContext<'a> {
+    pub fn from_viewport(
+        ui: &'a ComRc<IUiHost>,
+        was_down: bool,
+        guarded: bool,
+        clock: f32,
+    ) -> Option<Self> {
+        let (fitted, scale) = Rect::viewport(ui).fit(800., 600.);
+        if scale <= 0. {
+            return None;
+        }
+        let down = ui.mouse_down(0);
+        Some(Self {
+            ui,
+            origin: [fitted.x, fitted.y],
+            scale,
+            pointer: UiPointer {
+                x: (ui.mouse_pos_x() - fitted.x) / scale,
+                y: (ui.mouse_pos_y() - fitted.y) / scale,
+                down,
+                clicked: down && !was_down && !guarded,
+                released: !down && was_down && !guarded,
+                wheel: ui.mouse_wheel(),
+                ..UiPointer::default()
+            },
+            clock,
+        })
+    }
+
+    pub fn with_pointer(self, pointer: UiPointer) -> Self {
+        Self { pointer, ..self }
+    }
+
+    pub fn screen_pointer(self) -> UiPointer {
+        UiPointer {
+            x: self.origin[0] + self.pointer.x * self.scale,
+            y: self.origin[1] + self.pointer.y * self.scale,
+            ..self.pointer
+        }
+    }
+}
 
 pub(super) fn hit_button(id: u32, name: &str, rect: Rect) -> UiNode {
     UiNode::new(
