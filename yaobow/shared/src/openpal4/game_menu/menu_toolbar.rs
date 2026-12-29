@@ -1,7 +1,7 @@
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{UiEvent, UiLayeredPointer, UiNodeInspection, UiPointer, UiTree},
+    ui::{UiEvent, UiLayeredPointer, UiNodeInspection, UiPointer, UiTree, UiTreeFrame},
 };
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
@@ -81,7 +81,7 @@ impl MenuToolbar {
         tab: i32,
         blocked: bool,
         portable: bool,
-    ) -> (UiPointer, Option<ToolbarAction>, Vec<UiNodeInspection>) {
+    ) -> (UiPointer, Option<ToolbarAction>, UiTreeFrame) {
         if blocked {
             self.reset();
         }
@@ -118,11 +118,15 @@ impl MenuToolbar {
         } else {
             None
         };
-        (body_pointer, action, self.tree.inspect_frame(&frame))
+        (body_pointer, action, frame)
     }
 
     pub(super) fn art(&self, layer: ToolbarLayer) -> &NativeLayout {
         &self.layouts[layer as usize - ToolbarLayer::Tabs as usize]
+    }
+
+    pub(super) fn inspect(&self, frame: &UiTreeFrame) -> Vec<UiNodeInspection> {
+        self.tree.inspect_frame(frame)
     }
 
     pub(super) fn paint(
@@ -133,10 +137,18 @@ impl MenuToolbar {
         origin: [f32; 2],
         scale: f32,
         clock: f32,
-        controls: &[UiNodeInspection],
+        controls: &UiTreeFrame,
     ) {
         if let Some(layout) = &self.art(layer).0 {
-            shell.paint_retained_art(ui, layout, layer as i32, origin, scale, clock, controls);
+            shell.paint_retained_art(
+                ui,
+                layout,
+                layer as i32,
+                origin,
+                scale,
+                clock,
+                (&self.tree, controls),
+            );
         }
     }
 

@@ -396,11 +396,8 @@ impl Pal4GameMenu {
             controls_pointer,
             click,
             hovered_slot,
-            nodes,
+            ..
         } = controls;
-        if let Some(layers) = inspection.as_mut() {
-            layers.controls = nodes;
-        }
         if let Some(slot) = hovered_slot {
             if [controls_pointer.x, controls_pointer.y] != state.pointer {
                 state.highlight = -1;
@@ -970,7 +967,7 @@ impl Pal4GameMenu {
             let mut magic_nodes = (tab == 3 && agent_inspection.borrow().is_some()).then(Vec::new);
             #[cfg(not(feature = "agent"))]
             let mut magic_nodes = None;
-            let (body_pointer, click, toolbar_nodes) = self.toolbar.borrow_mut().update(
+            let (body_pointer, click, toolbar_frame) = self.toolbar.borrow_mut().update(
                 ui,
                 &self.game,
                 UiPointer {
@@ -1005,6 +1002,18 @@ impl Pal4GameMenu {
                     [x, y] != state.pointer,
                 )
             });
+            let toolbar_nodes = if inspection.is_some() || magic_nodes.is_some() {
+                self.toolbar.borrow().inspect(&toolbar_frame)
+            } else {
+                Vec::new()
+            };
+            if let (Some(layers), Some(controls)) = (&mut inspection, &controls) {
+                layers.controls = self
+                    .inventory_controls
+                    .borrow()
+                    .tree(tab == 2)
+                    .inspect_frame(&controls.frame);
+            }
             if tab != 6 || portable {
                 self.toolbar.borrow().paint(
                     ui,
@@ -1013,7 +1022,7 @@ impl Pal4GameMenu {
                     [ox, oy],
                     scale,
                     state.clock,
-                    &toolbar_nodes,
+                    &toolbar_frame,
                 );
                 if click == Some(ToolbarAction::Help) {
                     self.help.open(match tab {
@@ -1034,7 +1043,7 @@ impl Pal4GameMenu {
                 [ox, oy],
                 scale,
                 state.clock,
-                &toolbar_nodes,
+                &toolbar_frame,
             );
             if (tab != 6 && tab != 3 && tab != 4 && tab != 5) || portable {
                 let index = if tab == 0 {
@@ -1053,7 +1062,10 @@ impl Pal4GameMenu {
                             [ox, oy],
                             scale,
                             state.clock,
-                            &controls.nodes,
+                            (
+                                self.inventory_controls.borrow().tree(tab == 2),
+                                &controls.frame,
+                            ),
                         );
                     } else {
                         self.shell.draw_layout(
@@ -1084,7 +1096,7 @@ impl Pal4GameMenu {
                     [ox, oy],
                     scale,
                     state.clock,
-                    &toolbar_nodes,
+                    &toolbar_frame,
                 );
             }
             if tab != 6 || portable {
@@ -1210,7 +1222,7 @@ impl Pal4GameMenu {
                     [ox, oy],
                     scale,
                     state.clock,
-                    &toolbar_nodes,
+                    &toolbar_frame,
                 );
             }
             if self.actions.active() {

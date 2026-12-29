@@ -1,7 +1,7 @@
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{UiEvent, UiLayeredPointer, UiNode, UiNodeInspection, UiPointer, UiTree},
+    ui::{UiEvent, UiLayeredPointer, UiNode, UiPointer, UiTree, UiTreeFrame},
 };
 
 use super::{NativeLayout, Rect};
@@ -136,7 +136,7 @@ pub(super) struct InventoryControlsFrame {
     pub(super) controls_pointer: UiPointer,
     pub(super) click: Option<InventoryClick>,
     pub(super) hovered_slot: Option<i32>,
-    pub(super) nodes: Vec<UiNodeInspection>,
+    pub(super) frame: UiTreeFrame,
 }
 
 pub(super) struct InventoryControls {
@@ -148,6 +148,14 @@ pub(super) struct InventoryControls {
 }
 
 impl InventoryControls {
+    pub(super) fn tree(&self, equipment: bool) -> &UiTree {
+        if equipment {
+            &self.equipment
+        } else {
+            &self.property
+        }
+    }
+
     pub(super) fn new(property: &NativeLayout, equipment: &NativeLayout) -> Self {
         let categories = CategorySelector::new(property, equipment);
         let slots = EquippedSlots::new(equipment);
@@ -219,12 +227,16 @@ impl InventoryControls {
             .is_some();
         let (list_pointer, controls_pointer) = self.pointer.route(pointer, over);
         let (frame, events) = tree.update_frame(ui, [0.; 2], [1.; 2], controls_pointer, None);
-        let mut nodes = tree.inspect_frame(&frame);
-        let hovered_slot = nodes.iter().find_map(|node| {
-            (node.hovered && node.id >= FIRST_SLOT).then(|| (node.id - FIRST_SLOT) as i32)
+        let hovered_slot = tree.roots().iter().find_map(|node| {
+            (node.id >= FIRST_SLOT && frame.root_control_state(node).hovered)
+                .then(|| (node.id - FIRST_SLOT) as i32)
         });
         if hovered_slot.is_some() && pointer_moved {
-            for node in nodes.iter_mut().filter(|node| node.id >= FIRST_SLOT) {
+            for node in tree
+                .roots_mut()
+                .iter_mut()
+                .filter(|node| node.id >= FIRST_SLOT)
+            {
                 node.focused = false;
             }
         }
@@ -248,7 +260,7 @@ impl InventoryControls {
             controls_pointer,
             click,
             hovered_slot,
-            nodes,
+            frame,
         }
     }
 }

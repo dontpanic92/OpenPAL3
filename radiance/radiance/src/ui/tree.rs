@@ -718,6 +718,19 @@ pub struct UiTreeFrame {
     widgets: HashMap<u32, WidgetFrame>,
 }
 
+/// Resolved visual state for a control, without inspection metadata.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UiControlState {
+    pub id: u32,
+    pub visible: bool,
+    pub enabled: bool,
+    pub hovered: bool,
+    /// The pointer is captured by this control, even if it is no longer hovered.
+    pub pressed: bool,
+    pub focused: bool,
+    pub selected: bool,
+}
+
 /// Read-only node state in one prepared frame, in paint traversal order.
 #[derive(Clone, Debug)]
 pub struct UiNodeInspection {
@@ -738,6 +751,28 @@ pub struct UiNodeInspection {
 }
 
 impl UiTreeFrame {
+    /// Resolve a root's state without allocating. Use a root from the same
+    /// tree and layout that prepared this frame, as with `UiTree::paint_frame`.
+    pub fn root_control_state(&self, root: &UiNode) -> UiControlState {
+        self.control_state(root, root.visible, root.enabled)
+    }
+
+    fn control_state(&self, node: &UiNode, visible: bool, enabled: bool) -> UiControlState {
+        UiControlState {
+            id: node.id,
+            visible,
+            enabled,
+            hovered: self.hovered == Some(node.id),
+            pressed: self.pressed == Some(node.id),
+            focused: visible && enabled && node.focused,
+            selected: matches!(
+                node.kind,
+                ControlKind::Button { selected: true, .. }
+                    | ControlKind::RadioButton { selected: true, .. }
+            ),
+        }
+    }
+
     /// Data indices and screen-space bounds prepared for a retained list box.
     /// Use these for row overlays so painting and hit-testing agree after scrolling.
     pub fn list_box_rows(&self, id: u32) -> impl Iterator<Item = (usize, UiRect)> + '_ {
@@ -1566,28 +1601,25 @@ fn inspect_node(
     let bounds = frame_rect(node, origin, use_local_offset, frame.scale);
     let visible = node.visible && parent.is_none_or(|(_, visible, _)| visible);
     let enabled = node.enabled && parent.is_none_or(|(_, _, enabled)| enabled);
+    let state = frame.control_state(node, visible, enabled);
     let paint_order = visible.then(|| {
         let order = *next_order;
         *next_order += 1;
         order
     });
     nodes.push(UiNodeInspection {
-        id: node.id,
+        id: state.id,
         parent: parent.map(|(id, _, _)| id),
         name: node.name.clone(),
         bounds,
         binding_key: node.binding_key,
-        visible,
-        enabled,
-        hovered: frame.hovered == Some(node.id),
-        captured: frame.pressed == Some(node.id),
-        focused: visible && enabled && node.focused,
+        visible: state.visible,
+        enabled: state.enabled,
+        hovered: state.hovered,
+        captured: state.pressed,
+        focused: state.focused,
         interactive: is_interactive_kind(&node.kind),
-        selected: matches!(
-            node.kind,
-            ControlKind::Button { selected: true, .. }
-                | ControlKind::RadioButton { selected: true, .. }
-        ),
+        selected: state.selected,
         paint_order,
     });
     for child in &node.children {
@@ -2073,6 +2105,44 @@ mod tests {
     use super::super::surface::mock::{DrawOp, MockUiSurface};
     use super::super::{SpriteFrame, SpriteSequence, UiSprite};
     use super::*;
+
+    #[test]
+    fn root_control_state_keeps_capture_when_hover_leaves() {
+        let rect = UiRect::new(0., 0., 40., 20.);
+        let mut button = UiNode::new(
+            2,
+            "bound",
+            rect,
+            ControlKind::Button {
+                selected: true,
+                hover_sound: None,
+                click_sound: None,
+            },
+        );
+        button.focused = true;
+        let mut tree = UiTree::from_roots(vec![button]);
+        let surface = MockUiSurface::new();
+        tree.update_frame(
+            &surface,
+            [0.; 2],
+            [1.; 2],
+            UiPointer::new([10., 10.], true, true),
+            None,
+        );
+        let (frame, _) = tree.update_frame(
+            &surface,
+            [0.; 2],
+            [1.; 2],
+            UiPointer::new([60., 10.], true, false),
+            None,
+        );
+        let state = frame.root_control_state(tree.root());
+        assert!(state.pressed && state.focused && state.selected);
+        assert!(!state.hovered);
+        let node = &tree.inspect_frame(&frame)[0];
+        assert!(node.captured && node.focused && node.selected);
+        assert!(!node.hovered);
+    }
 
     #[test]
     fn inspection_reports_frame_capture_and_effective_state_in_paint_order() {

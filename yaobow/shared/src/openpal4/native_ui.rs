@@ -1,7 +1,7 @@
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiNode, UiNodeInspection, UiRect, UiSurface, UiTree, surface::draw_visual},
+    ui::{ControlKind, UiNode, UiRect, UiSurface, UiTree, UiTreeFrame, surface::draw_visual},
 };
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
@@ -30,21 +30,30 @@ pub(super) fn paint_control_artwork(
     surface: &dyn UiSurface,
     origin: [f32; 2],
     scale: f32,
-    controls: &[UiNodeInspection],
+    controls: Option<(&UiTree, &UiTreeFrame)>,
 ) {
+    let Some((controls, frame)) = controls else {
+        tree.paint_artwork(surface, origin, scale, None, None);
+        return;
+    };
     let mut hovered = None;
     let mut pressed = None;
     for node in tree.roots_mut().iter_mut().filter(|node| node.visible) {
-        let Some(control) = controls.iter().find(|control| control.name == node.name) else {
+        let Some(control) = controls
+            .roots()
+            .iter()
+            .find(|control| control.name == node.name)
+        else {
             continue;
         };
+        let control = frame.root_control_state(control);
         node.enabled = control.enabled;
         node.focused = control.focused;
         node.set_selected(control.selected);
         if control.hovered {
             hovered = Some(node.id);
         }
-        if control.captured {
+        if control.pressed {
             pressed = Some(node.id);
         }
     }

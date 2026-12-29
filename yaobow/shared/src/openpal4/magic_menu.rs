@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiEvent, UiNodeInspection, UiPointer, UiTree},
+    ui::{ControlKind, UiEvent, UiNodeInspection, UiPointer, UiTree, UiTreeFrame},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
@@ -86,7 +86,7 @@ impl MagicControls {
         role: i32,
         element: i32,
         pointer: UiPointer,
-    ) -> (Vec<UiNodeInspection>, Option<MagicAction>) {
+    ) -> (UiTreeFrame, Option<MagicAction>) {
         for (node, &action) in self.tree.roots_mut().iter_mut().zip(&self.actions) {
             let id = match action {
                 MagicAction::Stunt(row) if element == -1 => game.stunt_id(role, row),
@@ -119,7 +119,7 @@ impl MagicControls {
         } else {
             None
         };
-        (self.tree.inspect_frame(&frame), action)
+        (frame, action)
     }
 }
 
@@ -220,7 +220,7 @@ impl Pal4MagicMenu {
         scale: f32,
         role: i32,
         element: i32,
-        controls: &[UiNodeInspection],
+        controls: Option<(&UiTree, &UiTreeFrame)>,
     ) {
         let mut tree_guard = self.tree.borrow_mut();
         let Some(tree) = tree_guard.as_mut() else {
@@ -388,16 +388,29 @@ impl Pal4MagicMenu {
         {
             set_node_sprite(tree, layout, "StaticRoleName", 0, "zi0", image);
         }
-        let (controls, action) = self
-            .controls
-            .borrow_mut()
-            .as_mut()
-            .map(|controls| controls.prepare(ui, &self.game, role, state.element, pointer))
-            .unwrap_or_default();
-        self.draw_layout(ui, ox, oy, scale, role, state.element, &controls);
-        if let Some(nodes) = inspection {
-            *nodes = controls;
-        }
+        let action = {
+            let mut controls = self.controls.borrow_mut();
+            if let Some(controls) = controls.as_mut() {
+                let (frame, action) =
+                    controls.prepare(ui, &self.game, role, state.element, pointer);
+                self.draw_layout(
+                    ui,
+                    ox,
+                    oy,
+                    scale,
+                    role,
+                    state.element,
+                    Some((&controls.tree, &frame)),
+                );
+                if let Some(nodes) = inspection {
+                    *nodes = controls.tree.inspect_frame(&frame);
+                }
+                action
+            } else {
+                self.draw_layout(ui, ox, oy, scale, role, state.element, None);
+                None
+            }
+        };
         match action {
             Some(MagicAction::Role(direction)) => role_delta = direction,
             Some(MagicAction::Element(element)) => {

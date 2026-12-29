@@ -561,7 +561,7 @@ impl Pal4MenuShell {
         origin: [f32; 2],
         scale: f32,
         clock: f32,
-        controls: &[radiance::ui::UiNodeInspection],
+        controls: (&UiTree, &radiance::ui::UiTreeFrame),
     ) {
         self.draw_menu_art(
             ui,
@@ -593,7 +593,7 @@ impl Pal4MenuShell {
         origin: [f32; 2],
         scale: f32,
         clock: f32,
-        controls: Option<&[radiance::ui::UiNodeInspection]>,
+        controls: Option<(&UiTree, &radiance::ui::UiTreeFrame)>,
         pointer: UiPointer,
     ) {
         layout.set_animation_time(clock);
@@ -757,7 +757,7 @@ impl Pal4MenuShell {
             }
         }
         if let Some(controls) = controls {
-            paint_control_artwork(tree, ui, origin, scale, controls);
+            paint_control_artwork(tree, ui, origin, scale, Some(controls));
         } else {
             tree.render(ui, origin, scale, pointer);
         }
