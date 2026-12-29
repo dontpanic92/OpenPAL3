@@ -135,6 +135,7 @@ impl InventoryInspector {
             equipment_focus: layers.equipment_focus,
             details_item: layers.details_item,
             preview_item: layers.preview_item,
+            framebuffer_scale: radiance_scripting::services::ui_host::ui_framebuffer_scale(),
             hover_bounds: scaled(self.hover),
             activation_bounds: scaled(self.activation),
             paint_clip: scaled(self.paint_clip),

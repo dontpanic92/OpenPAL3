@@ -289,6 +289,25 @@ pub fn with_ui_frame<R>(body: impl FnOnce(&imgui::Ui, &mut dyn TextureResolver) 
     })
 }
 
+/// Scale from UI host coordinates to framebuffer pixels in the active ImGui frame.
+pub fn ui_framebuffer_scale() -> Option<[f32; 2]> {
+    if FRAME.with(|cell| cell.get().is_null()) {
+        return None;
+    }
+    with_frame("ui_framebuffer_scale", |frame| {
+        let dpi = if frame.dpi_scale > 0. {
+            frame.dpi_scale
+        } else {
+            1.
+        };
+        frame
+            .ui
+            .io()
+            .display_framebuffer_scale
+            .map(|scale| scale * dpi)
+    })
+}
+
 pub fn draw_overlay_image(
     texture_com_id: i32,
     rect: [f32; 4],

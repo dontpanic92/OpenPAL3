@@ -602,7 +602,9 @@ fn rich_text_formatter_plugin_controls_both_recorded_and_live_hosts() {
 
 #[test]
 fn background_canvas_clipping_does_not_activate_the_implicit_debug_window() {
-    use radiance_scripting::services::ui_host::{ImguiFrameState, ImguiUiHost, with_imgui_frame};
+    use radiance_scripting::services::ui_host::{
+        ImguiFrameState, ImguiUiHost, ui_framebuffer_scale, with_imgui_frame,
+    };
 
     struct NoTextures;
     impl radiance_scripting::TextureResolver for NoTextures {
@@ -646,6 +648,7 @@ fn background_canvas_clipping_does_not_activate_the_implicit_debug_window() {
     let mut context = imgui::Context::create();
     context.set_ini_filename(None);
     context.io_mut().display_size = [800.0, 600.0];
+    context.io_mut().display_framebuffer_scale = [2.0, 1.5];
     context.io_mut().delta_time = 1.0 / 60.0;
     context.fonts().add_font(&[imgui::FontSource::TtfData {
         data: include_bytes!("../../radiance-assets/src/embed/fonts/SourceHanSerif-Regular.ttf"),
@@ -659,10 +662,12 @@ fn background_canvas_clipping_does_not_activate_the_implicit_debug_window() {
 
     for in_window in [false, true] {
         for dpi in [1.0, 2.0] {
+            assert_eq!(ui_framebuffer_scale(), None);
             let ui = context.frame();
             let mut frame = ImguiFrameState::new(ui, &mut textures, &fonts, dpi);
             let mut draw = || {
                 with_imgui_frame(&mut frame, || {
+                    assert_eq!(ui_framebuffer_scale(), Some([2. * dpi, 1.5 * dpi]));
                     assert_eq!(bridge.text_line_height_native(-1, 13.), 13.);
                     assert_eq!(bridge.text_line_height_native(-1, 26.), 26.);
                     assert_eq!(

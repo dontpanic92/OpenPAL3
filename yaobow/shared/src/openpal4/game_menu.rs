@@ -1538,21 +1538,29 @@ mod tests {
         let panel = menu.inner::<Pal4GameMenu>();
         let (recording, ui) = RecordingUiHost::create();
         #[cfg(feature = "agent")]
+        use agent_server::{AgentCommand, AgentResponse, protocol::UiHighlightParams};
+        #[cfg(feature = "agent")]
+        let dispatch = |command| {
+            game.inner::<Pal4MenuState>()
+                .ui_inspection
+                .borrow_mut()
+                .as_mut()
+                .unwrap()
+                .dispatch(command, game.active_tab(), false, false)
+        };
+        #[cfg(feature = "agent")]
+        let inspect = || {
+            let AgentResponse::UiInspection(frame) = dispatch(AgentCommand::InspectUi) else {
+                panic!("expected inventory snapshot");
+            };
+            frame
+        };
+        #[cfg(feature = "agent")]
         {
-            use agent_server::{AgentCommand, AgentResponse, protocol::UiHighlightParams};
-            let game_state = game.inner::<Pal4MenuState>();
-            game_state
+            game.inner::<Pal4MenuState>()
                 .ui_inspection
                 .borrow_mut()
                 .get_or_insert_default();
-            let dispatch = |command| {
-                game_state
-                    .ui_inspection
-                    .borrow_mut()
-                    .as_mut()
-                    .unwrap()
-                    .dispatch(command, game.active_tab(), false, false)
-            };
             assert!(matches!(
                 dispatch(AgentCommand::InspectUi),
                 AgentResponse::Error(_)
@@ -1561,9 +1569,7 @@ mod tests {
             recording.set_display_size(1440, 900);
             menu.tick();
             menu.render(ui.clone(), 0.);
-            let AgentResponse::UiInspection(frame) = dispatch(AgentCommand::InspectUi) else {
-                panic!("expected inventory snapshot");
-            };
+            let frame = inspect();
             let nodes = frame["nodes"].as_array().unwrap();
             for name in ["Property", "NewProp"] {
                 assert!(nodes.iter().any(|node| {
@@ -1610,7 +1616,6 @@ mod tests {
                 dispatch(AgentCommand::InspectUi),
                 AgentResponse::Error(_)
             ));
-            *game_state.ui_inspection.borrow_mut() = None;
         }
         for (width, height) in [(800, 600), (1440, 900)] {
             recording.set_display_size(width, height);
@@ -1634,6 +1639,41 @@ mod tests {
                 menu.tick();
                 input.borrow().end_frame();
                 assert_eq!(panel.state.borrow().hovered, 1);
+                for _ in 0..2 {
+                    recording.calls.borrow_mut().clear();
+                    menu.render(ui.clone(), 0.);
+                    let row_x = fitted.x + (list.x + 2.) * scale;
+                    let row_y = fitted.y + (list.y + 57.) * scale;
+                    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+                    assert!(
+                        recording.calls.borrow().iter().any(|call| matches!(
+                            call, UiCall::ImageRect { x0, y0, x1, y1, .. }
+                                if near(*x0, row_x) && near(*y0, row_y)
+                                    && near(*x1 - *x0, (list.w - 34.) * scale)
+                                    && near(*y1 - *y0, 27. * scale)
+                        )),
+                        "stationary pointer stole the visible keyboard hover"
+                    );
+                    #[cfg(feature = "agent")]
+                    {
+                        let frame = inspect();
+                        assert_eq!(frame["browsed_row"], 1);
+                        assert_eq!(frame["details_item"], row1);
+                        let row = frame["nodes"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|node| node["layer"] == "rows" && node["row_index"] == 1)
+                            .unwrap();
+                        let bounds = row["bounds"].as_array().unwrap();
+                        let actual = |i: usize| bounds[i].as_f64().unwrap() as f32;
+                        assert_eq!(row["binding_key"], row1);
+                        assert!(near(actual(0), row_x));
+                        assert!(near(actual(1) + 2. * scale, row_y));
+                        assert!(near(actual(2), (list.w - 34.) * scale));
+                        assert!(near(actual(3), 27. * scale));
+                    }
+                }
 
                 recording.calls.borrow_mut().clear();
                 recording.set_mouse_down(true);
@@ -1850,6 +1890,25 @@ mod tests {
             move_pointer(x, y);
             assert_eq!(record_art(), idle, "a row drag must not light up {name}");
             check_hover(false);
+            #[cfg(feature = "agent")]
+            {
+                let frame = inspect();
+                let node = frame["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|node| node["name"] == name)
+                    .unwrap();
+                assert_eq!(node["hovered"], false);
+                assert_eq!(node["captured"], false);
+                assert!(
+                    frame["nodes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|node| node["layer"] == "rows" && node["captured"] == true)
+                );
+            }
             recording.set_mouse_down(false);
             assert_eq!(record_art(), idle, "the release still belongs to the row");
             assert!(!panel.actions.active() && !panel.help.active());
@@ -1859,6 +1918,33 @@ mod tests {
                 "ordinary pointer hover must light up {name}"
             );
             check_hover(true);
+
+            click(row_x, row_y);
+            assert!(panel.actions.active());
+            move_pointer(x, y);
+            assert_eq!(
+                record_art(),
+                idle,
+                "the popup must suppress {name} hover art"
+            );
+            check_hover(false);
+            #[cfg(feature = "agent")]
+            {
+                let frame = inspect();
+                assert_eq!(frame["painted_modal"], "Item action popup");
+                assert!(
+                    frame["nodes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|node| matches!(
+                            node["layer"].as_str(),
+                            Some("toolbar" | "controls" | "rows")
+                        ))
+                        .all(|node| node["hovered"] == false && node["captured"] == false)
+                );
+            }
+            assert!(panel.actions.cancel());
         }
         move_pointer(row_x, row_y);
         recording.set_mouse_down(true);
@@ -1919,6 +2005,7 @@ mod tests {
         menu.render(ui.clone(), 0.);
         recording.set_mouse_wheel(-2.);
         recording.set_mouse_down(false);
+        recording.calls.borrow_mut().clear();
         menu.render(ui.clone(), 0.);
         recording.set_mouse_wheel(0.);
         assert!(panel.state.borrow().first > 0);
@@ -1926,6 +2013,33 @@ mod tests {
             !panel.actions.active(),
             "wheel rebinding cancels the row release"
         );
+        let state = panel.state.borrow();
+        let first = state.first;
+        let replacement = game.item_name(panel.row(&state, 1, first));
+        let replacement_y = fitted.y + (list.y + 36. + first as f32 * 27. - state.scroll) * scale;
+        drop(state);
+        assert!(
+            recording.calls.borrow().iter().any(|call| matches!(
+                call, UiCall::TextAt { x, y, s, .. }
+                    if s == replacement && *x >= fitted.x + authored_hit.x * scale
+                        && *x < fitted.x + (authored_hit.x + authored_hit.w) * scale
+                        && (*y - replacement_y).abs() < 0.01
+            )),
+            "the newly bound item must be painted in the first visible row"
+        );
+        #[cfg(feature = "agent")]
+        {
+            let frame = inspect();
+            assert!(frame["painted_modal"].is_null());
+            assert!(
+                frame["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|node| node["layer"] == "rows")
+                    .all(|node| node["captured"] == false && node["binding_key"] != top)
+            );
+        }
 
         move_pointer(left, authored_hit.y - 1.);
         menu.render(ui.clone(), 0.);
@@ -1999,20 +2113,67 @@ mod tests {
 
         click(filter_x, filter_y);
         assert_eq!(panel.state.borrow().scroll, 0.);
+        let thumb_art = |offset| {
+            let thumb = layout.scrollbar(game.inventory_count(1, 0), offset).thumb;
+            let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+            recording
+                .calls
+                .borrow()
+                .iter()
+                .find_map(|call| match call {
+                    UiCall::ImageRect {
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        u0,
+                        v0,
+                        u1,
+                        v1,
+                        ..
+                    } if near(*x0, fitted.x + thumb.x * scale)
+                        && near(*y0, fitted.y + thumb.y * scale)
+                        && near(*x1 - *x0, thumb.w * scale)
+                        && near(*y1 - *y0, 2. * scale) =>
+                    {
+                        Some([*u0, *v0, *u1, *v1])
+                    }
+                    _ => None,
+                })
+                .expect("missing scrollbar thumb cap artwork")
+        };
         move_pointer(arrow[0], list.y + 29.);
         recording.set_mouse_down(true);
+        recording.calls.borrow_mut().clear();
         menu.render(ui.clone(), 0.);
+        let held_art = thumb_art(0.);
         move_pointer(left, first_visible_y + 65.);
+        recording.calls.borrow_mut().clear();
         menu.render(ui.clone(), 0.);
         let dragged = panel.state.borrow().scroll;
         assert!(
             dragged > 0.,
             "the thumb still owns the gesture outside the track"
         );
+        assert_eq!(
+            thumb_art(dragged),
+            held_art,
+            "the moved thumb must still look held"
+        );
+        #[cfg(feature = "agent")]
+        assert_eq!(inspect()["scrollbar_captured"], true);
         assert_eq!(panel.state.borrow().marked, 0);
         recording.set_mouse_down(false);
+        recording.calls.borrow_mut().clear();
         menu.render(ui.clone(), 0.);
         assert_eq!(panel.state.borrow().scroll, dragged);
+        assert_ne!(
+            thumb_art(dragged),
+            held_art,
+            "release must restore idle thumb art"
+        );
+        #[cfg(feature = "agent")]
+        assert_eq!(inspect()["scrollbar_captured"], false);
         assert!(!panel.actions.active());
 
         let hat = catalog

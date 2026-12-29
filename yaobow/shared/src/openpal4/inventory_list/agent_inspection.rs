@@ -15,6 +15,7 @@ pub(super) struct Snapshot {
     pub equipment_focus: Option<i32>,
     pub details_item: Option<i32>,
     pub preview_item: Option<i32>,
+    pub framebuffer_scale: Option<[f32; 2]>,
     pub hover_bounds: [f32; 4],
     pub activation_bounds: [f32; 4],
     pub paint_clip: [f32; 4],

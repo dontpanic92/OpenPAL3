@@ -156,12 +156,17 @@ debug overlay. Use the same bearer and instance headers as for other agent
 requests.
 
 1. `GET /v1/ui/inspect` returns `{"type":"ui_inspection","data":{…}}`.
-   The snapshot contains node names, IDs, layers, screen-space bounds
+   The snapshot contains node names, IDs, layers, logical UI bounds
    `[x, y, width, height]`, binding keys, row indices, visibility, enabled
    state, hover, capture, focus, selection, and paint order within each tree. It also
    reports scroll and modal state and recent events. Node IDs are scoped
    to `rows`, `controls`, `toolbar`, `popup`, `targets`, `confirmation`,
    or `feedback`. Disabled but visible nodes can still be highlighted.
+   Multiply x and width by `framebuffer_scale[0]`, and y and height by
+   `framebuffer_scale[1]`, to compare any bounds against `/v1/screenshot`
+   or send positions to `/v1/input/mouse`. The bounds already include
+   letterboxing. `framebuffer_scale` is `null` if there is no framebuffer
+   backing the UI host.
 2. `POST /v1/ui/highlight` with `{"action":"set","layer":"controls","id":0}`
    selects an outline. Use the layer and ID from the latest snapshot. Wait
    for another rendered frame before reading `GET /v1/screenshot`; the
