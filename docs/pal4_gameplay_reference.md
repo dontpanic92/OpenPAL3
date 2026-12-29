@@ -1276,6 +1276,13 @@ separate mixer channels (sound includes voice and spatial ambience), persist
 on release, and retain the existing global master gain. Escape during a drag
 restores its original gain. The shared mixer preserves PAL3's existing API.
 
+Yaobow's System and standalone save screens bind each retained row to its
+actual slot, so a page change or scroll cannot turn an old press into a click
+on a different save. Button, row, and dialog actions apply after the frame is
+painted. A save/load confirmation retains the slot shown when it opened, and
+the screen stays input-exclusive until the queued operation completes and its
+feedback is dismissed.
+
 System actions are queued and drained from app pre-update, outside UI/VM
 borrows, including launches without an agent server. Saves serialize and sync
 a sibling temporary file before publishing; errors remain visible and do not

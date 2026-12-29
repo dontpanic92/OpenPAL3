@@ -966,7 +966,8 @@ impl Pal4GameMenu {
         if self.game.field_save_active() {
             self.toolbar.borrow_mut().reset();
             self.system
-                .paint(ui.clone(), ox, oy, scale, x, y, down, press, release);
+                .inner::<super::system_menu::Pal4SystemMenu>()
+                .paint_screen(frame);
             self.sync(&mut state);
             state.mouse = down;
             return;
@@ -1131,8 +1132,16 @@ impl Pal4GameMenu {
                     } else {
                         MenuScreenResult::default()
                     };
+                    let system_frame = if self.help.active() {
+                        frame.with_pointer(UiPointer::disabled())
+                    } else if portable || self.system.captures_input() {
+                        frame
+                    } else {
+                        screen
+                    };
                     self.system
-                        .paint(ui.clone(), ox, oy, scale, x, y, down, press, release);
+                        .inner::<super::system_menu::Pal4SystemMenu>()
+                        .paint_screen(system_frame);
                     self.sync(&mut state);
                     result
                 }
@@ -1548,6 +1557,7 @@ mod tests {
                 "magicWindow.xml",
                 "SmithWindow.xml",
                 "MissionWindow.xml",
+                "SystemSetting.xml",
                 "sysToolBar.xml",
                 "frameToolbar.xml",
                 "gameInfo.xml",
@@ -1955,6 +1965,54 @@ mod tests {
                 AgentResponse::Error(_)
             ));
         }
+        assert!(session.borrow().request_menu(6, false));
+        menu.tick();
+        recording.set_display_size(1440, 900);
+        menu.render(ui.clone(), 0.);
+        let (fitted, scale) = Rect::viewport(&ui).fit(800., 600.);
+        let center = |rect: Rect| {
+            assert!(rect.w > 0. && rect.h > 0.);
+            (
+                fitted.x + (rect.x + rect.w / 2.) * scale,
+                fitted.y + (rect.y + rect.h / 2.) * scale,
+            )
+        };
+        let exit =
+            center(NativeLayout(load("/gamedata/ui/layouts/SystemSetting.xml")).rect("BtnExit"));
+        let items = center(
+            panel
+                .toolbar
+                .borrow()
+                .art(ToolbarLayer::Tabs)
+                .rect("Property"),
+        );
+        let system_pointer = |position, down| {
+            *recording.mouse_pos.borrow_mut() = position;
+            recording.set_mouse_down(down);
+            menu.render(ui.clone(), 0.);
+        };
+        system_pointer(items, true);
+        system_pointer(exit, false);
+        assert_eq!(game.active_tab(), 6);
+        assert!(
+            !panel.system.captures_input(),
+            "toolbar press cannot open the System dialog"
+        );
+        system_pointer(exit, true);
+        system_pointer(items, false);
+        assert_eq!(
+            game.active_tab(),
+            6,
+            "System press cannot switch toolbar tabs"
+        );
+        assert!(!panel.system.captures_input());
+        system_pointer(exit, true);
+        system_pointer(exit, false);
+        assert!(panel.system.captures_input());
+        assert!(panel.system.cancel());
+        game.close();
+        menu.tick();
+
         for (width, height) in [(800, 600), (1440, 900)] {
             recording.set_display_size(width, height);
             let (fitted, scale) = Rect::viewport(&ui).fit(800., 600.);

@@ -12,7 +12,7 @@ use crate::loaders::cegui::ui_tree::{build_ui_tree, layout_visual, set_node_spri
 use super::{
     comdef::{IPal4MenuState, IPal4SystemMenu, IPal4SystemMenuImpl},
     common_dialog::{DialogButtons, DialogResult, MenuDialogs},
-    native_ui::{NativeLayout, Rect, SaveRows},
+    native_ui::{MenuFrameContext, NativeLayout, Rect, SaveRows, hit_button},
     save_slots::Pal4SaveSlots,
     ui_action::ui_action,
 };
@@ -39,14 +39,32 @@ const NEXT: [[i32; 10]; 4] = [
     [-1, -1, -1, -1, -1, 0, 1, 2, 3, 7],
     [5, 6, 7, 8, 9, -1, -1, -1, -1, -1],
 ];
+const SLOT_ROW: u32 = u32::MAX - 40;
+const SLOT_ARROW: u32 = SLOT_ROW + 4;
+const AUDIO_NAMES: [&str; 2] = ["ScroolAudio1", "ScroolAudio2"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Confirmation {
+    Save(i32),
+    Load(i32),
+    Title,
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+enum Flow {
+    #[default]
+    Browsing,
+    Confirm(Confirmation),
+    Waiting,
+    Feedback(String),
+}
 
 struct State {
     mode: i32,
     page: i32,
     selected: i32,
     first: i32,
-    modal: i32,
-    held: i32,
+    flow: Flow,
     dragging: i32,
     drag_origin: f32,
     audio_dirty: bool,
@@ -54,8 +72,6 @@ struct State {
     setting_focus: i32,
     music_highlight: bool,
     sound_highlight: bool,
-    waiting: bool,
-    feedback: String,
 }
 
 impl Default for State {
@@ -65,8 +81,7 @@ impl Default for State {
             page: 0,
             selected: 0,
             first: 0,
-            modal: -1,
-            held: -1,
+            flow: Flow::Browsing,
             dragging: -1,
             drag_origin: 0.,
             audio_dirty: false,
@@ -74,8 +89,6 @@ impl Default for State {
             setting_focus: -1,
             music_highlight: false,
             sound_highlight: false,
-            waiting: false,
-            feedback: String::new(),
         }
     }
 }
@@ -146,7 +159,7 @@ impl Pal4SystemMenu {
             state.sound_highlight = false;
         }
         if mode == 3 {
-            self.set_modal(state, 2);
+            self.set_flow(state, Flow::Confirm(Confirmation::Title));
         }
         if let Some(image) = MODE_IMAGES.get(mode as usize)
             && let (Some(layout), Some(tree)) = (
@@ -166,9 +179,12 @@ impl Pal4SystemMenu {
         }
     }
 
-    fn set_modal(&self, state: &mut State, modal: i32) {
-        state.modal = modal;
-        state.held = -1;
+    fn set_flow(&self, state: &mut State, flow: Flow) {
+        state.flow = flow;
+        self.reset_pointer();
+    }
+
+    fn reset_pointer(&self) {
         if let Some(dialogs) = self.dialogs.borrow_mut().as_mut() {
             dialogs.reset();
         }
@@ -184,11 +200,14 @@ impl Pal4SystemMenu {
         state.page = (state.page + direction).clamp(0, 9);
         state.selected = 0;
         state.first = 0;
-        state.held = -1;
     }
 
-    fn submit(&self, state: &mut State, action: i32) {
-        let slot = state.page * 10 + state.selected + 1;
+    fn submit(&self, state: &mut State, confirmation: Confirmation) {
+        let (action, slot) = match confirmation {
+            Confirmation::Save(slot) => (0, slot),
+            Confirmation::Load(slot) => (1, slot),
+            Confirmation::Title => (2, 0),
+        };
         if self.game.system_action(action, slot) {
             if matches!(action, 0 | 1) {
                 self.game
@@ -196,31 +215,28 @@ impl Pal4SystemMenu {
                     .inner::<Pal4SaveSlots>()
                     .remember_browser_position(slot, state.first);
             }
-            state.waiting = true;
-            self.set_modal(state, -1);
-            state.feedback.clear();
+            self.set_flow(state, Flow::Waiting);
         } else {
-            state.feedback = "当前无法操作。".into();
-            self.set_modal(state, 4);
+            self.set_flow(state, Flow::Feedback("当前无法操作。".into()));
         }
     }
 
     fn choose_slot(&self, state: &mut State) {
-        if state.waiting || state.mode > 1 {
+        if state.flow != Flow::Browsing || state.mode > 1 {
             return;
         }
-        let status = self.game.slot_state(state.page * 10 + state.selected + 1);
+        let slot = state.page * 10 + state.selected + 1;
+        let status = self.game.slot_state(slot);
         if state.mode == 1 {
             if status == 1 {
-                self.set_modal(state, 1);
+                self.set_flow(state, Flow::Confirm(Confirmation::Load(slot)));
             } else {
-                state.feedback = "该存档无法读取。".into();
-                self.set_modal(state, 4);
+                self.set_flow(state, Flow::Feedback("该存档无法读取。".into()));
             }
         } else if status == 0 && !self.standalone_save_active() {
-            self.submit(state, 0);
+            self.submit(state, Confirmation::Save(slot));
         } else {
-            self.set_modal(state, 0);
+            self.set_flow(state, Flow::Confirm(Confirmation::Save(slot)));
         }
     }
 
@@ -295,33 +311,11 @@ impl Pal4SystemMenu {
         true
     }
 
-    fn hit(
-        state: &mut State,
-        key: i32,
-        rect: Rect,
-        x: f32,
-        y: f32,
-        press: bool,
-        release: bool,
-    ) -> bool {
-        if press && rect.contains(x, y) {
-            state.held = key;
-        }
-        release && state.held == key && rect.contains(x, y)
-    }
-
-    fn draw(
+    fn paint_controls(
         &self,
-        ui: &ComRc<IUiHost>,
+        frame: MenuFrameContext<'_>,
         layout: &ComRc<IUiLayoutHandle>,
-        ox: f32,
-        oy: f32,
-        scale: f32,
-        x: f32,
-        y: f32,
-        down: bool,
-        press: bool,
-        release: bool,
+        list: Rect,
         state: &State,
     ) -> Vec<UiEvent> {
         let mut tree_guard = if self.standalone_save_active() {
@@ -332,7 +326,7 @@ impl Pal4SystemMenu {
         let Some(tree) = tree_guard.as_mut() else {
             return Vec::new();
         };
-        let interactive = !state.waiting && state.modal < 0;
+        let interactive = state.flow == Flow::Browsing;
         let portable = self.standalone_save_active();
         let native = NativeLayout(Some(layout.clone()));
         let prefix = if portable { "BtnLoad" } else { "BtnData" };
@@ -354,6 +348,21 @@ impl Pal4SystemMenu {
         };
         for node in tree.roots_mut() {
             let id = node.id as i32;
+            if (SLOT_ROW..SLOT_ARROW + 2).contains(&node.id) {
+                let viewport = list.w > 34. && list.h > 0.;
+                node.visible = viewport && state.mode < 2;
+                let r = if node.id < SLOT_ARROW {
+                    let visible = (node.id - SLOT_ROW) as i32;
+                    let slot = state.page * 10 + state.first + visible + 1;
+                    node.binding_key = Some(((state.mode as u64) << 32) | slot as u64);
+                    node.set_selected(state.first + visible == state.selected);
+                    SaveRows::row(list, visible)
+                } else {
+                    SaveRows::arrow(list, (node.id - SLOT_ARROW) as i32)
+                };
+                node.rect = UiRect::new(r.x, r.y, r.w, r.h.min((list.y + list.h - r.y).max(0.)));
+                continue;
+            }
             if node.name == "__page_marker" {
                 node.visible = marker_rect.is_some();
                 if let Some(r) = marker_rect {
@@ -390,19 +399,11 @@ impl Pal4SystemMenu {
             }
         }
         let pointer = if interactive {
-            UiPointer {
-                x: ox + x * scale,
-                y: oy + y * scale,
-                down,
-                clicked: press,
-                released: release,
-                wheel: ui.mouse_wheel(),
-                ..UiPointer::default()
-            }
+            frame.screen_pointer()
         } else {
             UiPointer::disabled()
         };
-        tree.render(ui, [ox, oy], scale, pointer)
+        tree.render(frame.ui, frame.origin, frame.scale, pointer)
     }
 
     fn text(
@@ -555,11 +556,28 @@ fn attach_page_marker(tree: &mut UiTree, layout: &ComRc<IUiLayoutHandle>) {
     tree.push_root(marker);
 }
 
+fn attach_save_controls(tree: &mut UiTree) {
+    for row in 0..4 {
+        tree.push_root(hit_button(
+            SLOT_ROW + row,
+            &format!("SaveRow{row}"),
+            Rect::default(),
+        ));
+    }
+    for (direction, name) in ["SaveUp", "SaveDown"].into_iter().enumerate() {
+        tree.push_root(hit_button(
+            SLOT_ARROW + direction as u32,
+            name,
+            Rect::default(),
+        ));
+    }
+}
+
 fn attach_audio_sliders(tree: &mut UiTree, layout: &ComRc<IUiLayoutHandle>) {
     let native = NativeLayout(Some(layout.clone()));
     let thumb_normal = layout_visual(layout, "gy0", "huakuai");
     let thumb_hi = layout_visual(layout, "gy0", "huakuai2");
-    for (idx, name) in ["ScroolAudio1", "ScroolAudio2"].into_iter().enumerate() {
+    for (idx, name) in AUDIO_NAMES.into_iter().enumerate() {
         let r = native.rect(name);
         let kind = ControlKind::ScrollBar {
             vertical: false,
@@ -592,6 +610,7 @@ fn attach_audio_sliders(tree: &mut UiTree, layout: &ComRc<IUiLayoutHandle>) {
             node.rect = UiRect::new(r.x, r.y, r.w, r.h);
             node.kind = kind;
             node.state_visuals = None;
+            node.report_pointer_press = true;
         } else {
             let mut node = UiNode::new(
                 u32::MAX - 20 - idx as u32,
@@ -600,6 +619,7 @@ fn attach_audio_sliders(tree: &mut UiTree, layout: &ComRc<IUiLayoutHandle>) {
                 kind,
             );
             node.visible = false;
+            node.report_pointer_press = true;
             tree.push_root(node);
         }
     }
@@ -617,6 +637,7 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
             let mut t = build_ui_tree(l);
             attach_page_marker(&mut t, l);
             attach_audio_sliders(&mut t, l);
+            attach_save_controls(&mut t);
             t
         });
         *self.dialogs.borrow_mut() = MenuDialogs::install(dialog, "system");
@@ -629,6 +650,7 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
         *self.portable_tree.borrow_mut() = layout.as_ref().map(|l| {
             let mut t = build_ui_tree(l);
             attach_page_marker(&mut t, l);
+            attach_save_controls(&mut t);
             t
         });
         art.portable = layout;
@@ -639,20 +661,12 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
         *state = State::default();
         self.game.refresh_slots();
         self.set_mode(&mut state, 0);
-        if let Some(tree) = self.tree.borrow_mut().as_mut() {
-            tree.reset_pointer();
-        }
-        if let Some(tree) = self.portable_tree.borrow_mut().as_mut() {
-            tree.reset_pointer();
-        }
-        if let Some(dialogs) = self.dialogs.borrow_mut().as_mut() {
-            dialogs.reset();
-        }
+        self.reset_pointer();
     }
 
     fn cancel(&self) -> bool {
         let mut state = self.state.borrow_mut();
-        if state.waiting {
+        if state.flow == Flow::Waiting {
             return true;
         }
         if state.dragging >= 0 {
@@ -660,10 +674,11 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
                 .set_audio_volume(state.dragging == 0, state.drag_origin);
             state.dragging = -1;
             state.audio_dirty = false;
+            self.reset_pointer();
             return true;
         }
-        if state.modal >= 0 {
-            self.set_modal(&mut state, -1);
+        if state.flow != Flow::Browsing {
+            self.set_flow(&mut state, Flow::Browsing);
             return true;
         }
         false
@@ -671,23 +686,24 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
 
     fn captures_input(&self) -> bool {
         let state = self.state.borrow();
-        state.dragging >= 0 || state.modal >= 0 || state.waiting
+        state.dragging >= 0 || state.flow != Flow::Browsing
     }
 
     fn tick(&self) {
         let mut state = self.state.borrow_mut();
-        if state.waiting {
+        if state.flow == Flow::Waiting {
             if !self.game.system_busy() {
-                state.waiting = false;
-                state.feedback = self.game.system_message().to_owned();
+                let message = self.game.system_message().to_owned();
                 self.game.refresh_slots();
-                self.set_modal(&mut state, 4);
+                self.set_flow(&mut state, Flow::Feedback(message));
             }
             return;
         }
-        if state.modal >= 0 {
-            if state.modal == 4 && (self.input.key_pressed(0) || self.input.key_pressed(44)) {
-                self.set_modal(&mut state, -1);
+        if state.flow != Flow::Browsing {
+            if matches!(state.flow, Flow::Feedback(_))
+                && (self.input.key_pressed(0) || self.input.key_pressed(44))
+            {
+                self.set_flow(&mut state, Flow::Browsing);
             }
             return;
         }
@@ -742,8 +758,10 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
                         && self.game.set_audio_volume(music, value)
                         && !self.game.save_audio_settings()
                     {
-                        state.feedback = "音量已应用，但设定保存失败。".into();
-                        self.set_modal(&mut state, 4);
+                        self.set_flow(
+                            &mut state,
+                            Flow::Feedback("音量已应用，但设定保存失败。".into()),
+                        );
                     }
                 } else if state.setting_focus >= 0 {
                     let dir = if left { 0 } else { 1 };
@@ -801,6 +819,33 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
         press: bool,
         release: bool,
     ) {
+        self.paint_screen(MenuFrameContext {
+            ui: &ui,
+            origin: [ox, oy],
+            scale,
+            pointer: UiPointer {
+                x,
+                y,
+                down,
+                clicked: press,
+                released: release,
+                wheel: ui.mouse_wheel(),
+                ..UiPointer::default()
+            },
+            clock: 0.,
+        });
+    }
+}
+
+impl Pal4SystemMenu {
+    pub(super) fn paint_screen(&self, frame: MenuFrameContext<'_>) {
+        let MenuFrameContext {
+            ui,
+            origin: [ox, oy],
+            scale,
+            pointer,
+            ..
+        } = frame;
         let mut state = self.state.borrow_mut();
         let art = self.art.borrow();
         let portable = self.standalone_save_active();
@@ -815,91 +860,25 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
         } else {
             &art.rows
         };
-        let blocked = state.modal >= 0 || state.waiting;
-        let was_settings = state.mode == 2 && !portable;
-        if was_settings && !blocked && press {
-            for (i, name) in ["ScroolAudio1", "ScroolAudio2"].into_iter().enumerate() {
-                if layout.rect(name).contains(x, y) {
-                    state.dragging = i as i32;
-                    state.drag_origin = self.game.audio_volume(i == 0);
-                    break;
-                }
+        let list = layout.rect("List");
+        if state.flow == Flow::Browsing && state.mode < 2 && list.contains(pointer.x, pointer.y) {
+            if pointer.wheel > 0. {
+                Self::scroll_rows(&mut state, -1);
+            } else if pointer.wheel < 0. {
+                Self::scroll_rows(&mut state, 1);
             }
         }
         let events = if let Some(handle) = &layout.0 {
-            self.draw(
-                &ui, handle, ox, oy, scale, x, y, down, press, release, &state,
-            )
+            self.paint_controls(frame, handle, list, &state)
         } else {
             Vec::new()
         };
-        let prefix = if portable { "BtnLoad" } else { "BtnData" };
-        let mut save_audio = false;
-        for event in events {
-            match event {
-                UiEvent::Clicked { name, .. } => {
-                    if portable && name == "BtnClose" {
-                        self.game.close();
-                        return;
-                    }
-                    if !portable && let Some(i) = BUTTONS.iter().position(|button| *button == name)
-                    {
-                        self.set_mode(&mut state, i as i32);
-                        state.feedback.clear();
-                        state.held = -1;
-                        continue;
-                    }
-                    if was_settings
-                        && state.mode == 2
-                        && state.dragging < 0
-                        && let Some(i) = SETTING_NAMES.iter().position(|n| *n == name)
-                    {
-                        self.game
-                            .set_gameplay_setting(SETTING_KINDS[i], SETTING_VALUES[i]);
-                        state.held = -1;
-                        continue;
-                    }
-                    if state.mode < 2
-                        && let Some(page) = name
-                            .strip_prefix(prefix)
-                            .and_then(|s| s.parse::<i32>().ok())
-                        && (0..10).contains(&page)
-                    {
-                        state.page = page;
-                        state.selected = 0;
-                        state.first = 0;
-                        state.held = -1;
-                    }
-                }
-                UiEvent::ScrollChanged { name, value, .. }
-                    if was_settings && (name == "ScroolAudio1" || name == "ScroolAudio2") =>
-                {
-                    let is_music = name == "ScroolAudio1";
-                    self.game
-                        .set_audio_volume(is_music, (value / 100.0).clamp(0.0, 1.0));
-                    if down {
-                        state.audio_dirty = true;
-                    } else {
-                        save_audio = true;
-                    }
-                }
-                _ => {}
-            }
-        }
-        if !down && state.dragging >= 0 {
-            state.dragging = -1;
-            if state.audio_dirty {
-                state.audio_dirty = false;
-                save_audio = true;
-            }
-        }
         if state.mode < 2 {
             for page in 0..10 {
-                self.page_text(&ui, page, ox, oy, scale, &state);
+                self.page_text(ui, page, ox, oy, scale, &state);
             }
-            let list = layout.rect("List");
             rows.paint(
-                &ui,
+                ui,
                 &self.game.save_slots(),
                 list,
                 state.page,
@@ -909,56 +888,8 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
                 oy,
                 scale,
             );
-            for visible in 0..4 {
-                let row = state.first + visible;
-                if !blocked
-                    && Self::hit(
-                        &mut state,
-                        3200 + row,
-                        SaveRows::row(list, visible),
-                        x,
-                        y,
-                        press,
-                        release,
-                    )
-                {
-                    if state.selected == row {
-                        self.choose_slot(&mut state);
-                    } else {
-                        state.selected = row;
-                    }
-                }
-            }
-            for direction in 0..2 {
-                if !blocked
-                    && Self::hit(
-                        &mut state,
-                        3250 + direction,
-                        SaveRows::arrow(list, direction),
-                        x,
-                        y,
-                        press,
-                        release,
-                    )
-                {
-                    state.first = (state.first + if direction == 0 { -1 } else { 1 }).clamp(0, 6);
-                }
-            }
-            if !blocked && list.contains(x, y) {
-                let wheel = ui.mouse_wheel();
-                if wheel > 0. {
-                    state.first = (state.first - 1).max(0);
-                }
-                if wheel < 0. {
-                    state.first = (state.first + 1).min(6);
-                }
-            }
         }
         if state.mode == 2 {
-            if save_audio && !self.game.save_audio_settings() {
-                state.feedback = "音量已应用，但设定保存失败。".into();
-                self.set_modal(&mut state, 4);
-            }
             for i in 0..12 {
                 let name = format!("StaticInfo{}", i + 1);
                 let r = layout.rect(&name);
@@ -1008,7 +939,7 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
                 );
             }
         }
-        if state.modal >= 0 {
+        if matches!(state.flow, Flow::Confirm(_) | Flow::Feedback(_)) {
             ui.fill_rect(
                 ox,
                 oy,
@@ -1019,32 +950,23 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
                 0.,
                 0.35,
             );
-            let dx = if state.modal == 2 { 240. } else { 263.5 };
-            let dy = if state.modal == 2 { 240. } else { 230. };
-            let mode = if state.modal == 4 {
+            let [dx, dy] = if state.flow == Flow::Confirm(Confirmation::Title) {
+                [240., 240.]
+            } else {
+                [263.5, 230.]
+            };
+            let mode = if matches!(state.flow, Flow::Feedback(_)) {
                 DialogButtons::Ok
             } else {
                 DialogButtons::YesNo
             };
-            let pointer = if state.waiting {
-                UiPointer::disabled()
-            } else {
-                UiPointer {
-                    x: ox + x * scale,
-                    y: oy + y * scale,
-                    down,
-                    clicked: press,
-                    released: release,
-                    ..UiPointer::default()
-                }
-            };
             let result = if layout.0.is_some() {
                 self.dialogs.borrow_mut().as_mut().and_then(|dialogs| {
                     dialogs.get_mut(mode).run_pointer_frame(
-                        &ui,
+                        ui,
                         [ox + dx * scale, oy + dy * scale],
                         scale,
-                        pointer,
+                        frame.screen_pointer(),
                     )
                 })
             } else {
@@ -1056,12 +978,12 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
                 w: 232.,
                 h: 45.,
             };
-            if state.modal == 0 && portable {
-                Self::confirmation(
-                    &ui,
+            match &state.flow {
+                Flow::Confirm(Confirmation::Save(slot)) if portable => Self::confirmation(
+                    ui,
                     message,
                     "确定要",
-                    if self.game.slot_state(state.page * 10 + state.selected + 1) == 0 {
+                    if self.game.slot_state(*slot) == 0 {
                         "储存进度"
                     } else {
                         "覆盖这个进度"
@@ -1069,31 +991,39 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
                     ox,
                     oy,
                     scale,
-                );
-            } else if state.modal == 2 {
-                Self::confirmation(&ui, message, "确定要返回", "标题界面", ox, oy, scale);
-            } else {
-                let message_text = match state.modal {
-                    0 => "覆盖此存档？",
-                    1 => "读取存档？\n未保存的进度将丢失。",
-                    3 => "退出游戏？\n未保存的进度将丢失。",
-                    4 => &state.feedback,
-                    _ => "",
-                };
-                Self::text(&ui, message, message_text, ox, oy, scale, true);
-            }
-            match result {
-                Some(DialogResult::Yes) => {
-                    let action = state.modal;
-                    self.submit(&mut state, action);
+                ),
+                Flow::Confirm(Confirmation::Title) => {
+                    Self::confirmation(ui, message, "确定要返回", "标题界面", ox, oy, scale);
                 }
-                Some(DialogResult::No | DialogResult::Ok) => self.set_modal(&mut state, -1),
+                Flow::Confirm(Confirmation::Save(_)) => {
+                    Self::text(ui, message, "覆盖此存档？", ox, oy, scale, true);
+                }
+                Flow::Confirm(Confirmation::Load(_)) => {
+                    Self::text(
+                        ui,
+                        message,
+                        "读取存档？\n未保存的进度将丢失。",
+                        ox,
+                        oy,
+                        scale,
+                        true,
+                    );
+                }
+                Flow::Feedback(text) => Self::text(ui, message, text, ox, oy, scale, true),
                 _ => {}
             }
-        }
-        if state.waiting {
+            match (result, &state.flow) {
+                (Some(DialogResult::Yes), &Flow::Confirm(confirmation)) => {
+                    self.submit(&mut state, confirmation);
+                }
+                (Some(DialogResult::No | DialogResult::Ok), _) => {
+                    self.set_flow(&mut state, Flow::Browsing);
+                }
+                _ => {}
+            }
+        } else if state.flow == Flow::Waiting {
             Self::text(
-                &ui,
+                ui,
                 Rect {
                     x: 290.,
                     y: 70.,
@@ -1106,9 +1036,92 @@ impl IPal4SystemMenuImpl for Pal4SystemMenu {
                 scale,
                 false,
             );
+        } else {
+            self.apply_events(&mut state, portable, pointer, events);
         }
-        if !down {
-            state.held = -1;
+    }
+
+    fn scroll_rows(state: &mut State, direction: i32) {
+        state.first = (state.first + direction).clamp(0, 6);
+    }
+
+    fn apply_events(
+        &self,
+        state: &mut State,
+        portable: bool,
+        pointer: UiPointer,
+        events: Vec<UiEvent>,
+    ) {
+        let settings = state.mode == 2 && !portable;
+        let prefix = if portable { "BtnLoad" } else { "BtnData" };
+        let mut save_audio = false;
+        for event in events {
+            match event {
+                UiEvent::Clicked { id, name, .. } if pointer.released => {
+                    if portable && name == "BtnClose" {
+                        self.game.close();
+                        return;
+                    }
+                    if !portable && let Some(i) = BUTTONS.iter().position(|button| *button == name)
+                    {
+                        self.set_mode(state, i as i32);
+                        return;
+                    }
+                    if settings
+                        && state.dragging < 0
+                        && let Some(i) = SETTING_NAMES.iter().position(|n| *n == name)
+                    {
+                        self.game
+                            .set_gameplay_setting(SETTING_KINDS[i], SETTING_VALUES[i]);
+                    } else if state.mode < 2 {
+                        if (SLOT_ROW..SLOT_ARROW).contains(&id) {
+                            let row = state.first + (id - SLOT_ROW) as i32;
+                            if row == state.selected {
+                                self.choose_slot(state);
+                            } else {
+                                state.selected = row;
+                            }
+                        } else if (SLOT_ARROW..SLOT_ARROW + 2).contains(&id) {
+                            Self::scroll_rows(state, if id == SLOT_ARROW { -1 } else { 1 });
+                        } else if let Some(page) = name
+                            .strip_prefix(prefix)
+                            .and_then(|s| s.parse::<i32>().ok())
+                            .filter(|page| (0..10).contains(page))
+                        {
+                            state.page = page;
+                            state.selected = 0;
+                            state.first = 0;
+                        }
+                    }
+                }
+                UiEvent::Pressed { name, .. } if settings => {
+                    if let Some(index) = AUDIO_NAMES.iter().position(|slider| *slider == name) {
+                        state.dragging = index as i32;
+                        state.drag_origin = self.game.audio_volume(index == 0);
+                    }
+                }
+                UiEvent::ScrollChanged { name, value, .. } if settings => {
+                    if let Some(index) = AUDIO_NAMES.iter().position(|slider| *slider == name)
+                        && self
+                            .game
+                            .set_audio_volume(index == 0, (value / 100.).clamp(0., 1.))
+                    {
+                        if pointer.down {
+                            state.audio_dirty = true;
+                        } else {
+                            save_audio = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !pointer.down && state.dragging >= 0 {
+            state.dragging = -1;
+            save_audio |= std::mem::take(&mut state.audio_dirty);
+        }
+        if save_audio && !self.game.save_audio_settings() {
+            self.set_flow(state, Flow::Feedback("音量已应用，但设定保存失败。".into()));
         }
     }
 }
@@ -1228,9 +1241,10 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 system assets; set PAL4_ASSET_ROOT"]
-    fn shipped_system_confirmation_submits_once_and_feedback_only_dismisses() {
+    fn shipped_system_routes_save_rows_audio_and_confirmation_lifecycle() {
         use radiance_scripting::services::{
-            texture_cache::ImguiTextureCache, ui_host_recording::RecordingUiHost,
+            texture_cache::ImguiTextureCache,
+            ui_host_recording::{RecordingUiHost, UiCall},
         };
 
         use super::super::{common_dialog, object_blend::tests::Factory, session::SystemAction};
@@ -1248,9 +1262,10 @@ mod tests {
             layout("/gamedata/ui/layouts/SystemSetting.xml"),
             layout(common_dialog::LAYOUT),
         );
+        menu.install_portable(layout("/gamedata/ui/layouts/savewindow.xml"));
         let panel = menu.inner::<Pal4SystemMenu>();
         panel.game.inner::<Pal4MenuState>().set_available(true);
-        let (_, ui) = RecordingUiHost::create();
+        let (recording, ui) = RecordingUiHost::create();
         let frame = |[x, y]: [f32; 2], down, press, release| {
             panel.paint(ui.clone(), 20., 30., 1.5, x, y, down, press, release);
         };
@@ -1271,12 +1286,66 @@ mod tests {
             frame(pos, true, true, false);
             frame(pos, false, false, true);
         };
+        let center = |rect: Rect| {
+            assert!(rect.w > 0. && rect.h > 0.);
+            [rect.x + rect.w / 2., rect.y + rect.h / 2.]
+        };
+        let settings = NativeLayout(panel.art.borrow().layout.clone());
 
-        panel.set_mode(&mut panel.state.borrow_mut(), 3);
+        let list = settings.rect("List");
+        let row = center(SaveRows::row(list, 0));
+        frame(row, true, true, false);
+        recording.set_mouse_wheel(-1.);
+        frame(row, false, false, true);
+        recording.set_mouse_wheel(0.);
+        assert_eq!(panel.state.borrow().first, 1);
+        assert_eq!(
+            panel.state.borrow().selected,
+            0,
+            "a rebound row must reject the old release"
+        );
+        assert_eq!(session.borrow().take_system_action(), None);
+        click(row);
+        assert_eq!(panel.state.borrow().selected, 1);
+        click(center(SaveRows::arrow(list, 1)));
+        assert_eq!(panel.state.borrow().first, 2);
+
+        click(center(settings.rect("BtnLoadData")));
+        click(row);
+        assert_eq!(
+            panel.state.borrow().flow,
+            Flow::Feedback("该存档无法读取。".into())
+        );
+        assert_eq!(session.borrow().take_system_action(), None);
+        click(ok);
+
+        click(center(settings.rect("BtnSystemSetting")));
+        assert_eq!(panel.state.borrow().mode, 2);
+        let volume = panel.game.audio_volume(true);
+        let slider = settings.rect(AUDIO_NAMES[0]);
+        let start = [slider.x + 2., slider.y + slider.h / 2.];
+        frame(start, true, true, false);
+        assert!(menu.captures_input());
+        assert_ne!(panel.game.audio_volume(true), volume);
+        assert!(menu.cancel());
+        frame([slider.x + slider.w / 2., start[1]], false, false, true);
+        assert_eq!(panel.game.audio_volume(true), volume);
+        assert_eq!(panel.state.borrow().flow, Flow::Browsing);
+
+        let exit = center(settings.rect("BtnExit"));
+        frame(exit, true, true, false);
+        recording.calls.borrow_mut().clear();
+        frame(exit, false, false, true);
+        assert!(!recording.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::TextAt { s, .. } if s == "标题界面"
+        )));
         input.borrow().tap(Key::Enter);
         menu.tick();
         input.borrow().end_frame();
-        assert_eq!(panel.state.borrow().modal, 2);
+        assert_eq!(
+            panel.state.borrow().flow,
+            Flow::Confirm(Confirmation::Title)
+        );
         click(no);
         assert!(!menu.captures_input());
         assert_eq!(session.borrow().take_system_action(), None);
@@ -1298,11 +1367,40 @@ mod tests {
 
         session.borrow_mut().finish_system_action("Done.".into());
         menu.tick();
-        assert_eq!(panel.state.borrow().modal, 4);
+        assert_eq!(panel.state.borrow().flow, Flow::Feedback("Done.".into()));
         frame(ok, false, false, true);
-        assert_eq!(panel.state.borrow().modal, 4);
+        assert_eq!(panel.state.borrow().flow, Flow::Feedback("Done.".into()));
         click(ok);
         assert!(!menu.captures_input());
         assert_eq!(session.borrow().take_system_action(), None);
+
+        panel.game.close();
+        {
+            let mut session = session.borrow_mut();
+            session.state_mut().set_player_locked(false);
+            session.advance_menu_input_frame();
+            session.advance_menu_input_frame();
+        }
+        assert!(session.borrow().request_field_save());
+        menu.reset();
+        let standalone = NativeLayout(panel.art.borrow().portable.clone());
+        let row = center(SaveRows::row(standalone.rect("List"), 0));
+        click(row);
+        let slot = 1 + 10 * panel.state.borrow().page;
+        assert_eq!(
+            panel.state.borrow().flow,
+            Flow::Confirm(Confirmation::Save(slot))
+        );
+        assert_eq!(session.borrow().take_system_action(), None);
+        input.borrow().tap(Key::Right);
+        menu.tick();
+        input.borrow().end_frame();
+        assert_eq!(panel.state.borrow().page, (slot - 1) / 10);
+        let yes = button("BtYes", [263.5, 230.]);
+        click(yes);
+        assert_eq!(
+            session.borrow().take_system_action(),
+            Some(SystemAction::Save(slot))
+        );
     }
 }
