@@ -844,6 +844,13 @@ mod tests {
         assert_eq!(menu.mode(), 1);
         frame(target("BtnRole2"), false, false, true);
         assert_eq!(menu.mode(), 1);
+        frame(target("BtnRole0"), true, true, false);
+        frame(target("BtnRole2"), true, false, false);
+        assert_eq!(panel.state.borrow().cursor.focus, 0);
+        frame(target("BtnRole2"), false, false, true);
+        assert_eq!(panel.state.borrow().cursor.focus, 0);
+        assert_eq!(menu.mode(), 1);
+        assert_eq!(game.item_quantity(3000), 1);
         click(target("BtnRole0"));
         assert_eq!(menu.mode(), 3);
         assert_eq!(game.item_quantity(3000), 1);

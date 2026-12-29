@@ -389,6 +389,30 @@ pub struct HostFacade {
     inner: Rc<RecordingUiHost>,
 }
 
+impl HostFacade {
+    fn layout_native_sc(
+        &self,
+        text: &str,
+        size: f32,
+        width: f32,
+        color: [f32; 4],
+    ) -> Vec<Vec<super::ui_host::RichTextRun>> {
+        let measured = self.inner.char_size.borrow().0;
+        self.inner
+            .rich_text_formatter
+            .borrow()
+            .layout_runs(text, width, color, &|ch| {
+                if measured > 0. {
+                    measured
+                } else if ch.is_ascii() {
+                    size * 0.5
+                } else {
+                    size
+                }
+            })
+    }
+}
+
 ComObject_UiHost!(super::HostFacade);
 
 fn invoke_body(label: &'static str, host: &RecordingUiHost, body: ComRc<IAction>) {
@@ -1025,17 +1049,7 @@ impl IUiHostImpl for HostFacade {
         a: f32,
         s: &str,
     ) {
-        let measured = self.inner.char_size.borrow().0;
-        let formatter = self.inner.rich_text_formatter.borrow().clone();
-        let lines = formatter.layout_runs(s, width, [r, g, b, a], &|ch| {
-            if measured > 0. {
-                measured
-            } else if ch.is_ascii() {
-                size * 0.5
-            } else {
-                size
-            }
-        });
+        let lines = self.layout_native_sc(s, size, width, [r, g, b, a]);
         self.inner.record(UiCall::NativeTextStyle {
             font_idx,
             width,
@@ -1055,6 +1069,21 @@ impl IUiHostImpl for HostFacade {
                 });
             }
         }
+    }
+
+    fn text_height_native_sc(
+        &self,
+        _font_idx: i32,
+        size: f32,
+        width: f32,
+        line_space: f32,
+        s: &str,
+    ) -> f32 {
+        if s.is_empty() || size <= 0. || ![size, width, line_space].iter().all(|v| v.is_finite()) {
+            return 0.;
+        }
+        let lines = self.layout_native_sc(s, size, width, [1.; 4]);
+        super::ui_host::spaced_text_height(lines.len(), size, line_space)
     }
 
     fn pixel_aligned_native(&self, value: f32) -> f32 {

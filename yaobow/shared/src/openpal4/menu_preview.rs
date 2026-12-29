@@ -9,7 +9,7 @@ use radiance::{
     math::{Vec3, transform_aabb},
     rendering::{RenderTarget, RenderingEngine},
     scene::{Camera, CoreScene},
-    ui::{UiRect, UiTree},
+    ui::{UiPointer, UiRect, UiTree},
 };
 use radiance_scripting::{
     comdef::services::IRenderTarget,
@@ -29,6 +29,7 @@ pub(super) struct PreviewGesture {
     yaw: f32,
     started_at: f32,
     last_x: Option<f32>,
+    viewport: ([f32; 2], f32),
 }
 
 impl Default for PreviewGesture {
@@ -39,6 +40,7 @@ impl Default for PreviewGesture {
             yaw: 0.,
             started_at: 0.,
             last_x: None,
+            viewport: ([0.; 2], 0.),
         }
     }
 }
@@ -74,20 +76,25 @@ impl PreviewGesture {
             self.item = Some(item);
             self.yaw = -10_f32.to_radians();
             self.started_at = frame.clock;
-        } else if self.tree.roots()[0].rect != rect {
+        } else if self.tree.roots()[0].rect != rect || self.viewport != (frame.origin, frame.scale)
+        {
             self.cancel();
         }
+        self.viewport = (frame.origin, frame.scale);
         self.tree.roots_mut()[0].rect = rect;
         let (resolved, _) = self
             .tree
             .update_frame(frame.ui, [0.; 2], [1.; 2], frame.pointer, None);
-        if resolved.root_control_state(&self.tree.roots()[0]).pressed {
-            let x = frame.pointer.x;
-            if let Some(last) = self.last_x.replace(x) {
+        let held = resolved.root_control_state(&self.tree.roots()[0]).pressed;
+        let last = self.last_x.take();
+        let UiPointer { x, y, released, .. } = frame.pointer;
+        if x.is_finite() && y.is_finite() {
+            if let Some(last) = last
+                && (held || released)
+            {
                 self.yaw += (x - last) * frame.scale * 0.01;
             }
-        } else {
-            self.last_x = None;
+            self.last_x = held.then_some(x);
         }
         Some(self.yaw - (frame.clock - self.started_at) * 50_f32.to_radians())
     }
@@ -380,8 +387,68 @@ fn read_preview_model(
 mod tests {
     use super::*;
     use crate::loaders::TextureResolver;
-    use radiance::ui::UiPointer;
     use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+
+    #[test]
+    fn preview_samples_explicit_release_but_not_cancellation_or_replacement() {
+        let (_, ui) = RecordingUiHost::create();
+        let area = Rect {
+            x: 10.,
+            y: 20.,
+            w: 60.,
+            h: 60.,
+        };
+        let frame = |pointer| MenuFrameContext {
+            ui: &ui,
+            origin: [0.; 2],
+            scale: 1.5,
+            clock: 0.,
+            pointer,
+        };
+        let press = frame(UiPointer::new([20., 30.], true, true));
+        let release = frame(UiPointer {
+            x: 90.,
+            y: 30.,
+            released: true,
+            ..UiPointer::default()
+        });
+        let mut gesture = PreviewGesture::default();
+        let start = gesture.update(press, 1, area).unwrap();
+        let rotated = gesture.update(release, 1, area).unwrap();
+        assert!((rotated - start - 1.05).abs() < 0.00001);
+        gesture.update(press, 1, area);
+        assert_eq!(
+            gesture.update(frame(UiPointer::disabled()), 1, area),
+            Some(rotated)
+        );
+        assert_eq!(gesture.update(release, 1, area), Some(rotated));
+        gesture.update(press, 1, area);
+        assert_eq!(
+            gesture.update(
+                frame(UiPointer {
+                    y: f32::NAN,
+                    ..release.pointer
+                }),
+                1,
+                area
+            ),
+            Some(rotated)
+        );
+        gesture.update(press, 1, area);
+        assert_eq!(
+            gesture.update(
+                MenuFrameContext {
+                    scale: 2.,
+                    ..release
+                },
+                1,
+                area
+            ),
+            Some(rotated)
+        );
+        gesture.update(press, 1, area);
+        assert_eq!(gesture.update(release, 2, area), Some(start));
+    }
 
     #[test]
     fn preview_rotation_uses_only_captured_routed_motion() {

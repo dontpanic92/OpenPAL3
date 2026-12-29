@@ -836,8 +836,9 @@ that span screens, such as changing the active role or field leader. The old
 selection therefore remains visible and inspectable on the release frame.
 The menu's first-frame transition guard suppresses pointer edges before
 routing. Item and equipment previews rotate from captured, routed pointer
-movement rather than the backend's global drag state; closing or changing the
-preview ends its gesture.
+movement rather than the backend's global drag state. An explicit release
+applies the final position, even outside the preview; cancellation or a
+change to the item or preview geometry ends the gesture without applying it.
 The item popup paints the captured button independently of keyboard focus;
 dragging onto the other button neither presses its artwork nor activates it.
 Inventory scrollbar arrows and thumb use retained control state. A thumb
@@ -2156,7 +2157,9 @@ returns directly to the list without reopening item actions. Outside
 selector clicks are captured without dismissing it. Target selection accepts
 completed pointer clicks or explicit Enter on the focused member.
 In the Rust popup, `TargetSelector` owns the packed party layout, resource
-labels, focus routing and pointer capture. It reports a close or chosen
+labels, focus routing and pointer capture. Pointer focus follows retained
+hover, so dragging a pressed portrait onto another role cannot refocus it.
+It reports a close or chosen
 member to `Pal4ItemActions`, which owns the inventory transaction and
 decides whether to keep the selector open. Discard and feedback prompts
 continue to use `CommonDialog`.
@@ -13746,8 +13749,9 @@ not the row selected on mouse-down, owns capture: releasing inside still
 confirms the current hover. Scroll arrows, the command console, category
 tabs, and the submenu return badge retain their press-time actions.
 Scroll arrows update the thumb on the press frame without replacing the
-rows already prepared for that frame. World-space targeting and fallback
-rendering keep their existing rules.
+rows already prepared for that frame. Arrow artwork follows retained
+capture: dragging from the list body onto an arrow cannot press it.
+World-space targeting and fallback rendering keep their existing rules.
 
 ### M14 transport-button controllers
 
@@ -16203,6 +16207,13 @@ and `database.cpk` (`Pal4db.db` `UI` enum and `HelpTips` table):
   blocks world input via `Pal4Session::help_open`) and `gameInfo.xml`
   `btnHelp` (in-menu top-right `?` button, mapping tabs `0..6` to categories
   `2, 3, 4, 5, 9, 6, 0`).
+
+Help binds retained row capture to category or tip IDs. Changing a binding
+before release cannot select a replacement row. Dismissing or reopening
+Help clears row and scrollbar capture; Escape from the tip pane still
+returns to the category pane first. Wheel input updates the pane and its
+thumb in the same frame. The detail scroll range uses the same wrapped
+SC layout, explicit line breaks, and line spacing as the text on screen.
 
 Validation: `help_window_opens_from_menu_and_hud_filters_by_plot_and_tracks_read_state`
 in `yaobow/yaobow/tests/pal4_game_menu_ui.rs`, `cargo test -p shared --lib`,

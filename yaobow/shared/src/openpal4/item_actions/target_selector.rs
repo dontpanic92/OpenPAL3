@@ -123,17 +123,6 @@ impl TargetSelector {
                 })
             })
             .collect();
-        for role in 0..4 {
-            if layout.present[role]
-                && (moved || pointer.clicked)
-                && layout
-                    .rect(&format!("BtnRole{role}"))
-                    .contains(pointer.x, pointer.y)
-            {
-                cursor.focus = role as i32;
-                self.keyboard = false;
-            }
-        }
         let mut events = Vec::new();
         if let (Some(tree), Some(handle)) = (&mut self.tree, &self.art.0) {
             for node in tree.roots_mut() {
@@ -150,12 +139,24 @@ impl TargetSelector {
                 }
                 let r = layout.rect(&node.name);
                 node.rect = UiRect::new(r.x, r.y, r.w, r.h);
-                node.focused = self.keyboard
-                    && (0..4).contains(&cursor.focus)
-                    && node.name == format!("BtnRole{}", cursor.focus);
             }
             let (frame, frame_events) =
                 tree.update_frame(ui, origin, [scale; 2], context.screen_pointer(), None);
+            if moved || pointer.clicked {
+                for node in tree.roots() {
+                    if frame.root_control_state(node).hovered
+                        && let Some(role) = target_role(&node.name)
+                    {
+                        cursor.focus = role as i32;
+                        self.keyboard = false;
+                        break;
+                    }
+                }
+            }
+            for node in tree.roots_mut() {
+                node.focused =
+                    self.keyboard && target_role(&node.name) == Some(cursor.focus as usize);
+            }
             if let Some(nodes) = inspection {
                 *nodes = tree.inspect_frame(&frame);
             }
@@ -181,7 +182,7 @@ impl TargetSelector {
             if name == "BtnClose" {
                 return Some(TargetAction::Close);
             }
-            let role = name.strip_prefix("BtnRole")?.parse::<usize>().ok()?;
+            let role = target_role(&name)?;
             if layout.present.get(role) == Some(&true) && game.can_target(role as i32, item) {
                 self.keyboard = false;
                 Some(TargetAction::Choose(role as i32))
@@ -190,6 +191,10 @@ impl TargetSelector {
             }
         })
     }
+}
+
+fn target_role(name: &str) -> Option<usize> {
+    name.strip_prefix("BtnRole")?.parse().ok()
 }
 
 fn role_control(name: &str) -> Option<usize> {

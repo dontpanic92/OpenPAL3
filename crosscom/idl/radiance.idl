@@ -926,7 +926,7 @@ interface IUiHost: IUnknown {
     void text_at_native(int font_idx, float x, float y, float size,
                         float width, float line_space,
                         float r, float g, float b, float a, &str s);
-    // Oiram FormatForSC plain-text punctuation wrapping; not rich-run formatting.
+    // Native wrapped text using the host's configured text-layout policy.
     void text_at_native_sc(int font_idx, float x, float y, float size,
                            float width, float line_space,
                            float r, float g, float b, float a, &str s);
@@ -944,6 +944,8 @@ interface IUiHost: IUnknown {
     float text_height_size(float size, float wrap_width, &str s);
     void text_at_size_wrapped(float x, float y, float size, float wrap_width,
                               float r, float g, float b, float a, &str s);
+    // Measure using the same rich-text layout and line spacing as text_at_native_sc.
+    float text_height_native_sc(int font_idx, float size, float width, float line_space, &str s);
 }
 
 // Engine-owned retained UI control tree. Game-specific adapters (CEGUI,

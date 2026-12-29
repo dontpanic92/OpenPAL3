@@ -1006,7 +1006,8 @@ impl Pal4GameMenu {
             self.toolbar.borrow_mut().reset();
             if self.help.active() {
                 self.help
-                    .paint(ui.clone(), ox, oy, scale, x, y, down, press, release);
+                    .inner::<super::help_window::Pal4HelpWindow>()
+                    .paint_screen(frame);
             }
         } else {
             if tab != 6 {
@@ -1239,7 +1240,8 @@ impl Pal4GameMenu {
             let help_painted = self.help.active();
             if help_painted {
                 self.help
-                    .paint(ui.clone(), ox, oy, scale, x, y, down, press, release);
+                    .inner::<super::help_window::Pal4HelpWindow>()
+                    .paint_screen(frame);
             }
             let inspecting = inspection.is_some();
             if self.game.active_tab() == tab {

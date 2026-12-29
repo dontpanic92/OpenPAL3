@@ -4725,7 +4725,6 @@ fn render_scrollable_list(
         x: mx,
         y: my,
         clicked,
-        down,
         wheel,
         ..
     } = pointer;
@@ -4758,6 +4757,7 @@ fn render_scrollable_list(
         ..up
     };
     let list_painter = ListPainter::new(ui, [0.; 2], 1.);
+    let mut arrow_states = [0; 2];
     if let Some(chrome) = chrome {
         let body = Rect { x, y, w: item_w, h };
         let hit = body
@@ -4775,9 +4775,17 @@ fn render_scrollable_list(
             node.rect = UiRect::new(rect.x, rect.y, rect.w, rect.h);
             node.visible = visible;
         }
-        let (_, events) = cursor
+        let (frame, events) = cursor
             .controls
             .update_frame(ui, [0.; 2], [1.; 2], pointer, None);
+        arrow_states = [LIST_UP, LIST_DOWN].map(|id| {
+            let state = frame.root_control_state(cursor.controls.node(id).unwrap());
+            if state.hovered && state.pressed {
+                2
+            } else {
+                usize::from(state.hovered)
+            }
+        });
         let mut released = false;
         for event in events {
             match event {
@@ -4878,9 +4886,11 @@ fn render_scrollable_list(
             ..up
         };
         chrome.track.draw(ui, track, 0.0, 0.0, 1.0);
-        for (rect, art) in [(up, &chrome.up), (down_button, &chrome.down)] {
-            let over = rect.contains(mx, my);
-            art[if over && down { 2 } else { usize::from(over) }].draw(ui, rect, 0.0, 0.0, 1.0);
+        for ((rect, art), state) in [(up, &chrome.up), (down_button, &chrome.down)]
+            .into_iter()
+            .zip(arrow_states)
+        {
+            art[state].draw(ui, rect, 0.0, 0.0, 1.0);
         }
         let thumb_h = (track.h * (visible as f32 / items.len() as f32)).clamp(12.0, track.h);
         let thumb = Rect {
@@ -5126,10 +5136,26 @@ mod tests {
                 };
                 let body = [list.x + 10., list.y + 8.];
                 let down_arrow = [list.x + list.w - 8., list.y + list.h - 8.];
+                let arrow_painted = |state: usize| {
+                    let radiance::ui::UiVisual::Sprite(sprite) = chrome.down[state].to_ui_visual()
+                    else {
+                        panic!("missing down arrow artwork")
+                    };
+                    recording.calls.borrow().iter().any(|call| matches!(
+                        call, UiCall::ImageRect { texture_com_id, x0, y0, x1, y1, u0, v0, u1, v1 }
+                            if *texture_com_id == sprite.texture_id && [*u0, *v0, *u1, *v1] == sprite.uv
+                                && down_arrow[0] > *x0 && down_arrow[0] < *x1
+                                && down_arrow[1] > *y0 && down_arrow[1] < *y1
+                    ))
+                };
                 assert_eq!(frame(UiPointer::new(body, true, true)).0, None);
+                recording.calls.borrow_mut().clear();
+                assert_eq!(frame(UiPointer::new(down_arrow, true, false)).0, None);
+                assert!(arrow_painted(0) && !arrow_painted(2));
                 assert_eq!(frame(UiPointer::new(down_arrow, false, false)).0, None);
                 recording.calls.borrow_mut().clear();
                 assert_eq!(frame(UiPointer::new(down_arrow, true, true)).0, None);
+                assert!(arrow_painted(2));
                 assert!(
                     recording
                         .calls

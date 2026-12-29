@@ -86,6 +86,14 @@ impl RichTextFormatter for DefaultRichTextFormatter {
     }
 }
 
+pub(crate) fn spaced_text_height(lines: usize, line_height: f32, line_space: f32) -> f32 {
+    if lines == 0 {
+        0.
+    } else {
+        line_height + (lines - 1) as f32 * (line_height + line_space)
+    }
+}
+
 pub(super) fn native_text_font(
     ui: &imgui::Ui,
     font_idx: i32,

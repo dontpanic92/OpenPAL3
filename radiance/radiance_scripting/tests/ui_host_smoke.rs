@@ -579,6 +579,10 @@ fn rich_text_formatter_plugin_controls_both_recorded_and_live_hosts() {
         .collect();
     assert_eq!(default_texts, vec![(10.0, "hi<br>".to_string())]);
     assert_eq!(default_ui.pixel_aligned_native(-0.75), -1.0);
+    assert_eq!(
+        default_ui.text_height_native_sc(1, 13., 26., 10., "AB中文\nC"),
+        59.
+    );
 
     // Custom formatter governs both layout_runs and align_pixel.
     let (custom_rec, custom_ui) =
@@ -598,6 +602,10 @@ fn rich_text_formatter_plugin_controls_both_recorded_and_live_hosts() {
         vec![(14.0, [1.0, 0.25, 0.0], "HELLO".to_string())]
     );
     assert_eq!(custom_ui.pixel_aligned_native(2.9), 2.0);
+    assert_eq!(
+        custom_ui.text_height_native_sc(1, 13., 26., 10., "AB中文\nC"),
+        13.
+    );
 }
 
 #[test]

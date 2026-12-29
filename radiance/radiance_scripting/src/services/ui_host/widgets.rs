@@ -9,9 +9,32 @@ use super::frame::{
     widen_next_menu_popup, with_frame,
 };
 use super::text::{
-    TEXT_BUFFER_CAP, TextBuffer, compute_line_ranges, native_text_font, native_text_lines,
-    render_clipped_lines,
+    RichTextRun, TEXT_BUFFER_CAP, TextBuffer, compute_line_ranges, native_text_font,
+    native_text_lines, render_clipped_lines,
 };
+
+impl ImguiUiHost {
+    fn layout_native_sc(
+        &self,
+        frame: &ImguiFrameState<'_>,
+        font_idx: i32,
+        size: f32,
+        width: f32,
+        color: [f32; 4],
+        text: &str,
+    ) -> (f32, Vec<Vec<RichTextRun>>) {
+        let (font, draw_size, line_height) = native_text_font(frame.ui, font_idx, size);
+        let _font = frame.ui.push_font(font);
+        let lines = self
+            .rich_text_formatter
+            .layout_runs(text, width, color, &|ch| {
+                let mut buffer = [0; 4];
+                frame.ui.calc_text_size(ch.encode_utf8(&mut buffer))[0] * draw_size
+                    / frame.ui.current_font_size()
+            });
+        (line_height, lines)
+    }
+}
 
 fn draw_sized_text(
     position: [f32; 2],
@@ -1177,16 +1200,7 @@ impl IUiHostImpl for ImguiUiHost {
             return;
         }
         let formatted = with_frame("text_at_native_sc", |f| {
-            let (font, draw_size, line_height) = native_text_font(f.ui, font_idx, size);
-            let _font = f.ui.push_font(font);
-            let lines = self
-                .rich_text_formatter
-                .layout_runs(s, width, [r, g, b, a], &|ch| {
-                    let mut buffer = [0; 4];
-                    f.ui.calc_text_size(ch.encode_utf8(&mut buffer))[0] * draw_size
-                        / f.ui.current_font_size()
-                });
-            (line_height, lines)
+            self.layout_native_sc(f, font_idx, size, width, [r, g, b, a], s)
         });
         if let Some((line_height, lines)) = formatted {
             for (line, runs) in lines.into_iter().enumerate() {
@@ -1207,6 +1221,24 @@ impl IUiHostImpl for ImguiUiHost {
                 }
             }
         }
+    }
+
+    fn text_height_native_sc(
+        &self,
+        font_idx: i32,
+        size: f32,
+        width: f32,
+        line_space: f32,
+        s: &str,
+    ) -> f32 {
+        if s.is_empty() || size <= 0. || ![size, width, line_space].iter().all(|v| v.is_finite()) {
+            return 0.;
+        }
+        with_frame("text_height_native_sc", |f| {
+            let (line_height, lines) = self.layout_native_sc(f, font_idx, size, width, [1.; 4], s);
+            super::text::spaced_text_height(lines.len(), line_height, line_space)
+        })
+        .unwrap_or(0.)
     }
 
     fn pixel_aligned_native(&self, value: f32) -> f32 {

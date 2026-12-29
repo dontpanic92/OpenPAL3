@@ -41,6 +41,7 @@ pub use frame::{
     with_imgui_frame, with_ui_frame, with_ui_host,
 };
 pub(crate) use text::native_text_lines;
+pub(crate) use text::spaced_text_height;
 pub use text::{DefaultRichTextFormatter, RichTextFormatter, RichTextRun};
 
 use text::TextBufferRegistry;
