@@ -14750,6 +14750,13 @@ caller exercises it.
 `PanelStunt`, hiding unused `Stuntpic0..6`/`BtnStunt0..6`/`Magicpic0..5` rows,
 and displaying selected stunt descriptions/effects in `EditInfo`/`EditProp`.
 
+The Rust Magic menu resolves category, role-arrow, spell, and stunt clicks
+through retained controls. It paints the original layout from that same
+resolved state, using authored button rectangles for the header and logical
+window rectangles for rows. Magic and the enclosing toolbar share pointer
+ownership. A spell or stunt capture includes the role and skill ID, so a
+role change cannot redirect a held release to the new character.
+
 Validation: 3/3 real-asset `pal4_gameplay_data` tests, expanded 3-scale
 `magic_tab_renders_elements_points_and_learns_with_mastery_and_grants` +
 factory compile test, `cargo check`, `cargo build`, `cargo fmt --all -- --check`,

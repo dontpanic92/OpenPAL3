@@ -1,7 +1,7 @@
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiNode, UiRect, UiSurface, UiTree, surface::draw_visual},
+    ui::{ControlKind, UiNode, UiNodeInspection, UiRect, UiSurface, UiTree, surface::draw_visual},
 };
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
@@ -11,6 +11,45 @@ use crate::loaders::cegui::{
 };
 
 use super::{comdef::IPal4SaveSlots, ui_action::ui_action};
+
+pub(super) fn hit_button(id: u32, name: &str, rect: Rect) -> UiNode {
+    UiNode::new(
+        id,
+        name,
+        UiRect::new(rect.x, rect.y, rect.w, rect.h),
+        ControlKind::Button {
+            selected: false,
+            hover_sound: None,
+            click_sound: None,
+        },
+    )
+}
+
+pub(super) fn paint_control_artwork(
+    tree: &mut UiTree,
+    surface: &dyn UiSurface,
+    origin: [f32; 2],
+    scale: f32,
+    controls: &[UiNodeInspection],
+) {
+    let mut hovered = None;
+    let mut pressed = None;
+    for node in tree.roots_mut().iter_mut().filter(|node| node.visible) {
+        let Some(control) = controls.iter().find(|control| control.name == node.name) else {
+            continue;
+        };
+        node.enabled = control.enabled;
+        node.focused = control.focused;
+        node.set_selected(control.selected);
+        if control.hovered {
+            hovered = Some(node.id);
+        }
+        if control.captured {
+            pressed = Some(node.id);
+        }
+    }
+    tree.paint_artwork(surface, origin, scale, hovered, pressed);
+}
 
 pub(super) fn build_title_tree(layout: &ComRc<IUiLayoutHandle>, dynamic: &str) -> UiTree {
     let tree = build_ui_tree(layout);

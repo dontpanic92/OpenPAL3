@@ -4,8 +4,12 @@ use radiance::{
     ui::{UiEvent, UiLayeredPointer, UiNode, UiNodeInspection, UiPointer, UiTree},
 };
 
-use super::{NativeLayout, Rect, hit_button};
-use crate::openpal4::{comdef::IPal4MenuState, menu_state::Pal4MenuState, native_ui::Sprite};
+use super::{NativeLayout, Rect};
+use crate::openpal4::{
+    comdef::IPal4MenuState,
+    menu_state::Pal4MenuState,
+    native_ui::{Sprite, hit_button},
+};
 
 const PROPERTY: [&str; 6] = [
     "NewProp",

@@ -5,8 +5,8 @@ use radiance::{
 };
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
-use super::{NativeLayout, hit_button, ui_action};
-use crate::openpal4::{comdef::IPal4MenuState, menu_shell::Pal4MenuShell};
+use super::{NativeLayout, ui_action};
+use crate::openpal4::{comdef::IPal4MenuState, menu_shell::Pal4MenuShell, native_ui::hit_button};
 
 pub(in crate::openpal4) const TAB_NAMES: [&str; 7] = [
     "Role",
@@ -94,9 +94,9 @@ impl MenuToolbar {
             };
             node.set_selected(node.id as i32 == selected_tab);
         }
-        let (inventory_pointer, toolbar_pointer) = if blocked {
+        let (body_pointer, toolbar_pointer) = if blocked {
             (UiPointer::disabled(), UiPointer::disabled())
-        } else if matches!(tab, 1 | 2) {
+        } else if matches!(tab, 1..=3) {
             let over = self
                 .tree
                 .pointer_target([0.; 2], 1., pointer.x, pointer.y)
@@ -118,7 +118,7 @@ impl MenuToolbar {
         } else {
             None
         };
-        (inventory_pointer, action, self.tree.inspect_frame(&frame))
+        (body_pointer, action, self.tree.inspect_frame(&frame))
     }
 
     pub(super) fn art(&self, layer: ToolbarLayer) -> &NativeLayout {

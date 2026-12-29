@@ -1,10 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use crosscom::ComRc;
-use radiance::{
-    comdef::IUiHost,
-    ui::{ControlKind, UiNode, UiPointer, UiRect},
-};
+use radiance::{comdef::IUiHost, ui::UiPointer};
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
 use super::{
@@ -963,7 +960,7 @@ impl Pal4GameMenu {
             let mut inspection = ((matches!(tab, 1 | 2) || portable)
                 && self.inventory_list.borrow().inspection_enabled())
             .then(InventoryLayers::default);
-            let (inventory_pointer, click, toolbar_nodes) = self.toolbar.borrow_mut().update(
+            let (body_pointer, click, toolbar_nodes) = self.toolbar.borrow_mut().update(
                 ui,
                 &self.game,
                 UiPointer {
@@ -983,7 +980,7 @@ impl Pal4GameMenu {
             let controls = (matches!(tab, 1 | 2) || portable).then(|| {
                 self.inventory_controls.borrow_mut().update(
                     ui,
-                    inventory_pointer,
+                    body_pointer,
                     &self.game,
                     state.category,
                     (tab == 2).then(|| EquipmentControlsState {
@@ -1119,11 +1116,11 @@ impl Pal4GameMenu {
                         ox,
                         oy,
                         scale,
-                        x,
-                        y,
-                        down,
-                        press,
-                        release,
+                        body_pointer.x,
+                        body_pointer.y,
+                        body_pointer.down,
+                        body_pointer.clicked,
+                        body_pointer.released,
                         state.role,
                     );
                     if d != 0 {
@@ -1281,19 +1278,6 @@ fn item_modal_name(mode: i32) -> &'static str {
     }
 }
 
-fn hit_button(id: u32, name: &str, rect: Rect) -> UiNode {
-    UiNode::new(
-        id,
-        name,
-        UiRect::new(rect.x, rect.y, rect.w, rect.h),
-        ControlKind::Button {
-            selected: false,
-            hover_sound: None,
-            click_sound: None,
-        },
-    )
-}
-
 pub(crate) struct Pal4NativeFactory {
     load: Rc<dyn Fn(&str) -> Option<ComRc<IUiLayoutHandle>>>,
     start: Rc<dyn Fn(&str) -> ComRc<radiance::comdef::IDirector>>,
@@ -1370,6 +1354,7 @@ mod tests {
     };
     use super::*;
     use radiance::input::{Axis, AxisState, InputEngine, Key, KeyState, SyntheticInputBridge};
+    use radiance::ui::UiRect;
     use radiance_scripting::services::InputService;
     use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 

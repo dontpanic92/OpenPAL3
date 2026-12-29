@@ -18,7 +18,7 @@ use super::{
     inventory_layout::{
         InventoryListFrame, InventoryListLayout, ScrollbarGeometry, legacy_text_cells,
     },
-    native_ui::{ListChrome, NativeLayout, Rect, Sprite, bitmap_level},
+    native_ui::{ListChrome, NativeLayout, Rect, Sprite, bitmap_level, paint_control_artwork},
     ui_action::ui_action,
 };
 
@@ -623,8 +623,6 @@ impl Pal4MenuShell {
         }
         let tree = &mut entry.1;
 
-        let mut hovered = None;
-        let mut pressed = None;
         for node in tree.roots_mut() {
             let id = node.id as i32;
             let name = node.name.as_str();
@@ -723,19 +721,6 @@ impl Pal4MenuShell {
                     || (name == "BtnRightArrow" && header == 2));
             node.enabled = enabled;
             node.focused = header_hover || slot_hover;
-            if let Some(control) =
-                controls.and_then(|nodes| nodes.iter().find(|control| control.name == name))
-            {
-                node.enabled = control.enabled;
-                node.focused = control.focused;
-                sel = control.selected;
-                if control.hovered {
-                    hovered = Some(node.id);
-                }
-                if control.captured {
-                    pressed = Some(node.id);
-                }
-            }
             if let ControlKind::Button { selected, .. } = &mut node.kind {
                 *selected = sel;
             }
@@ -771,8 +756,8 @@ impl Pal4MenuShell {
                 }
             }
         }
-        if controls.is_some() {
-            tree.paint_artwork(ui, origin, scale, hovered, pressed);
+        if let Some(controls) = controls {
+            paint_control_artwork(tree, ui, origin, scale, controls);
         } else {
             tree.render(ui, origin, scale, pointer);
         }
