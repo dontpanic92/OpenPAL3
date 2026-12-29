@@ -1,7 +1,7 @@
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{UiEvent, UiLayeredPointer, UiNode, UiPointer, UiTree},
+    ui::{UiEvent, UiLayeredPointer, UiNode, UiNodeInspection, UiPointer, UiTree},
 };
 
 use super::{NativeLayout, Rect, hit_button};
@@ -189,6 +189,7 @@ impl InventoryControls {
         pointer: UiPointer,
         game: &ComRc<IPal4MenuState>,
         equipment_role: Option<i32>,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
     ) -> InventoryControlsFrame {
         let tree = if let Some(role) = equipment_role {
             self.slots.bind(
@@ -204,7 +205,10 @@ impl InventoryControls {
             .pointer_target([0.; 2], 1., pointer.x, pointer.y)
             .is_some();
         let (list_pointer, controls_pointer) = self.pointer.route(pointer, over);
-        let (_, events) = tree.update_frame(ui, [0.; 2], [1.; 2], controls_pointer, None);
+        let (frame, events) = tree.update_frame(ui, [0.; 2], [1.; 2], controls_pointer, None);
+        if let Some(nodes) = inspection {
+            *nodes = tree.inspect_frame(&frame);
+        }
         let click = if controls_pointer.released {
             events.into_iter().find_map(|event| match event {
                 UiEvent::Clicked { id: LEFT, .. } => Some(InventoryClick::ChangeRole(-1)),

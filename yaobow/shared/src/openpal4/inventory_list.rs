@@ -13,11 +13,21 @@ use super::{
     native_ui::Rect,
 };
 
+#[cfg(feature = "agent")]
+mod agent_inspection;
+mod inspector;
+#[cfg(feature = "agent")]
+pub(super) use agent_inspection::AgentUiInspection;
+use inspector::InventoryInspector;
+pub(super) use inspector::InventoryLayers;
+
 pub(super) struct InventoryList {
     tree: UiTree,
     rows: UiBoundList,
     scrollbar: InventoryScrollbar,
     pointer: UiLayeredPointer,
+    inspector: Option<InventoryInspector>,
+    overlay: bool,
 }
 
 pub(super) struct InventoryListUpdate {
@@ -33,6 +43,7 @@ pub(super) struct InventoryListUpdate {
 
 impl InventoryList {
     pub(super) fn new() -> Self {
+        let overlay = std::env::var_os("YAOBOW_UI_INSPECT").is_some_and(|value| value == "1");
         let controls = 1..=8;
         let tree = UiTree::from_roots(
             controls
@@ -56,6 +67,8 @@ impl InventoryList {
             rows: UiBoundList::new(controls),
             scrollbar: InventoryScrollbar::new(),
             pointer: UiLayeredPointer::default(),
+            inspector: overlay.then(InventoryInspector::default),
+            overlay,
         }
     }
 
@@ -119,13 +132,15 @@ impl InventoryList {
         } else {
             None
         };
-        let activated = self.clicked(
+        let activated = self.update_rows(
             surface,
             UiPointer {
                 wheel: 0.,
                 ..row_pointer
             },
             &layout,
+            offset,
+            dragging,
         );
         InventoryListUpdate {
             layout,
@@ -139,11 +154,13 @@ impl InventoryList {
         }
     }
 
-    fn clicked(
+    fn update_rows(
         &mut self,
         surface: &dyn UiSurface,
         pointer: UiPointer,
         layout: &InventoryListFrame,
+        offset: f32,
+        dragging: bool,
     ) -> bool {
         let first = layout.first as usize;
         self.rows.bind_range(
@@ -166,13 +183,83 @@ impl InventoryList {
         );
         // Native highlights follow the marked and keyboard-hovered rows, not
         // UiTree's pointer hover. Paint uses the same prepared layout instead.
-        let (_, events) = self
+        let (frame, events) = self
             .tree
             .update_frame(surface, [0.; 2], [1.; 2], pointer, None);
+        if let Some(inspector) = &mut self.inspector {
+            inspector.record(
+                self.tree.inspect_frame(&frame),
+                layout,
+                offset,
+                dragging,
+                events.iter(),
+            );
+        }
         pointer.released
             && events
                 .iter()
                 .any(|event| matches!(event, UiEvent::Clicked { .. }))
+    }
+
+    pub(super) fn paint_inspector(
+        &self,
+        surface: &dyn UiSurface,
+        origin: [f32; 2],
+        scale: f32,
+        hovered: i32,
+        layers: &InventoryLayers,
+    ) {
+        if self.overlay
+            && let Some(inspector) = &self.inspector
+        {
+            inspector.paint(surface, origin, scale, hovered, layers);
+        }
+    }
+
+    pub(super) fn inspection_enabled(&self) -> bool {
+        self.inspector.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn overlay_enabled(&self) -> bool {
+        self.overlay
+    }
+
+    #[cfg(feature = "agent")]
+    pub(super) fn enable_inspection(&mut self) {
+        self.inspector.get_or_insert_default();
+    }
+
+    #[cfg(feature = "agent")]
+    pub(super) fn publish_inspection(
+        &self,
+        agent: &mut AgentUiInspection,
+        layers: &InventoryLayers,
+        surface: &dyn UiSurface,
+        tab: i32,
+        portable: bool,
+        origin: [f32; 2],
+        scale: f32,
+        hovered: i32,
+    ) {
+        if let Some(inspector) = &self.inspector {
+            agent.publish(
+                inspector.snapshot(layers, tab, portable, origin, scale, hovered),
+                surface,
+            );
+        }
+    }
+
+    pub(super) fn inspect_event(&mut self, event: impl FnOnce() -> String) {
+        if let Some(inspector) = &mut self.inspector {
+            inspector.push_event(event());
+        }
+    }
+
+    pub(super) fn inspect_modal(&mut self, modal: Option<&'static str>) {
+        if let Some(inspector) = &mut self.inspector {
+            inspector.record_modal(modal);
+        }
     }
 }
 

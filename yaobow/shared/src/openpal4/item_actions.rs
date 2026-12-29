@@ -1,3 +1,4 @@
+use radiance::ui::UiNodeInspection;
 use std::cell::RefCell;
 
 use crosscom::ComRc;
@@ -408,6 +409,24 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
         press: bool,
         release: bool,
     ) {
+        self.paint_inspected(ui, ox, oy, scale, x, y, down, press, release, None);
+    }
+}
+
+impl Pal4ItemActions {
+    pub(super) fn paint_inspected(
+        &self,
+        ui: ComRc<IUiHost>,
+        ox: f32,
+        oy: f32,
+        scale: f32,
+        x: f32,
+        y: f32,
+        down: bool,
+        press: bool,
+        release: bool,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) {
         let mut state = self.state.borrow_mut();
         let mode = state.mode;
         if mode == 0 {
@@ -449,7 +468,7 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                     state.cursor.focus = i as i32;
                 }
             }
-            let (_, events) = tree.update_frame(
+            let (frame, events) = tree.update_frame(
                 &ui,
                 [ox, oy],
                 [scale; 2],
@@ -463,6 +482,12 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                 },
                 None,
             );
+            if let Some(nodes) = inspection {
+                *nodes = tree.inspect_frame(&frame);
+                for node in nodes {
+                    node.focused = node.enabled && node.id as i32 == state.cursor.focus;
+                }
+            }
             drop(tree);
             for (i, (r, enabled)) in rects.into_iter().zip(buttons).enumerate() {
                 let over = enabled && state.cursor.focus == i as i32;
@@ -532,6 +557,7 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                     released: release,
                     ..UiPointer::default()
                 },
+                inspection,
             );
             match action {
                 Some(TargetAction::Close) => {
@@ -557,11 +583,12 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
                 ..UiPointer::default()
             };
             let result = self.dialogs.borrow_mut().as_mut().and_then(|dialogs| {
-                dialogs.get_mut(buttons).run_pointer_frame(
+                dialogs.get_mut(buttons).run_pointer_frame_inspected(
                     &ui,
                     [ox + dx * scale, oy + dy * scale],
                     scale,
                     pointer,
+                    inspection,
                 )
             });
             let text = Rect {
@@ -845,7 +872,24 @@ mod tests {
         assert!(menu.cancel());
         assert_eq!(menu.mode(), 0);
         click([120., 212.]);
-        click(target("BtnRole2"));
+        let [x, y] = target("BtnRole2");
+        let mut nodes = Vec::new();
+        panel.paint_inspected(
+            ui.clone(),
+            20.,
+            30.,
+            1.5,
+            x,
+            y,
+            true,
+            true,
+            false,
+            Some(&mut nodes),
+        );
+        let role = nodes.iter().find(|node| node.name == "BtnRole2").unwrap();
+        assert!(role.captured && role.bounds.contains(20. + x * 1.5, 30. + y * 1.5));
+        assert_eq!(game.item_quantity(3000), 1);
+        frame([x, y], false, false, true);
         assert!(!menu.active());
         assert_eq!(game.item_quantity(3000), 0);
         assert!(game.member_value(2, 1) > hp);

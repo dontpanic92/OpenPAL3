@@ -28,6 +28,8 @@ use super::{
 };
 
 pub struct Pal4MenuState {
+    #[cfg(feature = "agent")]
+    pub(super) ui_inspection: RefCell<Option<super::inventory_list::AgentUiInspection>>,
     session: Rc<RefCell<Pal4Session>>,
     catalog: Rc<GameplayCatalog>,
     random: Rc<Pal4CrtRandom>,
@@ -454,6 +456,8 @@ impl Pal4MenuState {
             )
             .collect();
         ComRc::from_object(Self {
+            #[cfg(feature = "agent")]
+            ui_inspection: RefCell::new(None),
             session,
             catalog,
             random,

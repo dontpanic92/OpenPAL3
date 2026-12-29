@@ -157,6 +157,61 @@ fn wait_for_server(addr: &std::net::SocketAddr) {
 }
 
 #[test]
+fn ui_routes_validate_and_round_trip_through_the_command_queue() {
+    use agent_server::{AgentCommand, protocol::UiHighlightParams};
+    let (queue, consumer) = AgentCommandQueue::new();
+    let server = AgentServer::start(AgentServerConfig::loopback(0), &queue, None).unwrap();
+    let addr = server.local_addr();
+    wait_for_server(&addr);
+    let worker = thread::spawn(move || {
+        for expected in 0..3 {
+            consumer
+                .drain_with_timeout(Duration::from_secs(2), |env| {
+                    let result = match (&env.command, expected) {
+                        (AgentCommand::InspectUi, 0) => {
+                            AgentResponse::UiInspection(serde_json::json!({"nodes": []}))
+                        }
+                        (AgentCommand::HighlightUi(UiHighlightParams::Set { layer, id: 7 }), 1)
+                            if layer == "rows" =>
+                        {
+                            AgentResponse::Ok
+                        }
+                        (AgentCommand::HighlightUi(UiHighlightParams::Clear), 2) => {
+                            AgentResponse::Ok
+                        }
+                        (cmd, _) => panic!("unexpected command: {cmd:?}"),
+                    };
+                    env.reply(result);
+                })
+                .unwrap();
+        }
+    });
+    assert_eq!(
+        http_request(
+            &addr,
+            "POST",
+            "/v1/ui/highlight",
+            r#"{"action":"set","layer":"rows"}"#
+        )
+        .0,
+        400
+    );
+    let (status, body) = http_request(&addr, "GET", "/v1/ui/inspect", "");
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["data"]["nodes"],
+        serde_json::json!([])
+    );
+    for body in [
+        r#"{"action":"set","layer":"rows","id":7}"#,
+        r#"{"action":"clear"}"#,
+    ] {
+        assert_eq!(http_request(&addr, "POST", "/v1/ui/highlight", body).0, 200);
+    }
+    worker.join().unwrap();
+}
+
+#[test]
 fn server_round_trips_get_state_through_worker() {
     let (queue, consumer) = AgentCommandQueue::new();
     let server = AgentServer::start(AgentServerConfig::loopback(0), &queue, None)

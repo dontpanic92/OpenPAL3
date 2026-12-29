@@ -3152,6 +3152,26 @@ tree. Only occupied nonweapon slots bind to an unequip gesture; replacing
 the equipped copy cancels that gesture without preventing the ordinary
 pointer-to-keyboard focus handoff on release.
 
+For the native inventory inspector, launch `YAOBOW_UI_INSPECT=1 yaobow --pal4`
+and open Items or Equipment. Cyan marks the hover region, amber marks the
+activation region and active capture, and violet marks the paint clip.
+The overlay shows the browsed row, retained row bindings and state, scrollbar
+offset and limit, and the last five recorded events: row clicks, scrolling,
+pointer category and role changes, unequips, or modal transitions. The
+history survives pointer resets, so a row click remains visible after it
+opens a popup. The listed
+order is the visible retained-node traversal, not the order of all native
+artwork draw calls. The right column shows the toolbar and category,
+role-arrow, and equipped-slot controls from their input frames, plus the
+equipment keyboard focus and active modal. Toolbar outlines are absent when
+no toolbar input frame is prepared. The item-action popup, party target
+selector, and discard/feedback dialogs also show their interactive nodes,
+including focus and capture, from the frame actually painted. On the frame
+that changes modes, the painted modal can differ from the newly active one.
+Item details and the preview show their item IDs separately as custom paint,
+not retained nodes. Help and portable save are identified as blockers only. The inspector is
+off by default and does not handle input.
+
 All 39 menu/UI tests pass. New 1x/1.5x/2x cases cover a hovered non-first
 item at 33.75-pixel scroll with an independent keyboard cursor, live
 permission rejection, cancellation, one-/two-copy equipment stocks,

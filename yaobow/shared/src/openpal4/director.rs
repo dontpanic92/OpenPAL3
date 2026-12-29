@@ -214,6 +214,38 @@ impl OpenPAL4Director {
     #[cfg(feature = "agent")]
     pub fn set_agent_bridge(&self, bridge: Rc<Pal4AgentBridge>) {
         *self.agent.borrow_mut() = Some(bridge);
+        if let Some((state, _)) = self.game_menu.borrow().as_ref() {
+            state
+                .inner::<super::menu_state::Pal4MenuState>()
+                .ui_inspection
+                .borrow_mut()
+                .get_or_insert_default();
+        }
+    }
+
+    #[cfg(feature = "agent")]
+    pub(super) fn agent_ui_command(
+        &self,
+        command: agent_server::AgentCommand,
+    ) -> agent_server::AgentResponse {
+        use agent_server::{AgentError, AgentResponse};
+        let menu = self.game_menu.borrow();
+        let Some((state, _)) = menu.as_ref() else {
+            return AgentResponse::err(AgentError::conflict("PAL4 menu is not available"));
+        };
+        let mut inspection = state
+            .inner::<super::menu_state::Pal4MenuState>()
+            .ui_inspection
+            .borrow_mut();
+        let Some(inspection) = inspection.as_mut() else {
+            return AgentResponse::err(AgentError::conflict("PAL4 UI inspection is unavailable"));
+        };
+        inspection.dispatch(
+            command,
+            state.active_tab(),
+            state.portable_save_active(),
+            state.field_save_active(),
+        )
     }
 
     /// Shared `Rc` handle to the underlying `ScriptVm`. Cloned by
@@ -374,6 +406,14 @@ impl OpenPAL4Director {
             .bind_minimap_scene(Rc::downgrade(&self.scene));
         let input = radiance_scripting::services::input::InputService::create(input);
         let menu = factory.make_pal4_game_menu(state.clone(), input);
+        #[cfg(feature = "agent")]
+        if self.agent.borrow().is_some() {
+            state
+                .inner::<super::menu_state::Pal4MenuState>()
+                .ui_inspection
+                .borrow_mut()
+                .get_or_insert_default();
+        }
         session.borrow().set_menu_host_available(true);
         *self.game_menu.borrow_mut() = Some((state, menu));
         *self.actor_controller_factory.borrow_mut() = Some(factory);

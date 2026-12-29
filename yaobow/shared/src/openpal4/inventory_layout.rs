@@ -196,7 +196,7 @@ pub(super) struct InventoryRowFrame {
     pub(super) index: i32,
     pub(super) cell: Option<(i32, i32)>,
     pub(super) activation: Rect,
-    hover: Rect,
+    pub(super) hover: Rect,
     pub(super) paint: Rect,
     pub(super) separator_y: f32,
 }

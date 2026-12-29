@@ -1,7 +1,7 @@
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{UiEvent, UiPointer, UiRect, UiTree},
+    ui::{UiEvent, UiNodeInspection, UiPointer, UiRect, UiTree},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
@@ -92,6 +92,7 @@ impl TargetSelector {
         [ox, oy]: [f32; 2],
         scale: f32,
         pointer: UiPointer,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
     ) -> Option<TargetAction> {
         let layout = TargetLayout::new(&self.art, game);
         let moved = cursor.move_pointer(pointer.x, pointer.y);
@@ -126,16 +127,27 @@ impl TargetSelector {
                     && (0..4).contains(&cursor.focus)
                     && node.name == format!("BtnRole{}", cursor.focus);
             }
-            events = tree.render(
+            let (frame, frame_events) = tree.update_frame(
                 ui,
                 [ox, oy],
-                scale,
+                [scale; 2],
                 UiPointer {
                     x: ox + pointer.x * scale,
                     y: oy + pointer.y * scale,
                     ..pointer
                 },
+                None,
             );
+            if let Some(nodes) = inspection {
+                *nodes = tree.inspect_frame(&frame);
+            }
+            for event in &frame_events {
+                if let UiEvent::SoundRequested { sound_id } = event {
+                    radiance::ui::UiSurface::play_sound(ui, *sound_id);
+                }
+            }
+            tree.paint_frame(ui, &frame);
+            events = frame_events;
         }
         for role in 0..4 {
             if !layout.present[role] {

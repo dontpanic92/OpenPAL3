@@ -405,6 +405,9 @@ impl OpenPAL4Director {
     fn dispatch_agent_command(&self, command: AgentCommand) -> AgentResponse {
         match command {
             AgentCommand::GetState => AgentResponse::State(self.build_state_snapshot()),
+            AgentCommand::InspectUi | AgentCommand::HighlightUi(_) => {
+                self.agent_ui_command(command)
+            }
             AgentCommand::TeleportPlayer(params) => self.handle_teleport(params),
             AgentCommand::AdvanceDialog => self.handle_advance_dialog(),
             AgentCommand::FastForward(params) => self.handle_fast_forward(params),

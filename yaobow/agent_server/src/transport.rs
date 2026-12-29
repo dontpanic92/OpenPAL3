@@ -395,6 +395,7 @@ fn handle_request(
     // GET /v1/script/trace/drain.
     let command = match (method.clone(), url.as_str()) {
         (Method::Get, "/v1/state") => Ok(AgentCommand::GetState),
+        (Method::Get, "/v1/ui/inspect") => Ok(AgentCommand::InspectUi),
         (Method::Get, "/v1/capture/actor_poses") => Ok(AgentCommand::GetActorPoses),
         (Method::Get, "/v1/screenshot") => Ok(AgentCommand::Screenshot),
         (Method::Get, "/v1/scene/triggers") => Ok(AgentCommand::GetSceneTriggers),
@@ -581,6 +582,7 @@ fn parse_post_command(url: &str, req: &mut Request) -> Result<AgentCommand, Agen
     }
 
     let cmd = match url {
+        "/v1/ui/highlight" => AgentCommand::HighlightUi(parse(&body)?),
         "/v1/input/key" => AgentCommand::KeyInput(parse::<KeyInputParams>(&body)?),
         "/v1/input/axis" => AgentCommand::AxisInput(parse::<AxisInputParams>(&body)?),
         "/v1/input/mouse" => {

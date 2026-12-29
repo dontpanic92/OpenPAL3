@@ -1,7 +1,7 @@
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{UiEvent, UiLayeredPointer, UiPointer, UiTree},
+    ui::{UiEvent, UiLayeredPointer, UiNodeInspection, UiPointer, UiTree},
 };
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
@@ -80,6 +80,7 @@ impl MenuToolbar {
         pointer: UiPointer,
         tab: i32,
         blocked: bool,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
     ) -> (UiPointer, Option<ToolbarAction>) {
         if blocked {
             self.reset();
@@ -101,9 +102,12 @@ impl MenuToolbar {
         } else {
             (UiPointer::disabled(), pointer)
         };
-        let (_, events) = self
-            .tree
-            .update_frame(surface, [0.; 2], [1.; 2], toolbar_pointer, None);
+        let (frame, events) =
+            self.tree
+                .update_frame(surface, [0.; 2], [1.; 2], toolbar_pointer, None);
+        if let Some(nodes) = inspection {
+            *nodes = self.tree.inspect_frame(&frame);
+        }
         let action = if toolbar_pointer.released {
             events.into_iter().find_map(|event| match event {
                 UiEvent::Clicked { id: HELP, .. } => Some(ToolbarAction::Help),

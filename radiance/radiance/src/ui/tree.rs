@@ -718,6 +718,24 @@ pub struct UiTreeFrame {
     widgets: HashMap<u32, WidgetFrame>,
 }
 
+/// Read-only node state in one prepared frame, in paint traversal order.
+#[derive(Clone, Debug)]
+pub struct UiNodeInspection {
+    pub id: u32,
+    pub parent: Option<u32>,
+    pub name: String,
+    pub bounds: UiRect,
+    pub binding_key: Option<u64>,
+    pub visible: bool,
+    pub enabled: bool,
+    pub hovered: bool,
+    pub captured: bool,
+    pub focused: bool,
+    pub interactive: bool,
+    /// Position in the visible node traversal, not a renderer draw-call index.
+    pub paint_order: Option<usize>,
+}
+
 impl UiTreeFrame {
     /// Data indices and screen-space bounds prepared for a retained list box.
     /// Use these for row overlays so painting and hit-testing agree after scrolling.
@@ -1261,6 +1279,25 @@ impl UiTree {
         self.paint_prepared(surface, frame, None);
     }
 
+    /// Inspect a frame without updating input or painting. Like `paint_frame`,
+    /// this requires the tree and layout used to prepare the frame.
+    pub fn inspect_frame(&self, frame: &UiTreeFrame) -> Vec<UiNodeInspection> {
+        let mut nodes = Vec::new();
+        let mut paint_order = 0;
+        for root in &self.roots {
+            inspect_node(
+                root,
+                frame,
+                frame.origin,
+                self.root_uses_local_offset,
+                None,
+                &mut paint_order,
+                &mut nodes,
+            );
+        }
+        nodes
+    }
+
     /// Paint marked custom nodes after their own visuals and before their
     /// children. The callback draws only; input and sounds remain in update.
     pub fn paint_frame_with(
@@ -1491,6 +1528,50 @@ fn frame_rect(
             node.rect.width * scale_xy[0],
             node.rect.height * scale_xy[1],
         )
+    }
+}
+
+fn inspect_node(
+    node: &UiNode,
+    frame: &UiTreeFrame,
+    origin: [f32; 2],
+    use_local_offset: bool,
+    parent: Option<(u32, bool, bool)>,
+    next_order: &mut usize,
+    nodes: &mut Vec<UiNodeInspection>,
+) {
+    let bounds = frame_rect(node, origin, use_local_offset, frame.scale);
+    let visible = node.visible && parent.is_none_or(|(_, visible, _)| visible);
+    let enabled = node.enabled && parent.is_none_or(|(_, _, enabled)| enabled);
+    let paint_order = visible.then(|| {
+        let order = *next_order;
+        *next_order += 1;
+        order
+    });
+    nodes.push(UiNodeInspection {
+        id: node.id,
+        parent: parent.map(|(id, _, _)| id),
+        name: node.name.clone(),
+        bounds,
+        binding_key: node.binding_key,
+        visible,
+        enabled,
+        hovered: frame.hovered == Some(node.id),
+        captured: frame.pressed == Some(node.id),
+        focused: visible && enabled && node.focused,
+        interactive: is_interactive_kind(&node.kind),
+        paint_order,
+    });
+    for child in &node.children {
+        inspect_node(
+            child,
+            frame,
+            [bounds.x, bounds.y],
+            true,
+            Some((node.id, visible, enabled)),
+            next_order,
+            nodes,
+        );
     }
 }
 
@@ -1964,6 +2045,66 @@ mod tests {
     use super::super::surface::mock::{DrawOp, MockUiSurface};
     use super::super::{SpriteFrame, SpriteSequence, UiSprite};
     use super::*;
+
+    #[test]
+    fn inspection_reports_frame_capture_and_effective_state_in_paint_order() {
+        let rect = UiRect::new(10., 20., 40., 20.);
+        let mut button = UiNode::new(
+            2,
+            "bound",
+            rect,
+            ControlKind::Button {
+                selected: false,
+                hover_sound: None,
+                click_sound: None,
+            },
+        );
+        button.binding_key = Some(3001);
+        button.focused = true;
+        let mut hidden = UiNode::new(3, "hidden", rect, ControlKind::Panel);
+        hidden.visible = false;
+        hidden.enabled = false;
+        hidden
+            .children
+            .push(UiNode::new(4, "child", rect, ControlKind::Static));
+        let mut root = UiNode::new(1, "root", rect, ControlKind::Panel);
+        root.children = vec![button, hidden];
+        let mut tree = UiTree::from_node(root);
+        let surface = MockUiSurface::new();
+        let origin = [100., 200.];
+        let scale = [2., 3.];
+        let (frame, _) = tree.update_frame(
+            &surface,
+            origin,
+            scale,
+            UiPointer::new([125., 270.], true, true),
+            None,
+        );
+        let nodes = tree.inspect_frame(&frame);
+        assert_eq!(
+            nodes.iter().map(|n| n.paint_order).collect::<Vec<_>>(),
+            [Some(0), Some(1), None, None]
+        );
+        let button = &nodes[1];
+        assert_eq!(button.bounds, UiRect::new(120., 260., 80., 60.));
+        assert_eq!(button.binding_key, Some(3001));
+        assert!(button.captured && button.hovered && button.focused);
+        assert_eq!(nodes[3].parent, Some(3));
+        assert!(!nodes[3].visible && !nodes[3].enabled);
+        let (_, events) = tree.update_frame(
+            &surface,
+            origin,
+            scale,
+            UiPointer::new([125., 270.], false, false),
+            None,
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, UiEvent::Clicked { id: 2, .. }))
+        );
+        assert!(surface.ops().is_empty());
+    }
 
     #[test]
     fn tree_update_is_silent_and_paint_can_be_repeated_without_another_click() {

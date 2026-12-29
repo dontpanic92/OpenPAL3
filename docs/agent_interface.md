@@ -92,6 +92,8 @@ appropriate HTTP status:
 | `GET`  | `/v1/state`                         | Full snapshot: scene/block, leader pos, party HP/MP, money, dialog (text + open + avatar + `choices[]`), `inventory[]`, fps, pause flag, `script_running`, `movie_playing`, current script function, `debug_camera` flag, and `camera_eye` / `camera_target` (world-space camera pose). In PAL4, if a saved camera transform has no explicit aim point, `camera_target` is one unit forward on the live view axis. |
 | `GET`  | `/v1/log/tail?after_seq=N&n=M`      | Ring-buffered log records since `after_seq`. The `dropped` flag warns when records were evicted before the caller polled. |
 | `GET`  | `/v1/screenshot`                    | **Binary `image/png`** of the most recently presented swapchain frame (includes UI). Response carries `X-Screenshot-Width` / `X-Screenshot-Height` headers. Returns **501** when no frame has been presented yet, when the swapchain format is unsupported, or in headless builds without a presentable surface. |
+| `GET`  | `/v1/ui/inspect`                    | **PAL4**: latest rendered inventory inspector snapshot. |
+| `POST` | `/v1/ui/highlight`                  | **PAL4**: set or clear a visual outline by inspector layer and node ID. |
 | `GET`  | `/v1/scene/triggers`                | EVF event records for the currently loaded block: `{name, function, center, half_size, shape}`. `shape` is `"box"` (8 vertices), `"plane"` (4 vertices), or `"other"`; this describes the vertex list, not whether the engine registers the record's collision mesh. |
 | `GET`  | `/v1/scene/objects`                 | GOB objects + NPCs for the current block. Each object carries `{name, kind, position, visible, active, research_function}`; each NPC carries `{name, position, visible}`. `position` reflects live world-space (post script teleports), not load-time values. `active` is native activation (what `giGetVisibleObject` reads), independent of rendering visibility; a hidden flag can be active. |
 | `GET`  | `/v1/script/globals?start=N&limit=M`| Window over the AngelScript shared-globals array (story-plot flags). Response is `{len, start, globals}`. `len` is the full underlying array size; clients diff `globals[]` between actions to detect plot progression. |
@@ -145,6 +147,34 @@ sequence or a standalone object-camera task, even when `current_script_fn` is
 null. Wait for it to become false
 before issuing another gameplay interaction. Stored chest progress can be saved
 mid-opening and resumes without repeating earlier grants after load.
+
+### PAL4 inventory inspection
+
+Start PAL4 with the agent server, then open Items or Equipment. The API
+does not require `YAOBOW_UI_INSPECT=1`; that flag only shows the full local
+debug overlay. Use the same bearer and instance headers as for other agent
+requests.
+
+1. `GET /v1/ui/inspect` returns `{"type":"ui_inspection","data":{…}}`.
+   The snapshot contains node names, IDs, layers, screen-space bounds
+   `[x, y, width, height]`, binding keys, row indices, visibility, enabled
+   state, hover, capture, focus, and paint order within each tree. It also
+   reports scroll and modal state and recent events. Node IDs are scoped
+   to `rows`, `controls`, `toolbar`, `popup`, `targets`, `confirmation`,
+   or `feedback`. Disabled but visible nodes can still be highlighted.
+2. `POST /v1/ui/highlight` with `{"action":"set","layer":"controls","id":0}`
+   selects an outline. Use the layer and ID from the latest snapshot. Wait
+   for another rendered frame before reading `GET /v1/screenshot`; the
+   acknowledgement means the outline was requested, not yet presented.
+3. Use `{"action":"clear"}` on the same endpoint to remove the outline.
+   The game clears it when its control disappears, the row is rebound, or
+   the inspected screen closes.
+
+Inspection and setting a highlight return **409** before a supported UI
+frame is available, and setting an unknown or hidden node returns **400**.
+These routes neither send input nor change focus. Bounds describe the
+latest rendered UI, not a guarantee that a control can receive input
+through a modal.
 
 ### UI mouse
 

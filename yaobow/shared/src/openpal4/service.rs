@@ -1065,6 +1065,9 @@ impl Pal4Service {
     #[cfg(feature = "agent")]
     fn dispatch_menu_command(bridge: &Pal4AgentBridge, command: AgentCommand) -> AgentResponse {
         match command {
+            AgentCommand::InspectUi | AgentCommand::HighlightUi(_) => AgentResponse::err(
+                AgentError::conflict("PAL4 UI inspection requires an active playthrough"),
+            ),
             AgentCommand::GetState => AgentResponse::State(StateSnapshot {
                 frame: bridge.frame.get(),
                 paused: bridge.paused.get(),

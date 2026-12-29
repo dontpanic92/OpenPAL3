@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 pub enum AgentCommand {
     /// Read the current game state snapshot.
     GetState,
+    InspectUi,
+    HighlightUi(UiHighlightParams),
     GetActorPoses,
     SetCaptureProducerIndex(DebugCameraParams),
     /// Inject a key event into the synthetic input bridge.
@@ -182,6 +184,7 @@ pub enum AgentResponse {
     Ok,
     /// State snapshot reply.
     State(StateSnapshot),
+    UiInspection(serde_json::Value),
     ActorPoses(ActorPosesSnapshot),
     /// Log-tail reply.
     Log(LogTailResponse),
@@ -207,6 +210,13 @@ pub enum AgentResponse {
     CombatState(serde_json::Value),
     /// Operation failed.
     Error(AgentError),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum UiHighlightParams {
+    Set { layer: String, id: u32 },
+    Clear,
 }
 
 /// Parameters for `POST /v1/combat/start`.
