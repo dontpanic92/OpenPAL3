@@ -930,7 +930,7 @@ impl Pal4GameMenu {
         if agent_inspection.borrow().is_some() {
             if (matches!(tab, 1 | 2) || portable) && !self.game.field_save_active() {
                 self.inventory_list.borrow_mut().enable_inspection();
-            } else if (!matches!(tab, 3 | 4) || self.game.field_save_active())
+            } else if (!matches!(tab, 3..=5) || self.game.field_save_active())
                 && let Some(agent) = agent_inspection.borrow_mut().as_mut()
             {
                 agent.clear_frame();
@@ -1001,7 +1001,7 @@ impl Pal4GameMenu {
             .then(InventoryLayers::default);
             #[cfg(feature = "agent")]
             let mut collector = (agent_inspection.borrow().is_some()
-                && (matches!(tab, 1..=4) || portable))
+                && (matches!(tab, 1..=5) || portable))
                 .then(|| InspectionCollector::new(frame, tab, portable));
             #[cfg(feature = "agent")]
             let agent_collecting = collector.is_some();
@@ -1178,9 +1178,16 @@ impl Pal4GameMenu {
                     result
                 }
                 5 => {
-                    self.mission
-                        .paint(ui.clone(), ox, oy, scale, x, y, down, press, release);
-                    MenuScreenResult::default()
+                    let mut nodes = agent_collecting.then(Vec::new);
+                    let result = self
+                        .mission
+                        .inner::<super::mission_menu::Pal4MissionMenu>()
+                        .paint_native(screen, nodes.as_mut());
+                    #[cfg(feature = "agent")]
+                    if let (Some(collector), Some(nodes)) = (collector.as_mut(), nodes) {
+                        collector.add_screen_layer("mission", &nodes, BoundsSpace::Screen);
+                    }
+                    result
                 }
                 0 => {
                     if self.shell.paint_status(
@@ -1533,6 +1540,7 @@ mod tests {
                 "CommonDialog.xml",
                 "magicWindow.xml",
                 "SmithWindow.xml",
+                "MissionWindow.xml",
                 "sysToolBar.xml",
                 "frameToolbar.xml",
                 "gameInfo.xml",
@@ -1779,6 +1787,47 @@ mod tests {
                 4,
                 "toolbar must not borrow a Forging press"
             );
+            *recording.mouse_pos.borrow_mut() = (0., 0.);
+
+            assert!(session.borrow().request_menu(5, false));
+            assert!(matches!(
+                dispatch(AgentCommand::InspectUi),
+                AgentResponse::Error(_)
+            ));
+            menu.tick();
+            menu.render(ui.clone(), 0.);
+            let mission = inspect();
+            assert_eq!(mission["tab"], 5);
+            let scenario = mission["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["layer"] == "mission" && node["name"] == "BtnScenario")
+                .unwrap();
+            assert!(matches!(
+                dispatch(AgentCommand::HighlightUi(UiHighlightParams::Set {
+                    layer: "mission".into(),
+                    id: scenario["id"].as_u64().unwrap() as u32,
+                })),
+                AgentResponse::Ok
+            ));
+            let [x, y, w, h] = bounds(scenario);
+            *recording.mouse_pos.borrow_mut() = (x + w * 0.5, y + h * 0.5);
+            recording.set_mouse_down(true);
+            menu.render(ui.clone(), 0.);
+            let scenario_state = |field: &str| {
+                inspect()["nodes"].as_array().unwrap().iter().any(|node| {
+                    node["layer"] == "mission"
+                        && node["name"] == "BtnScenario"
+                        && node[field] == true
+                })
+            };
+            assert!(scenario_state("captured"));
+            recording.set_mouse_down(false);
+            menu.render(ui.clone(), 0.);
+            assert!(!scenario_state("selected"));
+            menu.render(ui.clone(), 0.);
+            assert!(scenario_state("selected"));
             *recording.mouse_pos.borrow_mut() = (0., 0.);
 
             game.close();

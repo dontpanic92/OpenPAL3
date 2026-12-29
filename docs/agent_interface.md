@@ -150,7 +150,7 @@ mid-opening and resumes without repeating earlier grants after load.
 
 ### PAL4 menu inspection
 
-Start PAL4 with the agent server, then open Items, Equipment, Magic, or Forging. The API
+Start PAL4 with the agent server, then open Items, Equipment, Magic, Forging, or Mission. The API
 does not require `YAOBOW_UI_INSPECT=1`; that flag only shows the full local
 debug overlay. Use the same bearer and instance headers as for other agent
 requests.
@@ -170,6 +170,9 @@ requests.
    confirmation or feedback dialog appears in `forging_dialog` and blocks
    body input. Selection changes and dialog opening appear on the next
    painted frame; a dialog remains in the snapshot on its dismissal frame.
+   Mission (tab 5) reports the Mission/Scenario tabs, scrollbar, and visible
+   mission or story rows in `mission`. Row bounds are clipped to the list;
+   the selected row and tab describe the details painted in that frame.
    Inventory uses `rows`, `controls`,
    `toolbar`, `popup`, `targets`, `confirmation`, and `feedback`.
    IDs are scoped to their layers. Disabled but visible nodes can still

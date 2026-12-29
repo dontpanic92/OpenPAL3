@@ -407,6 +407,29 @@ fn member_stat_name(field: i32) -> Option<&'static str> {
 }
 
 impl Pal4MenuState {
+    pub(super) fn mission_menu_rows(&self, story: bool) -> Vec<(u64, &str)> {
+        let session = self.session.borrow();
+        let globals = session.state().script_globals();
+        if story {
+            self.catalog
+                .unlocked_stories(globals)
+                .into_iter()
+                .map(|entry| ((1 << 63) | entry.id as u32 as u64, entry.name.as_str()))
+                .collect()
+        } else {
+            self.catalog
+                .active_missions(globals)
+                .into_iter()
+                .map(|entry| {
+                    (
+                        (entry.trunk as u64) << 32 | entry.quest_id as u32 as u64,
+                        entry.name.as_str(),
+                    )
+                })
+                .collect()
+        }
+    }
+
     pub(super) fn equipped_handles(&self, role: i32) -> [Option<u64>; 6] {
         self.session
             .borrow()

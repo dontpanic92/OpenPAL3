@@ -15,8 +15,8 @@ use super::{
     comdef::{IPal4ForgingMenu, IPal4ForgingMenuImpl, IPal4MenuState},
     common_dialog::{DialogButtons, DialogResult, MenuDialogs},
     native_ui::{
-        ListChrome, MenuFrameContext, MenuPreview, MenuScreenResult, NativeLayout, Rect, Sprite,
-        hit_button,
+        ListChrome, MenuFrameContext, MenuListRows, MenuPreview, MenuScreenResult, NativeLayout,
+        Rect, Sprite, hit_button,
     },
     ui_action::ui_action,
 };
@@ -54,17 +54,6 @@ fn list_body(list: Rect) -> Rect {
         w: (list.w - 34.).max(0.),
         h: (list.h - 30.).max(0.),
     }
-}
-
-fn row_bounds(body: Rect, row: i32, scroll: f32) -> UiRect {
-    let top = body.y + row as f32 * 27. - scroll;
-    let y = top.max(body.y);
-    UiRect::new(
-        body.x,
-        y,
-        body.w,
-        ((top + 27.).min(body.y + body.h) - y).max(0.),
-    )
 }
 
 struct State {
@@ -287,7 +276,7 @@ impl Pal4ForgingMenu {
             let node = tree
                 .node_mut(EQUIPMENT_ROW + slot as u32)
                 .expect("installed equipment row");
-            node.rect = row_bounds(eq_body, slot as i32, 0.);
+            node.rect = MenuListRows(eq_body).clipped(slot, 0.);
             node.visible = mode > 0 && id > 0 && node.rect.width > 0. && node.rect.height > 0.;
             node.binding_key = node
                 .visible
@@ -361,11 +350,12 @@ impl Pal4ForgingMenu {
     }
 
     fn bind_recipes(&self, tree: &mut UiTree, body: Rect, state: &State, count: i32) -> i32 {
-        let first = (state.scroll / 27.).floor() as i32;
-        let end = (((state.scroll + body.h) / 27.).ceil() as i32).min(count);
+        let rows = MenuListRows(body);
+        let visible = rows.visible(state.scroll, count as usize);
+        let first = visible.start as i32;
         self.recipes
             .borrow()
-            .bind_range(tree, first as usize..end as usize, |tree, row| {
+            .bind_range(tree, visible, |tree, row| {
                 let node = tree.node_mut(row.control).expect("installed recipe row");
                 let index = row.item.map(|item| item as i32).unwrap_or(-1);
                 let id = if index >= 0 {
@@ -373,7 +363,9 @@ impl Pal4ForgingMenu {
                 } else {
                     0
                 };
-                node.rect = row_bounds(body, index, state.scroll);
+                node.rect = row
+                    .item
+                    .map_or(UiRect::default(), |item| rows.clipped(item, state.scroll));
                 node.visible = id > 0 && node.rect.width > 0. && node.rect.height > 0.;
                 node.set_selected(state.selected == index);
                 node.visible
@@ -1114,7 +1106,7 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
         art.image("zuozi", 0, "zi0", "zhuzao");
         *self.chrome.borrow_mut() = ListChrome::from_window(&art, "ListPrescription");
         *self.headers.borrow_mut() = HEADER_LABELS.map(|image| art.sprite("zi0", image));
-        let recipe_slots = (list_body(art.rect("ListPrescription")).h / 27.).ceil() as u32 + 1;
+        let recipe_slots = MenuListRows(list_body(art.rect("ListPrescription"))).slots();
         let recipes = RECIPE_ROW..RECIPE_ROW + recipe_slots;
         *self.recipes.borrow_mut() = UiBoundList::new(recipes.clone());
         *self.tree.borrow_mut() = layout.as_ref().map(|l| {

@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiEvent, UiPointer, UiRect, UiTree},
+    ui::{UiBoundList, UiEvent, UiNodeInspection, UiPointer, UiRect, UiTree},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
@@ -13,28 +13,41 @@ use crate::loaders::cegui::ui_tree::{
 
 use super::{
     comdef::{IPal4MenuState, IPal4MissionMenu, IPal4MissionMenuImpl},
-    native_ui::{ListChrome, NativeLayout, Rect},
+    menu_state::Pal4MenuState,
+    native_ui::{
+        ListChrome, MENU_LIST_ROW_HEIGHT, MenuFrameContext, MenuListRows, MenuScreenResult,
+        NativeLayout, Rect, hit_button,
+    },
     ui_action::ui_action,
 };
 
+const FIRST_ROW: u32 = 0x10000;
+const SCROLLBAR: u32 = u32::MAX - 10;
+
+enum MissionAction {
+    Mode(i32),
+    Select(i32),
+}
+
+fn list_rows(list: Rect) -> MenuListRows {
+    MenuListRows(Rect {
+        x: list.x + 2.,
+        y: list.y + 4.,
+        w: (list.w - 34.).max(0.),
+        h: (list.h - 6.).max(0.),
+    })
+}
+
+fn clamp_scroll(body: Rect, count: usize, scroll: f32) -> f32 {
+    let limit = (count as f32 * MENU_LIST_ROW_HEIGHT - body.h.max(1.)).max(0.);
+    scroll.clamp(0., limit)
+}
+
+#[derive(Default)]
 struct State {
     mode: i32,
     selected: i32,
     scroll: f32,
-    hovered: i32,
-    held: i32,
-}
-
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            mode: 0,
-            selected: 0,
-            scroll: 0.,
-            hovered: -1,
-            held: -1,
-        }
-    }
 }
 
 pub(crate) struct Pal4MissionMenu {
@@ -42,6 +55,7 @@ pub(crate) struct Pal4MissionMenu {
     input: ComRc<IInputService>,
     layout: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     tree: RefCell<Option<UiTree>>,
+    rows: RefCell<UiBoundList>,
     chrome: RefCell<ListChrome>,
     state: RefCell<State>,
 }
@@ -58,6 +72,7 @@ impl Pal4MissionMenu {
             input,
             layout: RefCell::new(None),
             tree: RefCell::new(None),
+            rows: RefCell::new(UiBoundList::new([])),
             chrome: RefCell::new(ListChrome::default()),
             state: RefCell::new(State::default()),
         })
@@ -94,81 +109,115 @@ impl Pal4MissionMenu {
         true
     }
 
-    fn clamp(&self, state: &mut State) {
-        let list = self.art().rect("List");
-        let page = (list.h - 26.).max(1.);
-        let limit = (self.count(state.mode) as f32 * 27. - page).max(0.);
-        state.scroll = state.scroll.clamp(0., limit);
-    }
-
-    fn hit(
-        state: &mut State,
-        key: i32,
-        rect: Rect,
-        enabled: bool,
-        x: f32,
-        y: f32,
-        press: bool,
-        release: bool,
-    ) -> bool {
-        if !enabled {
-            return false;
-        }
-        if press && rect.contains(x, y) {
-            state.held = key;
-        }
-        release && state.held == key && rect.contains(x, y)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_layout(
+    fn prepare_layout(
         &self,
-        ui: &ComRc<IUiHost>,
-        ox: f32,
-        oy: f32,
-        scale: f32,
-        x: f32,
-        y: f32,
-        down: bool,
-        press: bool,
-        release: bool,
-        mode: i32,
+        frame: MenuFrameContext<'_>,
+        state: &mut State,
         list: Rect,
-        content_h: f32,
-        scroll: f32,
-    ) -> Vec<UiEvent> {
+        items: &[(u64, &str)],
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) -> (Option<MissionAction>, Option<usize>) {
         let mut tree_guard = self.tree.borrow_mut();
         let Some(tree) = tree_guard.as_mut() else {
-            return Vec::new();
+            return (None, None);
         };
-        for node in tree.roots_mut() {
-            if node.name == "__list_scrollbar" {
-                continue;
-            }
-            node.visible = self.visible(node.id as i32, mode);
-            if let ControlKind::Button { selected, .. } = &mut node.kind {
-                *selected = (node.name == "BtnMission" && mode == 0)
-                    || (node.name == "BtnScenario" && mode == 1);
+        if let Some(layout) = self.layout.borrow().as_ref() {
+            for (name, mission, story) in [
+                ("zj", "renwutishia", "juqinggaishua"),
+                ("ImageLabel", "renwubiaoti", "juqingzhangjie"),
+            ] {
+                set_node_sprite(
+                    tree,
+                    layout,
+                    name,
+                    0,
+                    "zi0",
+                    if state.mode == 0 { mission } else { story },
+                );
             }
         }
+        for node in tree
+            .roots_mut()
+            .iter_mut()
+            .take_while(|node| node.id < FIRST_ROW)
+        {
+            node.visible = self.visible(node.id as i32, state.mode);
+            node.set_selected(
+                (node.name == "BtnMission" && state.mode == 0)
+                    || (node.name == "BtnScenario" && state.mode == 1),
+            );
+        }
+        let rows = list_rows(list);
         sync_pal4_scrollbar(
             tree,
             "__list_scrollbar",
             UiRect::new(list.x + list.w - 34., list.y, 34., list.h),
-            (list.h - 6.).max(1.),
-            content_h,
-            scroll,
+            rows.0.h.max(1.),
+            items.len() as f32 * MENU_LIST_ROW_HEIGHT,
+            state.scroll,
             list.w > 34. && list.h > 58.,
         );
-        let pointer = UiPointer {
-            x: ox + x * scale,
-            y: oy + y * scale,
-            down,
-            clicked: press,
-            released: release,
-            ..UiPointer::default()
+        let bindings = self.rows.borrow();
+        let bind = |tree: &mut UiTree, scroll| {
+            let visible = rows.visible(scroll, items.len());
+            let first = visible.start;
+            bindings.bind_range(tree, visible, |tree, row| {
+                let node = tree.node_mut(row.control).expect("installed mission row");
+                node.rect = row
+                    .item
+                    .map_or(UiRect::default(), |item| rows.clipped(item, scroll));
+                node.visible = node.rect.width > 0. && node.rect.height > 0.;
+                node.set_selected(row.item == Some(state.selected as usize));
+                row.item.filter(|_| node.visible).map(|item| items[item].0)
+            });
+            first
         };
-        tree.render(ui, [ox, oy], scale, pointer)
+        let mut first = bind(tree, state.scroll);
+        let (resolved, events) = tree.update_frame(
+            frame.ui,
+            frame.origin,
+            [frame.scale; 2],
+            UiPointer {
+                wheel: 0.,
+                ..frame.screen_pointer()
+            },
+            None,
+        );
+        let mut action = None;
+        for event in events {
+            match event {
+                UiEvent::Clicked { id, name, .. } if frame.pointer.released => {
+                    action = match name.as_str() {
+                        "BtnMission" => Some(MissionAction::Mode(0)),
+                        "BtnScenario" => Some(MissionAction::Mode(1)),
+                        _ if bindings.binding(tree, id).is_some() => Some(MissionAction::Select(
+                            (first + (id - FIRST_ROW) as usize) as i32,
+                        )),
+                        _ => continue,
+                    };
+                }
+                UiEvent::ScrollChanged {
+                    id: SCROLLBAR,
+                    value,
+                    ..
+                } => {
+                    state.scroll = clamp_scroll(rows.0, items.len(), value);
+                    first = bind(tree, state.scroll);
+                }
+                _ => {}
+            }
+        }
+        let hovered = tree.roots().iter().find_map(|node| {
+            (node.id >= FIRST_ROW
+                && node.id < SCROLLBAR
+                && resolved.root_control_state(node).hovered)
+                .then(|| first + (node.id - FIRST_ROW) as usize)
+        });
+        tree.paint_frame(frame.ui, &resolved);
+        if let Some(nodes) = inspection {
+            *nodes = tree.inspect_frame(&resolved);
+        }
+        (action, hovered)
     }
 
     fn text(&self, ui: &ComRc<IUiHost>, rect: Rect, text: &str, ox: f32, oy: f32, scale: f32) {
@@ -205,13 +254,15 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
     fn install(&self, layout: Option<ComRc<IUiLayoutHandle>>) {
         let art = NativeLayout(layout.clone());
         *self.chrome.borrow_mut() = ListChrome::from_window(&art, "List");
+        let list = art.rect("List");
+        let rows = FIRST_ROW..FIRST_ROW + list_rows(list).slots();
+        *self.rows.borrow_mut() = UiBoundList::new(rows.clone());
         *self.tree.borrow_mut() = layout.as_ref().map(|l| {
             let mut tree = build_ui_tree(l);
-            let list = art.rect("List");
             attach_pal4_scrollbar(
                 &mut tree,
                 l,
-                u32::MAX - 10,
+                SCROLLBAR,
                 "__list_scrollbar",
                 "List",
                 UiRect::new(list.x + list.w - 34., list.y, 34., list.h),
@@ -219,8 +270,15 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
                 Some((15., 5.)),
                 Some((11., 12.)),
                 11.,
-                27.,
+                MENU_LIST_ROW_HEIGHT,
             );
+            for id in rows {
+                tree.push_root(hit_button(
+                    id,
+                    &format!("MissionRow{}", id - FIRST_ROW),
+                    Rect::default(),
+                ));
+            }
             tree
         });
         *self.layout.borrow_mut() = layout;
@@ -236,6 +294,7 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
     fn tick(&self) {
         let mut state = self.state.borrow_mut();
         let count = self.count(state.mode);
+        let previous = state.selected;
         if state.selected >= count {
             state.selected = (count - 1).max(0);
         }
@@ -245,10 +304,13 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
         if self.input.key_pressed(42) && state.selected + 1 < count {
             state.selected += 1;
         }
-        let page = (self.art().rect("List").h - 26.).max(27.);
-        let top = state.selected as f32 * 27.;
-        state.scroll = state.scroll.min(top).max(top + 27. - page);
-        self.clamp(&mut state);
+        let body = list_rows(self.art().rect("List")).0;
+        if state.selected != previous {
+            let top = state.selected as f32 * MENU_LIST_ROW_HEIGHT;
+            let page = body.h.max(MENU_LIST_ROW_HEIGHT);
+            state.scroll = state.scroll.min(top).max(top + MENU_LIST_ROW_HEIGHT - page);
+        }
+        state.scroll = clamp_scroll(body, count as usize, state.scroll);
     }
 
     fn paint(
@@ -263,139 +325,72 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
         press: bool,
         release: bool,
     ) {
-        let mut state = self.state.borrow_mut();
-        let art = self.art();
-        if let (Some(layout), Some(tree)) = (
-            self.layout.borrow().as_ref(),
-            self.tree.borrow_mut().as_mut(),
-        ) {
-            set_node_sprite(
-                tree,
-                layout,
-                "zj",
-                0,
-                "zi0",
-                if state.mode == 0 {
-                    "renwutishia"
-                } else {
-                    "juqinggaishua"
-                },
-            );
-            set_node_sprite(
-                tree,
-                layout,
-                "ImageLabel",
-                0,
-                "zi0",
-                if state.mode == 0 {
-                    "renwubiaoti"
-                } else {
-                    "juqingzhangjie"
-                },
-            );
-        }
-        let list = art.rect("List");
-        let count_before = self.count(state.mode);
-        for event in self.draw_layout(
-            &ui,
-            ox,
-            oy,
-            scale,
-            x,
-            y,
-            down,
-            press,
-            release,
-            state.mode,
-            list,
-            count_before as f32 * 27.,
-            state.scroll,
-        ) {
-            match event {
-                UiEvent::Clicked { name, .. } => match name.as_str() {
-                    "BtnMission" => {
-                        state.mode = 0;
-                        state.selected = 0;
-                        state.scroll = 0.;
-                        state.hovered = -1;
-                    }
-                    "BtnScenario" => {
-                        state.mode = 1;
-                        state.selected = 0;
-                        state.scroll = 0.;
-                        state.hovered = -1;
-                    }
-                    _ => {}
-                },
-                UiEvent::ScrollChanged { name, value, .. } if name == "__list_scrollbar" => {
-                    state.scroll = value;
-                    self.clamp(&mut state);
-                }
-                _ => {}
-            }
-        }
-        let body = Rect {
-            x: list.x + 2.,
-            y: list.y + 4.,
-            w: (list.w - 34.).max(0.),
-            h: (list.h - 6.).max(0.),
-        };
-        if list.contains(x, y) {
-            let wheel = ui.mouse_wheel();
-            if wheel != 0. {
-                state.scroll -= wheel * ((list.h - 6.) * 0.1).max(1.);
-                self.clamp(&mut state);
-            }
-        }
-        let count = self.count(state.mode);
-        if state.selected >= count {
-            state.selected = (count - 1).max(0);
-        }
-        if body.w > 0. && body.h > 0. {
-            state.hovered = -1;
-            for index in 0..count {
-                let row_y = body.y + index as f32 * 27. - state.scroll;
-                if row_y + 27. < body.y || row_y > body.y + body.h {
-                    continue;
-                }
-                let row = Rect {
-                    x: body.x,
-                    y: row_y,
-                    w: body.w,
-                    h: 27.,
-                };
-                if body.contains(x, y) && row.contains(x, y) {
-                    state.hovered = index;
-                }
-                if Self::hit(
-                    &mut state,
-                    5200 + index,
-                    row,
-                    body.contains(x, y),
+        self.paint_native(
+            MenuFrameContext {
+                ui: &ui,
+                origin: [ox, oy],
+                scale,
+                pointer: UiPointer {
                     x,
                     y,
-                    press,
-                    release,
-                ) {
-                    state.selected = index;
-                }
-            }
+                    down,
+                    clicked: press,
+                    released: release,
+                    wheel: ui.mouse_wheel(),
+                    ..UiPointer::default()
+                },
+                clock: 0.,
+            },
+            None,
+        );
+    }
+}
+
+impl Pal4MissionMenu {
+    pub(super) fn paint_native(
+        &self,
+        frame: MenuFrameContext<'_>,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) -> MenuScreenResult {
+        let MenuFrameContext {
+            ui,
+            origin: [ox, oy],
+            scale,
+            pointer,
+            ..
+        } = frame;
+        let mut state = self.state.borrow_mut();
+        let art = self.art();
+        let list = art.rect("List");
+        let rows = list_rows(list);
+        let body = rows.0;
+        let items = self
+            .game
+            .inner::<Pal4MenuState>()
+            .mission_menu_rows(state.mode != 0);
+        state.selected = state.selected.min((items.len() as i32 - 1).max(0));
+        if list.contains(pointer.x, pointer.y) && pointer.wheel != 0. {
+            state.scroll -= pointer.wheel * (body.h * 0.1).max(1.);
+        }
+        state.scroll = clamp_scroll(body, items.len(), state.scroll);
+        let (action, hovered) = self.prepare_layout(frame, &mut state, list, &items, inspection);
+        if body.w > 0. && body.h > 0. {
             let paint_ui = ui.clone();
-            let game = self.game.clone();
             let chrome = self.chrome.borrow().clone();
-            let (mode, selected, hovered, scroll) =
-                (state.mode, state.selected, state.hovered, state.scroll);
+            let (selected, scroll) = (state.selected as usize, state.scroll);
+            let visible = rows.visible(scroll, items.len());
+            let titles: Vec<_> = items[visible.clone()]
+                .iter()
+                .map(|item| item.1.to_owned())
+                .collect();
             ui.clip_rect(
                 ox + body.x * scale,
                 oy + body.y * scale,
                 ox + (body.x + body.w) * scale,
                 oy + (body.y + body.h) * scale,
                 ui_action(move || {
-                    for index in 0..count {
-                        let row_y = body.y + index as f32 * 27. - scroll;
-                        if row_y + 27. < body.y || row_y > body.y + body.h {
-                            continue;
-                        }
+                    for (index, title) in visible.clone().zip(&titles) {
+                        let row_y = rows.top(index, scroll);
                         let brush = Rect {
                             x: body.x,
                             y: row_y + 2.,
@@ -405,7 +400,7 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
                         if index == selected {
                             chrome.selection.draw(&paint_ui, brush, ox, oy, scale);
                         }
-                        if index == hovered {
+                        if Some(index) == hovered {
                             chrome.hover.draw(&paint_ui, brush, ox, oy, scale);
                         }
                         chrome.row_sep.draw(
@@ -420,11 +415,6 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
                             oy,
                             scale,
                         );
-                        let title = if mode == 0 {
-                            game.mission_name(index)
-                        } else {
-                            game.story_name(index)
-                        };
                         paint_ui.text_at_native(
                             1,
                             ox + (body.x + 7.) * scale,
@@ -442,7 +432,7 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
                 }),
             );
         }
-        if count > 0 {
+        if !items.is_empty() {
             if state.mode == 0 {
                 let pic = art.rect("ImgMission");
                 if pic.w > 0. && pic.h > 0. {
@@ -461,7 +451,7 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
                     }
                 }
                 self.text(
-                    &ui,
+                    ui,
                     art.rect("EditDescription"),
                     self.game.mission_description(state.selected),
                     ox,
@@ -477,7 +467,7 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
                     h: (story.h - 16.).max(0.),
                 };
                 self.text(
-                    &ui,
+                    ui,
                     text,
                     self.game.story_memo(state.selected),
                     ox,
@@ -486,9 +476,16 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
                 );
             }
         }
-        if !down {
-            state.held = -1;
+        match action {
+            Some(MissionAction::Mode(mode)) => {
+                state.mode = mode;
+                state.selected = 0;
+                state.scroll = 0.;
+            }
+            Some(MissionAction::Select(index)) => state.selected = index,
+            None => {}
         }
+        MenuScreenResult::default()
     }
 }
 
@@ -519,7 +516,13 @@ mod tests {
         }
     }
 
-    fn setup() -> (ComRc<IPal4MissionMenu>, Rc<RefCell<SyntheticInputBridge>>) {
+    fn setup(
+        missions: i32,
+    ) -> (
+        ComRc<IPal4MissionMenu>,
+        Rc<RefCell<SyntheticInputBridge>>,
+        Rc<RefCell<Pal4Session>>,
+    ) {
         let mut catalog = GameplayCatalog::default();
         let stats = CharacterStats {
             integers: BTreeMap::from([("CA_MAX_HP".into(), 100), ("CA_MAX_MP".into(), 20)]),
@@ -545,17 +548,26 @@ mod tests {
                 },
             );
         }
-        for trunk in 0..3 {
+        for trunk in 0..missions {
             catalog.missions.push(MissionDefinition {
                 depended_id: 0,
                 trunk,
                 quest_id: 0,
                 name: format!("Mission {trunk}"),
                 picture: String::new(),
-                description: String::new(),
+                description: format!("Details {trunk}"),
                 story_show: 0,
             });
         }
+        catalog.missions.push(MissionDefinition {
+            depended_id: 0,
+            trunk: 1,
+            quest_id: 1,
+            name: "Replacement mission".into(),
+            picture: String::new(),
+            description: "Replacement details".into(),
+            story_show: 0,
+        });
         catalog.stories.push(StoryDefinition {
             id: 0,
             name: "Story".into(),
@@ -570,16 +582,17 @@ mod tests {
         let input = Rc::new(RefCell::new(SyntheticInputBridge::new(Rc::new(
             RefCell::new(NoInput),
         ))));
-        let game = Pal4MenuState::create(session);
+        let game = Pal4MenuState::create(session.clone());
         (
             Pal4MissionMenu::create(game, InputService::create(input.clone())),
             input,
+            session,
         )
     }
 
     #[test]
     fn native_mission_menu_keyboard_and_reset() {
-        let (menu, input) = setup();
+        let (menu, input, _) = setup(3);
         let panel = menu.inner::<Pal4MissionMenu>();
         assert_eq!(panel.count(0), 3);
         assert_eq!(panel.count(1), 1);
@@ -600,5 +613,140 @@ mod tests {
         menu.reset();
         assert_eq!(panel.state.borrow().mode, 0);
         assert_eq!(panel.state.borrow().selected, 0);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn stock_mission_keeps_release_frames_and_row_bindings_consistent() {
+        use crate::{
+            loaders::cegui::ui_layout_handle::UiLayoutHandle,
+            openpal4::platforms::tests::UnrenderedFactory,
+        };
+        use radiance_scripting::services::{
+            texture_cache::ImguiTextureCache,
+            ui_host_recording::{RecordingUiHost, UiCall},
+        };
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
+            UnrenderedFactory(false),
+        ))));
+        let layout =
+            UiLayoutHandle::try_create(&vfs, "/gamedata/ui/layouts/MissionWindow.xml", cache)
+                .unwrap();
+        let art = NativeLayout(Some(layout.clone()));
+        let (menu, input, session) = setup(20);
+        menu.install(Some(layout));
+        let panel = menu.inner::<Pal4MissionMenu>();
+        let (recording, ui) = RecordingUiHost::create();
+        let render = |[x, y]: [f32; 2], down, clicked, released, wheel| {
+            recording.calls.borrow_mut().clear();
+            let mut nodes = Vec::new();
+            panel.paint_native(
+                MenuFrameContext {
+                    ui: &ui,
+                    origin: [120., 60.],
+                    scale: 1.5,
+                    pointer: UiPointer {
+                        x,
+                        y,
+                        down,
+                        clicked,
+                        released,
+                        wheel,
+                        ..UiPointer::default()
+                    },
+                    clock: 0.,
+                },
+                Some(&mut nodes),
+            );
+            nodes
+        };
+        let named = |nodes: &[UiNodeInspection], name| {
+            nodes
+                .iter()
+                .find(|node| node.name == name)
+                .cloned()
+                .unwrap()
+        };
+        let has_text = |text| {
+            recording.calls.borrow().iter().any(|call| {
+                matches!(
+                    call, UiCall::TextAt { s, .. } if s == text
+                )
+            })
+        };
+        let list = art.rect("List");
+        let rows = list_rows(list);
+        let point = [rows.0.x + 10., rows.top(1, 0.) + 10.];
+
+        let press = render(point, true, true, false, 0.);
+        let old = named(&press, "MissionRow1");
+        assert!(old.captured && has_text("Details 0"));
+        assert_eq!(old.bounds.y, 60. + rows.top(1, 0.) * 1.5);
+        session
+            .borrow_mut()
+            .state_mut()
+            .set_script_globals(vec![1, 1]);
+        let release = render(point, false, false, true, 0.);
+        assert_ne!(named(&release, "MissionRow1").binding_key, old.binding_key);
+        assert_eq!(panel.state.borrow().selected, 0);
+        assert!(has_text("Replacement mission") && has_text("Details 0"));
+
+        render(point, true, true, false, 0.);
+        let release = render(point, false, false, true, 0.);
+        assert!(named(&release, "MissionRow0").selected && has_text("Details 0"));
+        let next = render(point, false, false, false, 0.);
+        assert!(named(&next, "MissionRow1").selected && has_text("Replacement details"));
+        menu.reset();
+
+        let press = render(point, true, true, false, 0.);
+        let release = render(point, false, false, true, -3.);
+        assert_ne!(
+            named(&press, "MissionRow1").binding_key,
+            named(&release, "MissionRow1").binding_key
+        );
+        assert_eq!(panel.state.borrow().selected, 0);
+        let scroll = panel.state.borrow().scroll;
+        menu.tick();
+        assert_eq!(panel.state.borrow().scroll, scroll);
+
+        render(point, false, false, false, 100.);
+        let thumb = [list.x + list.w - 17., list.y + 31.];
+        let press = render(thumb, true, true, false, 0.);
+        assert!(named(&press, "__list_scrollbar").captured);
+        let drag = [point[0], thumb[1] + 45.];
+        let dragged = render(drag, true, false, false, 0.);
+        assert!(panel.state.borrow().scroll > 0.);
+        assert!(
+            dragged
+                .iter()
+                .filter(|node| node.name.starts_with("MissionRow"))
+                .all(|node| !node.hovered && !node.captured)
+        );
+        render(drag, false, false, true, 0.);
+
+        let bottom = render(point, false, false, false, -100.);
+        let last = bottom
+            .iter()
+            .find(|node| node.binding_key == Some(19 << 32))
+            .unwrap();
+        assert_eq!(last.bounds.height, MENU_LIST_ROW_HEIGHT * 1.5);
+        assert_eq!(
+            last.bounds.y + last.bounds.height,
+            60. + (rows.0.y + rows.0.h) * 1.5
+        );
+        input.borrow().tap(Key::Down);
+        menu.tick();
+        assert_eq!(panel.state.borrow().scroll, MENU_LIST_ROW_HEIGHT);
+
+        let scenario = art.rect("BtnScenario");
+        let tab = [scenario.x + scenario.w * 0.5, scenario.y + scenario.h * 0.5];
+        render(tab, true, true, false, 0.);
+        let release = render(tab, false, false, true, 0.);
+        assert!(named(&release, "BtnMission").selected && !named(&release, "BtnScenario").selected);
+        assert!(has_text("Replacement details") && !has_text("Memo"));
+        let story = render(tab, false, false, false, 0.);
+        assert!(named(&story, "BtnScenario").selected && has_text("Memo"));
     }
 }

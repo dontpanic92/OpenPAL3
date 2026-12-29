@@ -298,6 +298,39 @@ impl Rect {
     }
 }
 
+pub(super) const MENU_LIST_ROW_HEIGHT: f32 = 27.;
+
+#[derive(Clone, Copy)]
+pub(super) struct MenuListRows(pub Rect);
+
+impl MenuListRows {
+    pub fn slots(self) -> u32 {
+        (self.0.h / MENU_LIST_ROW_HEIGHT).ceil() as u32 + 1
+    }
+
+    pub fn visible(self, scroll: f32, count: usize) -> std::ops::Range<usize> {
+        let first = ((scroll / MENU_LIST_ROW_HEIGHT).floor() as usize).min(count);
+        let end = (((scroll + self.0.h) / MENU_LIST_ROW_HEIGHT).ceil() as usize).min(count);
+        first..end
+    }
+
+    pub fn top(self, index: usize, scroll: f32) -> f32 {
+        self.0.y + index as f32 * MENU_LIST_ROW_HEIGHT - scroll
+    }
+
+    pub fn clipped(self, index: usize, scroll: f32) -> UiRect {
+        let body = self.0;
+        let top = self.top(index, scroll);
+        let y = top.max(body.y);
+        UiRect::new(
+            body.x,
+            y,
+            body.w,
+            ((top + MENU_LIST_ROW_HEIGHT).min(body.y + body.h) - y).max(0.),
+        )
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Sprite {
     texture: i32,
