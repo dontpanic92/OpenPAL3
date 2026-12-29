@@ -11,7 +11,10 @@ use crate::loaders::cegui::ui_tree::{attach_pal4_scrollbar, build_ui_tree, sync_
 
 use super::{
     comdef::{IPal4HelpWindow, IPal4HelpWindowImpl, IPal4MenuState},
-    native_ui::{ListChrome, NativeLayout, Rect, Sprite},
+    native_ui::{
+        ListChrome, ListPainter, NativeLayout, NativeList, NativeListRow, NativeListStyle, Rect,
+        Sprite,
+    },
     ui_action::ui_action,
 };
 
@@ -174,9 +177,25 @@ fn list_body(list: Rect) -> Rect {
     }
 }
 
+const HELP_ROW_HEIGHT: f32 = 24.;
+const HELP_ROW_STYLE: NativeListStyle = NativeListStyle {
+    brush_top: 1.,
+    brush_height: 22.,
+    separator_top: 22.,
+    text_top: 6.,
+    selection_uses_hover: true,
+};
+
+fn visible_help_rows(body: Rect, count: i32, scroll: f32) -> impl Iterator<Item = (i32, f32)> {
+    (0..count).filter_map(move |index| {
+        let top = body.y + index as f32 * HELP_ROW_HEIGHT - scroll;
+        (top + HELP_ROW_HEIGHT >= body.y && top <= body.y + body.h).then_some((index, top))
+    })
+}
+
 fn clamp_scroll(rect: Rect, count: i32, scroll: f32) -> f32 {
     let page = (rect.h - 6.).max(1.);
-    let limit = (count as f32 * 24. - page).max(0.);
+    let limit = (count as f32 * HELP_ROW_HEIGHT - page).max(0.);
     scroll.clamp(0., limit)
 }
 
@@ -191,7 +210,7 @@ fn clip(ui: &ComRc<IUiHost>, r: Rect, ox: f32, oy: f32, scale: f32, body: impl F
 }
 
 fn paint_list(
-    ui: &ComRc<IUiHost>,
+    painter: ListPainter<'_>,
     game: &ComRc<IPal4MenuState>,
     chrome: &ListChrome,
     unread_icon: &Sprite,
@@ -202,84 +221,39 @@ fn paint_list(
     selected: i32,
     hovered: i32,
     scroll: f32,
-    ox: f32,
-    oy: f32,
-    scale: f32,
 ) {
     if body.w <= 0. || body.h <= 0. {
         return;
     }
-    let ui = ui.clone();
-    let game = game.clone();
-    let chrome = chrome.clone();
-    let unread_icon = unread_icon.clone();
-    clip(&ui.clone(), body, ox, oy, scale, move || {
-        for i in 0..count {
-            let row_y = body.y + i as f32 * 24. - scroll;
-            if row_y + 24. < body.y || row_y > body.y + body.h {
-                continue;
-            }
-            let brush = Rect {
-                x: body.x,
-                y: row_y + 1.,
-                w: body.w,
-                h: 22.,
-            };
-            if i == selected || i == hovered {
-                chrome.hover.draw(&ui, brush, ox, oy, scale);
-            }
-            chrome.row_sep.draw(
-                &ui,
-                Rect {
-                    x: body.x,
-                    y: row_y + 22.,
-                    w: body.w,
-                    h: 4.,
-                },
-                ox,
-                oy,
-                scale,
-            );
-            let unread = if category {
-                game.help_category_unread(i)
-            } else {
-                game.help_tip_unread(category_id, i)
-            };
-            if unread {
-                unread_icon.draw(
-                    &ui,
-                    Rect {
-                        x: body.x + 4.,
-                        y: row_y + 4.,
-                        w: 14.,
-                        h: 14.,
-                    },
-                    ox,
-                    oy,
-                    scale,
-                );
-            }
-            let text_x = body.x + if unread { 20. } else { 7. };
-            let text = if category {
-                game.help_category_name(i)
-            } else {
-                game.help_tip_title(category_id, i)
-            };
-            ui.text_at_native(
-                1,
-                ox + text_x * scale,
-                oy + (row_y + 6.) * scale,
-                13. * scale,
-                0.,
-                0.,
-                0.,
-                0.,
-                0.,
-                1.,
-                text,
-            );
-        }
-    });
+    NativeList {
+        body,
+        style: HELP_ROW_STYLE,
+        rows: visible_help_rows(body, count, scroll)
+            .map(|(index, top)| {
+                let (label, unread) = if category {
+                    (
+                        game.help_category_name(index),
+                        game.help_category_unread(index),
+                    )
+                } else {
+                    (
+                        game.help_tip_title(category_id, index),
+                        game.help_tip_unread(category_id, index),
+                    )
+                };
+                NativeListRow {
+                    top,
+                    selected: index == selected,
+                    hovered: index == hovered,
+                    label: label.to_owned(),
+                    leading_icon: unread.then(|| unread_icon.clone()),
+                    gray: 0.,
+                    extra_cells: Vec::new(),
+                }
+            })
+            .collect(),
+    }
+    .paint(painter, chrome);
 }
 
 impl IPal4HelpWindowImpl for Pal4HelpWindow {
@@ -525,16 +499,12 @@ impl IPal4HelpWindowImpl for Pal4HelpWindow {
         }
         if body1.w > 0. && body1.h > 0. {
             state.hovered_cat = -1;
-            for i in 0..cat_count {
-                let row_y = body1.y + i as f32 * 24. - state.cat_scroll;
-                if row_y + 24. < body1.y || row_y > body1.y + body1.h {
-                    continue;
-                }
+            for (i, row_y) in visible_help_rows(body1, cat_count, state.cat_scroll) {
                 let row = Rect {
                     x: body1.x,
                     y: row_y,
                     w: body1.w,
-                    h: 24.,
+                    h: HELP_ROW_HEIGHT,
                 };
                 if body1.contains(x, y) && row.contains(x, y) {
                     state.hovered_cat = i;
@@ -559,7 +529,7 @@ impl IPal4HelpWindowImpl for Pal4HelpWindow {
             }
         }
         paint_list(
-            &ui,
+            ListPainter::new(&ui, [ox, oy], scale),
             &self.game,
             &self.chrome.borrow(),
             &self.unread_icon.borrow(),
@@ -570,9 +540,6 @@ impl IPal4HelpWindowImpl for Pal4HelpWindow {
             state.cat,
             state.hovered_cat,
             state.cat_scroll,
-            ox,
-            oy,
-            scale,
         );
 
         let cat_id = self.category(&mut state);
@@ -594,16 +561,12 @@ impl IPal4HelpWindowImpl for Pal4HelpWindow {
         }
         if body2.w > 0. && body2.h > 0. {
             state.hovered_tip = -1;
-            for i in 0..tip_count {
-                let row_y = body2.y + i as f32 * 24. - state.tip_scroll;
-                if row_y + 24. < body2.y || row_y > body2.y + body2.h {
-                    continue;
-                }
+            for (i, row_y) in visible_help_rows(body2, tip_count, state.tip_scroll) {
                 let row = Rect {
                     x: body2.x,
                     y: row_y,
                     w: body2.w,
-                    h: 24.,
+                    h: HELP_ROW_HEIGHT,
                 };
                 if body2.contains(x, y) && row.contains(x, y) {
                     state.hovered_tip = i;
@@ -626,7 +589,7 @@ impl IPal4HelpWindowImpl for Pal4HelpWindow {
             }
         }
         paint_list(
-            &ui,
+            ListPainter::new(&ui, [ox, oy], scale),
             &self.game,
             &self.chrome.borrow(),
             &self.unread_icon.borrow(),
@@ -637,9 +600,6 @@ impl IPal4HelpWindowImpl for Pal4HelpWindow {
             state.tip,
             state.hovered_tip,
             state.tip_scroll,
-            ox,
-            oy,
-            scale,
         );
 
         let text = if cat_id >= 0 && tip_count > 0 {

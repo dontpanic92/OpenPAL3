@@ -22,8 +22,8 @@ use super::{
     },
     menu_preview::PreviewGesture,
     native_ui::{
-        ArtworkBindings, ListChrome, MenuFrameContext, MenuScreenAction, MenuScreenResult,
-        NativeLayout, Rect, Sprite, bitmap_level, hit_button,
+        ArtworkBindings, ListChrome, ListPainter, MenuFrameContext, MenuScreenAction,
+        MenuScreenResult, NativeLayout, NativeTable, Rect, Sprite, bitmap_level, hit_button,
     },
     ui_action::ui_action,
 };
@@ -442,118 +442,49 @@ impl Pal4MenuShell {
             ui.pixel_aligned_native(list.w * scale * if tab == 1 { 0.5 } else { 0.6 }) / scale;
         let column1 =
             ui.pixel_aligned_native(list.w * scale * if tab == 1 { 0.4 } else { 0.35 }) / scale;
-        let paint_ui = ui.clone();
-        let header_col_sep = chrome.col_sep.clone();
-        ui.clip_rect(
-            ox + header.x * scale,
-            oy + header.y * scale,
-            ox + (header.x + header.w) * scale,
-            oy + (header.y + header.h) * scale,
-            ui_action(move || {
-                let mut seg = header.x;
-                for (i, width) in [column0, column1].iter().enumerate() {
-                    header_col_sep.draw(
-                        &paint_ui,
-                        Rect {
-                            x: seg + width - 2.,
-                            y: header.y,
-                            w: 2.,
-                            h: header.h,
-                        },
-                        ox,
-                        oy,
-                        scale,
-                    );
-                    headers[i].draw(
-                        &paint_ui,
-                        Rect {
-                            x: seg + (width - 42.) * 0.5,
-                            y: header.y + 2.5,
-                            w: 37.,
-                            h: 17.,
-                        },
-                        ox,
-                        oy,
-                        scale,
-                    );
-                    seg += width;
-                }
-            }),
-        );
-        chrome.row_sep.draw(
-            ui,
+        let painter = ListPainter::new(ui, [ox, oy], scale);
+        let table = NativeTable {
+            columns: [column0, column1],
+        };
+        table.paint_header(
+            painter,
+            &chrome,
+            header,
             Rect {
                 x: body.x,
                 y: body.y - 4.,
                 w: body.w,
                 h: 4.,
             },
-            ox,
-            oy,
-            scale,
+            [(&headers[0], 37.), (&headers[1], 37.)],
+            true,
         );
-        let paint_ui = ui.clone();
-        let body_chrome = chrome.clone();
-        let shell = ComRc::<IPal4MenuShell>::from_self(self);
-        ui.clip_rect(
-            ox + body.x * scale,
-            oy + body.y * scale,
-            ox + (body.x + body.w) * scale,
-            oy + (body.y + body.h) * scale,
-            ui_action(move || {
-                let mut edge = body.x - 2.;
-                for width in [column0, column1] {
-                    edge += width;
-                    body_chrome.col_sep.draw(
-                        &paint_ui,
-                        Rect {
-                            x: edge,
-                            y: body.y,
-                            w: 2.,
-                            h: body.h,
-                        },
-                        ox,
-                        oy,
+        table.paint_body(painter, &chrome, body, |painter, chrome| {
+            for row in &rows {
+                chrome.paint_separator(painter, body, row.separator_y);
+            }
+            for row in &rows {
+                chrome.paint_brushes(
+                    painter,
+                    row.paint,
+                    selected == row.index,
+                    hovered == row.index,
+                    false,
+                );
+                if let Some((id, quantity)) = row.cell.filter(|cell| cell.0 > 0) {
+                    self.paint_item_cells(
+                        ui,
+                        tab,
+                        role,
+                        id,
+                        quantity,
+                        [ox, oy],
                         scale,
+                        row.text_cells([column0, column1]),
                     );
                 }
-                for row in &rows {
-                    body_chrome.row_sep.draw(
-                        &paint_ui,
-                        Rect {
-                            x: body.x,
-                            y: row.separator_y,
-                            w: body.w,
-                            h: 4.,
-                        },
-                        ox,
-                        oy,
-                        scale,
-                    );
-                }
-                for row in &rows {
-                    let r = row.paint;
-                    if selected == row.index {
-                        body_chrome.selection.draw(&paint_ui, r, ox, oy, scale);
-                    }
-                    if hovered == row.index {
-                        body_chrome.hover.draw(&paint_ui, r, ox, oy, scale);
-                    }
-                    if let Some((id, quantity)) = row.cell.filter(|cell| cell.0 > 0) {
-                        shell.inner::<Pal4MenuShell>().paint_item_cells(
-                            &paint_ui,
-                            tab,
-                            role,
-                            id,
-                            quantity,
-                            [ox, oy],
-                            scale,
-                            row.text_cells([column0, column1]),
-                        );
-                    }
-                }
-            }),
-        );
+            }
+        });
         let ScrollbarGeometry {
             up,
             down: bottom,

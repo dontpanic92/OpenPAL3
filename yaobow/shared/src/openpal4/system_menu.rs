@@ -17,7 +17,9 @@ use super::agent_ui_inspection::{BoundsSpace, InspectionCollector, SystemDetails
 use super::{
     comdef::{IPal4MenuState, IPal4SystemMenu, IPal4SystemMenuImpl},
     common_dialog::{DialogButtons, DialogResult, MenuDialogs},
-    native_ui::{MenuFrameContext, NativeLayout, Rect, SaveRows, hit_button},
+    native_ui::{
+        ListPainter, MenuFrameContext, NativeLayout, Rect, SaveRowWindow, SaveRows, hit_button,
+    },
     save_slots::Pal4SaveSlots,
     ui_action::ui_action,
 };
@@ -320,7 +322,7 @@ impl Pal4SystemMenu {
         &self,
         frame: MenuFrameContext<'_>,
         layout: &ComRc<IUiLayoutHandle>,
-        list: Rect,
+        window: SaveRowWindow,
         state: &State,
         #[cfg(feature = "agent")] inspection: Option<&mut InspectionCollector<'_>>,
     ) -> Vec<UiEvent> {
@@ -355,18 +357,22 @@ impl Pal4SystemMenu {
         for node in tree.roots_mut() {
             let id = node.id as i32;
             if (SLOT_ROW..SLOT_ARROW + 2).contains(&node.id) {
-                let viewport = list.w > 34. && list.h > 0.;
+                let viewport = window.bounds.w > 34. && window.bounds.h > 0.;
                 node.visible = viewport && state.mode < 2;
                 let r = if node.id < SLOT_ARROW {
                     let visible = (node.id - SLOT_ROW) as i32;
-                    let slot = state.page * 10 + state.first + visible + 1;
-                    node.binding_key = Some(((state.mode as u64) << 32) | slot as u64);
-                    node.set_selected(state.first + visible == state.selected);
-                    SaveRows::row(list, visible)
+                    let Some(row) = window.row(visible) else {
+                        node.visible = false;
+                        node.binding_key = None;
+                        continue;
+                    };
+                    node.binding_key = Some(((state.mode as u64) << 32) | row.slot as u64);
+                    node.set_selected(row.selected);
+                    row.bounds
                 } else {
-                    SaveRows::arrow(list, (node.id - SLOT_ARROW) as i32)
+                    SaveRows::arrow(window.bounds, (node.id - SLOT_ARROW) as i32)
                 };
-                node.rect = UiRect::new(r.x, r.y, r.w, r.h.min((list.y + list.h - r.y).max(0.)));
+                node.rect = window.hit_bounds(r);
                 continue;
             }
             if node.name == "__page_marker" {
@@ -972,11 +978,17 @@ impl Pal4SystemMenu {
                 Self::scroll_rows(&mut state, 1);
             }
         }
+        let window = SaveRowWindow {
+            bounds: list,
+            page: state.page,
+            first: state.first,
+            selected: state.selected,
+        };
         let events = if let Some(handle) = &layout.0 {
             self.paint_controls(
                 frame,
                 handle,
-                list,
+                window,
                 &state,
                 #[cfg(feature = "agent")]
                 inspection.as_deref_mut(),
@@ -989,15 +1001,9 @@ impl Pal4SystemMenu {
                 self.page_text(ui, page, ox, oy, scale, &state);
             }
             rows.paint(
-                ui,
+                ListPainter::new(ui, frame.origin, scale),
                 &self.game.save_slots(),
-                list,
-                state.page,
-                state.first,
-                state.selected,
-                ox,
-                oy,
-                scale,
+                window,
             );
         }
         if state.mode == 2 {

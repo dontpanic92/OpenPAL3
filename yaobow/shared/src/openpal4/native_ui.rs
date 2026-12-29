@@ -3,10 +3,7 @@ use std::cell::RefCell;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{
-        ControlKind, UiNode, UiPointer, UiRect, UiSurface, UiTree, UiTreeFrame,
-        surface::draw_visual,
-    },
+    ui::{ControlKind, UiNode, UiPointer, UiRect, UiSurface, UiTree, UiTreeFrame},
 };
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
@@ -19,6 +16,9 @@ use super::{
     comdef::{IPal4MenuShell, IPal4SaveSlots},
     ui_action::ui_action,
 };
+
+mod list;
+pub(super) use list::{ListPainter, NativeList, NativeListRow, NativeListStyle, NativeTable};
 
 #[derive(Clone, Copy)]
 pub(super) struct MenuFrameContext<'a> {
@@ -142,6 +142,23 @@ impl<'a> NativePainter<'a> {
         self.draw_label(bounds, text, gray, false, false);
     }
 
+    fn draw_native_label(self, x: f32, y: f32, width: f32, gray: f32, text: &str) {
+        let [x, y] = self.point(x, y);
+        self.ui.text_at_native(
+            1,
+            x,
+            y,
+            13. * self.scale,
+            width * self.scale,
+            0.,
+            gray,
+            gray,
+            gray,
+            1.,
+            text,
+        );
+    }
+
     fn draw_label(self, bounds: Rect, text: &str, gray: f32, centered: bool, wrap: bool) {
         let offset = if centered {
             ((bounds.w - self.ui.text_width_native(1, 13., text)) / 2.).max(0.)
@@ -150,18 +167,11 @@ impl<'a> NativePainter<'a> {
         };
         let text = text.to_owned();
         self.clipped(bounds, move |painter| {
-            let [x, y] = painter.point(bounds.x + offset, bounds.y);
-            painter.ui.text_at_native(
-                1,
-                x,
-                y,
-                13. * painter.scale,
-                if wrap { bounds.w * painter.scale } else { 0. },
-                0.,
+            painter.draw_native_label(
+                bounds.x + offset,
+                bounds.y,
+                if wrap { bounds.w } else { 0. },
                 gray,
-                gray,
-                gray,
-                1.,
                 &text,
             );
         });
@@ -1035,6 +1045,36 @@ pub(crate) struct SaveRows {
     arrows: Vec<Sprite>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct SaveRowWindow {
+    pub bounds: Rect,
+    pub page: i32,
+    pub first: i32,
+    pub selected: i32,
+}
+
+pub(super) struct SaveRow {
+    pub slot: i32,
+    pub selected: bool,
+    pub bounds: Rect,
+}
+
+impl SaveRowWindow {
+    pub fn row(self, visible: i32) -> Option<SaveRow> {
+        let index = self.first + visible;
+        (0..10).contains(&index).then(|| SaveRow {
+            slot: self.page * 10 + index + 1,
+            selected: self.selected == index,
+            bounds: SaveRows::row(self.bounds, visible),
+        })
+    }
+
+    pub fn hit_bounds(self, mut rect: Rect) -> UiRect {
+        rect.h = rect.h.min((self.bounds.y + self.bounds.h - rect.y).max(0.));
+        UiRect::new(rect.x, rect.y, rect.w, rect.h)
+    }
+}
+
 impl SaveRows {
     pub fn new(handle: Option<ComRc<IUiLayoutHandle>>, mask: &str) -> Self {
         let art = NativeLayout(handle);
@@ -1080,47 +1120,35 @@ impl SaveRows {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn paint(
         &self,
-        surface: &dyn UiSurface,
+        painter: ListPainter<'_>,
         slots: &ComRc<IPal4SaveSlots>,
-        list: Rect,
-        page: i32,
-        first: i32,
-        selected: i32,
-        ox: f32,
-        oy: f32,
-        scale: f32,
+        window: SaveRowWindow,
     ) {
-        let screen =
-            |r: Rect| UiRect::new(ox + r.x * scale, oy + r.y * scale, r.w * scale, r.h * scale);
-        let draw =
-            |sprite: &Sprite, rect| draw_visual(surface, &sprite.to_ui_visual(), screen(rect));
-        let text = |x, y, width, value: &str| {
-            let rect = screen(Rect {
-                x,
-                y,
-                w: width,
-                h: 20.,
-            });
-            surface.clip_rect(rect, &mut || {
-                surface.draw_font_line(1, [rect.x, rect.y], 13. * scale, [0., 0., 0., 1.], value);
-            });
-        };
-        surface.clip_rect(screen(list), &mut || {
-            for visible in 0..4 {
-                let index = first + visible;
-                if index >= 10 {
-                    continue;
-                }
-                let slot = page * 10 + index + 1;
-                let r = Self::row(list, visible);
+        painter.clipped(window.bounds, |painter| {
+            let text = |x, y, width, value: &str| {
+                painter.clipped_label(
+                    Rect {
+                        x,
+                        y,
+                        w: width,
+                        h: 20.,
+                    },
+                    value,
+                )
+            };
+            for SaveRow {
+                slot,
+                selected,
+                bounds: r,
+            } in (0..4).filter_map(|index| window.row(index))
+            {
                 let status = slots.status(slot);
                 if self.frames.len() == 3 {
-                    draw(&self.frames[usize::from(status == 1)], r);
-                    if selected == index {
-                        draw(&self.frames[2], r);
+                    painter.sprite(&self.frames[usize::from(status == 1)], r);
+                    if selected {
+                        painter.sprite(&self.frames[2], r);
                     }
                 }
                 text(r.x + 7., r.y + 35., 26., &slot.to_string());
@@ -1130,7 +1158,7 @@ impl SaveRows {
                         .ok()
                         .and_then(|i| self.portraits.get(i))
                     {
-                        draw(
+                        painter.sprite(
                             portrait,
                             Rect {
                                 x: r.x + 26.,
@@ -1151,14 +1179,14 @@ impl SaveRows {
                     text(r.x + 324., r.y + 37., 162., slots.detail(slot, 1));
                     text(r.x + 258., r.y + 64., 228., slots.detail(slot, 3));
                     if let Some(image) = slots.thumbnail(slot) {
-                        surface.draw_texture(
+                        painter.texture(
                             image.com_id(),
-                            screen(Rect {
+                            Rect {
                                 x: r.x + 495.,
                                 y: r.y + 7.,
                                 w: 98.,
                                 h: 75.,
-                            }),
+                            },
                         );
                     }
                 } else if status == 2 {
@@ -1168,7 +1196,7 @@ impl SaveRows {
         });
         if self.arrows.len() == 2 {
             for (direction, arrow) in self.arrows.iter().enumerate() {
-                draw(arrow, Self::arrow(list, direction as i32));
+                painter.sprite(arrow, Self::arrow(window.bounds, direction as i32));
             }
         }
     }

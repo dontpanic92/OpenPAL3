@@ -15,14 +15,21 @@ use super::{
     comdef::{IPal4MenuState, IPal4MissionMenu, IPal4MissionMenuImpl},
     menu_state::Pal4MenuState,
     native_ui::{
-        ListChrome, MenuFrameContext, MenuListGeometry, MenuListState, MenuScreenResult,
-        NativeLayout, Rect, hit_button,
+        ListChrome, ListPainter, MenuFrameContext, MenuListGeometry, MenuListState,
+        MenuScreenResult, NativeLayout, NativeList, NativeListRow, NativeListStyle,
+        NativeTextBlock, Rect, Sprite, hit_button,
     },
-    ui_action::ui_action,
 };
 
 const FIRST_ROW: u32 = 0x10000;
 const SCROLLBAR: u32 = u32::MAX - 10;
+const ROW_STYLE: NativeListStyle = NativeListStyle {
+    brush_top: 2.,
+    brush_height: 24.,
+    separator_top: 25.,
+    text_top: 8.,
+    selection_uses_hover: false,
+};
 
 enum MissionAction {
     Mode(i32),
@@ -202,35 +209,6 @@ impl Pal4MissionMenu {
         }
         (action, hovered)
     }
-
-    fn text(&self, ui: &ComRc<IUiHost>, rect: Rect, text: &str, ox: f32, oy: f32, scale: f32) {
-        if rect.w <= 0. || rect.h <= 0. {
-            return;
-        }
-        let ui_paint = ui.clone();
-        let text = text.to_owned();
-        ui.clip_rect(
-            ox + rect.x * scale,
-            oy + rect.y * scale,
-            ox + (rect.x + rect.w) * scale,
-            oy + (rect.y + rect.h) * scale,
-            ui_action(move || {
-                ui_paint.text_at_native_sc(
-                    1,
-                    ox + rect.x * scale,
-                    oy + rect.y * scale,
-                    13. * scale,
-                    rect.w * scale,
-                    10. * scale,
-                    0.,
-                    0.,
-                    0.,
-                    1.,
-                    &text,
-                )
-            }),
-        );
-    }
 }
 
 impl IPal4MissionMenuImpl for Pal4MissionMenu {
@@ -327,107 +305,50 @@ impl Pal4MissionMenu {
         frame: MenuFrameContext<'_>,
         inspection: Option<&mut Vec<UiNodeInspection>>,
     ) -> MenuScreenResult {
-        let MenuFrameContext {
-            ui,
-            origin: [ox, oy],
-            scale,
-            pointer,
-            ..
-        } = frame;
         let mut state = self.state.borrow_mut();
         let art = self.art();
         let rows = MenuListGeometry::new(art.rect("List"), 0.);
-        let body = rows.body;
         let items = self
             .game
             .inner::<Pal4MenuState>()
             .mission_menu_rows(state.mode != 0);
-        state.list.update_pointer(rows, items.len() as i32, pointer);
+        state
+            .list
+            .update_pointer(rows, items.len() as i32, frame.pointer);
         let (action, hovered) = self.prepare_layout(frame, &mut state, rows, &items, inspection);
-        if body.w > 0. && body.h > 0. {
-            let paint_ui = ui.clone();
-            let chrome = self.chrome.borrow().clone();
-            let (selected, scroll) = (state.list.selected as usize, state.list.scroll);
-            let visible = rows.visible(scroll, items.len());
-            let titles: Vec<_> = items[visible.clone()]
-                .iter()
-                .map(|item| item.1.to_owned())
-                .collect();
-            ui.clip_rect(
-                ox + body.x * scale,
-                oy + body.y * scale,
-                ox + (body.x + body.w) * scale,
-                oy + (body.y + body.h) * scale,
-                ui_action(move || {
-                    for (index, title) in visible.clone().zip(&titles) {
-                        let row_y = rows.top(index, scroll);
-                        let brush = Rect {
-                            x: body.x,
-                            y: row_y + 2.,
-                            w: body.w,
-                            h: 24.,
-                        };
-                        if index == selected {
-                            chrome.selection.draw(&paint_ui, brush, ox, oy, scale);
-                        }
-                        if Some(index) == hovered {
-                            chrome.hover.draw(&paint_ui, brush, ox, oy, scale);
-                        }
-                        chrome.row_sep.draw(
-                            &paint_ui,
-                            Rect {
-                                x: body.x,
-                                y: row_y + 25.,
-                                w: body.w,
-                                h: 4.,
-                            },
-                            ox,
-                            oy,
-                            scale,
-                        );
-                        paint_ui.text_at_native(
-                            1,
-                            ox + (body.x + 7.) * scale,
-                            oy + (row_y + 8.) * scale,
-                            13. * scale,
-                            0.,
-                            0.,
-                            0.,
-                            0.,
-                            0.,
-                            1.,
-                            title,
-                        );
-                    }
-                }),
-            );
+        let painter = frame.painter();
+        let (selected, scroll) = (state.list.selected, state.list.scroll);
+        NativeList {
+            body: rows.body,
+            style: ROW_STYLE,
+            rows: rows
+                .visible(scroll, items.len())
+                .map(|index| NativeListRow {
+                    top: rows.top(index, scroll),
+                    selected: index == selected as usize,
+                    hovered: Some(index) == hovered,
+                    label: items[index].1.to_owned(),
+                    leading_icon: None,
+                    gray: 0.,
+                    extra_cells: Vec::new(),
+                })
+                .collect(),
         }
+        .paint(
+            ListPainter::new(frame.ui, frame.origin, frame.scale),
+            &self.chrome.borrow(),
+        );
         if !items.is_empty() {
             if state.mode == 0 {
                 let pic = art.rect("ImgMission");
-                if pic.w > 0. && pic.h > 0. {
-                    if let Some(image) = self.game.mission_picture(state.list.selected) {
-                        ui.image_rect(
-                            image.com_id(),
-                            ox + pic.x * scale,
-                            oy + pic.y * scale,
-                            ox + (pic.x + pic.w) * scale,
-                            oy + (pic.y + pic.h) * scale,
-                            0.,
-                            0.,
-                            1.,
-                            1.,
-                        );
-                    }
+                if pic.w > 0.
+                    && pic.h > 0.
+                    && let Some(image) = self.game.mission_picture(selected)
+                {
+                    painter.sprite(&Sprite::from_parts(image.com_id(), [0., 0., 1., 1.]), pic);
                 }
-                self.text(
-                    ui,
-                    art.rect("EditDescription"),
-                    self.game.mission_description(state.list.selected),
-                    ox,
-                    oy,
-                    scale,
-                );
+                NativeTextBlock::new(art.rect("EditDescription"), 1, 10.)
+                    .paint(painter, self.game.mission_description(selected));
             } else {
                 let story = art.rect("ListStory");
                 let text = Rect {
@@ -436,14 +357,7 @@ impl Pal4MissionMenu {
                     w: (story.w - 44.).max(0.),
                     h: (story.h - 16.).max(0.),
                 };
-                self.text(
-                    ui,
-                    text,
-                    self.game.story_memo(state.list.selected),
-                    ox,
-                    oy,
-                    scale,
-                );
+                NativeTextBlock::new(text, 1, 10.).paint(painter, self.game.story_memo(selected));
             }
         }
         match action {

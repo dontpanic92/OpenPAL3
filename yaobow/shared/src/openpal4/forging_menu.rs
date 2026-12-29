@@ -15,8 +15,9 @@ use super::{
     comdef::{IPal4ForgingMenu, IPal4ForgingMenuImpl, IPal4MenuState},
     common_dialog::{DialogButtons, DialogResult, MenuDialogs},
     native_ui::{
-        ListChrome, MenuFrameContext, MenuListGeometry, MenuListState, MenuPreview,
-        MenuScreenAction, MenuScreenResult, NativeLayout, Rect, Sprite, hit_button,
+        ListChrome, ListPainter, MenuFrameContext, MenuListGeometry, MenuListState, MenuPreview,
+        MenuScreenAction, MenuScreenResult, NativeLayout, NativeList, NativeListRow,
+        NativeListStyle, NativeTable, Rect, Sprite, hit_button,
     },
     ui_action::ui_action,
 };
@@ -32,6 +33,13 @@ const MODES: [&str; 3] = ["ButtonFound", "ButtonSmithery", "ButtonAddMagic"];
 const RECIPE_ROW: u32 = 0x10000;
 const EQUIPMENT_ROW: u32 = 0x20000;
 const RECIPE_SCROLLBAR: u32 = u32::MAX - 10;
+const ROW_STYLE: NativeListStyle = NativeListStyle {
+    brush_top: 2.,
+    brush_height: 24.,
+    separator_top: 25.,
+    text_top: 8.,
+    selection_uses_hover: false,
+};
 
 enum ForgingAction {
     Mode(i32),
@@ -441,101 +449,32 @@ impl Pal4ForgingMenu {
 
     fn header(
         &self,
-        ui: &ComRc<IUiHost>,
+        painter: ListPainter<'_>,
         list: Rect,
-        widths: [f32; 3],
+        table: &NativeTable<3>,
         labels: [usize; 3],
         label_widths: [f32; 3],
-        ox: f32,
-        oy: f32,
-        scale: f32,
     ) {
         let chrome = self.chrome.borrow();
         let headers = self.headers.borrow();
-        let header = Rect {
-            x: list.x + 2.,
-            y: list.y + 2.,
-            w: (list.w - 36.).max(0.),
-            h: 22.,
-        };
-        if header.w <= 0. {
-            return;
-        }
-        let mut x = header.x;
-        for i in 0..3 {
-            let w = widths[i] * list.w;
-            if widths[i] <= 0. {
-                continue;
-            }
-            chrome.col_sep.draw(
-                ui,
-                Rect {
-                    x: x + w - 2.,
-                    y: header.y,
-                    w: 2.,
-                    h: header.h,
-                },
-                ox,
-                oy,
-                scale,
-            );
-            headers[labels[i]].draw(
-                ui,
-                Rect {
-                    x: x + (w - label_widths[i] - 5.) * 0.5,
-                    y: header.y + 2.5,
-                    w: label_widths[i],
-                    h: 17.,
-                },
-                ox,
-                oy,
-                scale,
-            );
-            x += w;
-        }
-        chrome.row_sep.draw(
-            ui,
+        table.paint_header(
+            painter,
+            &chrome,
+            Rect {
+                x: list.x + 2.,
+                y: list.y + 2.,
+                w: (list.w - 36.).max(0.),
+                h: 22.,
+            },
             Rect {
                 x: list.x + 2.,
                 y: list.y + 24.,
                 w: (list.w - 34.).max(0.),
                 h: 4.,
             },
-            ox,
-            oy,
-            scale,
+            std::array::from_fn(|i| (&headers[labels[i]], label_widths[i])),
+            false,
         );
-    }
-
-    fn dividers(
-        ui: &ComRc<IUiHost>,
-        chrome: &ListChrome,
-        list: Rect,
-        body: Rect,
-        widths: [f32; 3],
-        ox: f32,
-        oy: f32,
-        scale: f32,
-    ) {
-        let mut x = body.x;
-        for width in widths {
-            if width <= 0. {
-                continue;
-            }
-            x += width * list.w;
-            chrome.col_sep.draw(
-                ui,
-                Rect {
-                    x: x - 2.,
-                    y: body.y,
-                    w: 2.,
-                    h: body.h,
-                },
-                ox,
-                oy,
-                scale,
-            );
-        }
     }
 
     fn dialog(
@@ -719,98 +658,41 @@ impl Pal4ForgingMenu {
                 }
             }
         }
+        let painter = ListPainter::new(ui, context.origin, scale);
         if state.mode > 0 {
-            self.header(
-                ui,
-                eq_list,
-                [0.50, 0.395, 0.],
-                [0, 2, 0],
-                [37., 37., 0.],
-                ox,
-                oy,
-                scale,
-            );
+            let table = NativeTable {
+                columns: [0.50, 0.395, 0.].map(|width| width * eq_list.w),
+            };
+            self.header(painter, eq_list, &table, [0, 2, 0], [37., 37., 0.]);
             let body = equipment.body;
             if body.w > 0. && body.h > 0. {
-                let paint_ui = ui.clone();
-                let game = self.game.clone();
-                let chrome = self.chrome.borrow().clone();
-                let (selected, hovered) = (state.equip, state.hovered_eq);
-                ui.clip_rect(
-                    ox + body.x * scale,
-                    oy + body.y * scale,
-                    ox + (body.x + body.w) * scale,
-                    oy + (body.y + body.h) * scale,
-                    ui_action(move || {
-                        Self::dividers(
-                            &paint_ui,
-                            &chrome,
-                            eq_list,
-                            body,
-                            [0.50, 0.395, 0.],
-                            ox,
-                            oy,
-                            scale,
-                        );
-                        for slot in 0..6 {
-                            let id = game.equipped_item(role, slot);
-                            if id <= 0 {
-                                continue;
-                            }
-                            let row_y = equipment.top(slot as usize, 0.);
-                            let brush = Rect {
-                                x: body.x,
-                                y: row_y + 2.,
-                                w: body.w,
-                                h: 24.,
-                            };
-                            if slot == selected {
-                                chrome.selection.draw(&paint_ui, brush, ox, oy, scale);
-                            }
-                            if slot == hovered {
-                                chrome.hover.draw(&paint_ui, brush, ox, oy, scale);
-                            }
-                            chrome.row_sep.draw(
-                                &paint_ui,
-                                Rect {
-                                    x: body.x,
-                                    y: row_y + 25.,
-                                    w: body.w,
-                                    h: 4.,
-                                },
-                                ox,
-                                oy,
-                                scale,
-                            );
-                            paint_ui.text_at_native(
-                                1,
-                                ox + (body.x + 7.) * scale,
-                                oy + (row_y + 8.) * scale,
-                                13. * scale,
-                                0.,
-                                0.,
-                                0.,
-                                0.,
-                                0.,
-                                1.,
-                                game.item_name(id),
-                            );
-                            paint_ui.text_at_native(
-                                1,
-                                ox + (body.x + 0.50 * eq_list.w + (0.395 * eq_list.w - 18.) * 0.5)
-                                    * scale,
-                                oy + (row_y + 8.) * scale,
-                                13. * scale,
-                                0.,
-                                0.,
-                                0.,
-                                0.,
-                                0.,
-                                1.,
-                                &game.equipment_level_limit(role, id).to_string(),
-                            );
-                        }
-                    }),
+                let [name_width, level_width, _] = table.columns;
+                let level_x = body.x + name_width + (level_width - 18.) * 0.5;
+                let rows = (0..6)
+                    .filter_map(|slot| {
+                        let id = self.game.equipped_item(role, slot);
+                        (id > 0).then(|| NativeListRow {
+                            top: equipment.top(slot as usize, 0.),
+                            selected: slot == state.equip,
+                            hovered: slot == state.hovered_eq,
+                            label: self.game.item_name(id).to_owned(),
+                            leading_icon: None,
+                            gray: 0.,
+                            extra_cells: vec![(
+                                level_x,
+                                self.game.equipment_level_limit(role, id).to_string(),
+                            )],
+                        })
+                    })
+                    .collect();
+                table.paint_list(
+                    painter,
+                    &self.chrome.borrow(),
+                    NativeList {
+                        body,
+                        style: ROW_STYLE,
+                        rows,
+                    },
                 );
             }
             let eq = self.game.equipped_item(role, state.equip);
@@ -838,11 +720,14 @@ impl Pal4ForgingMenu {
             }
         }
         let list = rx_list;
-        let widths = [
-            0.50,
-            if state.mode == 0 { 0.197 } else { 0.395 },
-            if state.mode == 0 { 0.197 } else { 0. },
-        ];
+        let table = NativeTable {
+            columns: [
+                0.50,
+                if state.mode == 0 { 0.197 } else { 0.395 },
+                if state.mode == 0 { 0.197 } else { 0. },
+            ]
+            .map(|width| width * list.w),
+        };
         let label = if state.mode == 0 {
             1
         } else if state.mode == 1 {
@@ -851,129 +736,69 @@ impl Pal4ForgingMenu {
             4
         };
         self.header(
-            ui,
+            painter,
             list,
-            widths,
+            &table,
             [0, label, 2],
             [37., if state.mode == 0 { 37. } else { 73. }, 37.],
-            ox,
-            oy,
-            scale,
         );
         let body = recipes.body;
         if body.w > 0. && body.h > 0. {
-            let paint_ui = ui.clone();
-            let game = self.game.clone();
-            let chrome = self.chrome.borrow().clone();
+            let game = &self.game;
             let (mode, selected, hovered, scroll) = (
                 state.mode,
                 state.recipes.selected,
                 state.hovered_rx,
                 state.recipes.scroll,
             );
-            ui.clip_rect(
-                ox + body.x * scale,
-                oy + body.y * scale,
-                ox + (body.x + body.w) * scale,
-                oy + (body.y + body.h) * scale,
-                ui_action(move || {
-                    Self::dividers(&paint_ui, &chrome, list, body, widths, ox, oy, scale);
-                    for index in recipes.visible(scroll, count as usize) {
-                        let row_y = recipes.top(index, scroll);
-                        let index = index as i32;
-                        let brush = Rect {
-                            x: body.x,
-                            y: row_y + 2.,
-                            w: body.w,
-                            h: 24.,
-                        };
-                        if index == selected {
-                            chrome.selection.draw(&paint_ui, brush, ox, oy, scale);
-                        }
-                        if index == hovered {
-                            chrome.hover.draw(&paint_ui, brush, ox, oy, scale);
-                        }
-                        chrome.row_sep.draw(
-                            &paint_ui,
-                            Rect {
-                                x: body.x,
-                                y: row_y + 25.,
-                                w: body.w,
-                                h: 4.,
-                            },
-                            ox,
-                            oy,
-                            scale,
-                        );
-                        let id = game.prescription_id(mode, index);
-                        let gray = if mode == 0 && !game.can_forge(id) {
+            let [name_width, middle_width, last_width] = table.columns;
+            let middle = body.x + name_width;
+            let rows = recipes
+                .visible(scroll, count as usize)
+                .map(|row| {
+                    let index = row as i32;
+                    let id = game.prescription_id(mode, index);
+                    let extra_cells = if mode == 0 {
+                        let product = game.prescription_product(id);
+                        vec![
+                            (
+                                middle + (middle_width - 26.) * 0.5,
+                                equipment_kind(game.equipment_kind(product)).to_owned(),
+                            ),
+                            (
+                                middle + middle_width + (last_width - 18.) * 0.5,
+                                game.equipment_level_limit(role, product).to_string(),
+                            ),
+                        ]
+                    } else {
+                        vec![(
+                            middle + (middle_width - 18.) * 0.5,
+                            game.prescription_need_potential(id).to_string(),
+                        )]
+                    };
+                    NativeListRow {
+                        top: recipes.top(row, scroll),
+                        selected: index == selected,
+                        hovered: index == hovered,
+                        label: game.prescription_name(id).to_owned(),
+                        leading_icon: None,
+                        gray: if mode == 0 && !game.can_forge(id) {
                             0.5
                         } else {
                             0.
-                        };
-                        paint_ui.text_at_native(
-                            1,
-                            ox + (body.x + 7.) * scale,
-                            oy + (row_y + 8.) * scale,
-                            13. * scale,
-                            0.,
-                            0.,
-                            gray,
-                            gray,
-                            gray,
-                            1.,
-                            game.prescription_name(id),
-                        );
-                        let col1 = body.x + widths[0] * list.w;
-                        let col1w = widths[1] * list.w;
-                        if mode == 0 {
-                            let prod = game.prescription_product(id);
-                            let kind = equipment_kind(game.equipment_kind(prod));
-                            paint_ui.text_at_native(
-                                1,
-                                ox + (col1 + (col1w - 26.) * 0.5) * scale,
-                                oy + (row_y + 8.) * scale,
-                                13. * scale,
-                                0.,
-                                0.,
-                                gray,
-                                gray,
-                                gray,
-                                1.,
-                                kind,
-                            );
-                            let col2 = col1 + col1w;
-                            let col2w = widths[2] * list.w;
-                            paint_ui.text_at_native(
-                                1,
-                                ox + (col2 + (col2w - 18.) * 0.5) * scale,
-                                oy + (row_y + 8.) * scale,
-                                13. * scale,
-                                0.,
-                                0.,
-                                gray,
-                                gray,
-                                gray,
-                                1.,
-                                &game.equipment_level_limit(role, prod).to_string(),
-                            );
-                        } else {
-                            paint_ui.text_at_native(
-                                1,
-                                ox + (col1 + (col1w - 18.) * 0.5) * scale,
-                                oy + (row_y + 8.) * scale,
-                                13. * scale,
-                                0.,
-                                0.,
-                                gray,
-                                gray,
-                                gray,
-                                1.,
-                                &game.prescription_need_potential(id).to_string(),
-                            );
-                        }
+                        },
+                        extra_cells,
                     }
-                }),
+                })
+                .collect();
+            table.paint_list(
+                painter,
+                &self.chrome.borrow(),
+                NativeList {
+                    body,
+                    style: ROW_STYLE,
+                    rows,
+                },
             );
         }
         if selected > 0 {

@@ -851,6 +851,17 @@ painting does not read or change gameplay state. Pointer and keyboard
 selection and learning use the same commands. The native menu applies
 pointer commands after publishing the painted snapshot, so the release
 frame still shows the old selection, spell cost, and point totals.
+Mission and Help share a native list painter for clipped rows, selection and
+hover brushes, separators, and labels. Mission keeps its 27-pixel rows and
+separate selection brush. Help keeps its 24-pixel rows, uses the hover brush
+for selection, and indents labels when an unread icon is present.
+Forging and Inventory share table headers, column dividers, and row brushes.
+Forging retains its mode-specific columns and unavailable-recipe tint;
+Inventory retains pixel-aligned columns and draws all row separators before
+selection and item text. System's regular and portable save browsers share
+one slot window for row identities, clipped hit bounds, and painting. Save
+cards keep their 91-pixel pitch, portraits, and thumbnails, and the title
+load browser uses the same drawing primitives.
 
 Native runtime menu IDs were verified independently of the database `UI` enum:
 

@@ -19,7 +19,7 @@ use crate::loaders::cegui::ui_tree::build_ui_tree;
 use super::{
     comdef::{IPal4SaveSlots, IPal4Service},
     common_dialog::{self, CommonDialog, DialogButtons, DialogResult},
-    native_ui::{NativeLayout, Rect, SaveRows, build_title_tree},
+    native_ui::{ListPainter, NativeLayout, Rect, SaveRowWindow, SaveRows, build_title_tree},
     save_slots::Pal4SaveSlots,
     service::Pal4Service,
     ui_action::ui_action,
@@ -801,15 +801,14 @@ impl LoadBrowser {
             {
                 let [w, h] = ctx.logical_size;
                 self.rows.paint(
-                    surface,
+                    ListPainter::new(surface, [ctx.bounds.x, ctx.bounds.y], ctx.scale[0]),
                     slots,
-                    Rect { x: 0., y: 0., w, h },
-                    state.page,
-                    state.first,
-                    state.selected,
-                    ctx.bounds.x,
-                    ctx.bounds.y,
-                    ctx.scale[0],
+                    SaveRowWindow {
+                        bounds: Rect { x: 0., y: 0., w, h },
+                        page: state.page,
+                        first: state.first,
+                        selected: state.selected,
+                    },
                 );
             }
         });
