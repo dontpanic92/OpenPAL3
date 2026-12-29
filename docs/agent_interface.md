@@ -172,9 +172,13 @@ requests.
    `magic` layer and the shared toolbar in `toolbar`. `selected` marks both
    the active category and the spell-name or stunt row whose details are
    displayed. Magic row binding keys change with the active role or skill.
+   The layer also exposes the retained point, name, and cost labels and the
+   `MagicDescription` and `MagicProperties` text regions.
    Forging (tab 4) reports mode buttons, recipe and equipment rows,
    scrollbars, and the action button in `forging`. Recipe rows are clipped
-   to the list viewport and their bindings change as they scroll. A visible
+   to `ForgingRecipeList` and their bindings change as they scroll.
+   `ForgingEquipmentList` contains the equipment rows. The layer also exposes
+   the retained table headers, descriptions, properties, and action caption. A visible
    confirmation or feedback dialog appears in `forging_dialog` and blocks
    body input. Selection changes and dialog opening appear on the next
    painted frame; a dialog remains in the snapshot on its dismissal frame.

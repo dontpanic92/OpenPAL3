@@ -5,7 +5,7 @@ use super::agent_ui_inspection::{BoundsSpace, InspectionCollector};
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiEvent, UiNodeInspection, UiPointer, UiTree, UiTreeFrame},
+    ui::{ControlKind, UiEvent, UiNodeInspection, UiPaintContext, UiPointer, UiTree, UiTreeFrame},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
@@ -15,7 +15,7 @@ use super::{
     comdef::{IPal4MagicMenu, IPal4MagicMenuImpl, IPal4MenuState},
     native_ui::{
         ArtworkBindings, MenuFrameContext, MenuScreenAction, MenuScreenResult, NativeLayout,
-        NativeTextBlock, Rect, hit_button,
+        NativePainter, NativeTextBlock, Rect, hit_button, paint_region,
     },
 };
 
@@ -28,6 +28,57 @@ const BUTTONS: [&str; 5] = [
     "BtnMagicEarth",
 ];
 const ROLES: [&str; 4] = ["yuntianhe", "hanlingsha", "liumengli", "murongziying"];
+const POINTS: u32 = 0x10000;
+const STUNTS: u32 = POINTS + 3;
+const SPELLS: u32 = STUNTS + 7;
+const DETAILS: u32 = SPELLS + 12;
+
+fn install_content(tree: &mut UiTree, art: &NativeLayout) {
+    let mut add = |id, name: &str, window: &str, inset: Option<f32>| {
+        let mut bounds = art.rect(window);
+        if let Some(left) = inset {
+            bounds.x += left;
+            bounds.y += 4.;
+            bounds.w -= left;
+        }
+        let mut node = paint_region(id, name, bounds);
+        // Single-line labels already clip to their own bounds.
+        node.clip_custom_paint = id >= DETAILS;
+        tree.push_root(node);
+    };
+    for (index, window) in ["zi1", "zia", "zib"].into_iter().enumerate() {
+        add(
+            POINTS + index as u32,
+            &format!("MagicPoints{index}"),
+            window,
+            None,
+        );
+    }
+    for index in 0..7 {
+        add(
+            STUNTS + index,
+            &format!("MagicStunt{index}"),
+            &format!("BtnStunt{index}"),
+            Some(4.),
+        );
+    }
+    for index in 0..6 {
+        add(
+            SPELLS + 2 * index,
+            &format!("MagicSpell{index}"),
+            &format!("StaticMagicName{index}"),
+            Some(4.),
+        );
+        add(
+            SPELLS + 2 * index + 1,
+            &format!("MagicCost{index}"),
+            &format!("BtnMagicPoint{index}"),
+            Some(28.),
+        );
+    }
+    add(DETAILS, "MagicDescription", "EditInfo", None);
+    add(DETAILS + 1, "MagicProperties", "EditProp", None);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MagicAction {
@@ -129,9 +180,8 @@ impl MagicControls {
 
     fn prepare(
         &mut self,
-        ui: &ComRc<IUiHost>,
+        context: MenuFrameContext<'_>,
         page: &MagicPage,
-        pointer: UiPointer,
     ) -> (UiTreeFrame, Option<MagicAction>) {
         for (node, &action) in self.tree.roots_mut().iter_mut().zip(&self.actions) {
             let row = match action {
@@ -157,8 +207,14 @@ impl MagicControls {
             node.set_selected(action == MagicAction::Element(page.element));
             node.binding_key = row.map(|row| (u64::from(page.role as u32) << 32) | row.id as u64);
         }
-        let (frame, events) = self.tree.update_frame(ui, [0.; 2], [1.; 2], pointer, None);
-        let action = if pointer.released {
+        let (frame, events) = self.tree.update_frame(
+            context.ui,
+            context.origin,
+            [context.scale; 2],
+            context.screen_pointer(),
+            None,
+        );
+        let action = if context.pointer.released {
             events.into_iter().find_map(|event| match event {
                 UiEvent::Clicked { id, .. } => self.actions.get(id as usize).copied(),
                 _ => None,
@@ -207,10 +263,6 @@ impl Pal4MagicMenu {
             controls: RefCell::new(None),
             state: RefCell::new(State::default()),
         })
-    }
-
-    fn art(&self) -> NativeLayout {
-        NativeLayout(self.layout.borrow().clone())
     }
 
     fn count(&self, element: i32, role: i32) -> i32 {
@@ -348,10 +400,12 @@ impl Pal4MagicMenu {
 
 impl IPal4MagicMenuImpl for Pal4MagicMenu {
     fn install(&self, layout: Option<ComRc<IUiLayoutHandle>>) {
-        let tree = layout.as_ref().map(build_ui_tree);
-        *self.controls.borrow_mut() = tree
-            .as_ref()
-            .map(|tree| MagicControls::new(&NativeLayout(layout.clone()), tree));
+        let art = NativeLayout(layout.clone());
+        let mut tree = layout.as_ref().map(build_ui_tree);
+        *self.controls.borrow_mut() = tree.as_ref().map(|tree| MagicControls::new(&art, tree));
+        if let Some(tree) = &mut tree {
+            install_content(tree, &art);
+        }
         *self.tree.borrow_mut() = tree;
         *self.layout.borrow_mut() = layout;
     }
@@ -436,7 +490,7 @@ impl Pal4MagicMenu {
         let action = if let Some(inspection) = inspection {
             let mut nodes = Vec::new();
             let action = self.paint_inspected(frame, role, Some(&mut nodes));
-            inspection.add_screen_layer("magic", &nodes, BoundsSpace::MenuLocal);
+            inspection.add_screen_layer("magic", &nodes, BoundsSpace::Screen);
             action
         } else {
             self.paint_inspected(frame, role, None)
@@ -475,7 +529,11 @@ impl Pal4MagicMenu {
                 set_node_sprite(tree, layout, "StaticRoleName", 0, "zi0", image);
             }
             for node in tree.roots_mut() {
-                node.visible = Self::artwork_visible(layout, node.id as i32, &page);
+                node.visible = if node.id >= POINTS {
+                    page.content_visible(node.id)
+                } else {
+                    Self::artwork_visible(layout, node.id as i32, &page)
+                };
             }
         }
         let (controls, action) =
@@ -483,7 +541,7 @@ impl Pal4MagicMenu {
                 .borrow_mut()
                 .as_mut()
                 .map_or((None, None), |controls| {
-                    let (resolved, action) = controls.prepare(frame.ui, &page, frame.pointer);
+                    let (resolved, action) = controls.prepare(frame, &page);
                     (Some(resolved), action)
                 });
         (MagicFrame { page, controls }, action)
@@ -496,17 +554,19 @@ impl Pal4MagicMenu {
         inspection: Option<&mut Vec<UiNodeInspection>>,
     ) {
         if let Some(tree) = self.tree.borrow_mut().as_mut() {
+            let painter =
+                |_: &dyn radiance::ui::UiSurface, ctx| prepared.page.paint_content(frame.ui, ctx);
             if let (Some(controls), Some(resolved)) =
                 (self.controls.borrow().as_ref(), prepared.controls.as_ref())
             {
-                controls.artwork.paint(
+                let artwork_frame = controls.artwork.paint(
                     tree,
                     frame.ui,
                     frame.origin,
                     frame.scale,
                     &controls.tree,
                     resolved,
-                    None,
+                    Some(&painter),
                 );
                 if let Some(nodes) = inspection {
                     *nodes = controls.tree.inspect_frame(resolved);
@@ -517,53 +577,73 @@ impl Pal4MagicMenu {
                                 if row == prepared.page.selected
                         );
                     }
+                    nodes.extend(
+                        tree.inspect_frame(&artwork_frame)
+                            .into_iter()
+                            .filter(|node| node.custom_paint),
+                    );
                 }
             } else {
-                tree.paint_artwork(frame.ui, frame.origin, frame.scale, None, None);
+                let artwork_frame = tree.artwork_frame(frame.origin, frame.scale, None, None);
+                tree.paint_frame_with(frame.ui, &artwork_frame, &painter);
             }
         }
-        prepared.page.paint(frame, &self.art());
     }
 }
 
 impl MagicPage {
-    fn paint(&self, frame: MenuFrameContext<'_>, art: &NativeLayout) {
-        let painter = frame.painter();
-        if let Some(points) = self.points {
-            for (name, value) in ["zi1", "zia", "zib"].into_iter().zip(points) {
-                painter.single_line_label(art.rect(name), &value.to_string(), 0.);
-            }
-        }
-        let inset = |r: Rect, left| Rect {
-            x: r.x + left,
-            y: r.y + 4.,
-            w: r.w - left,
-            h: r.h,
+    fn row_content(&self, id: u32) -> Option<(&MagicRow, bool)> {
+        let (index, cost) = if (STUNTS..SPELLS).contains(&id) && self.element == -1 {
+            (id - STUNTS, false)
+        } else if (SPELLS..DETAILS).contains(&id) && self.element >= 0 {
+            let offset = id - SPELLS;
+            (offset / 2, offset % 2 != 0)
+        } else {
+            return None;
         };
-        for (index, row) in self.rows.iter().enumerate().filter(|(_, row)| row.id > 0) {
-            if self.element == -1 {
-                let bounds = art.rect(&format!("BtnStunt{index}"));
-                painter.single_line_label(inset(bounds, 4.), &row.name, 0.);
-            } else {
-                let gray = if row.learned || row.can_learn {
-                    0.
-                } else {
-                    0.5
-                };
-                let name = art.rect(&format!("StaticMagicName{index}"));
-                let point = art.rect(&format!("BtnMagicPoint{index}"));
-                painter.single_line_label(inset(name, 4.), &row.name, gray);
-                let points = if row.learned {
-                    "已学会".to_owned()
-                } else {
-                    row.cost.to_string()
-                };
-                painter.single_line_label(inset(point, 28.), &points, gray);
-            }
+        self.rows
+            .get(index as usize)
+            .filter(|row| row.id > 0)
+            .map(|row| (row, cost))
+    }
+
+    fn content_visible(&self, id: u32) -> bool {
+        match id {
+            POINTS..STUNTS => self.points.is_some(),
+            DETAILS.. => self.details.is_some(),
+            _ => self.row_content(id).is_some(),
         }
-        if let Some(details) = &self.details {
-            for (name, text) in ["EditInfo", "EditProp"].into_iter().zip(details) {
-                NativeTextBlock::new(art.rect(name), 1, 10.).paint(painter, text);
+    }
+
+    fn paint_content(&self, ui: &ComRc<IUiHost>, ctx: UiPaintContext) {
+        let id = ctx.id;
+        let [w, h] = ctx.logical_size;
+        let bounds = Rect {
+            w,
+            h,
+            ..Rect::default()
+        };
+        let painter = NativePainter::for_node(ui, ctx);
+        if id < STUNTS {
+            if let Some(points) = self.points {
+                painter.single_line_label(bounds, &points[(id - POINTS) as usize].to_string(), 0.);
+            }
+        } else if id >= DETAILS {
+            if let Some(details) = &self.details {
+                NativeTextBlock::paint_node(ui, ctx, 1, 10., &details[(id - DETAILS) as usize], 0.);
+            }
+        } else if let Some((row, cost)) = self.row_content(id) {
+            let gray = if self.element == -1 || row.learned || row.can_learn {
+                0.
+            } else {
+                0.5
+            };
+            if !cost {
+                painter.single_line_label(bounds, &row.name, gray);
+            } else if row.learned {
+                painter.single_line_label(bounds, "已学会", gray);
+            } else {
+                painter.single_line_label(bounds, &row.cost.to_string(), gray);
             }
         }
     }
@@ -798,6 +878,24 @@ mod tests {
             fire_art.y + fire_art.height * 0.5,
         ];
         paint(spell, false, false, false, 0);
+        {
+            let nodes = inspected.borrow();
+            let name = nodes
+                .iter()
+                .find(|node| node.name == "MagicSpell1")
+                .unwrap();
+            let bounds = art.rect("StaticMagicName1");
+            assert!(name.visible && name.custom_paint);
+            assert!((name.bounds.x - (fitted.x + (bounds.x + 4.) * scale)).abs() < 0.01);
+            assert!((name.bounds.y - (fitted.y + (bounds.y + 4.) * scale)).abs() < 0.01);
+            assert!(
+                !nodes
+                    .iter()
+                    .find(|node| node.name == "MagicStunt1")
+                    .unwrap()
+                    .visible
+            );
+        }
         let idle = fire_sprite();
         paint(spell, true, true, false, 0);
         paint(fire, true, false, false, 0);

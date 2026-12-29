@@ -496,7 +496,7 @@ impl ArtworkBindings {
         controls: &UiTree,
         frame: &UiTreeFrame,
         painter: Option<&UiPainter<'_>>,
-    ) {
+    ) -> UiTreeFrame {
         let mut hovered = None;
         let mut pressed = None;
         let mut hidden = self.hidden_for_paint.borrow_mut();
@@ -530,6 +530,7 @@ impl ArtworkBindings {
         for art in hidden.drain(..) {
             artwork.roots_mut()[art].visible = true;
         }
+        frame
     }
 }
 

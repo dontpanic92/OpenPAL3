@@ -442,11 +442,14 @@ impl<const N: usize> NativeTable<N> {
         painter.sprite(&chrome.row_sep, separator);
     }
 
-    pub fn paint_list(&self, painter: NativePainter<'_>, chrome: &ListChrome, list: NativeList) {
-        let body = list.body;
-        self.paint_body(painter, chrome, body, move |painter, chrome| {
-            list.paint_rows(painter, chrome);
-        });
+    pub fn paint_list_content(
+        &self,
+        painter: NativePainter<'_>,
+        chrome: &ListChrome,
+        list: &NativeList,
+    ) {
+        self.paint_columns(painter, chrome, list.body);
+        list.paint_rows(painter, chrome);
     }
 
     pub fn paint_body(
@@ -456,24 +459,24 @@ impl<const N: usize> NativeTable<N> {
         body: Rect,
         mut paint: impl FnMut(NativePainter<'_>, &ListChrome),
     ) {
-        let columns = self.columns;
         painter.clipped(body, |painter| {
-            let mut edge = body.x;
-            for width in columns {
-                if width <= 0. {
-                    continue;
-                }
-                edge += width;
-                painter.sprite(
-                    &chrome.col_sep,
-                    Rect {
-                        x: edge - 2.,
-                        w: 2.,
-                        ..body
-                    },
-                );
-            }
+            self.paint_columns(painter, chrome, body);
             paint(painter, chrome);
         });
+    }
+
+    fn paint_columns(&self, painter: NativePainter<'_>, chrome: &ListChrome, body: Rect) {
+        let mut edge = body.x;
+        for width in self.columns.into_iter().filter(|width| *width > 0.) {
+            edge += width;
+            painter.sprite(
+                &chrome.col_sep,
+                Rect {
+                    x: edge - 2.,
+                    w: 2.,
+                    ..body
+                },
+            );
+        }
     }
 }

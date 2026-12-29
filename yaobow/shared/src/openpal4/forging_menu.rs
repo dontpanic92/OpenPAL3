@@ -6,7 +6,8 @@ use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
     ui::{
-        ControlKind, UiBoundList, UiEvent, UiNodeInspection, UiPointer, UiRect, UiTree, UiTreeFrame,
+        ControlKind, UiBoundList, UiEvent, UiNodeInspection, UiPaintContext, UiPointer, UiRect,
+        UiTree, UiTreeFrame,
     },
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
@@ -20,6 +21,7 @@ use super::{
         ListChrome, MenuFrameContext, MenuListGeometry, MenuListState, MenuPreview,
         MenuScreenAction, MenuScreenResult, NativeLayout, NativeList, NativeListRow,
         NativeListStyle, NativePainter, NativeTable, NativeTextBlock, Rect, Sprite, hit_button,
+        paint_region,
     },
 };
 
@@ -33,6 +35,18 @@ const HEADER_LABELS: [&str; 5] = [
 const MODES: [&str; 3] = ["ButtonFound", "ButtonSmithery", "ButtonAddMagic"];
 const RECIPE_ROW: u32 = 0x10000;
 const EQUIPMENT_ROW: u32 = 0x20000;
+const PRODUCT_CAPTION: u32 = 0x30000;
+const EQUIPMENT_HEADER: u32 = PRODUCT_CAPTION + 1;
+const EQUIPMENT_BODY: u32 = PRODUCT_CAPTION + 2;
+const EQUIPMENT_INFO: u32 = PRODUCT_CAPTION + 3;
+const EQUIPMENT_ATTR: u32 = PRODUCT_CAPTION + 4;
+const RECIPE_HEADER: u32 = PRODUCT_CAPTION + 5;
+const RECIPE_BODY: u32 = PRODUCT_CAPTION + 6;
+const RECIPE_INFO: u32 = PRODUCT_CAPTION + 7;
+const RECIPE_ATTR: u32 = PRODUCT_CAPTION + 8;
+const ACT_CAPTION: u32 = PRODUCT_CAPTION + 9;
+const PRODUCT_INFO: u32 = PRODUCT_CAPTION + 10;
+const PRODUCT_ATTR: u32 = PRODUCT_CAPTION + 11;
 const RECIPE_SCROLLBAR: u32 = u32::MAX - 10;
 const DIALOG_ORIGIN: [f32; 2] = [263.5, 230.];
 const ROW_STYLE: NativeListStyle = NativeListStyle {
@@ -70,23 +84,18 @@ struct ForgingControls {
 }
 
 struct ForgingTable {
-    bounds: Rect,
     table: NativeTable<3>,
     list: NativeList,
 }
-
-type Detail = (NativeTextBlock, String);
 
 struct ForgingPage {
     mode: i32,
     controls: Option<ForgingControls>,
     product: i32,
-    product_caption: Option<(Rect, String)>,
+    product_caption: Option<String>,
     equipment: Option<ForgingTable>,
-    equipment_details: Vec<Detail>,
     recipes: ForgingTable,
-    recipe_details: Vec<Detail>,
-    button: Rect,
+    details: Vec<(u32, String)>,
     can_act: bool,
 }
 
@@ -104,6 +113,99 @@ struct ForgingInspection {
 
 fn list_geometry(list: Rect) -> MenuListGeometry {
     MenuListGeometry::new(list, 24.)
+}
+
+fn row_bounds(list: MenuListGeometry, slot: usize, scroll: f32) -> UiRect {
+    let mut bounds = list.clipped(slot, scroll);
+    bounds.x -= list.body.x;
+    bounds.y -= list.body.y;
+    bounds
+}
+
+fn install_content(tree: &mut UiTree, art: &NativeLayout) {
+    let equipment = art.rect("ListEquipment");
+    let recipes = art.rect("ListPrescription");
+    for (id, name, bounds, clip) in [
+        (
+            PRODUCT_CAPTION,
+            "ForgingProductCaption",
+            art.rect("StaticEquipmentCaption"),
+            false,
+        ),
+        (
+            EQUIPMENT_HEADER,
+            "ForgingEquipmentHeader",
+            Rect {
+                h: 28.,
+                ..equipment
+            },
+            false,
+        ),
+        (
+            EQUIPMENT_BODY,
+            "ForgingEquipmentList",
+            list_geometry(equipment).body,
+            true,
+        ),
+        (
+            EQUIPMENT_INFO,
+            "ForgingEquipmentDescription",
+            art.rect("EditEquipmentInfo"),
+            true,
+        ),
+        (
+            EQUIPMENT_ATTR,
+            "ForgingEquipmentProperties",
+            art.rect("EditEquipmentAttr"),
+            true,
+        ),
+        (
+            RECIPE_HEADER,
+            "ForgingRecipeHeader",
+            Rect { h: 28., ..recipes },
+            false,
+        ),
+        (
+            RECIPE_BODY,
+            "ForgingRecipeList",
+            list_geometry(recipes).body,
+            true,
+        ),
+        (
+            RECIPE_INFO,
+            "ForgingRecipeDescription",
+            art.rect("EditPrescriptionInfo"),
+            true,
+        ),
+        (
+            RECIPE_ATTR,
+            "ForgingRecipeProperties",
+            art.rect("EditPrescriptionAttr"),
+            true,
+        ),
+        (
+            PRODUCT_INFO,
+            "ForgingProductDescription",
+            art.rect("EditEquipmentInfo"),
+            true,
+        ),
+        (
+            PRODUCT_ATTR,
+            "ForgingProductProperties",
+            art.rect("EditEquipmentAttr"),
+            true,
+        ),
+        (
+            ACT_CAPTION,
+            "ForgingActionCaption",
+            art.rect("anniu1"),
+            false,
+        ),
+    ] {
+        let mut node = paint_region(id, name, bounds);
+        node.clip_custom_paint = clip;
+        tree.push_root(node);
+    }
 }
 
 struct State {
@@ -382,44 +484,34 @@ impl Pal4ForgingMenu {
         }
         recipes.sync_scrollbar(tree, "__rx_scrollbar", count, state.recipes.scroll, true);
         equipment.sync_scrollbar(tree, "__eq_scrollbar", 6, 0., mode > 0);
+        tree.node_mut(EQUIPMENT_BODY)
+            .expect("installed equipment list")
+            .visible = mode > 0;
         for (slot, handle) in handles.into_iter().enumerate() {
             let id = self.game.equipped_item(activation.role, slot as i32);
             let node = tree
                 .node_mut(EQUIPMENT_ROW + slot as u32)
                 .expect("installed equipment row");
-            node.rect = equipment.clipped(slot, 0.);
+            node.rect = row_bounds(equipment, slot, 0.);
             node.visible = mode > 0 && id > 0 && node.rect.width > 0. && node.rect.height > 0.;
             node.binding_key = node
                 .visible
                 .then(|| handle.unwrap_or((1 << 63) | id as u64));
             node.set_selected(state.equip == slot as i32);
         }
-        let first = self.bind_recipes(tree, recipes, state, count);
-        let (frame, events) = tree.update_frame(
+        let mut first = self.bind_recipes(tree, recipes, state, count);
+        let scroll_before = state.recipes.scroll;
+        let pointer = context.screen_pointer();
+        let (mut frame, events) = tree.update_frame(
             context.ui,
             context.origin,
             [context.scale; 2],
             UiPointer {
                 wheel: 0.,
-                ..context.screen_pointer()
+                ..pointer
             },
             None,
         );
-        let mut hovered_equipment = None;
-        let mut hovered_recipe = None;
-        for node in tree
-            .roots()
-            .iter()
-            .filter(|node| (RECIPE_ROW..EQUIPMENT_ROW + 6).contains(&node.id))
-        {
-            if frame.root_control_state(node).hovered {
-                if node.id >= EQUIPMENT_ROW {
-                    hovered_equipment = Some((node.id - EQUIPMENT_ROW) as i32);
-                } else {
-                    hovered_recipe = Some(first + (node.id - RECIPE_ROW) as i32);
-                }
-            }
-        }
         let mut action = None;
         for event in events {
             match event {
@@ -446,9 +538,27 @@ impl Pal4ForgingMenu {
                     ..
                 } => {
                     state.recipes.set_scroll(recipes, count, value);
-                    self.bind_recipes(tree, recipes, state, count);
                 }
                 _ => {}
+            }
+        }
+        if state.recipes.scroll != scroll_before {
+            first = self.bind_recipes(tree, recipes, state, count);
+            frame = tree.refresh_frame(context.ui, &frame, [pointer.x, pointer.y]);
+        }
+        let mut hovered_equipment = None;
+        let mut hovered_recipe = None;
+        for node in [RECIPE_BODY, EQUIPMENT_BODY]
+            .into_iter()
+            .filter_map(|id| tree.node(id))
+            .flat_map(|node| &node.children)
+        {
+            if frame.root_control_state(node).hovered {
+                if node.id >= EQUIPMENT_ROW {
+                    hovered_equipment = Some((node.id - EQUIPMENT_ROW) as i32);
+                } else {
+                    hovered_recipe = Some(first + (node.id - RECIPE_ROW) as i32);
+                }
             }
         }
         Some((
@@ -481,7 +591,7 @@ impl Pal4ForgingMenu {
                     0
                 };
                 node.rect = row.item.map_or(UiRect::default(), |item| {
-                    rows.clipped(item, state.recipes.scroll)
+                    row_bounds(rows, item, state.recipes.scroll)
                 });
                 node.visible = id > 0 && node.rect.width > 0. && node.rect.height > 0.;
                 node.set_selected(state.recipes.selected == index);
@@ -651,14 +761,8 @@ impl Pal4ForgingMenu {
                 equipment,
             )
             .map_or((None, None), |(controls, action)| (Some(controls), action));
-        let product_caption = (product > 0).then(|| {
-            (
-                art.rect("StaticEquipmentCaption"),
-                self.game.item_name(product).to_owned(),
-            )
-        });
-        let detail = |name, text| (NativeTextBlock::new(art.rect(name), 1, 10.), text);
-        let mut equipment_details = Vec::new();
+        let product_caption = (product > 0).then(|| self.game.item_name(product).to_owned());
+        let mut details = Vec::new();
         let equipment = (state.mode > 0).then(|| {
             let table = NativeTable {
                 columns: [0.50, 0.395, 0.].map(|width| width * eq_list.w),
@@ -666,12 +770,12 @@ impl Pal4ForgingMenu {
             let body = equipment.body;
             let rows = if body.w > 0. && body.h > 0. {
                 let [name_width, level_width, _] = table.columns;
-                let level_x = body.x + name_width + (level_width - 18.) * 0.5;
+                let level_x = name_width + (level_width - 18.) * 0.5;
                 (0..6)
                     .filter_map(|slot| {
                         let id = self.game.equipped_item(role, slot);
                         (id > 0).then(|| NativeListRow {
-                            top: equipment.top(slot as usize, 0.),
+                            top: equipment.top(slot as usize, 0.) - body.y,
                             selected: slot == state.equip,
                             hovered: controls
                                 .as_ref()
@@ -692,10 +796,7 @@ impl Pal4ForgingMenu {
             };
             let eq = self.game.equipped_item(role, state.equip);
             if eq > 0 {
-                equipment_details.push(detail(
-                    "EditEquipmentInfo",
-                    self.game.item_description(eq).to_owned(),
-                ));
+                details.push((EQUIPMENT_INFO, self.game.item_description(eq).to_owned()));
                 let effect = self.game.equipped_item_effect(role, state.equip);
                 let summary = format!(
                     "剩余灵蕴：{}  已锻造：{}",
@@ -707,13 +808,16 @@ impl Pal4ForgingMenu {
                 } else {
                     format!("{effect}\n{summary}")
                 };
-                equipment_details.push(detail("EditEquipmentAttr", attr));
+                details.push((EQUIPMENT_ATTR, attr));
             }
             ForgingTable {
-                bounds: eq_list,
                 table,
                 list: NativeList {
-                    body,
+                    body: Rect {
+                        x: 0.,
+                        y: 0.,
+                        ..body
+                    },
                     style: ROW_STYLE,
                     rows,
                 },
@@ -740,7 +844,7 @@ impl Pal4ForgingMenu {
                 state.recipes.scroll,
             );
             let [name_width, middle_width, last_width] = table.columns;
-            let middle = body.x + name_width;
+            let middle = name_width;
             recipes
                 .visible(scroll, count as usize)
                 .map(|row| {
@@ -765,7 +869,7 @@ impl Pal4ForgingMenu {
                         )]
                     };
                     NativeListRow {
-                        top: recipes.top(row, scroll),
+                        top: recipes.top(row, scroll) - body.y,
                         selected: index == selected,
                         hovered: Some(index) == hovered,
                         label: game.prescription_name(id).to_owned(),
@@ -782,10 +886,9 @@ impl Pal4ForgingMenu {
         } else {
             Vec::new()
         };
-        let mut recipe_details = Vec::new();
         if selected > 0 {
-            recipe_details.push(detail(
-                "EditPrescriptionInfo",
+            details.push((
+                RECIPE_INFO,
                 self.game.prescription_description(selected).to_owned(),
             ));
             let price = self.game.prescription_price(selected);
@@ -797,16 +900,10 @@ impl Pal4ForgingMenu {
             } else {
                 format!("{effect}\n费用：{price}")
             };
-            recipe_details.push(detail("EditPrescriptionAttr", attr));
+            details.push((RECIPE_ATTR, attr));
             if product > 0 {
-                recipe_details.push(detail(
-                    "EditEquipmentInfo",
-                    self.game.item_description(product).to_owned(),
-                ));
-                recipe_details.push(detail(
-                    "EditEquipmentAttr",
-                    self.game.item_effect(product).to_owned(),
-                ));
+                details.push((PRODUCT_INFO, self.game.item_description(product).to_owned()));
+                details.push((PRODUCT_ATTR, self.game.item_effect(product).to_owned()));
             }
         }
         (
@@ -816,91 +913,123 @@ impl Pal4ForgingMenu {
                 product,
                 product_caption,
                 equipment,
-                equipment_details,
                 recipes: ForgingTable {
-                    bounds: list,
                     table,
                     list: NativeList {
-                        body,
+                        body: Rect {
+                            x: 0.,
+                            y: 0.,
+                            ..body
+                        },
                         style: ROW_STYLE,
                         rows,
                     },
                 },
-                recipe_details,
-                button: art.rect("anniu1"),
+                details,
                 can_act,
             },
             action,
         )
     }
 
-    fn present_tab(
+    fn present_page(
         &self,
         context: MenuFrameContext<'_>,
-        page: ForgingPage,
+        page: &ForgingPage,
         inspection: Option<&mut Vec<UiNodeInspection>>,
     ) {
-        if let (Some(tree), Some(controls)) = (self.tree.borrow().as_ref(), page.controls.as_ref())
-        {
-            tree.paint_frame(context.ui, &controls.frame);
-            if let Some(nodes) = inspection {
-                *nodes = tree.inspect_frame(&controls.frame);
-            }
-        }
-        let painter = context.painter();
-        if let Some((cap, text)) = &page.product_caption
-            && cap.w > 0.
-            && cap.h > 0.
-        {
-            painter.font_label([cap.x, cap.y + 4.], cap.w, 1, [0., 0., 0., 1.], text);
-        }
-        let chrome = self.chrome.borrow();
-        if let Some(equipment) = page.equipment {
-            self.header(
-                painter,
-                equipment.bounds,
-                &equipment.table,
-                [0, 2, 0],
-                [37., 37., 0.],
-            );
-            equipment.table.paint_list(painter, &chrome, equipment.list);
-            for (block, text) in &page.equipment_details {
-                block.paint(painter, text);
-            }
-        }
-        let label = match page.mode {
-            0 => 1,
-            1 => 3,
-            _ => 4,
+        let mut tree = self.tree.borrow_mut();
+        let (Some(tree), Some(controls)) = (tree.as_mut(), page.controls.as_ref()) else {
+            return;
         };
-        self.header(
-            painter,
-            page.recipes.bounds,
-            &page.recipes.table,
-            [0, label, 2],
-            [37., if page.mode == 0 { 37. } else { 73. }, 37.],
-        );
-        page.recipes
-            .table
-            .paint_list(painter, &chrome, page.recipes.list);
-        for (block, text) in &page.recipe_details {
-            block.paint(painter, text);
-        }
-        let button = page.button;
-        if button.w > 0. && button.h > 0. {
-            let label = match page.mode {
-                0 => "熔炼",
-                1 => "锻造",
-                _ => "注灵",
+        let mut visibility_changed = false;
+        for node in tree.roots_mut().iter_mut().filter(|node| node.custom_paint) {
+            let visible = match node.id {
+                PRODUCT_CAPTION => page.product_caption.is_some(),
+                EQUIPMENT_HEADER | EQUIPMENT_BODY => page.equipment.is_some(),
+                EQUIPMENT_INFO | EQUIPMENT_ATTR | RECIPE_INFO | RECIPE_ATTR | PRODUCT_INFO
+                | PRODUCT_ATTR => page.details.iter().any(|(id, _)| *id == node.id),
+                _ => true,
             };
-            let gray = if page.can_act { 0. } else { 0.5 };
-            painter.font_label(
-                [button.x + 30., button.y + 4.],
-                0.,
-                1,
-                [gray, gray, gray, 1.],
-                label,
-            );
+            visibility_changed |= visible != node.visible;
+            node.visible = visible;
+        }
+        let refreshed = visibility_changed.then(|| {
+            let pointer = context.screen_pointer();
+            tree.refresh_frame(context.ui, &controls.frame, [pointer.x, pointer.y])
+        });
+        let resolved = refreshed.as_ref().unwrap_or(&controls.frame);
+        tree.paint_frame_with(context.ui, resolved, &|_, ctx| {
+            self.paint_content(context.ui, ctx, page);
+        });
+        if let Some(nodes) = inspection {
+            *nodes = tree.inspect_frame(resolved);
+        }
+    }
+
+    fn paint_content(&self, ui: &ComRc<IUiHost>, ctx: UiPaintContext, page: &ForgingPage) {
+        let painter = NativePainter::for_node(ui, ctx);
+        let [w, h] = ctx.logical_size;
+        let bounds = Rect {
+            w,
+            h,
+            ..Rect::default()
+        };
+        match ctx.id {
+            PRODUCT_CAPTION if w > 0. && h > 0. => {
+                if let Some(text) = &page.product_caption {
+                    painter.font_label([0., 4.], w, 1, [0., 0., 0., 1.], text);
+                }
+            }
+            EQUIPMENT_HEADER => {
+                if let Some(equipment) = &page.equipment {
+                    self.header(painter, bounds, &equipment.table, [0, 2, 0], [37., 37., 0.]);
+                }
+            }
+            EQUIPMENT_BODY => {
+                if let Some(equipment) = &page.equipment {
+                    equipment.table.paint_list_content(
+                        painter,
+                        &self.chrome.borrow(),
+                        &equipment.list,
+                    );
+                }
+            }
+            RECIPE_HEADER => {
+                let label = match page.mode {
+                    0 => 1,
+                    1 => 3,
+                    _ => 4,
+                };
+                self.header(
+                    painter,
+                    bounds,
+                    &page.recipes.table,
+                    [0, label, 2],
+                    [37., if page.mode == 0 { 37. } else { 73. }, 37.],
+                );
+            }
+            RECIPE_BODY => page.recipes.table.paint_list_content(
+                painter,
+                &self.chrome.borrow(),
+                &page.recipes.list,
+            ),
+            EQUIPMENT_INFO | EQUIPMENT_ATTR | RECIPE_INFO | RECIPE_ATTR | PRODUCT_INFO
+            | PRODUCT_ATTR => {
+                if let Some((_, text)) = page.details.iter().find(|(id, _)| *id == ctx.id) {
+                    NativeTextBlock::paint_node(ui, ctx, 1, 10., text, 0.);
+                }
+            }
+            ACT_CAPTION if w > 0. && h > 0. => {
+                let label = match page.mode {
+                    0 => "熔炼",
+                    1 => "锻造",
+                    _ => "注灵",
+                };
+                let gray = if page.can_act { 0. } else { 0.5 };
+                painter.font_label([30., 4.], 0., 1, [gray, gray, gray, 1.], label);
+            }
+            _ => {}
         }
     }
 
@@ -988,9 +1117,9 @@ impl Pal4ForgingMenu {
             }),
             ..MenuScreenResult::default()
         };
-        self.present_tab(
-            context,
-            page,
+        self.present_page(
+            controls,
+            &page,
             inspection.as_mut().map(|frame| &mut frame.controls),
         );
         let command = if let Some((dialog, command)) = dialog {
@@ -1072,24 +1201,27 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
                     "ListPrescription",
                 );
             }
-            for row in recipes
-                .map(|id| {
+            install_content(&mut tree, &art);
+            tree.node_mut(RECIPE_BODY)
+                .expect("installed recipe list")
+                .children
+                .extend(recipes.map(|id| {
                     hit_button(
                         id,
                         &format!("RecipeRow{}", id - RECIPE_ROW),
                         Rect::default(),
                     )
-                })
-                .chain((0..6).map(|slot| {
+                }));
+            tree.node_mut(EQUIPMENT_BODY)
+                .expect("installed equipment list")
+                .children
+                .extend((0..6).map(|slot| {
                     hit_button(
                         EQUIPMENT_ROW + slot,
                         &format!("EquipmentRow{slot}"),
                         Rect::default(),
                     )
-                }))
-            {
-                tree.push_root(row);
-            }
+                }));
             tree
         });
         *self.dialogs.borrow_mut() = MenuDialogs::install(dialog, "forging");
@@ -1391,7 +1523,11 @@ mod tests {
         let recipes = list_geometry(art.rect("ListPrescription")).body;
         let row = [recipes.x + 12., recipes.y + 35.];
         let (pressed, _) = render(row, true, true, false, 0.);
-        assert!(named(&pressed, "RecipeRow1").captured);
+        let body = named(&pressed, "ForgingRecipeList");
+        let pressed_row = named(&pressed, "RecipeRow1");
+        assert!(pressed_row.captured && body.custom_paint && body.visible);
+        assert_eq!(pressed_row.parent, Some(body.id));
+        assert!(!named(&pressed, "ForgingEquipmentList").visible);
         let old_binding = named(&pressed, "RecipeRow1").binding_key;
         let (released, _) = render(row, false, false, true, -3.);
         assert_ne!(named(&released, "RecipeRow1").binding_key, old_binding);
