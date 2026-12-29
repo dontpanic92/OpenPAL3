@@ -114,7 +114,7 @@ impl MenuToolbar {
         }
         let (body_pointer, toolbar_pointer) = if blocked {
             (UiPointer::disabled(), UiPointer::disabled())
-        } else if matches!(tab, 1..=5) {
+        } else if matches!(tab, 0..=5) {
             let over = self
                 .tree
                 .pointer_target([0.; 2], 1., pointer.x, pointer.y)

@@ -92,7 +92,7 @@ appropriate HTTP status:
 | `GET`  | `/v1/state`                         | Full snapshot: scene/block, leader pos, party HP/MP, money, dialog (text + open + avatar + `choices[]`), `inventory[]`, fps, pause flag, `script_running`, `movie_playing`, current script function, `debug_camera` flag, and `camera_eye` / `camera_target` (world-space camera pose). In PAL4, if a saved camera transform has no explicit aim point, `camera_target` is one unit forward on the live view axis. |
 | `GET`  | `/v1/log/tail?after_seq=N&n=M`      | Ring-buffered log records since `after_seq`. The `dropped` flag warns when records were evicted before the caller polled. |
 | `GET`  | `/v1/screenshot`                    | **Binary `image/png`** of the most recently presented swapchain frame (includes UI). Response carries `X-Screenshot-Width` / `X-Screenshot-Height` headers. Returns **501** when no frame has been presented yet, when the swapchain format is unsupported, or in headless builds without a presentable surface. |
-| `GET`  | `/v1/ui/inspect`                    | **PAL4**: latest rendered Items, Equipment, or Magic inspector snapshot. |
+| `GET`  | `/v1/ui/inspect`                    | **PAL4**: latest rendered Status, Items, Equipment, Magic, Forging, or Mission inspector snapshot. |
 | `POST` | `/v1/ui/highlight`                  | **PAL4**: set or clear a visual outline by inspector layer and node ID. |
 | `GET`  | `/v1/scene/triggers`                | EVF event records for the currently loaded block: `{name, function, center, half_size, shape}`. `shape` is `"box"` (8 vertices), `"plane"` (4 vertices), or `"other"`; this describes the vertex list, not whether the engine registers the record's collision mesh. |
 | `GET`  | `/v1/scene/objects`                 | GOB objects + NPCs for the current block. Each object carries `{name, kind, position, visible, active, research_function}`; each NPC carries `{name, position, visible}`. `position` reflects live world-space (post script teleports), not load-time values. `active` is native activation (what `giGetVisibleObject` reads), independent of rendering visibility; a hidden flag can be active. |
@@ -150,7 +150,7 @@ mid-opening and resumes without repeating earlier grants after load.
 
 ### PAL4 menu inspection
 
-Start PAL4 with the agent server, then open Items, Equipment, Magic, Forging, or Mission. The API
+Start PAL4 with the agent server, then open Status, Items, Equipment, Magic, Forging, or Mission. The API
 does not require `YAOBOW_UI_INSPECT=1`; that flag only shows the full local
 debug overlay. Use the same bearer and instance headers as for other agent
 requests.
@@ -162,6 +162,9 @@ requests.
    Use `binding_key_text` (a decimal string or `null`) to compare bindings
    losslessly. The legacy numeric `binding_key` remains available, but
    JavaScript numbers can round large keys.
+   Status reports the party cards in the `status` layer. `selected` marks the
+   leader painted in that frame; a successful card release appears as a
+   selection change in the next frame.
    The inventory screens also report scroll state and recent events. Magic
    reports its category buttons, role arrows, spell/learn/stunt rows in the
    `magic` layer and the shared toolbar in `toolbar`. `selected` marks both

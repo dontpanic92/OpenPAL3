@@ -1001,7 +1001,7 @@ impl Pal4GameMenu {
             .then(InventoryLayers::default);
             #[cfg(feature = "agent")]
             let mut collector = (agent_inspection.borrow().is_some()
-                && (matches!(tab, 1..=5) || portable))
+                && (matches!(tab, 0..=5) || portable))
                 .then(|| InspectionCollector::new(frame, tab, portable));
             #[cfg(feature = "agent")]
             let agent_collecting = collector.is_some();
@@ -1190,19 +1190,20 @@ impl Pal4GameMenu {
                     result
                 }
                 0 => {
-                    if self.shell.paint_status(
-                        ui.clone(),
-                        ox,
-                        oy,
-                        scale,
-                        if blocked { -1. } else { x },
-                        y,
-                        press && !blocked,
-                        release && !blocked,
-                    ) {
-                        state.role = self.game.leader();
+                    let mut nodes = agent_collecting.then(Vec::new);
+                    let result = shell.paint_status_screen(
+                        if self.help.active() {
+                            screen.with_pointer(UiPointer::disabled())
+                        } else {
+                            screen
+                        },
+                        nodes.as_mut(),
+                    );
+                    #[cfg(feature = "agent")]
+                    if let (Some(collector), Some(nodes)) = (collector.as_mut(), nodes) {
+                        collector.add_screen_layer("status", &nodes, BoundsSpace::MenuLocal);
                     }
-                    MenuScreenResult::default()
+                    result
                 }
                 _ => self.paint_items(screen, &mut state, tab, inspection.as_mut()),
             };
@@ -1284,6 +1285,11 @@ impl Pal4GameMenu {
                 }
                 if result.role_delta != 0 {
                     self.next_role(&mut state, result.role_delta);
+                }
+                if let Some(role) = result.leader
+                    && self.game.set_leader(role)
+                {
+                    state.role = role;
                 }
                 match click {
                     Some(ToolbarAction::Close) => {
@@ -1535,6 +1541,7 @@ mod tests {
         ))));
         let load = |path: &str| {
             [
+                "RoleStateWindow.xml",
                 "PropertyWindow.xml",
                 "EquipmentWindow.xml",
                 "CommonDialog.xml",
@@ -1828,6 +1835,109 @@ mod tests {
             assert!(!scenario_state("selected"));
             menu.render(ui.clone(), 0.);
             assert!(scenario_state("selected"));
+            *recording.mouse_pos.borrow_mut() = (0., 0.);
+
+            let original_leader = game.leader();
+            let other = if original_leader == 0 { 1 } else { 0 };
+            assert!(game.member_present(other));
+            let old_hp = game.member_value(other, 1);
+            let max_hp = game.member_value(other, 2);
+            assert!(max_hp > 1);
+            let hp = max_hp / 2;
+            session
+                .borrow_mut()
+                .state_mut()
+                .player_mut(other as usize)
+                .hp = hp;
+            assert!(session.borrow().request_menu(0, false));
+            menu.tick();
+            recording.calls.borrow_mut().clear();
+            menu.render(ui.clone(), 0.);
+            let (fitted, scale) = Rect::viewport(&ui).fit(800., 600.);
+            let gauge = panel.art(0).rect(&format!("ImgHp{}", other + 1));
+            assert!(gauge.w > 0. && gauge.h > 0.);
+            let x = fitted.x + gauge.x * scale;
+            let y = fitted.y + gauge.y * scale;
+            let right = x + gauge.w * scale * hp as f32 / max_hp as f32;
+            let text = format!("{hp}/{max_hp}");
+            assert!(recording.calls.borrow().iter().any(|call| matches!(
+                call, UiCall::TextAt { s, .. } if s == &text
+            )));
+            assert!(recording.calls.borrow().iter().any(|call| matches!(
+                call, UiCall::ClipRect { x0, y0, x1, .. }
+                if (*x0 - x).abs() < 0.01 && (*y0 - y).abs() < 0.01 && (*x1 - right).abs() < 0.01
+            )));
+            session
+                .borrow_mut()
+                .state_mut()
+                .player_mut(other as usize)
+                .hp = old_hp;
+            let status = inspect();
+            assert_eq!(status["tab"], 0);
+            let status_node = |snapshot: &serde_json::Value, id: i32| {
+                snapshot["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|node| node["layer"] == "status" && node["id"] == id)
+                    .unwrap()
+                    .clone()
+            };
+            let leader_name = format!("RolePanel{}", original_leader + 1);
+            assert_eq!(status_node(&status, original_leader)["name"], leader_name);
+            assert_eq!(status_node(&status, original_leader)["selected"], true);
+            let target = status_node(&status, other);
+            let [x, y, w, h] = bounds(&target);
+            assert!(x > 120. && w > 0. && h > 0.);
+            let card = (x + w * 0.5, y + h * 0.5);
+            let items = status["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["layer"] == "toolbar" && node["name"] == "Property")
+                .unwrap();
+            let [x, y, w, h] = bounds(items);
+            let items = (x + w * 0.5, y + h * 0.5);
+            let pointer = |pos, down| {
+                *recording.mouse_pos.borrow_mut() = pos;
+                recording.set_mouse_down(down);
+                menu.render(ui.clone(), 0.);
+            };
+            pointer(items, true);
+            pointer(card, false);
+            assert_eq!(
+                game.leader(),
+                original_leader,
+                "toolbar press cannot select a card"
+            );
+            pointer(card, true);
+            assert_eq!(status_node(&inspect(), other)["captured"], true);
+            assert_eq!(game.leader(), original_leader);
+            session
+                .borrow_mut()
+                .state_mut()
+                .set_in_team(other as usize, false);
+            pointer(card, false);
+            assert_eq!(status_node(&inspect(), other)["visible"], false);
+            assert_eq!(
+                game.leader(),
+                original_leader,
+                "a removed party member cannot become leader"
+            );
+            session
+                .borrow_mut()
+                .state_mut()
+                .set_in_team(other as usize, true);
+            pointer(card, true);
+            pointer(card, false);
+            let released = inspect();
+            assert_eq!(status_node(&released, original_leader)["selected"], true);
+            assert_eq!(status_node(&released, other)["selected"], false);
+            assert_eq!(game.leader(), other);
+            assert_eq!(panel.state.borrow().role, other);
+            pointer(card, false);
+            assert_eq!(status_node(&inspect(), other)["selected"], true);
+            assert!(game.set_leader(original_leader));
             *recording.mouse_pos.borrow_mut() = (0., 0.);
 
             game.close();

@@ -6,7 +6,7 @@ use std::{
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiEvent, UiNode, UiPointer, UiRect, UiTree, UiVisual},
+    ui::{ControlKind, UiEvent, UiNode, UiNodeInspection, UiPointer, UiRect, UiTree, UiVisual},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
@@ -19,7 +19,8 @@ use super::{
         InventoryListFrame, InventoryListLayout, ScrollbarGeometry, legacy_text_cells,
     },
     native_ui::{
-        ArtworkBindings, ListChrome, MenuFrameContext, NativeLayout, Rect, Sprite, bitmap_level,
+        ArtworkBindings, ListChrome, MenuFrameContext, MenuScreenResult, NativeLayout, Rect,
+        Sprite, bitmap_level, hit_button,
     },
     ui_action::ui_action,
 };
@@ -179,7 +180,8 @@ pub(crate) struct Pal4MenuShell {
     levels: RefCell<Vec<(Sprite, f32, f32)>>,
     glows: RefCell<Vec<Sprite>>,
     names: RefCell<Vec<Sprite>>,
-    held: Cell<i32>,
+    status_controls: RefCell<UiTree>,
+    legacy_status_down: Cell<bool>,
     property_rows: RefCell<(ListChrome, [Sprite; 2])>,
     equipment_rows: RefCell<(ListChrome, [Sprite; 2])>,
     property_list: RefCell<Option<ComRc<IUiLayoutHandle>>>,
@@ -203,7 +205,8 @@ impl Pal4MenuShell {
             levels: RefCell::new(Vec::new()),
             glows: RefCell::new(Vec::new()),
             names: RefCell::new(Vec::new()),
-            held: Cell::new(-1),
+            status_controls: RefCell::new(UiTree::from_roots(Vec::new())),
+            legacy_status_down: Cell::new(false),
             property_rows: RefCell::new((
                 ListChrome::default(),
                 [Sprite::default(), Sprite::default()],
@@ -279,13 +282,6 @@ impl Pal4MenuShell {
                 )
             }),
         );
-    }
-
-    fn hit(&self, key: i32, rect: Rect, x: f32, y: f32, press: bool, release: bool) -> bool {
-        if press && rect.contains(x, y) {
-            self.held.set(key);
-        }
-        release && rect.contains(x, y) && self.held.get() == key
     }
 
     fn resource(&self, role: i32, current: i32, max: i32) -> String {
@@ -782,6 +778,8 @@ impl Pal4MenuShell {
         }
         if let Some((bindings, controls, frame)) = bindings {
             bindings.paint(tree, ui, origin, scale, controls, frame);
+        } else if kind == 0 {
+            tree.paint_artwork(ui, origin, scale, None, None);
         } else {
             tree.render(ui, origin, scale, pointer);
         }
@@ -805,6 +803,8 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
     }
 
     fn reset_state(&self, tab: i32) {
+        self.status_controls.borrow_mut().reset_pointer();
+        self.legacy_status_down.set(false);
         let mut state = self.state.borrow_mut();
         *state = [
             0,
@@ -1448,6 +1448,15 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
         for (i, image) in ROLES.iter().enumerate() {
             art.image(&format!("RolePanel{}", i + 1), 0, "kuang0", image);
         }
+        *self.status_controls.borrow_mut() = UiTree::from_roots(
+            (0..ROLES.len())
+                .map(|role| {
+                    let name = format!("RolePanel{}", role + 1);
+                    hit_button(role as u32, &name, art.rect(&name))
+                })
+                .collect(),
+        );
+        self.legacy_status_down.set(false);
         *self.glows.borrow_mut() = glows;
         *self.names.borrow_mut() = names;
         *self.levels.borrow_mut() = equipment_art.bitmap_font("Level_font");
@@ -1465,57 +1474,89 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
         press: bool,
         release: bool,
     ) -> bool {
+        // The script ABI carries edges, but not the held state.
+        let down = x >= 0. && !release && (press || self.legacy_status_down.get());
+        self.legacy_status_down.set(down);
+        self.paint_status_screen(
+            MenuFrameContext {
+                ui: &ui,
+                origin: [ox, oy],
+                scale,
+                pointer: UiPointer {
+                    x,
+                    y,
+                    down,
+                    clicked: press,
+                    released: release,
+                    ..UiPointer::default()
+                },
+                clock: 0.,
+            },
+            None,
+        )
+        .leader
+        .is_some_and(|role| self.game.set_leader(role))
+    }
+}
+
+impl Pal4MenuShell {
+    pub(super) fn paint_status_screen(
+        &self,
+        context: MenuFrameContext<'_>,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) -> MenuScreenResult {
+        let MenuFrameContext {
+            ui,
+            origin: [ox, oy],
+            scale,
+            pointer,
+            ..
+        } = context;
         let art = self.art();
         if art.0.is_none() {
-            return false;
+            return MenuScreenResult::default();
         }
-        for role in 0..4 {
-            if !self.game.member_present(role) {
-                continue;
-            }
-            if self.hit(
-                2400 + role,
-                art.rect(&format!("RolePanel{}", role + 1)),
-                x,
-                y,
-                press,
-                release,
-            ) && self.game.set_leader(role)
-            {
-                if release {
-                    self.held.set(-1);
-                }
-                return true;
-            }
-        }
-
         let leader = self.game.leader();
+        let mut controls = self.status_controls.borrow_mut();
+        for node in controls.roots_mut() {
+            let present = self.game.member_present(node.id as i32);
+            node.visible = present && node.rect.width > 0. && node.rect.height > 0.;
+            node.set_selected(present && node.id as i32 == leader);
+        }
+        let (resolved, events) = controls.update_frame(ui, [0.; 2], [1.; 2], pointer, None);
+        let next_leader = events.into_iter().find_map(|event| match event {
+            UiEvent::Clicked { id, .. } if pointer.released && id as i32 != leader => {
+                Some(id as i32)
+            }
+            _ => None,
+        });
         let glows = self.glows.borrow();
         let names = self.names.borrow();
         let levels = self.levels.borrow();
-        for role in 0..4 {
+        for node in controls.roots() {
+            let role = node.id as i32;
             if !self.game.member_present(role) {
                 continue;
             }
             let suffix = (role + 1).to_string();
-            let hovered = art.rect(&format!("RolePanel{suffix}")).contains(x, y);
-            let state = if role == leader {
+            let control = resolved.root_control_state(node);
+            let state = if control.selected {
                 2
-            } else if hovered {
+            } else if control.hovered {
                 1
             } else {
                 0
             };
             if state > 0 && glows.len() == 2 {
-                glows[state - 1].draw(&ui, art.rect(&format!("baise{suffix}")), ox, oy, scale);
+                glows[state - 1].draw(ui, art.rect(&format!("baise{suffix}")), ox, oy, scale);
             }
             if let Some(sprite) = names.get(state * 4 + role as usize) {
-                sprite.draw(&ui, art.rect(&format!("RoleName{suffix}")), ox, oy, scale);
+                sprite.draw(ui, art.rect(&format!("RoleName{suffix}")), ox, oy, scale);
             }
             let level = self.game.member_value(role, 0);
             if !bitmap_level(
                 &levels,
-                &ui,
+                ui,
                 level,
                 art.rect(&format!("RoleLevel{suffix}")),
                 ox,
@@ -1523,7 +1564,7 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
                 scale,
             ) {
                 self.label(
-                    &ui,
+                    ui,
                     &format!("RoleLevel{suffix}"),
                     &level.to_string(),
                     ox,
@@ -1532,7 +1573,7 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
                 );
             }
             self.label(
-                &ui,
+                ui,
                 &format!("jing{suffix}"),
                 &self.resource(role, 1, 2),
                 ox,
@@ -1540,7 +1581,7 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
                 scale,
             );
             self.label(
-                &ui,
+                ui,
                 &format!("shen{suffix}"),
                 &self.resource(role, 3, 4),
                 ox,
@@ -1548,7 +1589,7 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
                 scale,
             );
             self.label(
-                &ui,
+                ui,
                 &format!("qi{suffix}"),
                 &self.resource(role, 16, 17),
                 ox,
@@ -1561,7 +1602,7 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
                     value.push_str(&format!("  灵 {}", self.game.member_value(role, 9)));
                 }
                 self.label(
-                    &ui,
+                    ui,
                     &format!("RoleInfo{suffix}_{}", i + 1),
                     &value,
                     ox,
@@ -1571,7 +1612,7 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
             }
             for (i, name) in ELEMENTS.iter().enumerate() {
                 self.label(
-                    &ui,
+                    ui,
                     &format!("{name}{suffix}"),
                     &self.game.member_value(role, 11 + i as i32).to_string(),
                     ox,
@@ -1580,10 +1621,13 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
                 );
             }
         }
-        if release {
-            self.held.set(-1);
+        if let Some(nodes) = inspection {
+            *nodes = controls.inspect_frame(&resolved);
         }
-        false
+        MenuScreenResult {
+            leader: next_leader,
+            ..MenuScreenResult::default()
+        }
     }
 }
 
@@ -1599,7 +1643,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_menu_shell_role_status_latch_and_missing_layout() {
+    fn native_menu_shell_formats_status_resources() {
         let mut catalog = GameplayCatalog::default();
         let stats = CharacterStats {
             integers: BTreeMap::from([("CA_MAX_HP".into(), 100), ("CA_MAX_MP".into(), 20)]),
@@ -1633,15 +1677,6 @@ mod tests {
         let game = Pal4MenuState::create(session);
         let menu = Pal4MenuShell::create(game);
         let panel = menu.inner::<Pal4MenuShell>();
-        let rect = Rect {
-            x: 10.,
-            y: 20.,
-            w: 30.,
-            h: 40.,
-        };
-        assert!(!panel.hit(2400, rect, 15., 25., true, false));
-        assert!(!panel.hit(2400, rect, 50., 25., false, true));
-        assert!(panel.hit(2400, rect, 15., 25., false, true));
         assert_eq!(panel.resource(0, 1, 2), "100/100");
     }
 

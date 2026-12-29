@@ -360,12 +360,12 @@ impl AgentUiInspection {
         }
         let Some(snapshot) = self.latest.as_ref().filter(|frame| {
             !field_save
-                && (matches!(tab, 1..=5) || portable)
+                && (matches!(tab, 0..=5) || portable)
                 && frame.tab == tab
                 && frame.portable_save == portable
         }) else {
             return AgentResponse::err(AgentError::conflict(
-                "open PAL4 Items, Equipment, Magic, Forging, or Mission and wait for a rendered UI frame",
+                "open PAL4 Status, Items, Equipment, Magic, Forging, or Mission and wait for a rendered UI frame",
             ));
         };
         match command {

@@ -76,6 +76,8 @@ impl<'a> MenuFrameContext<'a> {
 pub(super) struct MenuScreenResult {
     /// Applied by the host after it presents and inspects the current role.
     pub role_delta: i32,
+    /// Status card selection changes the field leader as well as the menu role.
+    pub leader: Option<i32>,
     /// Preview of the model painted this frame. `None` leaves preview state alone.
     pub preview: Option<MenuPreview>,
 }
