@@ -5,9 +5,9 @@ use super::agent_ui_inspection::{BoundsSpace, InspectionCollector};
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiEvent, UiNode, UiNodeInspection, UiPointer, UiRect, UiTree},
+    ui::{ControlKind, UiEvent, UiNode, UiNodeInspection, UiPointer, UiRect, UiTree, UiTreeFrame},
 };
-use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
+use radiance_scripting::comdef::services::{IInputService, ISprite, IUiLayoutHandle};
 
 use crate::loaders::cegui::ui_tree::{build_ui_tree, set_node_sprite};
 
@@ -16,8 +16,8 @@ use super::{
     menu_state::Pal4MenuState,
     native_ui::{
         InteractiveList, ListChrome, MenuFrameContext, MenuListGeometry, MenuListState,
-        MenuScreenResult, NativeLayout, NativeListStyle, NativePainter, NativeTextBlock, Rect,
-        paint_region,
+        MenuScreenResult, NativeLayout, NativeList, NativeListStyle, NativePainter,
+        NativeTextBlock, Rect, group_nodes, paint_region,
     },
 };
 
@@ -27,6 +27,7 @@ const DETAILS: u32 = u32::MAX - 11;
 const PICTURE: u32 = u32::MAX - 12;
 const DESCRIPTION: u32 = u32::MAX - 13;
 const STORY: u32 = u32::MAX - 14;
+const LIST: u32 = u32::MAX - 15;
 const ROW_STYLE: NativeListStyle = NativeListStyle {
     brush_top: 2.,
     brush_height: 24.,
@@ -44,6 +45,36 @@ enum MissionAction {
 struct State {
     mode: i32,
     list: MenuListState,
+}
+
+struct MissionFrame {
+    resolved: UiTreeFrame,
+    rows: NativeList,
+    text: String,
+    _picture: Option<ComRc<ISprite>>,
+}
+
+impl MissionFrame {
+    fn present(
+        &self,
+        tree: &UiTree,
+        list: &InteractiveList,
+        chrome: &ListChrome,
+        ui: &ComRc<IUiHost>,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) {
+        tree.paint_frame_with(ui, &self.resolved, &|_, ctx| match ctx.id {
+            id if id == list.paint_node() => {
+                self.rows
+                    .paint_rows(NativePainter::for_node(ui, ctx), chrome);
+            }
+            DESCRIPTION | STORY => NativeTextBlock::paint_node(ui, ctx, 1, 10., &self.text, 0.),
+            _ => {}
+        });
+        if let Some(nodes) = inspection {
+            *nodes = tree.inspect_frame(&self.resolved);
+        }
+    }
 }
 
 pub(crate) struct Pal4MissionMenu {
@@ -105,22 +136,21 @@ impl Pal4MissionMenu {
         true
     }
 
-    fn present_layout(
+    fn prepare_layout(
         &self,
         frame: MenuFrameContext<'_>,
         state: &mut State,
         items: &[(u64, &str)],
-        inspection: Option<&mut Vec<UiNodeInspection>>,
-    ) -> Option<MissionAction> {
-        let mut tree_guard = self.tree.borrow_mut();
-        let rows_guard = self.rows.borrow();
-        let (Some(tree), Some(list)) = (tree_guard.as_mut(), rows_guard.as_ref()) else {
-            return None;
-        };
+        tree: &mut UiTree,
+        list: &InteractiveList,
+    ) -> (MissionFrame, Option<MissionAction>) {
         let geometry = list.geometry;
-        state
-            .list
-            .update_pointer(geometry, items.len() as i32, frame.pointer);
+        let group = tree.node(LIST).expect("installed Mission list");
+        state.list.update_pointer(
+            geometry,
+            items.len() as i32,
+            geometry.pointer_in_group(group, frame.pointer),
+        );
         if let Some(layout) = self.layout.borrow().as_ref() {
             for (name, mission, story) in [
                 ("zj", "renwutishia", "juqinggaishua"),
@@ -135,17 +165,15 @@ impl Pal4MissionMenu {
                     if state.mode == 0 { mission } else { story },
                 );
             }
-        }
-        for node in tree
-            .roots_mut()
-            .iter_mut()
-            .take_while(|node| node.id < FIRST_ROW)
-        {
-            node.visible = self.visible(node.id as i32, state.mode);
-            node.set_selected(
-                (node.name == "BtnMission" && state.mode == 0)
-                    || (node.name == "BtnScenario" && state.mode == 1),
-            );
+            for id in 0..layout.window_count() {
+                if let Some(node) = tree.node_mut(id as u32) {
+                    node.visible = self.visible(id, state.mode);
+                    node.set_selected(
+                        (node.name == "BtnMission" && state.mode == 0)
+                            || (node.name == "BtnScenario" && state.mode == 1),
+                    );
+                }
+            }
         }
         let selected = state.list.selected;
         let mission = !items.is_empty() && state.mode == 0;
@@ -167,7 +195,7 @@ impl Pal4MissionMenu {
         } else {
             String::new()
         };
-        geometry.sync_scrollbar(
+        geometry.relative_to(geometry.viewport).sync_scrollbar(
             tree,
             "__list_scrollbar",
             items.len() as i32,
@@ -202,21 +230,18 @@ impl Pal4MissionMenu {
             let pointer = frame.screen_pointer();
             resolved = tree.refresh_frame(frame.ui, &resolved, [pointer.x, pointer.y]);
         }
-        let presentation = list.prepare(tree, &resolved, rows, ROW_STYLE, |index| {
+        let rows = list.prepare(tree, &resolved, rows, ROW_STYLE, |index| {
             (items[index].1.to_owned(), None)
         });
-        let chrome = self.chrome.borrow();
-        tree.paint_frame_with(frame.ui, &resolved, &|_, ctx| match ctx.id {
-            id if id == list.paint_node() => {
-                presentation.paint_rows(NativePainter::for_node(frame.ui, ctx), &chrome);
-            }
-            DESCRIPTION | STORY => NativeTextBlock::paint_node(frame.ui, ctx, 1, 10., &text, 0.),
-            _ => {}
-        });
-        if let Some(nodes) = inspection {
-            *nodes = tree.inspect_frame(&resolved);
-        }
-        action
+        (
+            MissionFrame {
+                resolved,
+                rows,
+                text,
+                _picture: picture,
+            },
+            action,
+        )
     }
 }
 
@@ -238,13 +263,12 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
             ));
             let picture = art.rect("ImgMission");
             let story = art.rect("ListStory");
-            let mut details = UiNode::new(
-                DETAILS,
-                "MissionDetails",
-                UiRect::default(),
-                ControlKind::Panel,
-            );
-            details.children = vec![
+            let body = rows.as_ref().unwrap().paint_node();
+            let list_window = art.find("List");
+            let detail_windows =
+                ["PanelPicture", "PanelDesc", "PanelScenario"].map(|name| art.find(name));
+            let mut nodes = tree.roots().to_vec();
+            nodes.extend([
                 UiNode::new(
                     PICTURE,
                     "MissionPicture",
@@ -266,9 +290,26 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
                         h: (story.h - 16.).max(0.),
                     },
                 ),
-            ];
-            tree.push_root(details);
-            tree
+            ]);
+            group_nodes(&mut nodes, LIST, "MissionList", geometry.viewport, |node| {
+                node.id == SCROLLBAR
+                    || node.id == body
+                    || list_window.is_some_and(|id| art.is_under(node.id, id))
+            });
+            group_nodes(
+                &mut nodes,
+                DETAILS,
+                "MissionDetails",
+                Rect::default(),
+                |node| {
+                    matches!(node.id, PICTURE | DESCRIPTION | STORY)
+                        || detail_windows
+                            .iter()
+                            .flatten()
+                            .any(|&id| art.is_under(node.id, id))
+                },
+            );
+            UiTree::from_roots(nodes)
         });
         *self.rows.borrow_mut() = rows;
         *self.layout.borrow_mut() = layout;
@@ -351,7 +392,13 @@ impl Pal4MissionMenu {
             .game
             .inner::<Pal4MenuState>()
             .mission_menu_rows(state.mode != 0);
-        let action = self.present_layout(frame, &mut state, &items, inspection);
+        let mut tree = self.tree.borrow_mut();
+        let list = self.rows.borrow();
+        let (Some(tree), Some(list)) = (tree.as_mut(), list.as_ref()) else {
+            return MenuScreenResult::default();
+        };
+        let (prepared, action) = self.prepare_layout(frame, &mut state, &items, tree, list);
+        prepared.present(tree, list, &self.chrome.borrow(), frame.ui, inspection);
         match action {
             Some(MissionAction::Mode(mode)) => {
                 state.mode = mode;
@@ -570,6 +617,12 @@ mod tests {
         let list_content = named(&press, "MissionListContent");
         assert!(list_content.custom_paint && old.parent == Some(list_content.id));
         assert!(near(list_content.bounds.x, fitted.x + rows.body.x * scale));
+        let list_group = named(&press, "MissionList");
+        assert_eq!(list_content.parent, Some(list_group.id));
+        assert_eq!(
+            named(&press, "__list_scrollbar").parent,
+            Some(list_group.id)
+        );
         session
             .borrow_mut()
             .state_mut()
@@ -655,5 +708,23 @@ mod tests {
         }
         let hidden = render(tab, false, false, false, 0.);
         assert!(!named(&hidden, "MissionStory").visible && !has_text("Memo"));
+
+        menu.reset();
+        let before = render(point, false, false, false, 0.);
+        let dx = list.w + 10.;
+        {
+            let mut tree = panel.tree.borrow_mut();
+            tree.as_mut().unwrap().node_mut(LIST).unwrap().rect.x += dx;
+        }
+        render(point, false, false, false, -1.);
+        assert_eq!(panel.state.borrow().list.scroll, 0.);
+        let moved = render([point[0] + dx, point[1]], false, false, false, -1.);
+        assert!(panel.state.borrow().list.scroll > 0.);
+        for name in ["MissionListContent", "__list_scrollbar", "MissionRow1"] {
+            assert!(near(
+                named(&moved, name).bounds.x,
+                named(&before, name).bounds.x + dx * scale
+            ));
+        }
     }
 }

@@ -269,11 +269,15 @@ impl NativeAuthoredLabel {
     }
 
     pub fn paint(&self, painter: NativePainter<'_>, text: &str) {
+        self.paint_in(painter, self.bounds, text);
+    }
+
+    pub fn paint_in(&self, painter: NativePainter<'_>, bounds: Rect, text: &str) {
         let Self {
-            bounds,
             font,
             alignment,
             color,
+            ..
         } = *self;
         if bounds.w <= 0. || bounds.h <= 0. {
             return;
@@ -658,13 +662,34 @@ pub(super) const MENU_LIST_ROW_HEIGHT: f32 = 27.;
 
 #[derive(Clone, Copy)]
 pub(super) struct MenuListGeometry {
-    viewport: Rect,
+    pub viewport: Rect,
     pub body: Rect,
     row_height: f32,
     wheel_step: f32,
 }
 
 impl MenuListGeometry {
+    pub fn pointer_in_group(self, group: &UiNode, pointer: UiPointer) -> UiPointer {
+        UiPointer {
+            x: pointer.x - (group.rect.x - self.viewport.x),
+            y: pointer.y - (group.rect.y - self.viewport.y),
+            wheel: if group.visible && group.enabled {
+                pointer.wheel
+            } else {
+                0.
+            },
+            ..pointer
+        }
+    }
+
+    pub fn relative_to(self, parent: Rect) -> Self {
+        Self {
+            viewport: self.viewport.relative_to(parent),
+            body: self.body.relative_to(parent),
+            ..self
+        }
+    }
+
     pub fn new(viewport: Rect, header_height: f32) -> Self {
         let body = Rect {
             x: viewport.x + 2.,
@@ -892,7 +917,47 @@ impl Sprite {
 
 pub(crate) struct NativeLayout(pub Option<ComRc<IUiLayoutHandle>>);
 
+pub(super) fn group_nodes(
+    nodes: &mut Vec<UiNode>,
+    id: u32,
+    name: &str,
+    bounds: Rect,
+    belongs: impl Fn(&UiNode) -> bool,
+) {
+    let first = nodes.iter().position(&belongs).unwrap_or(nodes.len());
+    let mut group = UiNode::new(
+        id,
+        name,
+        UiRect::new(bounds.x, bounds.y, bounds.w, bounds.h),
+        ControlKind::Panel,
+    );
+    nodes.retain_mut(|node| {
+        if !belongs(node) {
+            return true;
+        }
+        node.rect.x -= bounds.x;
+        node.rect.y -= bounds.y;
+        group.children.push(node.clone());
+        false
+    });
+    nodes.insert(first, group);
+}
+
 impl NativeLayout {
+    pub fn is_under(&self, id: u32, ancestor: i32) -> bool {
+        let Some(layout) = &self.0 else {
+            return false;
+        };
+        let mut id = id as i32;
+        while id >= 0 && id < layout.window_count() {
+            if id == ancestor {
+                return true;
+            }
+            id = layout.window_parent(id);
+        }
+        false
+    }
+
     pub fn find(&self, name: &str) -> Option<i32> {
         let handle = self.0.as_ref()?;
         (0..handle.window_count()).find(|&i| handle.window_name(i) == name)

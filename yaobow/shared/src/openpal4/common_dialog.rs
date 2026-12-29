@@ -7,7 +7,9 @@ use radiance::ui::{
 };
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
-use super::native_ui::{NativePainter, Rect, build_title_tree, confirmation_text, paint_region};
+use super::native_ui::{
+    NativePainter, Rect, build_title_tree, confirmation_text, group_nodes, paint_region,
+};
 use crate::{
     loaders::cegui::ui_tree::{build_pal4_dialog_tree, nine_slice_visual},
     ui::dialog_markup,
@@ -15,6 +17,7 @@ use crate::{
 
 pub(super) const LAYOUT: &str = "/gamedata/ui/layouts/CommonDialog.xml";
 const MESSAGE: u32 = u32::MAX - 50;
+const MENU_DIALOG: u32 = MESSAGE - 1;
 
 pub(super) fn modal_shade(id: u32, name: &str) -> radiance::ui::UiNode {
     let mut node = paint_region(
@@ -76,7 +79,7 @@ impl MenuDialogs {
                 },
             );
             node.clip_custom_paint = false;
-            dialog.tree.push_root(node);
+            dialog.tree.root_mut().children.push(node);
         }
         self
     }
@@ -93,17 +96,27 @@ impl MenuDialogs {
 
     pub(super) fn from_layout(layout: ComRc<IUiLayoutHandle>) -> Result<Self> {
         let tree = build_pal4_dialog_tree(&layout, 273., 73., 34.);
-        let make = |mut tree: UiTree, mode| {
+        let make = |mut tree: UiTree, mode| -> Result<CommonDialog> {
             for node in tree.roots_mut() {
                 node.visible = node.name.starts_with("__panel_");
             }
-            CommonDialog::new(
+            let mut dialog = CommonDialog::new(
                 layout.clone(),
                 tree,
                 mode,
                 ["__panel_top", "__panel_bottom"],
                 true,
-            )
+            )?;
+            let mut nodes = dialog.tree.roots().to_vec();
+            group_nodes(
+                &mut nodes,
+                MENU_DIALOG,
+                "MenuDialog",
+                Rect::default(),
+                |_| true,
+            );
+            dialog.tree = UiTree::from_roots(nodes);
+            Ok(dialog)
         };
         Ok(Self {
             confirm: make(tree.clone(), DialogButtons::YesNo)?,

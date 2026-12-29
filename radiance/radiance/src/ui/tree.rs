@@ -1490,6 +1490,28 @@ impl UiTree {
         self.paint_prepared(surface, frame, Some(painter));
     }
 
+    /// Paint one root of a prepared tree when a host interleaves its layers
+    /// with other content. Input and geometry still come from the full frame.
+    pub fn paint_root_frame_with(
+        &self,
+        id: u32,
+        surface: &dyn UiSurface,
+        frame: &UiTreeFrame,
+        painter: &UiPainter<'_>,
+    ) {
+        if let Some(root) = self.roots.iter().find(|node| node.id == id) {
+            paint_node(
+                root,
+                surface,
+                frame.origin,
+                self.root_uses_local_offset,
+                true,
+                frame,
+                Some(painter),
+            );
+        }
+    }
+
     fn paint_prepared(
         &self,
         surface: &dyn UiSurface,

@@ -1,14 +1,17 @@
 use crosscom::ComRc;
-use radiance::ui::{UiEvent, UiLayeredPointer, UiNodeInspection, UiPointer, UiTree, UiTreeFrame};
+use radiance::ui::{
+    ControlKind, UiEvent, UiLayeredPointer, UiNode, UiNodeInspection, UiPointer, UiRect, UiTree,
+    UiTreeFrame,
+};
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
 use super::{MenuFrameContext, NativeLayout};
+use crate::loaders::cegui::ui_tree::build_ui_tree;
 #[cfg(feature = "agent")]
 use crate::openpal4::agent_ui_inspection::{BoundsSpace, InspectionCollector};
 use crate::openpal4::{
     comdef::IPal4MenuState,
-    menu_shell::Pal4MenuShell,
-    native_ui::{NativeAuthoredLabel, NativePainter, hit_button},
+    native_ui::{NativeAuthoredLabel, NativePainter, Rect, hit_button, paint_region},
 };
 
 pub(in crate::openpal4) const TAB_NAMES: [&str; 7] = [
@@ -22,6 +25,9 @@ pub(in crate::openpal4) const TAB_NAMES: [&str; 7] = [
 ];
 const HELP: u32 = TAB_NAMES.len() as u32;
 const CLOSE: u32 = HELP + 1;
+const LAYER_BASE: u32 = 0x10000;
+const LABELS: u32 = LAYER_BASE + 7;
+const LABEL_NAMES: [&str; 3] = ["staticMoney", "staticTimeInfo", "staticGameTimeInfo"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ToolbarAction {
@@ -40,7 +46,13 @@ pub(super) enum ToolbarLayer {
 pub(super) struct MenuToolbar {
     layouts: [NativeLayout; 3],
     tree: UiTree,
+    labels: [NativeAuthoredLabel; 3],
     pointer: UiLayeredPointer,
+}
+
+pub(super) struct ToolbarFrame {
+    resolved: UiTreeFrame,
+    labels: [String; 3],
 }
 
 impl MenuToolbar {
@@ -50,23 +62,58 @@ impl MenuToolbar {
         info: Option<ComRc<IUiLayoutHandle>>,
     ) -> Self {
         let layouts = [NativeLayout(tabs), NativeLayout(frame), NativeLayout(info)];
-        let tree = UiTree::from_roots(
-            [
-                hit_button(HELP, "btnHelp", layouts[2].rect("btnHelp")),
-                hit_button(CLOSE, "btnClose", layouts[1].rect("btnClose")),
-            ]
-            .into_iter()
-            .chain(
-                TAB_NAMES
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, name)| hit_button(i as u32, name, layouts[0].rect(name))),
-            )
-            .collect(),
+        let group = |layer: ToolbarLayer, name, controls: &[(u32, &str)]| {
+            let layout = &layouts[layer as usize - ToolbarLayer::Tabs as usize];
+            let root_id = LAYER_BASE + layer as u32;
+            let mut root = UiNode::new(root_id, name, UiRect::default(), ControlKind::Panel);
+            if let Some(layout) = &layout.0 {
+                root.children = build_ui_tree(layout).roots().to_vec();
+            }
+            for node in &mut root.children {
+                if let Some(&(id, _)) = controls.iter().find(|(_, name)| *name == node.name) {
+                    node.id = id;
+                    if !matches!(node.kind, ControlKind::Button { .. }) {
+                        node.kind = hit_button(id, &node.name, Rect::default()).kind;
+                    }
+                } else {
+                    node.id += (layer as u32) << 12;
+                    if matches!(node.kind, ControlKind::Button { .. }) {
+                        node.kind = ControlKind::Static;
+                    }
+                }
+            }
+            for &(id, name) in controls {
+                if !root.children.iter().any(|node| node.id == id) {
+                    root.children.push(hit_button(id, name, layout.rect(name)));
+                }
+            }
+            root
+        };
+        let tabs = std::array::from_fn::<_, 7, _>(|i| (i as u32, TAB_NAMES[i]));
+        let labels = LABEL_NAMES.map(|name| NativeAuthoredLabel::from_layout(&layouts[2], name));
+        let mut label_root = UiNode::new(
+            LABELS,
+            "ToolbarLabels",
+            UiRect::default(),
+            ControlKind::Panel,
         );
+        label_root.children = labels
+            .iter()
+            .zip(LABEL_NAMES)
+            .enumerate()
+            .map(|(i, (label, name))| paint_region(LABELS + 1 + i as u32, name, label.bounds))
+            .collect();
+        let mut tree = UiTree::from_roots(vec![
+            group(ToolbarLayer::Info, "ToolbarInfo", &[(HELP, "btnHelp")]),
+            group(ToolbarLayer::Frame, "ToolbarFrame", &[(CLOSE, "btnClose")]),
+            group(ToolbarLayer::Tabs, "ToolbarTabs", &tabs),
+            label_root,
+        ]);
+        tree.root_hit_first = true;
         Self {
             layouts,
             tree,
+            labels,
             pointer: UiLayeredPointer::default(),
         }
     }
@@ -76,38 +123,28 @@ impl MenuToolbar {
         self.pointer = UiLayeredPointer::default();
     }
 
-    pub(super) fn install_art(&self, shell: &Pal4MenuShell) {
-        for (layer, name, required) in [
-            (ToolbarLayer::Tabs, "sysToolBar", TAB_NAMES.as_slice()),
-            (ToolbarLayer::Frame, "frameToolbar", &["btnClose"]),
-            (ToolbarLayer::Info, "gameInfo", &["btnHelp"]),
-        ] {
-            if let Some(layout) = &self.art(layer).0 {
-                shell.install_retained_art(
-                    layer as i32,
-                    name,
-                    layout,
-                    &self.tree,
-                    required.iter().copied(),
-                );
-            }
-        }
-    }
-
     pub(super) fn update(
         &mut self,
-        surface: &dyn radiance::ui::UiSurface,
+        context: MenuFrameContext<'_>,
         game: &ComRc<IPal4MenuState>,
-        pointer: UiPointer,
         tab: i32,
         blocked: bool,
         portable: bool,
-    ) -> (UiPointer, Option<ToolbarAction>, UiTreeFrame) {
+    ) -> (UiPointer, Option<ToolbarAction>, ToolbarFrame) {
+        let pointer = context.pointer;
         if blocked {
             self.reset();
         }
+        let has_info = tab != 6 || portable;
+        self.tree
+            .set_visible(LAYER_BASE + ToolbarLayer::Info as u32, has_info);
+        self.tree.set_visible(LABELS, has_info);
+        if (self.tree.roots()[2].id == LABELS) != (tab == 2) {
+            self.tree.roots_mut().swap(2, 3);
+        }
         let selected_tab = if portable { 1 } else { tab };
-        for node in self.tree.roots_mut() {
+        for id in 0..=CLOSE {
+            let node = self.tree.node_mut(id).expect("installed toolbar control");
             node.enabled = match node.id {
                 HELP => tab != 6,
                 CLOSE => true,
@@ -126,9 +163,13 @@ impl MenuToolbar {
         } else {
             (UiPointer::disabled(), pointer)
         };
-        let (frame, events) =
-            self.tree
-                .update_frame(surface, [0.; 2], [1.; 2], toolbar_pointer, None);
+        let (resolved, events) = self.tree.update_frame(
+            context.ui,
+            context.origin,
+            [context.scale; 2],
+            context.with_pointer(toolbar_pointer).screen_pointer(),
+            None,
+        );
         let action = if toolbar_pointer.released {
             events.into_iter().find_map(|event| match event {
                 UiEvent::Clicked { id: HELP, .. } => Some(ToolbarAction::Help),
@@ -139,47 +180,80 @@ impl MenuToolbar {
         } else {
             None
         };
-        (body_pointer, action, frame)
+        let labels = if has_info {
+            [
+                game.money().to_string(),
+                play_time(game.play_seconds(false)),
+                play_time(game.play_seconds(true)),
+            ]
+        } else {
+            Default::default()
+        };
+        (body_pointer, action, ToolbarFrame { resolved, labels })
     }
 
     pub(super) fn art(&self, layer: ToolbarLayer) -> &NativeLayout {
         &self.layouts[layer as usize - ToolbarLayer::Tabs as usize]
     }
 
-    pub(super) fn inspect(&self, frame: &UiTreeFrame) -> Vec<UiNodeInspection> {
-        self.tree.inspect_frame(frame)
+    pub(super) fn inspect_local(
+        &self,
+        frame: &ToolbarFrame,
+        context: MenuFrameContext<'_>,
+    ) -> Vec<UiNodeInspection> {
+        let mut nodes = self.tree.inspect_frame(&frame.resolved);
+        for node in &mut nodes {
+            let r = &mut node.bounds;
+            r.x = (r.x - context.origin[0]) / context.scale;
+            r.y = (r.y - context.origin[1]) / context.scale;
+            r.width /= context.scale;
+            r.height /= context.scale;
+        }
+        nodes
     }
 
     #[cfg(feature = "agent")]
     pub(super) fn collect_inspection(
         &self,
-        frame: &UiTreeFrame,
+        frame: &ToolbarFrame,
         inspection: &mut InspectionCollector<'_>,
     ) {
-        inspection.add_layer("toolbar", &self.inspect(frame), BoundsSpace::MenuLocal);
+        inspection.add_layer(
+            "toolbar",
+            &self.tree.inspect_frame(&frame.resolved),
+            BoundsSpace::Screen,
+        );
     }
 
     pub(super) fn paint(
         &self,
         frame: MenuFrameContext<'_>,
-        shell: &Pal4MenuShell,
         layer: ToolbarLayer,
-        controls: &UiTreeFrame,
+        toolbar: &ToolbarFrame,
     ) {
-        if let Some(layout) = &self.art(layer).0 {
-            shell.paint_retained_art(frame, layout, layer as i32, (&self.tree, controls));
-        }
+        self.tree.paint_root_frame_with(
+            LAYER_BASE + layer as u32,
+            frame.ui,
+            &toolbar.resolved,
+            &|_, _| {},
+        );
     }
 
-    pub(super) fn paint_labels(&self, painter: NativePainter<'_>, game: &ComRc<IPal4MenuState>) {
-        let art = self.art(ToolbarLayer::Info);
-        for (name, value) in [
-            ("staticMoney", game.money().to_string()),
-            ("staticTimeInfo", play_time(game.play_seconds(false))),
-            ("staticGameTimeInfo", play_time(game.play_seconds(true))),
-        ] {
-            NativeAuthoredLabel::from_layout(art, name).paint(painter, &value);
-        }
+    pub(super) fn paint_labels(&self, context: MenuFrameContext<'_>, toolbar: &ToolbarFrame) {
+        self.tree
+            .paint_root_frame_with(LABELS, context.ui, &toolbar.resolved, &|_, ctx| {
+                let i = (ctx.id - LABELS - 1) as usize;
+                let [w, h] = ctx.logical_size;
+                self.labels[i].paint_in(
+                    NativePainter::for_node(context.ui, ctx),
+                    Rect {
+                        w,
+                        h,
+                        ..Rect::default()
+                    },
+                    &toolbar.labels[i],
+                );
+            });
     }
 
     #[cfg(test)]

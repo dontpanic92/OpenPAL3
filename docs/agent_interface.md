@@ -164,21 +164,24 @@ requests.
    Use `binding_key_text` (a decimal string or `null`) to compare bindings
    losslessly. The legacy numeric `binding_key` remains available, but
    JavaScript numbers can round large keys.
-   Status reports the party cards in the `status` layer. `selected` marks the
-   leader painted in that frame; a successful card release appears as a
-   selection change in the next frame.
+   Status reports the party cards and their visual regions in `status`.
+   `selected` marks the leader painted in that frame; a successful card
+   release appears as a selection change in the next frame. The `toolbar`
+   layer includes its retained info, frame, tab, and sidebar label groups.
    The inventory screens also report scroll state and recent events. Magic
    reports its category buttons, role arrows, spell/learn/stunt rows in the
    `magic` layer and the shared toolbar in `toolbar`. `selected` marks both
    the active category and the spell-name or stunt row whose details are
    displayed. Magic row binding keys change with the active role or skill.
-   The layer also exposes the retained point, name, and cost labels and the
-   `MagicDescription` and `MagicProperties` text regions.
+   `PanelMagic` and `PanelStunt` contain the row groups; the same traversal
+   reports row artwork, captions, and controls. The layer also exposes point
+   labels and the `MagicDescription` and `MagicProperties` regions in `MagicDetails`.
    Forging (tab 4) reports mode buttons, recipe and equipment rows,
    scrollbars, and the action button in `forging`. Recipe rows are clipped
    to `ForgingRecipeList` and their bindings change as they scroll.
-   `ForgingEquipmentList` contains the equipment rows. The layer also exposes
-   the retained table headers, descriptions, properties, and action caption.
+   `ForgingEquipmentList` contains the equipment rows. `ForgingRecipeTable`
+   and `ForgingEquipmentTable` group each table's header, list, and scrollbar.
+   The layer also exposes descriptions, properties, and the action caption.
    `ForgingModalShade` is in `forging`; a visible confirmation or feedback
    dialog, including its `DialogMessage` region, appears in `forging_dialog` and blocks
    body input. Selection changes and dialog opening appear on the next
@@ -186,8 +189,9 @@ requests.
    Mission (tab 5) reports the Mission/Scenario tabs, scrollbar, and visible
    mission or story rows in `mission`. Row bounds are clipped to the list;
    the selected row and tab describe the details painted in that frame.
-   `MissionListContent`, `MissionPicture`, `MissionDescription`, and
-   `MissionStory` identify the retained visual regions. When Help overlays
+   `MissionList` owns the list artwork, clipped `MissionListContent`, and
+   scrollbar. `MissionDetails` owns the detail artwork, `MissionPicture`,
+   `MissionDescription`, and `MissionStory`. When Help overlays
    the menu, the `help` layer includes its category and tip list regions and
    `HelpDescription`, including on the mouse release that closes Help.
    System (tab 6) reports its controls in `system` and visible confirmation
@@ -208,6 +212,9 @@ requests.
    Snapshots and highlights do not carry across these modes.
    Inventory uses `rows`, `list`, `controls`,
    `toolbar`, `popup`, `targets`, `confirmation`, and `feedback`.
+   The item popup groups its panel and buttons under `ItemActionPopup`, the
+   target picker groups portraits, meters, and hit targets under
+   `ItemTargetRoleN`, and confirmation/feedback use `MenuDialog`.
    The `list` layer exposes the retained header, scrollbar art, and
    `InventoryListContent` clip. Inventory row parent IDs refer to that
    content region; the row activation bounds can extend below its paint
@@ -219,8 +226,7 @@ requests.
    Node IDs are scoped to their layers and source `tree_index`; `parent`
    refers to the source tree. `paint_order` follows the visible node traversal
    within a layer (not draw calls), and is null for hidden nodes or input-only
-   controls, such as Magic's separate hit targets. Disabled but visible nodes
-   can still be highlighted.
+   controls. Disabled but visible nodes can still be highlighted.
    Multiply x and width by `framebuffer_scale[0]`, and y and height by
    `framebuffer_scale[1]`, to compare any bounds against `/v1/screenshot`
    or send positions to `/v1/input/mouse`. The bounds already include

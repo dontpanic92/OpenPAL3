@@ -20,8 +20,8 @@ use super::{
     native_ui::{
         ListChrome, MenuFrameContext, MenuListGeometry, MenuListState, MenuPreview,
         MenuScreenAction, MenuScreenResult, NativeLayout, NativeList, NativeListRow,
-        NativeListStyle, NativePainter, NativeTable, NativeTextBlock, Rect, Sprite, hit_button,
-        paint_region,
+        NativeListStyle, NativePainter, NativeTable, NativeTextBlock, Rect, Sprite, group_nodes,
+        hit_button, paint_region,
     },
 };
 
@@ -48,6 +48,8 @@ const ACT_CAPTION: u32 = PRODUCT_CAPTION + 9;
 const PRODUCT_INFO: u32 = PRODUCT_CAPTION + 10;
 const PRODUCT_ATTR: u32 = PRODUCT_CAPTION + 11;
 const MODAL_SHADE: u32 = PRODUCT_CAPTION + 12;
+const RECIPE_TABLE: u32 = PRODUCT_CAPTION + 13;
+const EQUIPMENT_TABLE: u32 = PRODUCT_CAPTION + 14;
 const RECIPE_SCROLLBAR: u32 = u32::MAX - 10;
 const DIALOG_ORIGIN: [f32; 2] = [263.5, 230.];
 const ROW_STYLE: NativeListStyle = NativeListStyle {
@@ -205,7 +207,15 @@ fn install_content(tree: &mut UiTree, art: &NativeLayout) {
     ] {
         let mut node = paint_region(id, name, bounds);
         node.clip_custom_paint = clip;
-        tree.push_root(node);
+        if id == ACT_CAPTION
+            && let Some(button) = tree.node_by_name_mut("anniu1")
+        {
+            node.rect.x -= button.rect.x;
+            node.rect.y -= button.rect.y;
+            button.children.push(node);
+        } else {
+            tree.push_root(node);
+        }
     }
 }
 
@@ -462,11 +472,15 @@ impl Pal4ForgingMenu {
             state.activation = Some(activation);
             state.activation_version = state.activation_version.wrapping_add(1);
         }
-        for node in tree
-            .roots_mut()
-            .iter_mut()
-            .take_while(|node| node.id < RECIPE_ROW)
-        {
+        let authored_count = self
+            .layout
+            .borrow()
+            .as_ref()
+            .map_or(0, |layout| layout.window_count());
+        for id in 0..authored_count {
+            let Some(node) = tree.node_mut(id as u32) else {
+                continue;
+            };
             node.visible = self.visible(node.id as i32, mode, has_eq_caption);
             let mut enabled = true;
             let mut sel = false;
@@ -483,8 +497,20 @@ impl Pal4ForgingMenu {
                 *selected = sel;
             }
         }
-        recipes.sync_scrollbar(tree, "__rx_scrollbar", count, state.recipes.scroll, true);
-        equipment.sync_scrollbar(tree, "__eq_scrollbar", 6, 0., mode > 0);
+        recipes.relative_to(recipes.viewport).sync_scrollbar(
+            tree,
+            "__rx_scrollbar",
+            count,
+            state.recipes.scroll,
+            true,
+        );
+        equipment.relative_to(equipment.viewport).sync_scrollbar(
+            tree,
+            "__eq_scrollbar",
+            6,
+            0.,
+            mode > 0,
+        );
         tree.node_mut(EQUIPMENT_BODY)
             .expect("installed equipment list")
             .visible = mode > 0;
@@ -695,9 +721,15 @@ impl Pal4ForgingMenu {
         let eq_list = art.rect("ListEquipment");
         let recipes = list_geometry(rx_list);
         let equipment = list_geometry(eq_list);
-        state
-            .recipes
-            .update_pointer(recipes, count, context.pointer);
+        let pointer = self
+            .tree
+            .borrow()
+            .as_ref()
+            .and_then(|tree| tree.node(RECIPE_TABLE))
+            .map_or(context.pointer, |node| {
+                recipes.pointer_in_group(node, context.pointer)
+            });
+        state.recipes.update_pointer(recipes, count, pointer);
         let selected = if count > 0 {
             self.game
                 .prescription_id(state.mode, state.recipes.selected)
@@ -946,7 +978,8 @@ impl Pal4ForgingMenu {
             return;
         };
         let mut visibility_changed = false;
-        for node in tree.roots_mut().iter_mut().filter(|node| node.custom_paint) {
+        for id in PRODUCT_CAPTION..=MODAL_SHADE {
+            let node = tree.node_mut(id).expect("installed Forging paint region");
             let visible = match node.id {
                 MODAL_SHADE => modal,
                 PRODUCT_CAPTION => page.product_caption.is_some(),
@@ -1218,7 +1251,32 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
                         Rect::default(),
                     )
                 }));
-            tree
+            let mut nodes = tree.roots().to_vec();
+            for (id, name, window, header, body, bar) in [
+                (
+                    RECIPE_TABLE,
+                    "ForgingRecipeTable",
+                    "ListPrescription",
+                    RECIPE_HEADER,
+                    RECIPE_BODY,
+                    RECIPE_SCROLLBAR,
+                ),
+                (
+                    EQUIPMENT_TABLE,
+                    "ForgingEquipmentTable",
+                    "ListEquipment",
+                    EQUIPMENT_HEADER,
+                    EQUIPMENT_BODY,
+                    RECIPE_SCROLLBAR - 1,
+                ),
+            ] {
+                let ancestor = art.find(window);
+                group_nodes(&mut nodes, id, name, art.rect(window), |node| {
+                    [header, body, bar].contains(&node.id)
+                        || ancestor.is_some_and(|id| art.is_under(node.id, id))
+                });
+            }
+            UiTree::from_roots(nodes)
         });
         *self.dialogs.borrow_mut() =
             MenuDialogs::install(dialog, "forging").map(|dialogs| dialogs.with_message(45.));
@@ -1521,6 +1579,10 @@ mod tests {
         let row = [recipes.x + 12., recipes.y + 35.];
         let (pressed, _) = render(row, true, true, false, 0.);
         let body = named(&pressed, "ForgingRecipeList");
+        let table = named(&pressed, "ForgingRecipeTable");
+        for name in ["ForgingRecipeHeader", "ForgingRecipeList", "__rx_scrollbar"] {
+            assert_eq!(named(&pressed, name).parent, Some(table.id));
+        }
         let pressed_row = named(&pressed, "RecipeRow1");
         assert!(pressed_row.captured && body.custom_paint && body.visible);
         assert_eq!(pressed_row.parent, Some(body.id));
@@ -1603,11 +1665,11 @@ mod tests {
         assert!(shade.visible && shade.custom_paint);
         let (name, nodes) = open.modal.unwrap();
         assert_eq!(name, "Forging confirmation");
-        assert!(
-            nodes
-                .iter()
-                .any(|node| node.name == "DialogMessage" && node.visible && node.custom_paint)
-        );
+        let dialog = nodes.iter().find(|node| node.name == "MenuDialog").unwrap();
+        assert!(nodes.iter().any(|node| node.name == "DialogMessage"
+            && node.visible
+            && node.custom_paint
+            && node.parent == Some(dialog.id)));
         assert!(
             open.controls
                 .iter()

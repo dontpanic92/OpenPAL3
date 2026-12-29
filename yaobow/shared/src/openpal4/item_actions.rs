@@ -17,7 +17,10 @@ use super::{
     comdef::{IPal4ItemActions, IPal4ItemActionsImpl, IPal4MenuState},
     common_dialog::{DialogButtons, DialogResult, MenuDialogs},
     inventory_list::InventoryLayers,
-    native_ui::{MenuFrameContext, NativeLayout, Rect, Sprite, confirmation_text},
+    native_ui::{
+        MenuFrameContext, NativeLayout, NativePainter, Rect, Sprite, confirmation_text,
+        paint_region,
+    },
 };
 
 enum ItemAction {
@@ -32,7 +35,6 @@ enum ItemAction {
 pub(super) struct ItemActionCommand(ItemAction);
 
 struct PopupButton {
-    bounds: Rect,
     image: usize,
     text: &'static str,
     enabled: bool,
@@ -40,9 +42,7 @@ struct PopupButton {
 
 enum ItemActionPage {
     Popup {
-        bounds: Rect,
         controls: UiTreeFrame,
-        focus: i32,
         buttons: [PopupButton; 2],
     },
     Targets(TargetFrame),
@@ -118,14 +118,12 @@ impl Default for State {
 }
 
 struct Artwork {
-    popup_panel: UiVisual,
     buttons: Vec<Sprite>,
 }
 
 impl Default for Artwork {
     fn default() -> Self {
         Self {
-            popup_panel: UiVisual::None,
             buttons: Vec::new(),
         }
     }
@@ -154,24 +152,33 @@ impl Pal4ItemActions {
             input,
             art: RefCell::new(Artwork::default()),
             _dialog_owner: RefCell::new(None),
-            popup_tree: RefCell::new(UiTree::from_roots(
-                ["UseOrEquip", "Discard"]
+            popup_tree: RefCell::new(UiTree::from_roots(vec![{
+                let mut root = UiNode::new(
+                    2,
+                    "ItemActionPopup",
+                    UiRect::new(0., 0., 76., 66.),
+                    ControlKind::Panel,
+                );
+                root.children = ["UseOrEquip", "Discard"]
                     .into_iter()
                     .enumerate()
                     .map(|(i, name)| {
-                        UiNode::new(
+                        let mut button = UiNode::new(
                             i as u32,
                             name,
-                            UiRect::default(),
+                            UiRect::new(6., 5. + i as f32 * 28., 63., 28.),
                             ControlKind::Button {
                                 selected: false,
                                 hover_sound: None,
                                 click_sound: None,
                             },
-                        )
+                        );
+                        button.custom_paint = true;
+                        button
                     })
-                    .collect(),
-            )),
+                    .collect();
+                root
+            }])),
             targets: RefCell::new(TargetSelector::default()),
             dialogs: RefCell::new(None),
             state: RefCell::new(State::default()),
@@ -294,7 +301,7 @@ impl IPal4ItemActionsImpl for Pal4ItemActions {
     ) {
         let mut art = self.art.borrow_mut();
         let popup_art = NativeLayout(popup);
-        art.popup_panel = dialog
+        self.popup_tree.borrow_mut().root_mut().visual = dialog
             .as_ref()
             .map(|d| nine_slice_visual(d, "duihuakuang0", "wentikuang", 17.0))
             .unwrap_or(UiVisual::None);
@@ -485,15 +492,11 @@ impl Pal4ItemActions {
             };
             let moved = state.cursor.move_pointer(x, y);
             let buttons = [self.enabled(state), self.game.can_discard(state.item)];
-            let rects = [0, 1].map(|i| Rect {
-                x: state.x + 6.,
-                y: state.y + 5. + i as f32 * 28.,
-                w: 63.,
-                h: 28.,
-            });
             let mut tree = self.popup_tree.borrow_mut();
-            for ((r, enabled), node) in rects.into_iter().zip(buttons).zip(tree.roots_mut()) {
-                node.rect = UiRect::new(r.x, r.y, r.w, r.h);
+            let root = tree.root_mut();
+            root.rect.x = panel.x;
+            root.rect.y = panel.y;
+            for (enabled, node) in buttons.into_iter().zip(&mut root.children) {
                 node.enabled = enabled;
             }
             let (frame, events) = tree.update_frame(
@@ -503,13 +506,16 @@ impl Pal4ItemActions {
                 context.screen_pointer(),
                 None,
             );
-            let controls = [0, 1].map(|i| frame.root_control_state(&tree.roots()[i]));
+            let controls = [0, 1].map(|i| frame.root_control_state(&tree.root().children[i]));
             if (moved || press)
                 && let Some(control) = controls.iter().find(|control| control.hovered)
             {
                 state.cursor.focus = control.id as i32;
             }
             let captured = controls.iter().any(|control| control.pressed);
+            for node in &mut tree.root_mut().children {
+                node.focused = node.id as i32 == state.cursor.focus;
+            }
             let buttons = std::array::from_fn(|i| {
                 let control = controls[i];
                 let image = if !control.enabled || control.pressed {
@@ -520,7 +526,6 @@ impl Pal4ItemActions {
                     0
                 };
                 PopupButton {
-                    bounds: rects[i],
                     image,
                     text: if i == 1 {
                         "丢弃"
@@ -545,9 +550,7 @@ impl Pal4ItemActions {
             };
             Some((
                 ItemActionPage::Popup {
-                    bounds: panel,
                     controls: frame,
-                    focus: state.cursor.focus,
                     buttons,
                 },
                 action,
@@ -622,24 +625,22 @@ impl Pal4ItemActions {
         page: &ItemActionPage,
         inspection: Option<&mut Vec<UiNodeInspection>>,
     ) {
-        let painter = context.painter();
         match page {
-            ItemActionPage::Popup {
-                bounds,
-                controls,
-                focus,
-                buttons,
-            } => {
+            ItemActionPage::Popup { controls, buttons } => {
+                let tree = self.popup_tree.borrow();
                 if let Some(nodes) = inspection {
-                    *nodes = self.popup_tree.borrow().inspect_frame(controls);
-                    for node in nodes {
-                        node.focused = node.enabled && node.id as i32 == *focus;
-                    }
+                    *nodes = tree.inspect_frame(controls);
                 }
                 let art = self.art.borrow();
-                painter.visual(&art.popup_panel, *bounds);
-                for button in buttons {
-                    let r = button.bounds;
+                tree.paint_frame_with(context.ui, controls, &|_, ctx| {
+                    let button = &buttons[ctx.id as usize];
+                    let painter = NativePainter::for_node(context.ui, ctx);
+                    let [w, h] = ctx.logical_size;
+                    let r = Rect {
+                        w,
+                        h,
+                        ..Rect::default()
+                    };
                     if art.buttons.len() == 3 {
                         painter.sprite(&art.buttons[button.image], r);
                     }
@@ -653,7 +654,7 @@ impl Pal4ItemActions {
                         if button.enabled { 0. } else { 0.3 },
                         true,
                     );
-                }
+                });
             }
             ItemActionPage::Targets(frame) => {
                 self.targets.borrow().present(context, frame, inspection)
@@ -678,10 +679,25 @@ impl Pal4ItemActions {
                     w: 232.,
                     h: 37.,
                 };
-                if let Some(prompt) = prompt {
-                    confirmation_text(painter, bounds, prompt, text);
-                } else {
-                    painter.wrapped_label(bounds, 0, [1.; 4], text);
+                let mut node = paint_region(0, "DialogMessage", bounds);
+                node.clip_custom_paint = false;
+                let tree = UiTree::from_roots(vec![node]);
+                let frame = tree.artwork_frame(context.origin, context.scale, None, None);
+                tree.paint_frame_with(context.ui, &frame, &|_, ctx| {
+                    let painter = NativePainter::for_node(context.ui, ctx);
+                    let rect = Rect {
+                        x: 0.,
+                        y: 0.,
+                        ..bounds
+                    };
+                    if let Some(prompt) = prompt {
+                        confirmation_text(painter, rect, prompt, text);
+                    } else {
+                        painter.wrapped_label(rect, 0, [1.; 4], text);
+                    }
+                });
+                if let Some(nodes) = inspection {
+                    *nodes = tree.inspect_frame(&frame);
                 }
             }
         }

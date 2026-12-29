@@ -146,7 +146,6 @@ impl Pal4GameMenu {
             .install_preview(&equipment);
         let inventory_controls = InventoryControls::new(&properties, &equipment);
         let native_shell = shell.inner::<Pal4MenuShell>();
-        toolbar.install_art(native_shell);
         for (kind, name, art) in [
             (1, "PropertyWindow", &properties),
             (2, "EquipmentWindow", &equipment),
@@ -968,12 +967,7 @@ impl Pal4GameMenu {
             }
             return;
         };
-        let MenuFrameContext {
-            origin: [ox, oy],
-            scale,
-            pointer,
-            ..
-        } = frame;
+        let MenuFrameContext { pointer, .. } = frame;
         let UiPointer {
             x,
             y,
@@ -1047,14 +1041,10 @@ impl Pal4GameMenu {
             let mut inspection = ((matches!(tab, 1 | 2) || portable)
                 && self.inventory_list.borrow().inspection_enabled())
             .then(InventoryLayers::default);
-            let (body_pointer, click, toolbar_frame) = self.toolbar.borrow_mut().update(
-                ui,
-                &self.game,
-                pointer,
-                tab,
-                toolbar_blocked,
-                portable,
-            );
+            let (body_pointer, click, toolbar_frame) =
+                self.toolbar
+                    .borrow_mut()
+                    .update(frame, &self.game, tab, toolbar_blocked, portable);
             let shell = self.shell.inner::<Pal4MenuShell>();
             let controls = (matches!(tab, 1 | 2) || portable).then(|| {
                 self.inventory_controls.borrow_mut().update(
@@ -1080,7 +1070,7 @@ impl Pal4GameMenu {
                     .map_or(body_pointer, |controls| controls.list_pointer),
             );
             let toolbar_nodes = if inspection.is_some() {
-                self.toolbar.borrow().inspect(&toolbar_frame)
+                self.toolbar.borrow().inspect_local(&toolbar_frame, frame)
             } else {
                 Vec::new()
             };
@@ -1102,7 +1092,7 @@ impl Pal4GameMenu {
             if tab != 6 || portable {
                 self.toolbar
                     .borrow()
-                    .paint(frame, shell, ToolbarLayer::Info, &toolbar_frame);
+                    .paint(frame, ToolbarLayer::Info, &toolbar_frame);
                 if click == Some(ToolbarAction::Help) {
                     self.help.open(match tab {
                         0 => 2,
@@ -1117,56 +1107,28 @@ impl Pal4GameMenu {
             }
             self.toolbar
                 .borrow()
-                .paint(frame, shell, ToolbarLayer::Frame, &toolbar_frame);
-            if (tab != 6 && tab != 3 && tab != 4 && tab != 5) || portable {
-                let index = if tab == 0 {
-                    0
-                } else if tab == 1 || portable {
-                    1
-                } else {
-                    2
-                };
+                .paint(frame, ToolbarLayer::Frame, &toolbar_frame);
+            if let Some(controls) = &controls {
+                let index = if tab == 1 || portable { 1 } else { 2 };
                 if let Some(layout) = &self.layouts[index] {
-                    if let Some(controls) = &controls {
-                        shell.paint_retained_art(
-                            frame,
-                            layout,
-                            index as i32,
-                            (
-                                self.inventory_controls.borrow().tree(tab == 2),
-                                &controls.frame,
-                            ),
-                        );
-                    } else {
-                        self.shell.draw_layout(
-                            ui.clone(),
-                            layout.clone(),
-                            if portable { 1 } else { tab },
-                            state.role,
-                            state.category,
-                            state.header,
-                            state.focus,
-                            state.highlight,
-                            ox,
-                            oy,
-                            scale,
-                            if toolbar_blocked { -1. } else { x },
-                            y,
-                            down && !toolbar_blocked,
-                            state.clock,
-                        );
-                    }
+                    shell.paint_retained_art(
+                        frame,
+                        layout,
+                        index as i32,
+                        (
+                            self.inventory_controls.borrow().tree(tab == 2),
+                            &controls.frame,
+                        ),
+                    );
                 }
             }
             if tab != 2 {
                 self.toolbar
                     .borrow()
-                    .paint(frame, shell, ToolbarLayer::Tabs, &toolbar_frame);
+                    .paint(frame, ToolbarLayer::Tabs, &toolbar_frame);
             }
             if tab != 6 || portable {
-                self.toolbar
-                    .borrow()
-                    .paint_labels(frame.painter(), &self.game);
+                self.toolbar.borrow().paint_labels(frame, &toolbar_frame);
             }
             let help_active = self.help.active();
             let (help_routed_screen, modal_pointer) = if help_active {
@@ -1253,7 +1215,7 @@ impl Pal4GameMenu {
             if tab == 2 {
                 self.toolbar
                     .borrow()
-                    .paint(frame, shell, ToolbarLayer::Tabs, &toolbar_frame);
+                    .paint(frame, ToolbarLayer::Tabs, &toolbar_frame);
             }
             let (item_modal, item_command) = self
                 .actions
@@ -1753,6 +1715,17 @@ mod tests {
                     session.state_mut().set_in_team(role, true);
                 }
             }
+            assert!(session.borrow().request_menu(0, false));
+            menu.tick();
+            menu.render(ui.clone(), 0.);
+            let status = inspect();
+            let nodes = status["nodes"].as_array().unwrap();
+            let find = |name| nodes.iter().find(|node| node["name"] == name).unwrap();
+            let card = find("RolePanel1");
+            let details = find("StatusDetails1");
+            assert!(card["interactive"] == true && card["visible"] == true);
+            assert!(details["custom_paint"] == true && details["parent"] == card["id"]);
+            assert_eq!(find("staticMoney")["parent"], find("ToolbarLabels")["id"]);
             assert!(session.borrow().request_menu(3, false));
             assert!(matches!(
                 dispatch(AgentCommand::InspectUi),
@@ -1784,9 +1757,9 @@ mod tests {
             };
             let fire = node("BtnMagicFire");
             let points = node("MagicPoints0");
-            assert!(fire["paint_order"].is_null());
+            assert!(fire["paint_order"].is_number());
             assert!(points["paint_order"].is_number());
-            assert_ne!(fire["tree_index"], points["tree_index"]);
+            assert_eq!(fire["tree_index"], points["tree_index"]);
             let [x, y, w, h] = bounds(fire);
             assert!(w > 0. && h > 0.);
             assert!(matches!(set_magic(fire), AgentResponse::Ok));

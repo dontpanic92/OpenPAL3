@@ -28,7 +28,7 @@ use super::{
     native_ui::{
         ArtworkBindings, ListChrome, MenuFrameContext, MenuScreenAction, MenuScreenResult,
         NativeAuthoredLabel, NativeLayout, NativePainter, NativeTable, Rect, Sprite, bitmap_level,
-        hit_button, paint_region,
+        group_nodes, hit_button, paint_region,
     },
 };
 
@@ -117,6 +117,8 @@ const ELEMENTS: [&str; 5] = [
     "RoleWind",
     "RoleDust",
 ];
+const STATUS_ART: u32 = 0x10000;
+const STATUS_DETAILS: u32 = 0x20000;
 
 struct StatusCardArt {
     glow: Rect,
@@ -130,16 +132,78 @@ struct StatusCardArt {
 impl StatusCardArt {
     fn new(art: &NativeLayout, role: usize) -> Self {
         let suffix = role + 1;
-        let label = |name: &str| NativeAuthoredLabel::from_layout(art, name);
+        let parent = art.rect(&format!("RolePanel{suffix}"));
+        let label = |name: &str| {
+            let mut label = NativeAuthoredLabel::from_layout(art, name);
+            label.bounds = label.bounds.relative_to(parent);
+            label
+        };
         Self {
-            glow: art.rect(&format!("baise{suffix}")),
-            name: art.rect(&format!("RoleName{suffix}")),
+            glow: art.rect(&format!("baise{suffix}")).relative_to(parent),
+            name: art.rect(&format!("RoleName{suffix}")).relative_to(parent),
             level: label(&format!("RoleLevel{suffix}")),
             resources: ["jing", "shen", "qi"].map(|name| label(&format!("{name}{suffix}"))),
             stats: std::array::from_fn(|i| label(&format!("RoleInfo{suffix}_{}", i + 1))),
             elements: ELEMENTS.map(|name| label(&format!("{name}{suffix}"))),
         }
     }
+}
+
+fn status_tree(art: &NativeLayout) -> UiTree {
+    let Some(layout) = &art.0 else {
+        return UiTree::default();
+    };
+    let mut nodes = build_ui_tree(layout).roots().to_vec();
+    nodes.retain(|node| {
+        !(1..=4).any(|i| node.name == format!("baise{i}") || node.name == format!("RoleName{i}"))
+    });
+    for node in &mut nodes {
+        node.id += STATUS_ART;
+        if matches!(node.kind, ControlKind::Button { .. }) {
+            node.kind = ControlKind::Static;
+        }
+        if (1..=4).any(|i| {
+            ["ImgHp", "ImgMp", "ImgRage"]
+                .iter()
+                .any(|prefix| node.name == format!("{prefix}{i}"))
+        }) {
+            node.kind = ControlKind::ProgressBar {
+                value: 0.,
+                max: 1.,
+                fill: std::mem::replace(&mut node.visual, UiVisual::None),
+                horizontal: true,
+            };
+        }
+    }
+    for role in 0..4 {
+        let name = format!("RolePanel{}", role + 1);
+        let bounds = art.rect(&name);
+        let ancestors = [art.find(&name), art.find(&format!("xiakuang{}", role + 1))];
+        group_nodes(&mut nodes, role, &name, bounds, |node| {
+            node.id >= STATUS_ART
+                && ancestors
+                    .iter()
+                    .flatten()
+                    .any(|&id| art.is_under(node.id - STATUS_ART, id))
+        });
+        let card = nodes.iter_mut().find(|node| node.id == role).unwrap();
+        card.kind = hit_button(role, &name, bounds).kind;
+        if let Some(portrait) = card.children.iter_mut().find(|node| node.name == name) {
+            portrait.name = format!("StatusPortrait{}", role + 1);
+        }
+        let mut details = paint_region(
+            STATUS_DETAILS + role,
+            &format!("StatusDetails{}", role + 1),
+            Rect {
+                w: bounds.w,
+                h: bounds.h,
+                ..Rect::default()
+            },
+        );
+        details.clip_custom_paint = false;
+        card.children.push(details);
+    }
+    UiTree::from_roots(nodes)
 }
 
 struct StatusCard {
@@ -1310,14 +1374,7 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
         for (i, image) in ROLES.iter().enumerate() {
             art.image(&format!("RolePanel{}", i + 1), 0, "kuang0", image);
         }
-        *self.status_controls.borrow_mut() = UiTree::from_roots(
-            (0..ROLES.len())
-                .map(|role| {
-                    let name = format!("RolePanel{}", role + 1);
-                    hit_button(role as u32, &name, art.rect(&name))
-                })
-                .collect(),
-        );
+        *self.status_controls.borrow_mut() = status_tree(&art);
         self.legacy_status_down.set(false);
         *self.glows.borrow_mut() = glows;
         *self.names.borrow_mut() = names;
@@ -1469,13 +1526,7 @@ impl Pal4MenuShell {
         context: MenuFrameContext<'_>,
         #[cfg(feature = "agent")] inspection: Option<&mut InspectionCollector<'_>>,
     ) -> MenuScreenResult {
-        let MenuFrameContext {
-            ui,
-            origin: [ox, oy],
-            scale,
-            pointer,
-            ..
-        } = context;
+        let MenuFrameContext { ui, pointer, .. } = context;
         let cards_art = self.status_cards.borrow();
         let Some(cards_art) = cards_art.as_ref() else {
             return MenuScreenResult::default();
@@ -1483,23 +1534,50 @@ impl Pal4MenuShell {
         let leader = self.game.leader();
         let present: [bool; 4] = std::array::from_fn(|role| self.game.member_present(role as i32));
         let mut controls = self.status_controls.borrow_mut();
-        for node in controls.roots_mut() {
-            let present = present[node.id as usize];
-            node.visible = present && node.rect.width > 0. && node.rect.height > 0.;
-            node.set_selected(present && node.id as i32 == leader);
+        for (role, &present) in present.iter().enumerate() {
+            let card = controls
+                .node_mut(role as u32)
+                .expect("installed Status card");
+            card.visible = present && card.rect.width > 0. && card.rect.height > 0.;
+            card.set_selected(present && role as i32 == leader);
+            let suffix = role + 1;
+            if let Some(curtain) = controls.node_by_name_mut(&format!("ImgCurtain{suffix}")) {
+                curtain.visible = !present;
+            }
+            if present {
+                for (prefix, field, maximum) in
+                    [("ImgHp", 1, 2), ("ImgMp", 3, 4), ("ImgRage", 16, 17)]
+                {
+                    if let Some(node) = controls.node_by_name_mut(&format!("{prefix}{suffix}"))
+                        && let ControlKind::ProgressBar { value, .. } = &mut node.kind
+                    {
+                        let max = self.game.member_value(role as i32, maximum);
+                        *value = if max <= 0 {
+                            0.
+                        } else {
+                            (self.game.member_value(role as i32, field) as f32 / max as f32)
+                                .clamp(0., 1.)
+                        };
+                    }
+                }
+            }
         }
-        let (resolved, events) = controls.update_frame(ui, [0.; 2], [1.; 2], pointer, None);
+        let (resolved, events) = controls.update_frame(
+            ui,
+            context.origin,
+            [context.scale; 2],
+            context.screen_pointer(),
+            None,
+        );
         let next_leader = events.into_iter().find_map(|event| match event {
             UiEvent::Clicked { id, .. } if pointer.released && id as i32 != leader => {
                 Some(id as i32)
             }
             _ => None,
         });
-        let cards: Vec<_> = controls
-            .roots()
-            .iter()
-            .filter(|node| present[node.id as usize])
-            .map(|node| {
+        let cards: [Option<StatusCard>; 4] = std::array::from_fn(|role| {
+            let node = controls.node(role as u32).unwrap();
+            node.visible.then(|| {
                 let control = resolved.root_control_state(node);
                 let visual = if control.selected {
                     2
@@ -1508,40 +1586,51 @@ impl Pal4MenuShell {
                 } else {
                     0
                 };
-                self.prepare_status_card(node.id as usize, visual)
+                self.prepare_status_card(role, visual)
             })
-            .collect();
-        let painter = context.painter();
+        });
         let glows = self.glows.borrow();
         let names = self.names.borrow();
         let levels = self.levels.borrow();
-        for card in cards {
+        controls.paint_frame_with(ui, &resolved, &|_, ctx| {
+            let Some(card) = &cards[(ctx.id - STATUS_DETAILS) as usize] else {
+                return;
+            };
             let art = &cards_art[card.role];
+            let painter = NativePainter::for_node(ui, ctx);
             if card.visual > 0 && glows.len() == 2 {
                 painter.sprite(&glows[card.visual - 1], art.glow);
             }
             if let Some(sprite) = names.get(card.visual * ROLES.len() + card.role) {
                 painter.sprite(sprite, art.name);
             }
-            if !bitmap_level(&levels, ui, card.level, art.level.bounds, ox, oy, scale) {
+            if !bitmap_level(
+                &levels,
+                ui,
+                card.level,
+                art.level.bounds,
+                ctx.bounds.x,
+                ctx.bounds.y,
+                ctx.scale[0],
+            ) {
                 art.level.paint(painter, &card.level.to_string());
             }
             for (label, text) in art
                 .resources
                 .iter()
-                .zip(card.resources)
-                .chain(art.stats.iter().zip(card.stats))
-                .chain(art.elements.iter().zip(card.elements))
+                .zip(&card.resources)
+                .chain(art.stats.iter().zip(&card.stats))
+                .chain(art.elements.iter().zip(&card.elements))
             {
-                label.paint(painter, &text);
+                label.paint(painter, text);
             }
-        }
+        });
         #[cfg(feature = "agent")]
         if let Some(inspection) = inspection {
             inspection.add_screen_layer(
                 "status",
                 &controls.inspect_frame(&resolved),
-                BoundsSpace::MenuLocal,
+                BoundsSpace::Screen,
             );
         }
         MenuScreenResult {
