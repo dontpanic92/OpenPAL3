@@ -73,6 +73,24 @@ impl MenuToolbar {
         self.pointer = UiLayeredPointer::default();
     }
 
+    pub(super) fn install_art(&self, shell: &Pal4MenuShell) {
+        for (layer, name, required) in [
+            (ToolbarLayer::Tabs, "sysToolBar", TAB_NAMES.as_slice()),
+            (ToolbarLayer::Frame, "frameToolbar", &["btnClose"]),
+            (ToolbarLayer::Info, "gameInfo", &["btnHelp"]),
+        ] {
+            if let Some(layout) = &self.art(layer).0 {
+                shell.install_retained_art(
+                    layer as i32,
+                    name,
+                    layout,
+                    &self.tree,
+                    required.iter().copied(),
+                );
+            }
+        }
+    }
+
     pub(super) fn update(
         &mut self,
         surface: &dyn radiance::ui::UiSurface,

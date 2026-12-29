@@ -11,7 +11,7 @@ use crate::loaders::cegui::ui_tree::{build_ui_tree, set_node_sprite};
 
 use super::{
     comdef::{IPal4MagicMenu, IPal4MagicMenuImpl, IPal4MenuState},
-    native_ui::{NativeLayout, Rect, hit_button, paint_control_artwork},
+    native_ui::{ArtworkBindings, NativeLayout, Rect, hit_button},
     ui_action::ui_action,
 };
 
@@ -37,6 +37,7 @@ enum MagicAction {
 struct MagicControls {
     tree: UiTree,
     actions: Vec<MagicAction>,
+    artwork: ArtworkBindings,
 }
 
 impl MagicControls {
@@ -73,9 +74,28 @@ impl MagicControls {
             add(format!("StaticMagicName{row}"), MagicAction::Spell(row));
             add(format!("BtnMagicPoint{row}"), MagicAction::Learn(row));
         }
+        let tree = UiTree::from_roots(nodes);
+        let rows = tree
+            .roots()
+            .iter()
+            .zip(&actions)
+            .filter_map(|(node, action)| {
+                matches!(action, MagicAction::Stunt(_) | MagicAction::Learn(_))
+                    .then_some(node.name.as_str())
+            });
+        let artwork = ArtworkBindings::new(
+            "magicWindow",
+            artwork,
+            &tree,
+            ["BtnLeft", "BtnRight", "BtnStunt"]
+                .into_iter()
+                .chain(BUTTONS)
+                .chain(rows),
+        );
         Self {
-            tree: UiTree::from_roots(nodes),
+            tree,
             actions,
+            artwork,
         }
     }
 
@@ -220,7 +240,7 @@ impl Pal4MagicMenu {
         scale: f32,
         role: i32,
         element: i32,
-        controls: Option<(&UiTree, &UiTreeFrame)>,
+        controls: Option<(&MagicControls, &UiTreeFrame)>,
     ) {
         let mut tree_guard = self.tree.borrow_mut();
         let Some(tree) = tree_guard.as_mut() else {
@@ -229,7 +249,13 @@ impl Pal4MagicMenu {
         for node in tree.roots_mut() {
             node.visible = self.visible(node.id as i32, role, element);
         }
-        paint_control_artwork(tree, ui, [ox, oy], scale, controls);
+        if let Some((controls, frame)) = controls {
+            controls
+                .artwork
+                .paint(tree, ui, [ox, oy], scale, &controls.tree, frame);
+        } else {
+            tree.paint_artwork(ui, [ox, oy], scale, None, None);
+        }
     }
 
     fn text(ui: &ComRc<IUiHost>, rect: Rect, value: &str, ox: f32, oy: f32, scale: f32, gray: f32) {
@@ -400,7 +426,7 @@ impl Pal4MagicMenu {
                     scale,
                     role,
                     state.element,
-                    Some((&controls.tree, &frame)),
+                    Some((controls, &frame)),
                 );
                 if let Some(nodes) = inspection {
                     *nodes = controls.tree.inspect_frame(&frame);

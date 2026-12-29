@@ -25,39 +25,74 @@ pub(super) fn hit_button(id: u32, name: &str, rect: Rect) -> UiNode {
     )
 }
 
-pub(super) fn paint_control_artwork(
-    tree: &mut UiTree,
-    surface: &dyn UiSurface,
-    origin: [f32; 2],
-    scale: f32,
-    controls: Option<(&UiTree, &UiTreeFrame)>,
-) {
-    let Some((controls, frame)) = controls else {
-        tree.paint_artwork(surface, origin, scale, None, None);
-        return;
-    };
-    let mut hovered = None;
-    let mut pressed = None;
-    for node in tree.roots_mut().iter_mut().filter(|node| node.visible) {
-        let Some(control) = controls
-            .roots()
-            .iter()
-            .find(|control| control.name == node.name)
-        else {
-            continue;
-        };
-        let control = frame.root_control_state(control);
-        node.enabled = control.enabled;
-        node.focused = control.focused;
-        node.set_selected(control.selected);
-        if control.hovered {
-            hovered = Some(node.id);
+/// Resolved against the flat CEGUI draw list and its retained control roots at
+/// installation. Neither root list may be reordered without rebuilding it.
+pub(super) struct ArtworkBindings(Vec<(usize, usize)>);
+
+impl ArtworkBindings {
+    pub(super) fn new<'a>(
+        layout_name: &str,
+        artwork: &UiTree,
+        controls: &UiTree,
+        required: impl IntoIterator<Item = &'a str>,
+    ) -> Self {
+        let mut bindings = Vec::new();
+        for (art, node) in artwork.roots().iter().enumerate() {
+            let mut matching = controls
+                .roots()
+                .iter()
+                .enumerate()
+                .filter(|(_, control)| control.name == node.name);
+            if let Some((control, _)) = matching.next() {
+                if matching.next().is_some() {
+                    log::warn!(
+                        "PAL4 {layout_name}: ambiguous artwork control '{}'",
+                        node.name
+                    );
+                }
+                bindings.push((art, control));
+            }
         }
-        if control.pressed {
-            pressed = Some(node.id);
+        for name in required {
+            if !bindings
+                .iter()
+                .any(|&(art, _)| artwork.roots()[art].name == name)
+            {
+                log::warn!("PAL4 {layout_name}: missing artwork binding for '{name}'");
+            }
         }
+        Self(bindings)
     }
-    tree.paint_artwork(surface, origin, scale, hovered, pressed);
+
+    pub(super) fn paint(
+        &self,
+        artwork: &mut UiTree,
+        surface: &dyn UiSurface,
+        origin: [f32; 2],
+        scale: f32,
+        controls: &UiTree,
+        frame: &UiTreeFrame,
+    ) {
+        let mut hovered = None;
+        let mut pressed = None;
+        for &(art, control) in &self.0 {
+            let node = &mut artwork.roots_mut()[art];
+            if !node.visible {
+                continue;
+            }
+            let state = frame.root_control_state(&controls.roots()[control]);
+            node.enabled = state.enabled;
+            node.focused = state.focused;
+            node.set_selected(state.selected);
+            if state.hovered {
+                hovered = Some(node.id);
+            }
+            if state.pressed {
+                pressed = Some(node.id);
+            }
+        }
+        artwork.paint_artwork(surface, origin, scale, hovered, pressed);
+    }
 }
 
 pub(super) fn build_title_tree(layout: &ComRc<IUiLayoutHandle>, dynamic: &str) -> UiTree {
@@ -732,6 +767,66 @@ impl SaveRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_artwork_uses_live_control_state_in_authored_order() {
+        use radiance::ui::{StateVisuals, UiPointer, UiSprite, UiVisual};
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let rect = Rect {
+            x: 0.,
+            y: 0.,
+            w: 40.,
+            h: 20.,
+        };
+        let sprite = |texture_id| {
+            UiVisual::Sprite(UiSprite {
+                texture_id,
+                uv: [0., 0., 1., 1.],
+            })
+        };
+        let mut controls = UiTree::from_roots(vec![hit_button(0, "button", rect)]);
+        let mut button = hit_button(42, "button", rect);
+        button.state_visuals = Some(StateVisuals {
+            normal: sprite(2),
+            pressed: sprite(3),
+            disabled: sprite(4),
+            ..StateVisuals::default()
+        });
+        let mut backing = UiNode::new(1, "backing", button.rect, ControlKind::Static);
+        backing.visual = sprite(1);
+        let mut artwork = UiTree::from_roots(vec![backing, button]);
+        let bindings = ArtworkBindings::new("fixture", &artwork, &controls, ["button"]);
+        artwork.roots_mut()[1].name = "renamed after installation".into();
+
+        let (recording, ui) = RecordingUiHost::create();
+        let textures = || {
+            recording
+                .calls
+                .borrow()
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::ImageRect { texture_com_id, .. } => Some(*texture_com_id),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let (frame, _) = controls.update_frame(
+            &ui,
+            [0.; 2],
+            [1.; 2],
+            UiPointer::new([10., 10.], true, true),
+            None,
+        );
+        bindings.paint(&mut artwork, &ui, [0.; 2], 1., &controls, &frame);
+        assert_eq!(textures(), [1, 3]);
+
+        recording.calls.borrow_mut().clear();
+        controls.root_mut().enabled = false;
+        let (frame, _) = controls.update_frame(&ui, [0.; 2], [1.; 2], UiPointer::disabled(), None);
+        bindings.paint(&mut artwork, &ui, [0.; 2], 1., &controls, &frame);
+        assert_eq!(textures(), [1, 4]);
+    }
 
     #[test]
     fn native_ui_fit_hit_tests_and_save_rows() {

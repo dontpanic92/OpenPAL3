@@ -18,7 +18,7 @@ use super::{
     inventory_layout::{
         InventoryListFrame, InventoryListLayout, ScrollbarGeometry, legacy_text_cells,
     },
-    native_ui::{ListChrome, NativeLayout, Rect, Sprite, bitmap_level, paint_control_artwork},
+    native_ui::{ArtworkBindings, ListChrome, NativeLayout, Rect, Sprite, bitmap_level},
     ui_action::ui_action,
 };
 
@@ -173,6 +173,7 @@ pub(crate) struct Pal4MenuShell {
     game: ComRc<IPal4MenuState>,
     status: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     trees: RefCell<HashMap<i32, (usize, UiTree)>>,
+    retained_art: RefCell<HashMap<i32, (UiTree, ArtworkBindings)>>,
     levels: RefCell<Vec<(Sprite, f32, f32)>>,
     glows: RefCell<Vec<Sprite>>,
     names: RefCell<Vec<Sprite>>,
@@ -196,6 +197,7 @@ impl Pal4MenuShell {
             game,
             status: RefCell::new(None),
             trees: RefCell::new(HashMap::new()),
+            retained_art: RefCell::new(HashMap::new()),
             levels: RefCell::new(Vec::new()),
             glows: RefCell::new(Vec::new()),
             names: RefCell::new(Vec::new()),
@@ -553,6 +555,19 @@ impl Pal4MenuShell {
 }
 
 impl Pal4MenuShell {
+    pub(super) fn install_retained_art<'a>(
+        &self,
+        kind: i32,
+        name: &str,
+        layout: &ComRc<IUiLayoutHandle>,
+        controls: &UiTree,
+        required: impl IntoIterator<Item = &'a str>,
+    ) {
+        let art = build_ui_tree(layout);
+        let bindings = ArtworkBindings::new(name, &art, controls, required);
+        self.retained_art.borrow_mut().insert(kind, (art, bindings));
+    }
+
     pub(super) fn paint_retained_art(
         &self,
         ui: &ComRc<IUiHost>,
@@ -613,15 +628,25 @@ impl Pal4MenuShell {
             "BtnEquipmentClass3",
             "BtnEquipmentClass4",
         ];
-        let layout_key = &**layout as *const IUiLayoutHandle as usize;
-        let mut trees = self.trees.borrow_mut();
-        let entry = trees
-            .entry(kind)
-            .or_insert_with(|| (layout_key, build_ui_tree(layout)));
-        if entry.0 != layout_key {
-            *entry = (layout_key, build_ui_tree(layout));
-        }
-        let tree = &mut entry.1;
+        let mut retained;
+        let mut legacy;
+        let (tree, bindings) = if let Some((controls, frame)) = controls {
+            retained = self.retained_art.borrow_mut();
+            let (tree, bindings) = retained
+                .get_mut(&kind)
+                .expect("installed retained menu artwork");
+            (tree, Some((bindings, controls, frame)))
+        } else {
+            legacy = self.trees.borrow_mut();
+            let layout_key = &**layout as *const IUiLayoutHandle as usize;
+            let entry = legacy
+                .entry(kind)
+                .or_insert_with(|| (layout_key, build_ui_tree(layout)));
+            if entry.0 != layout_key {
+                *entry = (layout_key, build_ui_tree(layout));
+            }
+            (&mut entry.1, None)
+        };
 
         for node in tree.roots_mut() {
             let id = node.id as i32;
@@ -756,8 +781,8 @@ impl Pal4MenuShell {
                 }
             }
         }
-        if let Some(controls) = controls {
-            paint_control_artwork(tree, ui, origin, scale, Some(controls));
+        if let Some((bindings, controls, frame)) = bindings {
+            bindings.paint(tree, ui, origin, scale, controls, frame);
         } else {
             tree.render(ui, origin, scale, pointer);
         }

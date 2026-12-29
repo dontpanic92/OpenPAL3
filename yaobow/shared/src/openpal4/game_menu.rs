@@ -138,6 +138,23 @@ impl Pal4GameMenu {
         let properties = NativeLayout(layouts[1].clone());
         let equipment = NativeLayout(layouts[2].clone());
         let inventory_controls = InventoryControls::new(&properties, &equipment);
+        let native_shell = shell.inner::<Pal4MenuShell>();
+        toolbar.install_art(native_shell);
+        for (kind, name, art) in [
+            (1, "PropertyWindow", &properties),
+            (2, "EquipmentWindow", &equipment),
+        ] {
+            if let Some(layout) = &art.0 {
+                let controls = inventory_controls.tree(kind == 2);
+                native_shell.install_retained_art(
+                    kind,
+                    name,
+                    layout,
+                    controls,
+                    controls.roots().iter().map(|node| node.name.as_str()),
+                );
+            }
+        }
         let item_details = ItemDetails::new(&properties, &equipment);
         let inventory_preview = InventoryPreview::new(
             &properties,
