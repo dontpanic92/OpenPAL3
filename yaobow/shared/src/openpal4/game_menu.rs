@@ -396,20 +396,14 @@ impl Pal4GameMenu {
         }
     }
 
-    fn paint_items(
+    fn apply_inventory_controls(
         &self,
-        ui: &ComRc<IUiHost>,
         state: &mut State,
         tab: i32,
         controls: InventoryControlsFrame,
-        ox: f32,
-        oy: f32,
-        scale: f32,
-        mut inspection: Option<&mut InventoryLayers>,
+        inspecting: bool,
     ) {
-        let art = if tab == 1 { self.art(1) } else { self.art(2) };
         let InventoryControlsFrame {
-            list_pointer,
             controls_pointer,
             click,
             hovered_slot,
@@ -460,9 +454,7 @@ impl Pal4GameMenu {
                 }
             }
             Some(InventoryClick::Unequip(slot)) => {
-                let previous = inspection
-                    .is_some()
-                    .then(|| self.game.equipped_item(state.role, slot));
+                let previous = inspecting.then(|| self.game.equipped_item(state.role, slot));
                 self.unequip(state, slot);
                 if let Some(item) = previous
                     && item != self.game.equipped_item(state.role, slot)
@@ -474,6 +466,20 @@ impl Pal4GameMenu {
             }
             None => {}
         }
+    }
+
+    fn paint_items(
+        &self,
+        ui: &ComRc<IUiHost>,
+        state: &mut State,
+        tab: i32,
+        list_pointer: UiPointer,
+        ox: f32,
+        oy: f32,
+        scale: f32,
+        mut inspection: Option<&mut InventoryLayers>,
+    ) {
+        let art = if tab == 1 { self.art(1) } else { self.art(2) };
         if tab == 1 {
             self.inventory_controls.borrow().paint_category_title(
                 ui,
@@ -1121,16 +1127,7 @@ impl Pal4GameMenu {
                     .borrow()
                     .paint_labels(ui, &self.game, [ox, oy], scale);
             }
-            match click {
-                Some(ToolbarAction::Close) => {
-                    self.game.close();
-                    self.sync(&mut state);
-                }
-                Some(ToolbarAction::OpenTab(id)) if self.game.open(id) => {
-                    self.reset(&mut state);
-                }
-                _ => {}
-            }
+            let mut magic_role_delta = 0;
             match tab {
                 6 => {
                     if portable {
@@ -1138,7 +1135,10 @@ impl Pal4GameMenu {
                             ui,
                             &mut state,
                             1,
-                            controls.expect("portable save prepares Items controls"),
+                            controls
+                                .as_ref()
+                                .expect("portable save prepares Items controls")
+                                .list_pointer,
                             ox,
                             oy,
                             scale,
@@ -1150,7 +1150,7 @@ impl Pal4GameMenu {
                     self.sync(&mut state);
                 }
                 3 => {
-                    let d = self
+                    magic_role_delta = self
                         .magic
                         .inner::<super::magic_menu::Pal4MagicMenu>()
                         .paint_inspected(
@@ -1161,9 +1161,6 @@ impl Pal4GameMenu {
                             state.role,
                             magic_nodes.as_mut(),
                         );
-                    if d != 0 {
-                        self.next_role(&mut state, d);
-                    }
                 }
                 4 => {
                     let d = self.forging.paint(
@@ -1224,7 +1221,10 @@ impl Pal4GameMenu {
                     ui,
                     &mut state,
                     tab,
-                    controls.expect("inventory tab prepares controls"),
+                    controls
+                        .as_ref()
+                        .expect("inventory tab prepares controls")
+                        .list_pointer,
                     ox,
                     oy,
                     scale,
@@ -1242,13 +1242,14 @@ impl Pal4GameMenu {
                     &toolbar_frame,
                 );
             }
-            if self.actions.active() {
-                let nodes = inspection.as_mut().map(|layers| {
-                    &mut layers
-                        .modal
-                        .insert((item_modal_name(self.actions.mode()), Vec::new()))
-                        .1
-                });
+            let item_modal = self
+                .actions
+                .active()
+                .then(|| item_modal_name(self.actions.mode()));
+            if let Some(name) = item_modal {
+                let nodes = inspection
+                    .as_mut()
+                    .map(|layers| &mut layers.modal.insert((name, Vec::new())).1);
                 self.actions
                     .inner::<super::item_actions::Pal4ItemActions>()
                     .paint_inspected(
@@ -1264,7 +1265,8 @@ impl Pal4GameMenu {
                         nodes,
                     );
             }
-            if self.help.active() {
+            let help_painted = self.help.active();
+            if help_painted {
                 self.help
                     .paint(ui.clone(), ox, oy, scale, x, y, down, press, release);
             }
@@ -1281,21 +1283,20 @@ impl Pal4GameMenu {
                     let nodes = Node::from_layer("toolbar", &toolbar_nodes, [ox, oy], scale)
                         .chain(Node::from_layer("magic", nodes, [ox, oy], scale))
                         .collect();
-                    let blocker = self.help.active().then_some("Help");
+                    let blocker = help_painted.then_some("Help");
                     agent.publish(Snapshot::new(tab, false, blocker, nodes, None), ui);
                 }
             }
+            let inspecting = inspection.is_some();
             if let Some(mut layers) = inspection {
                 layers.toolbar = toolbar_nodes;
                 if self.game.active_tab() == tab {
-                    layers.input_blocker = if self.help.active() {
+                    layers.input_blocker = if help_painted {
                         Some("Help")
                     } else if portable {
                         Some("Portable save")
-                    } else if self.actions.active() {
-                        Some(item_modal_name(self.actions.mode()))
                     } else {
-                        None
+                        item_modal
                     };
                     layers.equipment_focus = (tab == 2 && state.focus >= 0).then_some(state.focus);
                     self.inventory_list
@@ -1316,6 +1317,30 @@ impl Pal4GameMenu {
                             state.hovered,
                         );
                     }
+                }
+            }
+            // Commit control actions only after painting and inspecting the old model.
+            if self.game.active_tab() == tab {
+                if let Some(controls) = controls {
+                    self.apply_inventory_controls(
+                        &mut state,
+                        if portable { 1 } else { tab },
+                        controls,
+                        inspecting,
+                    );
+                }
+                if magic_role_delta != 0 {
+                    self.next_role(&mut state, magic_role_delta);
+                }
+                match click {
+                    Some(ToolbarAction::Close) => {
+                        self.game.close();
+                        self.sync(&mut state);
+                    }
+                    Some(ToolbarAction::OpenTab(id)) if self.game.open(id) => {
+                        self.reset(&mut state);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1727,18 +1752,24 @@ mod tests {
             menu.render(ui.clone(), 0.);
             recording.set_mouse_down(false);
             menu.render(ui.clone(), 0.);
+            let current_binding = || {
+                inspect()["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|node| node["layer"] == "magic" && node["name"] == "StaticMagicName0")
+                    .unwrap()["binding_key"]
+                    .as_u64()
+                    .unwrap()
+            };
+            assert_eq!(
+                current_binding(),
+                old_binding,
+                "release still shows the previous role"
+            );
             recording.calls.borrow_mut().clear();
             menu.render(ui.clone(), 0.);
-            let rebound = inspect();
-            let binding = rebound["nodes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|node| node["layer"] == "magic" && node["name"] == "StaticMagicName0")
-                .unwrap()["binding_key"]
-                .as_u64()
-                .unwrap();
-            assert_ne!(binding, old_binding);
+            assert_ne!(current_binding(), old_binding);
             assert!(!recording.calls.borrow().iter().any(|call| matches!(
                 call,
                 UiCall::FillRect {
@@ -1912,6 +1943,12 @@ mod tests {
         menu.render(ui.clone(), 0.);
         assert!(panel.actions.active());
         assert_eq!(panel.actions.item(), added);
+        #[cfg(feature = "agent")]
+        {
+            let frame = inspect();
+            assert_eq!(frame["active_modal"], "Item action popup");
+            assert_eq!(frame["painted_modal"], frame["active_modal"]);
+        }
         if panel.inventory_list.borrow().overlay_enabled() {
             let calls = recording.calls.borrow();
             let text_index = |text: &str| {
@@ -1969,7 +2006,16 @@ mod tests {
         answer("BtYes");
         assert!(!panel.actions.active());
         assert_eq!(game.item_quantity(added), 0);
+        #[cfg(feature = "agent")]
+        {
+            let frame = inspect();
+            assert_eq!(frame["active_modal"], "Discard confirmation");
+            assert_eq!(frame["painted_modal"], frame["active_modal"]);
+            assert_eq!(frame["details_item"], added);
+        }
         menu.render(ui.clone(), 0.);
+        #[cfg(feature = "agent")]
+        assert!(inspect()["active_modal"].is_null());
         assert_eq!(panel.row(&panel.state.borrow(), 1, 0), previous);
 
         let center = |tab, name| {
@@ -2097,11 +2143,42 @@ mod tests {
         menu.render(ui.clone(), 0.);
         assert_eq!(panel.state.borrow().category, -1);
         assert!(!panel.actions.active());
+        #[cfg(feature = "agent")]
+        let before_filter = inspect();
         click(filter_x, filter_y);
         assert_eq!(panel.state.borrow().category, 0);
         assert_eq!(panel.state.borrow().scroll, 0.);
         let filtered = panel.row(&panel.state.borrow(), 1, 0);
         assert_eq!(catalog.properties[&filtered].category, 0);
+        #[cfg(feature = "agent")]
+        {
+            let frame = inspect();
+            let row_keys = |frame: &serde_json::Value| {
+                frame["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|node| node["layer"] == "rows")
+                    .map(|node| node["binding_key"].as_u64())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(row_keys(&frame), row_keys(&before_filter));
+            assert!(
+                frame["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|node| { node["name"] == "NewProp" && node["selected"] == true })
+            );
+            menu.render(ui.clone(), 0.);
+            assert!(
+                inspect()["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|node| { node["name"] == "PropCure" && node["selected"] == true })
+            );
+        }
 
         for item in catalog
             .properties
@@ -2352,8 +2429,28 @@ mod tests {
         menu.render(ui.clone(), 0.);
         assert_eq!(panel.state.borrow().role, 0);
         let (right_x, right_y) = center(2, "BtnRightArrow");
+        #[cfg(feature = "agent")]
+        let slot_state = || {
+            inspect()["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["name"] == "ImageRoleEquip4")
+                .unwrap()["enabled"]
+                .as_bool()
+                .unwrap()
+        };
         click(right_x, right_y);
         assert_eq!(panel.state.borrow().role, 2);
+        #[cfg(feature = "agent")]
+        {
+            assert!(
+                !slot_state(),
+                "release still shows the previous role's slot"
+            );
+            menu.render(ui.clone(), 0.);
+            assert!(slot_state());
+        }
         let (weapon_x, weapon_y) = center(2, "ImageRoleEquip1");
         click(weapon_x, weapon_y);
         assert_eq!(game.equipped_item(2, 0), weapon);
@@ -2401,6 +2498,12 @@ mod tests {
         click(head_x, head_y);
         assert_eq!(game.equipped_item(2, 1), 0);
         assert_eq!(game.item_quantity(hat), before + 1);
+        #[cfg(feature = "agent")]
+        {
+            assert!(slot_state(), "release still shows the equipped slot");
+            menu.render(ui.clone(), 0.);
+            assert!(!slot_state());
+        }
 
         assert!(!game.tab_enabled(4));
         let (forge_x, forge_y) = center(4, "Forging");

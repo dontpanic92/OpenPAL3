@@ -161,8 +161,10 @@ requests.
    state, hover, capture, focus, selection, and paint order within each tree.
    The inventory screens also report scroll state and recent events. Magic
    reports its category buttons, role arrows, spell/learn/stunt rows in the
-   `magic` layer and the shared toolbar in `toolbar`. Magic row binding keys
-   change with the active role or skill. Inventory uses `rows`, `controls`,
+   `magic` layer and the shared toolbar in `toolbar`. `selected` marks both
+   the active category and the spell-name or stunt row whose details are
+   displayed. Magic row binding keys change with the active role or skill.
+   Inventory uses `rows`, `controls`,
    `toolbar`, `popup`, `targets`, `confirmation`, and `feedback`.
    IDs are scoped to their layers. Disabled but visible nodes can still
    be highlighted.
@@ -183,7 +185,10 @@ Inspection and setting a highlight return **409** before a supported UI
 frame is available, and setting an unknown or hidden node returns **400**.
 These routes neither send input nor change focus. Bounds describe the
 latest rendered UI, not a guarantee that a control can receive input
-through a modal.
+through a modal. Category and role changes, spell learning, and equipment
+removal show the previous state on release and the new state on the next
+frame. `active_modal` describes the blocker presented in the inspected frame,
+including on the frame that dismisses it.
 
 ### UI mouse
 

@@ -404,7 +404,9 @@ impl Pal4MagicMenu {
         inspection: Option<&mut Vec<UiNodeInspection>>,
     ) -> i32 {
         let mut state = self.state.borrow_mut();
-        let mut role_delta = 0;
+        state.selected = state
+            .selected
+            .min((self.count(state.element, role) - 1).max(0));
         let art = self.art();
         if let Some(image) = usize::try_from(role).ok().and_then(|i| ROLES.get(i))
             && let (Some(layout), Some(tree)) = (
@@ -430,6 +432,12 @@ impl Pal4MagicMenu {
                 );
                 if let Some(nodes) = inspection {
                     *nodes = controls.tree.inspect_frame(&frame);
+                    for node in nodes.iter_mut().filter(|node| node.visible) {
+                        node.selected |= matches!(
+                            controls.actions[node.id as usize],
+                            MagicAction::Stunt(row) | MagicAction::Spell(row) if row == state.selected
+                        );
+                    }
                 }
                 action
             } else {
@@ -437,22 +445,6 @@ impl Pal4MagicMenu {
                 None
             }
         };
-        match action {
-            Some(MagicAction::Role(direction)) => role_delta = direction,
-            Some(MagicAction::Element(element)) => {
-                state.element = element;
-                state.selected = 0;
-            }
-            Some(MagicAction::Stunt(row) | MagicAction::Spell(row)) => state.selected = row,
-            Some(MagicAction::Learn(row)) => {
-                let id = self.game.magic_id(state.element, row);
-                if self.game.can_learn_magic(role, id) {
-                    state.selected = row;
-                    self.game.learn_magic(role, id);
-                }
-            }
-            None => {}
-        }
         if art.0.is_none() {
             Self::text(
                 ui,
@@ -466,9 +458,6 @@ impl Pal4MagicMenu {
         }
         if state.element == -1 {
             let count = self.game.stunt_count(role);
-            if state.selected >= count {
-                state.selected = (count - 1).max(0);
-            }
             for row in 0..7 {
                 if row >= count {
                     continue;
@@ -537,9 +526,6 @@ impl Pal4MagicMenu {
                 0.,
             );
             let count = self.game.magic_count(state.element);
-            if state.selected >= count {
-                state.selected = (count - 1).max(0);
-            }
             for row in 0..6 {
                 if row >= count {
                     continue;
@@ -600,7 +586,24 @@ impl Pal4MagicMenu {
                 self.formatted(ui, "EditProp", self.game.magic_effect(id), ox, oy, scale);
             }
         }
-        role_delta
+        // The entire release frame describes the state before its action.
+        match action {
+            Some(MagicAction::Role(direction)) => return direction,
+            Some(MagicAction::Element(element)) => {
+                state.element = element;
+                state.selected = 0;
+            }
+            Some(MagicAction::Stunt(row) | MagicAction::Spell(row)) => state.selected = row,
+            Some(MagicAction::Learn(row)) => {
+                let id = self.game.magic_id(state.element, row);
+                if self.game.can_learn_magic(role, id) {
+                    state.selected = row;
+                    self.game.learn_magic(role, id);
+                }
+            }
+            None => {}
+        }
+        0
     }
 }
 
@@ -741,9 +744,37 @@ mod tests {
         menu.install(Some(layout));
         let panel = menu.inner::<Pal4MagicMenu>();
         let (recording, ui) = RecordingUiHost::create();
+        let inspected = RefCell::new(Vec::new());
         let paint = |[x, y]: [f32; 2], down, press, release, role| {
             recording.calls.borrow_mut().clear();
-            menu.paint(ui.clone(), 120., 60., 1.5, x, y, down, press, release, role)
+            panel.paint_inspected(
+                &ui,
+                [120., 60.],
+                1.5,
+                UiPointer {
+                    x,
+                    y,
+                    down,
+                    clicked: press,
+                    released: release,
+                    ..UiPointer::default()
+                },
+                role,
+                Some(&mut inspected.borrow_mut()),
+            )
+        };
+        let selected = |name: &str| {
+            inspected
+                .borrow()
+                .iter()
+                .any(|node| node.name == name && node.selected)
+        };
+        let painted_text = |text: &str| {
+            recording
+                .calls
+                .borrow()
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == text))
         };
         let center = |name| {
             let r = art.rect(name);
@@ -809,6 +840,7 @@ mod tests {
         paint(spell, true, true, false, 0);
         paint(spell, false, false, true, 0);
         assert_eq!(panel.state.borrow().selected, 1);
+        assert!(selected("StaticMagicName0"));
         assert!(!game.magic_learned(0, game.magic_id(0, 1)));
 
         let (row, id) = (0..game.magic_count(0))
@@ -824,9 +856,27 @@ mod tests {
         paint(point, true, true, false, 0);
         paint(point, false, false, true, 0);
         assert!(game.magic_learned(0, id));
+        assert!(!painted_text("已学会"));
         assert_eq!(
             game.magic_remaining_points(0),
             remaining - game.magic_need_point(id)
         );
+        paint(point, false, false, false, 0);
+        assert!(painted_text("已学会"));
+        assert!(selected(&format!("StaticMagicName{row}")));
+
+        let water = game.magic_name(game.magic_id(0, 0)).to_string();
+        let fire_spell = game.magic_name(game.magic_id(1, 0)).to_string();
+        paint(fire, false, false, false, 0);
+        let hover = fire_sprite();
+        paint(fire, true, true, false, 0);
+        paint(fire, false, false, true, 0);
+        assert_eq!(panel.state.borrow().element, 1);
+        assert_eq!(fire_sprite(), hover);
+        assert!(selected("BtnMagicWater") && !selected("BtnMagicFire"));
+        assert!(painted_text(&water) && !painted_text(&fire_spell));
+        paint(fire, false, false, false, 0);
+        assert_ne!(fire_sprite(), hover);
+        assert!(selected("BtnMagicFire") && painted_text(&fire_spell));
     }
 }
