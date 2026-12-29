@@ -1,9 +1,204 @@
-use super::{ListChrome, NativePainter, Rect, Sprite};
+use std::ops::Range;
+
+use radiance::ui::{UiBoundList, UiEvent, UiPointer, UiRect, UiTree, UiTreeFrame};
+
+use super::{
+    ListChrome, MenuFrameContext, MenuListGeometry, MenuListState, NativePainter, Rect, Sprite,
+    hit_button,
+};
+
+/// Binds clipped rows in the caller's tree and presents that same range.
+/// The screen still owns selection timing, scrollbar art, and semantic actions.
+pub(in crate::openpal4) struct InteractiveList {
+    pub geometry: MenuListGeometry,
+    first_control: u32,
+    bindings: UiBoundList,
+}
+
+pub(in crate::openpal4) struct BoundRows {
+    visible: Range<usize>,
+    scroll: f32,
+    selected: usize,
+}
+
+impl InteractiveList {
+    pub fn install(tree: &mut UiTree, geometry: MenuListGeometry, first: u32, name: &str) -> Self {
+        let controls = first..first + geometry.slots();
+        for id in controls.clone() {
+            tree.push_root(hit_button(
+                id,
+                &format!("{name}{}", id - first),
+                Rect::default(),
+            ));
+        }
+        Self {
+            geometry,
+            first_control: first,
+            bindings: UiBoundList::new(controls),
+        }
+    }
+
+    pub fn bind(
+        &self,
+        tree: &mut UiTree,
+        state: &MenuListState,
+        count: usize,
+        identity: impl Fn(usize) -> u64,
+    ) -> BoundRows {
+        let visible = self.geometry.visible(state.scroll, count);
+        let selected = state.selected as usize;
+        self.bindings
+            .bind_range(tree, visible.clone(), |tree, row| {
+                let node = tree
+                    .node_mut(row.control)
+                    .expect("installed interactive list row");
+                node.rect = row.item.map_or_else(UiRect::default, |item| {
+                    self.geometry.clipped(item, state.scroll)
+                });
+                node.visible = node.rect.width > 0. && node.rect.height > 0.;
+                node.set_selected(row.item == Some(selected));
+                row.item.filter(|_| node.visible).map(&identity)
+            });
+        BoundRows {
+            visible,
+            scroll: state.scroll,
+            selected,
+        }
+    }
+
+    pub fn resolve_tree(
+        tree: &mut UiTree,
+        frame: MenuFrameContext<'_>,
+    ) -> (UiTreeFrame, Vec<UiEvent>) {
+        tree.update_frame(
+            frame.ui,
+            frame.origin,
+            [frame.scale; 2],
+            UiPointer {
+                wheel: 0.,
+                ..frame.screen_pointer()
+            },
+            None,
+        )
+    }
+
+    pub fn clicked(&self, tree: &UiTree, rows: &BoundRows, control: u32) -> Option<i32> {
+        self.bindings.binding(tree, control)?;
+        let index = rows.visible.start + (control - self.first_control) as usize;
+        rows.visible.contains(&index).then_some(index as i32)
+    }
+
+    pub fn prepare(
+        &self,
+        tree: &UiTree,
+        frame: Option<&UiTreeFrame>,
+        rows: BoundRows,
+        style: NativeListStyle,
+        content: impl Fn(usize) -> (String, Option<Sprite>),
+    ) -> NativeList {
+        let first = rows.visible.start;
+        NativeList {
+            body: self.geometry.body,
+            style,
+            rows: rows
+                .visible
+                .map(|index| {
+                    let id = self.first_control + (index - first) as u32;
+                    let hovered = frame.is_some_and(|frame| {
+                        tree.node(id).is_some_and(|node| {
+                            node.visible && frame.root_control_state(node).hovered
+                        })
+                    });
+                    let (label, leading_icon) = content(index);
+                    NativeListRow {
+                        top: self.geometry.top(index, rows.scroll),
+                        selected: index == rows.selected,
+                        hovered,
+                        label,
+                        leading_icon,
+                        gray: 0.,
+                        extra_cells: Vec::new(),
+                    }
+                })
+                .collect(),
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+    #[test]
+    fn interactive_rows_share_partial_bounds_binding_and_presentation() {
+        let (_, ui) = RecordingUiHost::create();
+        let body = Rect {
+            x: 10.,
+            y: 20.,
+            w: 60.,
+            h: 40.,
+        };
+        let geometry = MenuListGeometry::with_body(body, body, 24., 24.);
+        let mut tree = UiTree::from_roots(Vec::new());
+        let list = InteractiveList::install(&mut tree, geometry, 10, "Row");
+        let mut state = MenuListState {
+            selected: 1,
+            scroll: 30.,
+        };
+        let bind = |tree: &mut UiTree, state: &MenuListState| {
+            list.bind(tree, state, 6, |i| 100 + i as u64)
+        };
+        let rows = bind(&mut tree, &state);
+        let frame = |pointer| MenuFrameContext {
+            ui: &ui,
+            origin: [80., 40.],
+            scale: 2.,
+            pointer,
+            clock: 0.,
+        };
+        let point = [25., 21.];
+        let (resolved, _) =
+            InteractiveList::resolve_tree(&mut tree, frame(UiPointer::new(point, true, true)));
+        let bounds = |id| tree.node(id).unwrap().rect;
+        assert_eq!(bounds(10), UiRect::new(10., 20., 60., 18.));
+        assert_eq!(bounds(11), UiRect::new(10., 38., 60., 22.));
+        assert_eq!(list.clicked(&tree, &rows, 10), Some(1));
+        let style = NativeListStyle {
+            brush_top: 1.,
+            brush_height: 22.,
+            separator_top: 22.,
+            text_top: 6.,
+            selection_uses_hover: true,
+        };
+        let presentation = list.prepare(&tree, Some(&resolved), rows, style, |i| {
+            (i.to_string(), None)
+        });
+        assert_eq!(
+            presentation
+                .rows
+                .iter()
+                .map(|r| (r.top, r.label.as_str(), r.selected, r.hovered))
+                .collect::<Vec<_>>(),
+            [(14., "1", true, true), (38., "2", false, false)]
+        );
+
+        state.scroll += 24.;
+        bind(&mut tree, &state);
+        assert_eq!(tree.node(10).unwrap().binding_key, Some(102));
+        let (_, events) = InteractiveList::resolve_tree(
+            &mut tree,
+            frame(UiPointer {
+                released: true,
+                ..UiPointer::new(point, false, false)
+            }),
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, UiEvent::Clicked { .. }))
+        );
+    }
 
     #[test]
     fn clipped_rows_keep_native_brush_order_and_icon_spacing() {

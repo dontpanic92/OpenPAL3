@@ -862,10 +862,14 @@ painting does not read or change gameplay state. Pointer and keyboard
 selection and learning use the same commands. The native menu applies
 pointer commands after publishing the painted snapshot, so the release
 frame still shows the old selection, spell cost, and point totals.
-Mission and Help share a native list painter for clipped rows, selection and
-hover brushes, separators, and labels. Mission keeps its 27-pixel rows and
-separate selection brush. Help keeps its 24-pixel rows, uses the hover brush
-for selection, and indents labels when an unread icon is present.
+Mission and Help bind fixed pools of retained row controls by gameplay
+identity. Clipped hit bounds and the native list painter use the same
+visible row range. Mission keeps its 27-pixel rows, separate selection brush,
+and keyboard reveal; pointer selection applies after painting. Help keeps its
+24-pixel rows, one-row wheel steps, and unread-icon indent. Its categories,
+tips, close button, and scrollbars share one pointer capture. A category
+release rebinds the tip rows and updates the detail and scrollbar before
+painting, without passing the release to the new rows.
 Forging and Inventory share table headers, column dividers, and row brushes.
 Forging retains its mode-specific columns and unavailable-recipe tint.
 Its prepared page and dialog are painted and inspected before the host

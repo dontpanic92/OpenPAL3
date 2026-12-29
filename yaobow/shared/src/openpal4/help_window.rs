@@ -12,8 +12,8 @@ use crate::loaders::cegui::ui_tree::{attach_pal4_scrollbar, build_ui_tree, sync_
 use super::{
     comdef::{IPal4HelpWindow, IPal4HelpWindowImpl, IPal4MenuState},
     native_ui::{
-        ListChrome, MenuFrameContext, NativeLayout, NativeList, NativeListRow, NativeListStyle,
-        NativePainter, NativeTextBlock, Rect, Sprite, hit_button,
+        InteractiveList, ListChrome, MenuFrameContext, MenuListGeometry, MenuListState,
+        NativeLayout, NativeListStyle, NativeTextBlock, Rect, Sprite,
     },
 };
 
@@ -21,10 +21,8 @@ use super::{
 struct State {
     active: bool,
     focus: i32,
-    cat: i32,
-    tip: i32,
-    cat_scroll: f32,
-    tip_scroll: f32,
+    cat: MenuListState,
+    tip: MenuListState,
     info_scroll: f32,
 }
 
@@ -33,7 +31,7 @@ pub(crate) struct Pal4HelpWindow {
     input: ComRc<IInputService>,
     layout: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     tree: RefCell<Option<UiTree>>,
-    rows: RefCell<[HelpRows; 2]>,
+    rows: RefCell<Option<[InteractiveList; 2]>>,
     chrome: RefCell<ListChrome>,
     unread_icon: RefCell<Sprite>,
     state: RefCell<State>,
@@ -53,10 +51,7 @@ impl Pal4HelpWindow {
             tree: RefCell::new(None),
             chrome: RefCell::new(ListChrome::default()),
             unread_icon: RefCell::new(Sprite::default()),
-            rows: RefCell::new([
-                HelpRows::new(Rect::default()),
-                HelpRows::new(Rect::default()),
-            ]),
+            rows: RefCell::new(None),
             state: RefCell::new(State::default()),
         })
     }
@@ -66,10 +61,10 @@ impl Pal4HelpWindow {
         if count <= 0 {
             return -1;
         }
-        if state.cat < 0 || state.cat >= count {
-            state.cat = 0;
+        if state.cat.selected < 0 || state.cat.selected >= count {
+            state.cat.selected = 0;
         }
-        self.game.help_category_id(state.cat)
+        self.game.help_category_id(state.cat.selected)
     }
 
     fn mark_read(&self, state: &mut State) {
@@ -79,13 +74,13 @@ impl Pal4HelpWindow {
         }
         let count = self.game.help_tip_count(cat);
         if count <= 0 {
-            state.tip = 0;
+            state.tip.selected = 0;
             return;
         }
-        if state.tip < 0 || state.tip >= count {
-            state.tip = 0;
+        if state.tip.selected < 0 || state.tip.selected >= count {
+            state.tip.selected = 0;
         }
-        let tip = self.game.help_tip_id(cat, state.tip);
+        let tip = self.game.help_tip_id(cat, state.tip.selected);
         if tip >= 0 {
             self.game.mark_help_tip_read(tip);
         }
@@ -94,9 +89,6 @@ impl Pal4HelpWindow {
     fn reset_pointer(&self) {
         if let Some(tree) = self.tree.borrow_mut().as_mut() {
             tree.reset_pointer();
-        }
-        for rows in self.rows.borrow_mut().iter_mut() {
-            rows.0.reset_pointer();
         }
     }
 
@@ -113,58 +105,6 @@ impl Pal4HelpWindow {
     }
 }
 
-struct HelpRows(UiTree);
-
-impl HelpRows {
-    fn new(body: Rect) -> Self {
-        let slots = (body.h / HELP_ROW_HEIGHT).ceil() as u32 + 1;
-        Self(UiTree::from_roots(
-            (0..slots)
-                .map(|id| hit_button(id, "Help row", Rect::default()))
-                .collect(),
-        ))
-    }
-
-    fn resolve(
-        &mut self,
-        frame: MenuFrameContext<'_>,
-        body: Rect,
-        count: i32,
-        scroll: f32,
-        identity: impl Fn(i32) -> i32,
-    ) -> (i32, Option<i32>) {
-        let mut visible = visible_help_rows(body, count, scroll);
-        let mut first = None;
-        for node in self.0.roots_mut() {
-            node.visible = false;
-            node.binding_key = None;
-            if let Some((index, top)) = visible.next() {
-                first.get_or_insert(index);
-                let y = top.max(body.y);
-                let bottom = (top + HELP_ROW_HEIGHT).min(body.y + body.h);
-                node.rect = UiRect::new(body.x, y, body.w, bottom - y);
-                node.visible = body.w > 0. && bottom > y;
-                node.binding_key = Some(identity(index) as u64);
-            }
-        }
-        let (resolved, events) =
-            self.0
-                .update_frame(frame.ui, [0.; 2], [1.; 2], frame.pointer, None);
-        let hovered = self
-            .0
-            .roots()
-            .iter()
-            .find(|node| resolved.root_control_state(node).hovered)
-            .and_then(|node| first.map(|first| first + node.id as i32))
-            .unwrap_or(-1);
-        let selected = events.into_iter().find_map(|event| match event {
-            UiEvent::Clicked { id, .. } => first.map(|first| first + id as i32),
-            _ => None,
-        });
-        (hovered, selected)
-    }
-}
-
 fn list_body(list: Rect) -> Rect {
     Rect {
         x: list.x + 2.,
@@ -174,6 +114,12 @@ fn list_body(list: Rect) -> Rect {
     }
 }
 
+fn list_geometry(list: Rect) -> MenuListGeometry {
+    MenuListGeometry::with_body(list, list_body(list), HELP_ROW_HEIGHT, HELP_ROW_HEIGHT)
+}
+
+const FIRST_HELP_CATEGORY: u32 = 0x10000;
+const FIRST_HELP_TIP: u32 = 0x20000;
 const HELP_ROW_HEIGHT: f32 = 24.;
 const HELP_FONT: i32 = 1;
 const HELP_LINE_SPACE: f32 = 8.;
@@ -185,75 +131,28 @@ const HELP_ROW_STYLE: NativeListStyle = NativeListStyle {
     selection_uses_hover: true,
 };
 
-fn visible_help_rows(body: Rect, count: i32, scroll: f32) -> impl Iterator<Item = (i32, f32)> {
-    (0..count).filter_map(move |index| {
-        let top = body.y + index as f32 * HELP_ROW_HEIGHT - scroll;
-        (top + HELP_ROW_HEIGHT > body.y && top < body.y + body.h).then_some((index, top))
-    })
-}
-
-fn clamp_scroll(rect: Rect, count: i32, scroll: f32) -> f32 {
-    let page = (rect.h - 6.).max(1.);
-    let limit = (count as f32 * HELP_ROW_HEIGHT - page).max(0.);
-    scroll.clamp(0., limit)
-}
-
-fn paint_list(
-    painter: NativePainter<'_>,
-    game: &ComRc<IPal4MenuState>,
-    chrome: &ListChrome,
-    unread_icon: &Sprite,
-    body: Rect,
-    category: bool,
-    category_id: i32,
-    count: i32,
-    selected: i32,
-    hovered: i32,
-    scroll: f32,
-) {
-    if body.w <= 0. || body.h <= 0. {
-        return;
-    }
-    NativeList {
-        body,
-        style: HELP_ROW_STYLE,
-        rows: visible_help_rows(body, count, scroll)
-            .map(|(index, top)| {
-                let (label, unread) = if category {
-                    (
-                        game.help_category_name(index),
-                        game.help_category_unread(index),
-                    )
-                } else {
-                    (
-                        game.help_tip_title(category_id, index),
-                        game.help_tip_unread(category_id, index),
-                    )
-                };
-                NativeListRow {
-                    top,
-                    selected: index == selected,
-                    hovered: index == hovered,
-                    label: label.to_owned(),
-                    leading_icon: unread.then(|| unread_icon.clone()),
-                    gray: 0.,
-                    extra_cells: Vec::new(),
-                }
-            })
-            .collect(),
-    }
-    .paint(painter, chrome);
-}
-
 impl IPal4HelpWindowImpl for Pal4HelpWindow {
     fn install(&self, layout: Option<ComRc<IUiLayoutHandle>>) {
         let art = NativeLayout(layout.clone());
-        *self.rows.borrow_mut() =
-            ["List1", "List2"].map(|name| HelpRows::new(list_body(art.rect(name))));
+        let mut rows = None;
         *self.chrome.borrow_mut() = ListChrome::from_window(&art, "List1");
         *self.unread_icon.borrow_mut() = art.sprite("gy0", "equiped");
         *self.tree.borrow_mut() = layout.as_ref().map(|l| {
             let mut tree = build_ui_tree(l);
+            rows = Some([
+                InteractiveList::install(
+                    &mut tree,
+                    list_geometry(art.rect("List1")),
+                    FIRST_HELP_CATEGORY,
+                    "HelpCategoryRow",
+                ),
+                InteractiveList::install(
+                    &mut tree,
+                    list_geometry(art.rect("List2")),
+                    FIRST_HELP_TIP,
+                    "HelpTipRow",
+                ),
+            ]);
             for (idx, (node_name, win_name, step)) in [
                 ("__cat_scrollbar", "List1", 24.0),
                 ("__tip_scrollbar", "List2", 24.0),
@@ -279,6 +178,7 @@ impl IPal4HelpWindowImpl for Pal4HelpWindow {
             }
             tree
         });
+        *self.rows.borrow_mut() = rows;
         *self.layout.borrow_mut() = layout;
     }
 
@@ -292,7 +192,7 @@ impl IPal4HelpWindowImpl for Pal4HelpWindow {
         self.game.set_help_open(true);
         for i in 0..self.game.help_category_count() {
             if self.game.help_category_id(i) == initial {
-                state.cat = i;
+                state.cat.selected = i;
             }
         }
         self.mark_read(&mut state);
@@ -326,28 +226,25 @@ impl IPal4HelpWindowImpl for Pal4HelpWindow {
         if count <= 0 {
             return;
         }
-        if state.cat >= count {
-            state.cat = count - 1;
+        if state.cat.selected >= count {
+            state.cat.selected = count - 1;
         }
-        let cat = self.game.help_category_id(state.cat);
+        let cat = self.game.help_category_id(state.cat.selected);
         let tips = self.game.help_tip_count(cat);
-        if state.tip >= tips {
-            state.tip = (tips - 1).max(0);
+        if state.tip.selected >= tips {
+            state.tip.selected = (tips - 1).max(0);
         }
+        let directions = [
+            (self.input.key_pressed(40), false),
+            (false, self.input.key_pressed(42)),
+        ];
         if state.focus == 0 {
-            if self.input.key_pressed(40) && state.cat > 0 {
-                state.cat -= 1;
-                state.tip = 0;
-                state.tip_scroll = 0.;
-                state.info_scroll = 0.;
-                self.mark_read(&mut state);
-            }
-            if self.input.key_pressed(42) && state.cat + 1 < count {
-                state.cat += 1;
-                state.tip = 0;
-                state.tip_scroll = 0.;
-                state.info_scroll = 0.;
-                self.mark_read(&mut state);
+            for (up, down) in directions {
+                if state.cat.step_selection(count, up, down) {
+                    state.tip = MenuListState::default();
+                    state.info_scroll = 0.;
+                    self.mark_read(&mut state);
+                }
             }
             if (self.input.key_pressed(51)
                 || self.input.key_pressed(50)
@@ -362,15 +259,11 @@ impl IPal4HelpWindowImpl for Pal4HelpWindow {
                 state.focus = 0;
                 return;
             }
-            if self.input.key_pressed(40) && state.tip > 0 {
-                state.tip -= 1;
-                state.info_scroll = 0.;
-                self.mark_read(&mut state);
-            }
-            if self.input.key_pressed(42) && state.tip + 1 < tips {
-                state.tip += 1;
-                state.info_scroll = 0.;
-                self.mark_read(&mut state);
+            for (up, down) in directions {
+                if state.tip.step_selection(tips, up, down) {
+                    state.info_scroll = 0.;
+                    self.mark_read(&mut state);
+                }
             }
         }
     }
@@ -407,9 +300,7 @@ impl IPal4HelpWindowImpl for Pal4HelpWindow {
 
 impl Pal4HelpWindow {
     pub(super) fn paint_screen(&self, frame: MenuFrameContext<'_>) {
-        let MenuFrameContext {
-            ui, scale, pointer, ..
-        } = frame;
+        let MenuFrameContext { ui, pointer, .. } = frame;
         let mut state = self.state.borrow_mut();
         if !state.active {
             return;
@@ -424,53 +315,14 @@ impl Pal4HelpWindow {
             0.,
             0.45,
         );
-        let cat_count = self.game.help_category_count();
-        if state.cat >= cat_count {
-            state.cat = (cat_count - 1).max(0);
-        }
+        let mut tree_guard = self.tree.borrow_mut();
+        let rows_guard = self.rows.borrow();
+        let (Some(tree), Some([categories, tips])) = (tree_guard.as_mut(), rows_guard.as_ref())
+        else {
+            return;
+        };
         let list1 = self.rect("List1");
         let list2 = self.rect("List2");
-        let body1 = list_body(list1);
-        let body2 = list_body(list2);
-        let wheel = |rect: Rect| {
-            if rect.contains(pointer.x, pointer.y) && pointer.wheel.is_finite() {
-                pointer.wheel
-            } else {
-                0.
-            }
-        };
-        state.cat_scroll = clamp_scroll(list1, cat_count, state.cat_scroll - wheel(list1) * 24.);
-        let (hovered_cat, category) =
-            self.rows.borrow_mut()[0].resolve(frame, body1, cat_count, state.cat_scroll, |i| {
-                self.game.help_category_id(i)
-            });
-        if let Some(category) = category {
-            state.cat = category;
-            state.focus = 0;
-            state.tip = 0;
-            state.tip_scroll = 0.;
-            state.info_scroll = 0.;
-            self.mark_read(&mut state);
-        }
-        let cat_id = self.category(&mut state);
-        let tip_count = if cat_id >= 0 {
-            self.game.help_tip_count(cat_id)
-        } else {
-            0
-        };
-        state.tip = state.tip.min((tip_count - 1).max(0));
-        state.tip_scroll = clamp_scroll(list2, tip_count, state.tip_scroll - wheel(list2) * 24.);
-        let (hovered_tip, tip) =
-            self.rows.borrow_mut()[1].resolve(frame, body2, tip_count, state.tip_scroll, |i| {
-                self.game.help_tip_id(cat_id, i)
-            });
-        if let Some(tip) = tip {
-            state.tip = tip;
-            state.focus = 1;
-            state.info_scroll = 0.;
-            self.mark_read(&mut state);
-        }
-
         let edit = self.rect("EditInfo");
         let text_rect = Rect {
             x: edit.x + 4.,
@@ -478,124 +330,194 @@ impl Pal4HelpWindow {
             w: (edit.w - 24.).max(0.),
             h: (edit.h - 8.).max(0.),
         };
-        let text = if tip_count > 0 {
-            self.game.help_tip_body(cat_id, state.tip).to_owned()
-        } else {
-            String::new()
-        };
         let painter = frame.painter();
         let detail = NativeTextBlock::new(text_rect, HELP_FONT, HELP_LINE_SPACE);
-        let content_h = detail.height(painter, &text);
         let detail_page = detail.bounds.h.max(1.);
-        state.info_scroll =
-            (state.info_scroll - wheel(edit) * 36.).clamp(0., (content_h - detail_page).max(0.));
-        let before = [state.cat_scroll, state.tip_scroll];
-        let mut close = false;
-        if let Some(tree) = self.tree.borrow_mut().as_mut() {
-            if let Some(mask) = tree.find_mut("ImgDisusedMask") {
-                mask.visible = state.focus == 1;
-            }
-            for (name, list, page, content, scroll) in [
-                (
-                    "__cat_scrollbar",
-                    list1,
-                    body1.h,
-                    cat_count as f32 * HELP_ROW_HEIGHT,
-                    state.cat_scroll,
-                ),
-                (
-                    "__tip_scrollbar",
-                    list2,
-                    body2.h,
-                    tip_count as f32 * HELP_ROW_HEIGHT,
-                    state.tip_scroll,
-                ),
-                (
-                    "__info_scrollbar",
-                    edit,
-                    detail_page,
-                    content_h,
-                    state.info_scroll,
-                ),
-            ] {
-                sync_pal4_scrollbar(
-                    tree,
-                    name,
-                    UiRect::new(list.x + list.w - 16., list.y, 12., list.h),
-                    page,
-                    content,
-                    scroll,
-                    list.w > 20. && list.h > 40.,
-                );
-            }
-            // Wheel applies to the whole pane above, including the scrollbar.
-            let (resolved, events) = tree.update_frame(
-                ui,
-                frame.origin,
-                [scale; 2],
-                UiPointer {
-                    wheel: 0.,
-                    ..frame.screen_pointer()
-                },
-                None,
+        let sync = |tree: &mut UiTree, name, pane: Rect, page, content, scroll| {
+            sync_pal4_scrollbar(
+                tree,
+                name,
+                UiRect::new(pane.x + pane.w - 16., pane.y, 12., pane.h),
+                page,
+                content,
+                scroll,
+                pane.w > 20. && pane.h > 40.,
             );
-            for event in events {
-                match event {
-                    UiEvent::SoundRequested { sound_id } => {
-                        radiance::ui::UiSurface::play_sound(ui, sound_id)
-                    }
-                    UiEvent::Clicked { name, .. } if name == "BtnClose" => close = true,
-                    UiEvent::ScrollChanged { name, value, .. } => match name.as_str() {
-                        "__cat_scrollbar" => state.cat_scroll = value,
-                        "__tip_scrollbar" => state.tip_scroll = value,
-                        "__info_scrollbar" => state.info_scroll = value,
-                        _ => {}
-                    },
-                    _ => {}
-                }
+        };
+        let cat_count = self.game.help_category_count();
+        let tip_count_for = |cat| {
+            if cat >= 0 {
+                self.game.help_tip_count(cat)
+            } else {
+                0
             }
-            tree.paint_frame(ui, &resolved);
+        };
+        let bind_categories = |tree: &mut UiTree, state: &State| {
+            categories.bind(tree, &state.cat, cat_count as usize, |index| {
+                self.game.help_category_id(index as i32) as u64
+            })
+        };
+        let bind_tips = |tree: &mut UiTree, state: &State, cat, count: i32| {
+            tips.bind(tree, &state.tip, count as usize, |index| {
+                self.game.help_tip_id(cat, index as i32) as u64
+            })
+        };
+        let prepare_detail = |tree: &mut UiTree, state: &mut State, cat, count, wheel: f32| {
+            let text = if count > 0 {
+                self.game.help_tip_body(cat, state.tip.selected).to_owned()
+            } else {
+                String::new()
+            };
+            let height = detail.height(painter, &text);
+            state.info_scroll =
+                (state.info_scroll - wheel).clamp(0., (height - detail_page).max(0.));
+            sync(
+                tree,
+                "__info_scrollbar",
+                edit,
+                detail_page,
+                height,
+                state.info_scroll,
+            );
+            text
+        };
+
+        state
+            .cat
+            .update_pointer(categories.geometry, cat_count, pointer);
+        let mut cat_id = self.category(&mut state);
+        let mut tip_count = tip_count_for(cat_id);
+        state.tip.update_pointer(tips.geometry, tip_count, pointer);
+        let mut cat_rows = bind_categories(tree, &state);
+        let mut tip_rows = bind_tips(tree, &state, cat_id, tip_count);
+        sync(
+            tree,
+            "__cat_scrollbar",
+            list1,
+            categories.geometry.body.h,
+            categories.geometry.content_height(cat_count),
+            state.cat.scroll,
+        );
+        let sync_tips = |tree: &mut UiTree, state: &State, count| {
+            sync(
+                tree,
+                "__tip_scrollbar",
+                list2,
+                tips.geometry.body.h,
+                tips.geometry.content_height(count),
+                state.tip.scroll,
+            );
+        };
+        sync_tips(tree, &state, tip_count);
+        let wheel = if edit.contains(pointer.x, pointer.y) && pointer.wheel.is_finite() {
+            pointer.wheel * 36.
+        } else {
+            0.
+        };
+        let mut text = prepare_detail(tree, &mut state, cat_id, tip_count, wheel);
+        let set_mask = |tree: &mut UiTree, focus| {
+            if let Some(mask) = tree.find_mut("ImgDisusedMask") {
+                mask.visible = focus == 1;
+            }
+        };
+        set_mask(tree, state.focus);
+
+        let (resolved, events) = InteractiveList::resolve_tree(tree, frame);
+        let mut category = None;
+        let mut tip = None;
+        let mut close = false;
+        let before = [state.cat.scroll, state.tip.scroll];
+        for event in events {
+            match event {
+                UiEvent::SoundRequested { sound_id } => {
+                    radiance::ui::UiSurface::play_sound(ui, sound_id)
+                }
+                UiEvent::Clicked { id, name, .. } => {
+                    if name == "BtnClose" {
+                        close = true;
+                    } else {
+                        category = categories.clicked(tree, &cat_rows, id);
+                        tip = tips.clicked(tree, &tip_rows, id);
+                    }
+                }
+                UiEvent::ScrollChanged { name, value, .. } => match name.as_str() {
+                    "__cat_scrollbar" => state.cat.scroll = value,
+                    "__tip_scrollbar" => state.tip.scroll = value,
+                    "__info_scrollbar" => state.info_scroll = value,
+                    _ => {}
+                },
+                _ => {}
+            }
         }
         if close {
+            tree.paint_frame(ui, &resolved);
+            drop(tree_guard);
             self.dismiss(&mut state);
             return;
         }
-        paint_list(
-            painter,
-            &self.game,
-            &self.chrome.borrow(),
-            &self.unread_icon.borrow(),
-            body1,
-            true,
-            -1,
-            cat_count,
-            state.cat,
-            if before[0] == state.cat_scroll {
-                hovered_cat
-            } else {
-                -1
-            },
-            state.cat_scroll,
-        );
 
-        paint_list(
-            painter,
-            &self.game,
-            &self.chrome.borrow(),
-            &self.unread_icon.borrow(),
-            body2,
-            false,
-            cat_id,
-            tip_count,
-            state.tip,
-            if before[1] == state.tip_scroll {
-                hovered_tip
-            } else {
-                -1
+        // Resolve release against the old bindings; present Help's new selection immediately.
+        if let Some(category) = category {
+            state.cat.selected = category;
+            state.focus = 0;
+            state.tip = MenuListState::default();
+            state.info_scroll = 0.;
+            self.mark_read(&mut state);
+            cat_id = self.category(&mut state);
+            tip_count = tip_count_for(cat_id);
+            sync_tips(tree, &state, tip_count);
+        } else if let Some(tip) = tip {
+            state.tip.selected = tip;
+            state.focus = 1;
+            state.info_scroll = 0.;
+            self.mark_read(&mut state);
+        }
+        if category.is_some() || tip.is_some() {
+            set_mask(tree, state.focus);
+            text = prepare_detail(tree, &mut state, cat_id, tip_count, 0.);
+        }
+        if category.is_some() || before[0] != state.cat.scroll {
+            cat_rows = bind_categories(tree, &state);
+        }
+        if category.is_some() || tip.is_some() || before[1] != state.tip.scroll {
+            tip_rows = bind_tips(tree, &state, cat_id, tip_count);
+        }
+        tree.paint_frame(ui, &resolved);
+        let chrome = self.chrome.borrow();
+        let unread = self.unread_icon.borrow();
+        categories
+            .prepare(
+                tree,
+                (before[0] == state.cat.scroll).then_some(&resolved),
+                cat_rows,
+                HELP_ROW_STYLE,
+                |index| {
+                    let index = index as i32;
+                    (
+                        self.game.help_category_name(index).to_owned(),
+                        self.game
+                            .help_category_unread(index)
+                            .then(|| unread.clone()),
+                    )
+                },
+            )
+            .paint(painter, &chrome);
+        tips.prepare(
+            tree,
+            (before[1] == state.tip.scroll).then_some(&resolved),
+            tip_rows,
+            HELP_ROW_STYLE,
+            |index| {
+                let index = index as i32;
+                (
+                    self.game.help_tip_title(cat_id, index).to_owned(),
+                    self.game
+                        .help_tip_unread(cat_id, index)
+                        .then(|| unread.clone()),
+                )
             },
-            state.tip_scroll,
-        );
-
+        )
+        .paint(painter, &chrome);
         detail.paint_scrolled(painter, &text, state.info_scroll);
     }
 }
@@ -800,6 +722,78 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 UI assets; set PAL4_ASSET_ROOT"]
+    fn stock_help_category_release_rebinds_tips_and_detail_before_paint() {
+        use radiance::ui::ControlKind;
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+        let (panel, session, _) = setup();
+        install_stock_layout(&panel);
+        panel.open(0);
+        let help = panel.inner::<Pal4HelpWindow>();
+        let (recording, ui) = RecordingUiHost::create();
+        let origin = [90., 24.];
+        let scale = 1.5;
+        let edit = help.rect("EditInfo");
+        let category = list_body(help.rect("List1"));
+        let tips = list_body(help.rect("List2"));
+        let cat_point = [category.x + 8., category.y + 1.5 * HELP_ROW_HEIGHT];
+        let tip_point = [tips.x + 8., tips.y + 1.5 * HELP_ROW_HEIGHT];
+        let frame = |[x, y]: [f32; 2], down, clicked, released, wheel| {
+            recording.calls.borrow_mut().clear();
+            help.paint_screen(MenuFrameContext {
+                ui: &ui,
+                origin,
+                scale,
+                clock: 0.,
+                pointer: UiPointer {
+                    x,
+                    y,
+                    down,
+                    clicked,
+                    released,
+                    wheel,
+                    ..UiPointer::default()
+                },
+            });
+        };
+        frame([edit.x + 8., edit.y + 12.], false, false, false, -1.);
+        assert_eq!(help.state.borrow().info_scroll, 36.);
+
+        frame(cat_point, true, true, false, 0.);
+        frame(tip_point, false, false, true, 0.);
+        assert!(!session.borrow().state().is_help_tip_read(2));
+        assert!(!session.borrow().state().is_help_tip_read(4));
+
+        frame(cat_point, true, true, false, 0.);
+        frame(cat_point, false, false, true, 0.);
+        assert!(session.borrow().state().is_help_tip_read(2));
+        assert!(!session.borrow().state().is_help_tip_read(3));
+        assert_eq!(panel.focus(), 0);
+        assert_eq!(help.state.borrow().info_scroll, 0.);
+        assert!(recording.calls.borrow().iter().any(|call| matches!(call,
+            UiCall::TextAt { x, s, .. } if (*x - (origin[0] + (edit.x + 4.) * scale)).abs() < 0.001 && s == "B"
+        )));
+        {
+            let tree = help.tree.borrow();
+            let tree = tree.as_ref().unwrap();
+            assert_eq!(tree.node(FIRST_HELP_TIP + 1).unwrap().binding_key, Some(3));
+            assert!(matches!(
+                tree.find("__info_scrollbar").unwrap().kind,
+                ControlKind::ScrollBar {
+                    max: 0.,
+                    value: 0.,
+                    ..
+                }
+            ));
+        }
+
+        frame(tip_point, true, true, false, 0.);
+        frame(tip_point, false, false, true, 0.);
+        assert!(session.borrow().state().is_help_tip_read(3));
+        assert_eq!(panel.focus(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 UI assets; set PAL4_ASSET_ROOT"]
     fn stock_help_wheel_updates_detail_and_thumb_on_the_same_frame() {
         use radiance::ui::{ControlKind, StateVisuals, ThumbVisual};
         use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
@@ -930,33 +924,20 @@ mod tests {
     fn native_help_window_clamps_scroll_and_empty_categories() {
         let (panel, _, _) = setup();
         panel.open(99);
-        assert!(panel.inner::<Pal4HelpWindow>().state.borrow().cat == 0);
         assert_eq!(
-            clamp_scroll(
-                Rect {
-                    x: 0.,
-                    y: 0.,
-                    w: 100.,
-                    h: 102.
-                },
-                10,
-                1000.
-            ),
-            144.
+            panel.inner::<Pal4HelpWindow>().state.borrow().cat.selected,
+            0
         );
-        assert_eq!(
-            clamp_scroll(
-                Rect {
-                    x: 0.,
-                    y: 0.,
-                    w: 100.,
-                    h: 102.
-                },
-                1,
-                1000.
-            ),
-            0.
-        );
+        let geometry = list_geometry(Rect {
+            w: 100.,
+            h: 102.,
+            ..Rect::default()
+        });
+        let mut list = MenuListState::default();
+        list.set_scroll(geometry, 10, 1000.);
+        assert_eq!(list.scroll, 144.);
+        list.set_scroll(geometry, 1, list.scroll);
+        assert_eq!(list.scroll, 0.);
         panel.close();
         assert!(!panel.active());
     }

@@ -5,7 +5,7 @@ use super::agent_ui_inspection::{BoundsSpace, InspectionCollector};
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{UiBoundList, UiEvent, UiNodeInspection, UiPointer, UiRect, UiTree},
+    ui::{UiEvent, UiNodeInspection, UiPointer, UiTree},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
@@ -15,9 +15,8 @@ use super::{
     comdef::{IPal4MenuState, IPal4MissionMenu, IPal4MissionMenuImpl},
     menu_state::Pal4MenuState,
     native_ui::{
-        ListChrome, MenuFrameContext, MenuListGeometry, MenuListState, MenuScreenResult,
-        NativeLayout, NativeList, NativeListRow, NativeListStyle, NativeTextBlock, Rect, Sprite,
-        hit_button,
+        InteractiveList, ListChrome, MenuFrameContext, MenuListGeometry, MenuListState,
+        MenuScreenResult, NativeLayout, NativeList, NativeListStyle, NativeTextBlock, Rect, Sprite,
     },
 };
 
@@ -47,7 +46,7 @@ pub(crate) struct Pal4MissionMenu {
     input: ComRc<IInputService>,
     layout: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     tree: RefCell<Option<UiTree>>,
-    rows: RefCell<UiBoundList>,
+    rows: RefCell<Option<InteractiveList>>,
     chrome: RefCell<ListChrome>,
     state: RefCell<State>,
 }
@@ -64,7 +63,7 @@ impl Pal4MissionMenu {
             input,
             layout: RefCell::new(None),
             tree: RefCell::new(None),
-            rows: RefCell::new(UiBoundList::new([])),
+            rows: RefCell::new(None),
             chrome: RefCell::new(ListChrome::default()),
             state: RefCell::new(State::default()),
         })
@@ -105,14 +104,18 @@ impl Pal4MissionMenu {
         &self,
         frame: MenuFrameContext<'_>,
         state: &mut State,
-        geometry: MenuListGeometry,
         items: &[(u64, &str)],
         inspection: Option<&mut Vec<UiNodeInspection>>,
-    ) -> (Option<MissionAction>, Option<usize>) {
+    ) -> (Option<MissionAction>, Option<NativeList>) {
         let mut tree_guard = self.tree.borrow_mut();
-        let Some(tree) = tree_guard.as_mut() else {
+        let rows_guard = self.rows.borrow();
+        let (Some(tree), Some(list)) = (tree_guard.as_mut(), rows_guard.as_ref()) else {
             return (None, None);
         };
+        let geometry = list.geometry;
+        state
+            .list
+            .update_pointer(geometry, items.len() as i32, frame.pointer);
         if let Some(layout) = self.layout.borrow().as_ref() {
             for (name, mission, story) in [
                 ("zj", "renwutishia", "juqinggaishua"),
@@ -146,44 +149,17 @@ impl Pal4MissionMenu {
             state.list.scroll,
             true,
         );
-        let bindings = self.rows.borrow();
-        let selected = state.list.selected as usize;
-        let bind = |tree: &mut UiTree, scroll| {
-            let visible = geometry.visible(scroll, items.len());
-            let first = visible.start;
-            bindings.bind_range(tree, visible, |tree, row| {
-                let node = tree.node_mut(row.control).expect("installed mission row");
-                node.rect = row
-                    .item
-                    .map_or(UiRect::default(), |item| geometry.clipped(item, scroll));
-                node.visible = node.rect.width > 0. && node.rect.height > 0.;
-                node.set_selected(row.item == Some(selected));
-                row.item.filter(|_| node.visible).map(|item| items[item].0)
-            });
-            first
-        };
-        let mut first = bind(tree, state.list.scroll);
-        let (resolved, events) = tree.update_frame(
-            frame.ui,
-            frame.origin,
-            [frame.scale; 2],
-            UiPointer {
-                wheel: 0.,
-                ..frame.screen_pointer()
-            },
-            None,
-        );
+        let mut rows = list.bind(tree, &state.list, items.len(), |index| items[index].0);
+        let (resolved, events) = InteractiveList::resolve_tree(tree, frame);
         let mut action = None;
+        let before_scroll = state.list.scroll;
         for event in events {
             match event {
                 UiEvent::Clicked { id, name, .. } if frame.pointer.released => {
                     action = match name.as_str() {
                         "BtnMission" => Some(MissionAction::Mode(0)),
                         "BtnScenario" => Some(MissionAction::Mode(1)),
-                        _ if bindings.binding(tree, id).is_some() => Some(MissionAction::Select(
-                            (first + (id - FIRST_ROW) as usize) as i32,
-                        )),
-                        _ => continue,
+                        _ => list.clicked(tree, &rows, id).map(MissionAction::Select),
                     };
                 }
                 UiEvent::ScrollChanged {
@@ -192,22 +168,21 @@ impl Pal4MissionMenu {
                     ..
                 } => {
                     state.list.set_scroll(geometry, items.len() as i32, value);
-                    first = bind(tree, state.list.scroll);
                 }
                 _ => {}
             }
         }
-        let hovered = tree.roots().iter().find_map(|node| {
-            (node.id >= FIRST_ROW
-                && node.id < SCROLLBAR
-                && resolved.root_control_state(node).hovered)
-                .then(|| first + (node.id - FIRST_ROW) as usize)
+        if state.list.scroll != before_scroll {
+            rows = list.bind(tree, &state.list, items.len(), |index| items[index].0);
+        }
+        let presentation = list.prepare(tree, Some(&resolved), rows, ROW_STYLE, |index| {
+            (items[index].1.to_owned(), None)
         });
         tree.paint_frame(frame.ui, &resolved);
         if let Some(nodes) = inspection {
             *nodes = tree.inspect_frame(&resolved);
         }
-        (action, hovered)
+        (action, Some(presentation))
     }
 }
 
@@ -216,20 +191,19 @@ impl IPal4MissionMenuImpl for Pal4MissionMenu {
         let art = NativeLayout(layout.clone());
         *self.chrome.borrow_mut() = ListChrome::from_window(&art, "List");
         let geometry = MenuListGeometry::new(art.rect("List"), 0.);
-        let rows = FIRST_ROW..FIRST_ROW + geometry.slots();
-        *self.rows.borrow_mut() = UiBoundList::new(rows.clone());
+        let mut rows = None;
         *self.tree.borrow_mut() = layout.as_ref().map(|l| {
             let mut tree = build_ui_tree(l);
             geometry.install_scrollbar(&mut tree, l, SCROLLBAR, "__list_scrollbar", "List");
-            for id in rows {
-                tree.push_root(hit_button(
-                    id,
-                    &format!("MissionRow{}", id - FIRST_ROW),
-                    Rect::default(),
-                ));
-            }
+            rows = Some(InteractiveList::install(
+                &mut tree,
+                geometry,
+                FIRST_ROW,
+                "MissionRow",
+            ));
             tree
         });
+        *self.rows.borrow_mut() = rows;
         *self.layout.borrow_mut() = layout;
     }
 
@@ -307,34 +281,16 @@ impl Pal4MissionMenu {
     ) -> MenuScreenResult {
         let mut state = self.state.borrow_mut();
         let art = self.art();
-        let rows = MenuListGeometry::new(art.rect("List"), 0.);
         let items = self
             .game
             .inner::<Pal4MenuState>()
             .mission_menu_rows(state.mode != 0);
-        state
-            .list
-            .update_pointer(rows, items.len() as i32, frame.pointer);
-        let (action, hovered) = self.prepare_layout(frame, &mut state, rows, &items, inspection);
+        let (action, list) = self.prepare_layout(frame, &mut state, &items, inspection);
         let painter = frame.painter();
-        let (selected, scroll) = (state.list.selected, state.list.scroll);
-        NativeList {
-            body: rows.body,
-            style: ROW_STYLE,
-            rows: rows
-                .visible(scroll, items.len())
-                .map(|index| NativeListRow {
-                    top: rows.top(index, scroll),
-                    selected: index == selected as usize,
-                    hovered: Some(index) == hovered,
-                    label: items[index].1.to_owned(),
-                    leading_icon: None,
-                    gray: 0.,
-                    extra_cells: Vec::new(),
-                })
-                .collect(),
+        let selected = state.list.selected;
+        if let Some(list) = list {
+            list.paint(painter, &self.chrome.borrow());
         }
-        .paint(frame.painter(), &self.chrome.borrow());
         if !items.is_empty() {
             if state.mode == 0 {
                 let pic = art.rect("ImgMission");

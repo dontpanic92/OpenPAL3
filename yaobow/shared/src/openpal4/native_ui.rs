@@ -15,7 +15,7 @@ use crate::loaders::cegui::{
 use super::comdef::{IPal4MenuShell, IPal4SaveSlots};
 
 mod list;
-pub(super) use list::{NativeList, NativeListRow, NativeListStyle, NativeTable};
+pub(super) use list::{InteractiveList, NativeList, NativeListRow, NativeListStyle, NativeTable};
 
 #[derive(Clone, Copy)]
 pub(super) struct MenuFrameContext<'a> {
@@ -592,33 +592,42 @@ pub(super) const MENU_LIST_ROW_HEIGHT: f32 = 27.;
 pub(super) struct MenuListGeometry {
     viewport: Rect,
     pub body: Rect,
+    row_height: f32,
+    wheel_step: f32,
 }
 
 impl MenuListGeometry {
     pub fn new(viewport: Rect, header_height: f32) -> Self {
+        let body = Rect {
+            x: viewport.x + 2.,
+            y: viewport.y + 4. + header_height,
+            w: (viewport.w - 34.).max(0.),
+            h: (viewport.h - 6. - header_height).max(0.),
+        };
+        Self::with_body(viewport, body, MENU_LIST_ROW_HEIGHT, (body.h * 0.1).max(1.))
+    }
+
+    pub fn with_body(viewport: Rect, body: Rect, row_height: f32, wheel_step: f32) -> Self {
         Self {
             viewport,
-            body: Rect {
-                x: viewport.x + 2.,
-                y: viewport.y + 4. + header_height,
-                w: (viewport.w - 34.).max(0.),
-                h: (viewport.h - 6. - header_height).max(0.),
-            },
+            body,
+            row_height,
+            wheel_step,
         }
     }
 
     pub fn slots(self) -> u32 {
-        (self.body.h / MENU_LIST_ROW_HEIGHT).ceil() as u32 + 1
+        (self.body.h / self.row_height).ceil() as u32 + 1
     }
 
     pub fn visible(self, scroll: f32, count: usize) -> std::ops::Range<usize> {
-        let first = ((scroll / MENU_LIST_ROW_HEIGHT).floor() as usize).min(count);
-        let end = (((scroll + self.body.h) / MENU_LIST_ROW_HEIGHT).ceil() as usize).min(count);
+        let first = ((scroll / self.row_height).floor() as usize).min(count);
+        let end = (((scroll + self.body.h) / self.row_height).ceil() as usize).min(count);
         first..end
     }
 
     pub fn top(self, index: usize, scroll: f32) -> f32 {
-        self.body.y + index as f32 * MENU_LIST_ROW_HEIGHT - scroll
+        self.body.y + index as f32 * self.row_height - scroll
     }
 
     pub fn clipped(self, index: usize, scroll: f32) -> UiRect {
@@ -629,7 +638,7 @@ impl MenuListGeometry {
             body.x,
             y,
             body.w,
-            ((top + MENU_LIST_ROW_HEIGHT).min(body.y + body.h) - y).max(0.),
+            ((top + self.row_height).min(body.y + body.h) - y).max(0.),
         )
     }
 
@@ -657,7 +666,7 @@ impl MenuListGeometry {
             Some((15., 5.)),
             Some((11., 12.)),
             11.,
-            MENU_LIST_ROW_HEIGHT,
+            self.row_height,
         );
     }
 
@@ -674,7 +683,7 @@ impl MenuListGeometry {
             name,
             self.scrollbar_bounds(),
             self.page(),
-            count as f32 * MENU_LIST_ROW_HEIGHT,
+            self.content_height(count),
             scroll,
             visible && self.body.w > 0. && self.viewport.h > 58.,
         );
@@ -682,6 +691,10 @@ impl MenuListGeometry {
 
     fn page(self) -> f32 {
         self.body.h.max(1.)
+    }
+
+    pub fn content_height(self, count: i32) -> f32 {
+        count as f32 * self.row_height
     }
 }
 
@@ -694,39 +707,42 @@ pub(super) struct MenuListState {
 impl MenuListState {
     pub fn navigate(&mut self, geometry: MenuListGeometry, count: i32, up: bool, down: bool) {
         let previous = self.selected;
-        self.clamp_selection(count);
-        if up && self.selected > 0 {
-            self.selected -= 1;
-        }
-        if down && self.selected + 1 < count {
-            self.selected += 1;
-        }
+        self.step_selection(count, up, down);
         let scroll = if self.selected != previous {
-            let top = self.selected as f32 * MENU_LIST_ROW_HEIGHT;
-            let page = geometry.page().max(MENU_LIST_ROW_HEIGHT);
-            self.scroll.min(top).max(top + MENU_LIST_ROW_HEIGHT - page)
+            let top = geometry.content_height(self.selected);
+            let page = geometry.page().max(geometry.row_height);
+            self.scroll.min(top).max(top + geometry.row_height - page)
         } else {
             self.scroll
         };
         self.set_scroll(geometry, count, scroll);
     }
 
+    pub fn step_selection(&mut self, count: i32, up: bool, down: bool) -> bool {
+        self.clamp_selection(count);
+        let previous = self.selected;
+        if up && self.selected > 0 {
+            self.selected -= 1;
+        }
+        if down && self.selected + 1 < count {
+            self.selected += 1;
+        }
+        self.selected != previous
+    }
+
     pub fn update_pointer(&mut self, geometry: MenuListGeometry, count: i32, pointer: UiPointer) {
         self.clamp_selection(count);
-        let wheel = if geometry.viewport.contains(pointer.x, pointer.y) {
+        let wheel = if pointer.wheel.is_finite() && geometry.viewport.contains(pointer.x, pointer.y)
+        {
             pointer.wheel
         } else {
             0.
         };
-        self.set_scroll(
-            geometry,
-            count,
-            self.scroll - wheel * (geometry.page() * 0.1).max(1.),
-        );
+        self.set_scroll(geometry, count, self.scroll - wheel * geometry.wheel_step);
     }
 
     pub fn set_scroll(&mut self, geometry: MenuListGeometry, count: i32, scroll: f32) {
-        let limit = (count as f32 * MENU_LIST_ROW_HEIGHT - geometry.page()).max(0.);
+        let limit = (geometry.content_height(count) - geometry.page()).max(0.);
         self.scroll = scroll.clamp(0., limit);
     }
 
