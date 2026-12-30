@@ -129,6 +129,9 @@ impl<'a> InspectionCollector<'a> {
     }
 
     pub(super) fn set_system_details(&mut self, details: SystemDetails) {
+        if let Some(name) = details.modal {
+            self.set_blocker(name);
+        }
         self.system = Some(details);
     }
 
@@ -137,20 +140,12 @@ impl<'a> InspectionCollector<'a> {
             agent.clear_frame();
             return;
         }
-        let active_modal = if self.active_modal == Some("Help") {
-            self.active_modal
-        } else {
-            self.system
-                .as_ref()
-                .and_then(|system| system.modal)
-                .or(self.active_modal)
-        };
         agent.publish(
             Snapshot {
                 tab: self.tab,
                 portable_save: self.portable_save,
                 field_save: self.field_save,
-                active_modal,
+                active_modal: self.active_modal,
                 framebuffer_scale: radiance_scripting::services::ui_host::ui_framebuffer_scale(),
                 nodes: self.nodes,
                 inventory: self.inventory,

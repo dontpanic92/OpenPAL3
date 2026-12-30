@@ -15,7 +15,7 @@ use crate::loaders::cegui::{
     ui_tree::{attach_pal4_scrollbar, build_ui_tree, layout_visual, sync_pal4_scrollbar},
 };
 
-use super::comdef::{IPal4MenuShell, IPal4SaveSlots};
+use super::comdef::IPal4SaveSlots;
 
 mod list;
 pub(super) use list::{InteractiveList, NativeList, NativeListRow, NativeListStyle, NativeTable};
@@ -419,24 +419,6 @@ impl MenuScreenResult {
 pub(super) enum MenuPreview {
     Show { item: i32, area: Rect },
     Reset,
-}
-
-impl MenuPreview {
-    pub fn paint_inspected(
-        self,
-        frame: MenuFrameContext<'_>,
-        shell: &ComRc<IPal4MenuShell>,
-        inspection: Option<&mut Vec<radiance::ui::UiNodeInspection>>,
-    ) {
-        match self {
-            Self::Show { item, area } => {
-                shell
-                    .inner::<super::menu_shell::Pal4MenuShell>()
-                    .paint_preview_inspected(frame, item, area, inspection);
-            }
-            Self::Reset => shell.reset_preview(),
-        }
-    }
 }
 
 pub(super) fn hit_button(id: u32, name: &str, rect: Rect) -> UiNode {

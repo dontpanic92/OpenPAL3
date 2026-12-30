@@ -251,8 +251,10 @@ These routes neither send input nor change focus. Bounds describe the
 latest rendered UI, not a guarantee that a control can receive input
 through a modal. Category and role changes, spell learning, and equipment
 removal show the previous state on release and the new state on the next
-frame. `active_modal` describes the blocker presented in the inspected frame,
-including on the frame that dismisses it.
+frame. `active_modal` describes the topmost blocker presented in the inspected
+frame, including on the frame that dismisses it. Covered layers may still
+appear in the snapshot; for example, `painted_modal` still names an item popup
+visible beneath Help, but only Help receives pointer input.
 
 For native menu acceptance, use the original PAL4 assets:
 

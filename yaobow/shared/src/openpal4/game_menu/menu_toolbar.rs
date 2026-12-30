@@ -43,6 +43,21 @@ pub(super) enum ToolbarLayer {
     Info = 6,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ToolbarPart {
+    Artwork(ToolbarLayer),
+    Labels,
+}
+
+impl ToolbarPart {
+    fn root_id(self) -> u32 {
+        match self {
+            Self::Artwork(layer) => LAYER_BASE + layer as u32,
+            Self::Labels => LABELS,
+        }
+    }
+}
+
 pub(super) struct MenuToolbar {
     layouts: [NativeLayout; 3],
     tree: UiTree,
@@ -130,6 +145,7 @@ impl MenuToolbar {
         tab: i32,
         blocked: bool,
         portable: bool,
+        order: impl IntoIterator<Item = ToolbarPart>,
     ) -> (UiPointer, Option<ToolbarAction>, ToolbarFrame) {
         let pointer = context.pointer;
         if blocked {
@@ -139,8 +155,14 @@ impl MenuToolbar {
         self.tree
             .set_visible(LAYER_BASE + ToolbarLayer::Info as u32, has_info);
         self.tree.set_visible(LABELS, has_info);
-        if (self.tree.roots()[2].id == LABELS) != (tab == 2) {
-            self.tree.roots_mut().swap(2, 3);
+        for (index, part) in order.into_iter().enumerate() {
+            let current = self
+                .tree
+                .roots()
+                .iter()
+                .position(|node| node.id == part.root_id())
+                .expect("installed toolbar part");
+            self.tree.roots_mut().swap(index, current);
         }
         let selected_tab = if portable { 1 } else { tab };
         for id in 0..=CLOSE {
@@ -228,18 +250,18 @@ impl MenuToolbar {
     pub(super) fn paint(
         &self,
         frame: MenuFrameContext<'_>,
-        layer: ToolbarLayer,
+        part: ToolbarPart,
         toolbar: &ToolbarFrame,
     ) {
-        self.tree.paint_root_frame_with(
-            LAYER_BASE + layer as u32,
-            frame.ui,
-            &toolbar.resolved,
-            &|_, _| {},
-        );
+        if matches!(part, ToolbarPart::Labels) {
+            self.paint_labels(frame, toolbar);
+            return;
+        }
+        self.tree
+            .paint_root_frame_with(part.root_id(), frame.ui, &toolbar.resolved, &|_, _| {});
     }
 
-    pub(super) fn paint_labels(&self, context: MenuFrameContext<'_>, toolbar: &ToolbarFrame) {
+    fn paint_labels(&self, context: MenuFrameContext<'_>, toolbar: &ToolbarFrame) {
         self.tree
             .paint_root_frame_with(LABELS, context.ui, &toolbar.resolved, &|_, ctx| {
                 let i = (ctx.id - LABELS - 1) as usize;

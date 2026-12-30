@@ -373,6 +373,11 @@ impl InventoryScrollbar {
     }
 }
 
+pub(super) struct PreparedPreview {
+    resolved: UiTreeFrame,
+    texture: i32,
+}
+
 pub(crate) struct Pal4MenuShell {
     game: ComRc<IPal4MenuState>,
     status: RefCell<Option<ComRc<IUiLayoutHandle>>>,
@@ -1427,26 +1432,36 @@ impl Pal4MenuShell {
     }
 
     pub(super) fn paint_preview(&self, frame: MenuFrameContext<'_>, id: i32, area: Rect) -> i32 {
-        self.paint_preview_inspected(frame, id, area, None)
+        let Some(preview) = self.prepare_preview(frame, id, area) else {
+            return 0;
+        };
+        self.present_preview(frame, &preview, None);
+        preview.texture
     }
 
-    pub(super) fn paint_preview_inspected(
+    pub(super) fn prepare_preview(
         &self,
         frame: MenuFrameContext<'_>,
         id: i32,
         area: Rect,
-        inspection: Option<&mut Vec<UiNodeInspection>>,
-    ) -> i32 {
-        let mut preview = self.preview.borrow_mut();
-        let Some((resolved, yaw)) = preview.prepare(frame, id, area) else {
-            return 0;
-        };
+    ) -> Option<PreparedPreview> {
+        let (resolved, yaw) = self.preview.borrow_mut().prepare(frame, id, area)?;
         let scale = frame.scale;
         let texture = self
             .game
             .preview_texture(id, area.w * scale, area.h * scale, yaw);
-        preview.present(frame, &resolved, texture, inspection);
-        texture
+        Some(PreparedPreview { resolved, texture })
+    }
+
+    pub(super) fn present_preview(
+        &self,
+        frame: MenuFrameContext<'_>,
+        preview: &PreparedPreview,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) {
+        self.preview
+            .borrow_mut()
+            .present(frame, &preview.resolved, preview.texture, inspection);
     }
 
     pub(super) fn paint_equipment_stats(

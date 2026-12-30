@@ -23,7 +23,74 @@ use inventory_controls::{
     EquipmentControlsState, InventoryClick, InventoryControls, InventoryControlsFrame,
 };
 use inventory_details::{InventoryPreview, ItemDetails};
-use menu_toolbar::{MenuToolbar, ToolbarAction, ToolbarLayer};
+use menu_toolbar::{MenuToolbar, ToolbarAction, ToolbarLayer, ToolbarPart};
+
+#[derive(Clone, Copy)]
+enum MenuLayer {
+    Shade,
+    Toolbar(ToolbarPart),
+    InventoryArtwork,
+    Screen,
+    FieldSave,
+    ItemModal,
+    Help,
+}
+
+fn menu_composition(tab: i32, field_save: bool) -> &'static [MenuLayer] {
+    use MenuLayer::{FieldSave, Help, InventoryArtwork, ItemModal, Screen, Shade, Toolbar};
+    use ToolbarLayer::{Frame, Info, Tabs};
+    use ToolbarPart::{Artwork, Labels};
+
+    if field_save {
+        &[FieldSave]
+    } else if tab < 0 {
+        &[Help]
+    } else if tab == 2 {
+        &[
+            Shade,
+            Toolbar(Artwork(Info)),
+            Toolbar(Artwork(Frame)),
+            InventoryArtwork,
+            Toolbar(Labels),
+            Screen,
+            Toolbar(Artwork(Tabs)),
+            ItemModal,
+            Help,
+        ]
+    } else {
+        &[
+            Shade,
+            Toolbar(Artwork(Info)),
+            Toolbar(Artwork(Frame)),
+            InventoryArtwork,
+            Toolbar(Artwork(Tabs)),
+            Toolbar(Labels),
+            Screen,
+            ItemModal,
+            Help,
+        ]
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuInputOwner {
+    Body,
+    System,
+    PortableSave,
+    Forging,
+    ItemModal,
+    Help,
+}
+
+impl MenuInputOwner {
+    fn admits(self, layer: Self, pointer: UiPointer) -> UiPointer {
+        if self == layer {
+            pointer
+        } else {
+            UiPointer::disabled()
+        }
+    }
+}
 
 struct State {
     role: i32,
@@ -969,361 +1036,399 @@ impl Pal4GameMenu {
             return;
         };
         let MenuFrameContext { pointer, .. } = frame;
-        let UiPointer {
-            x,
-            y,
-            down,
-            clicked: press,
-            released: release,
-            ..
-        } = pointer;
+        let UiPointer { x, y, down, .. } = pointer;
         state.guard = false;
         #[cfg(feature = "agent")]
         let mut collector = (agent_inspection.borrow().is_some() && supports_inspection(tab))
             .then(|| InspectionCollector::new(frame, tab, portable, field_save));
-        if field_save {
-            self.shell
-                .inner::<super::menu_shell::Pal4MenuShell>()
-                .cancel_preview_gesture();
+        let composition = menu_composition(tab, field_save);
+        let active_menu = !field_save && tab >= 0;
+        let shell = self.shell.inner::<Pal4MenuShell>();
+        if !active_menu {
             self.toolbar.borrow_mut().reset();
-            let system = self.system.inner::<super::system_menu::Pal4SystemMenu>();
-            let command = system.paint_screen(
+        } else if tab != 6 {
+            self.ensure(&mut state);
+        }
+        use MenuInputOwner as Owner;
+        let mut owner = composition
+            .iter()
+            .rev()
+            .find_map(|layer| match layer {
+                MenuLayer::Help if self.help.active() => Some(Owner::Help),
+                MenuLayer::ItemModal if self.actions.active() => Some(Owner::ItemModal),
+                MenuLayer::FieldSave => Some(Owner::System),
+                MenuLayer::Screen if portable => Some(Owner::PortableSave),
+                MenuLayer::Screen if tab == 4 && self.forging.captures_input() => {
+                    Some(Owner::Forging)
+                }
+                MenuLayer::Screen
+                    if tab == 6 && (self.system.captures_input() || self.game.system_busy()) =>
+                {
+                    Some(Owner::System)
+                }
+                _ => None,
+            })
+            .unwrap_or(Owner::Body);
+        // Opening an item popup must not pass the opening release into it.
+        let item_pointer = owner.admits(Owner::ItemModal, pointer);
+        let mut inspection = (active_menu
+            && (matches!(tab, 1 | 2) || portable)
+            && self.inventory_list.borrow().inspection_enabled())
+        .then(InventoryLayers::default);
+        let toolbar = active_menu.then(|| {
+            self.toolbar.borrow_mut().update(
                 frame,
-                #[cfg(feature = "agent")]
-                collector.as_mut(),
-            );
+                &self.game,
+                tab,
+                owner != Owner::Body,
+                portable,
+                composition.iter().filter_map(|layer| match layer {
+                    MenuLayer::Toolbar(part) => Some(*part),
+                    _ => None,
+                }),
+            )
+        });
+        let body_pointer = toolbar
+            .as_ref()
+            .map_or_else(UiPointer::disabled, |(pointer, _, _)| *pointer);
+        let click = toolbar.as_ref().and_then(|(_, click, _)| *click);
+        let controls = (active_menu && (matches!(tab, 1 | 2) || portable)).then(|| {
+            self.inventory_controls.borrow_mut().update(
+                ui,
+                body_pointer,
+                &self.game,
+                state.category,
+                (tab == 2).then(|| EquipmentControlsState {
+                    role: state.role,
+                    header: state.header,
+                    focused_slot: if state.focus >= 0 {
+                        self.shell.equipment_position(state.highlight)
+                    } else {
+                        -1
+                    },
+                }),
+                [x, y] != state.pointer,
+            )
+        });
+        let screen = frame.with_pointer(
+            controls
+                .as_ref()
+                .map_or(body_pointer, |controls| controls.list_pointer),
+        );
+        if let (Some(layers), Some(controls)) = (&mut inspection, &controls) {
+            layers.controls = self
+                .inventory_controls
+                .borrow()
+                .tree(tab == 2)
+                .inspect_input_frame(&controls.frame);
+        }
+        let mut forging_command = None;
+        let mut system_command = None;
+        let mut result = MenuScreenResult::default();
+        let (mut item_modal, mut item_command) = (None, None);
+        for &layer in composition {
+            match layer {
+                MenuLayer::Shade => {
+                    #[cfg(feature = "agent")]
+                    if let Some(collector) = collector.as_mut() {
+                        let mut nodes = Vec::new();
+                        self.shade.paint(ui, Some(&mut nodes));
+                        collector.add_layer(
+                            "menu_shade",
+                            &nodes,
+                            super::agent_ui_inspection::BoundsSpace::Screen,
+                        );
+                        continue;
+                    }
+                    self.shade.paint(ui, None);
+                }
+                MenuLayer::Toolbar(part) => {
+                    let (_, _, toolbar_frame) = toolbar.as_ref().expect("active menu toolbar");
+                    let toolbar = self.toolbar.borrow();
+                    toolbar.paint(frame, part, toolbar_frame);
+                    if !matches!(part, ToolbarPart::Artwork(ToolbarLayer::Info)) {
+                        continue;
+                    }
+                    if let Some(layers) = inspection.as_mut() {
+                        layers.toolbar = toolbar.inspect_local(toolbar_frame, frame);
+                    }
+                    #[cfg(feature = "agent")]
+                    if let Some(collector) = collector.as_mut() {
+                        toolbar.collect_inspection(toolbar_frame, collector);
+                    }
+                    if click == Some(ToolbarAction::Help) {
+                        self.help.open(match tab {
+                            0 => 2,
+                            1 => 3,
+                            2 => 4,
+                            3 => 5,
+                            4 => 9,
+                            5 => 6,
+                            _ => 0,
+                        });
+                        owner = Owner::Help;
+                    }
+                }
+                MenuLayer::FieldSave => {
+                    shell.cancel_preview_gesture();
+                    system_command = Some(
+                        self.system
+                            .inner::<super::system_menu::Pal4SystemMenu>()
+                            .paint_screen(
+                                frame.with_pointer(owner.admits(Owner::System, pointer)),
+                                #[cfg(feature = "agent")]
+                                collector.as_mut(),
+                            ),
+                    );
+                }
+                MenuLayer::InventoryArtwork => {
+                    if let Some(controls) = &controls {
+                        let index = if tab == 1 || portable { 1 } else { 2 };
+                        if let Some(layout) = &self.layouts[index] {
+                            shell.paint_retained_art(
+                                frame,
+                                layout,
+                                index as i32,
+                                (
+                                    self.inventory_controls.borrow().tree(tab == 2),
+                                    &controls.frame,
+                                ),
+                            );
+                        }
+                    }
+                }
+                MenuLayer::Screen => {
+                    let screen = screen.with_pointer(owner.admits(Owner::Body, screen.pointer));
+                    result = match tab {
+                        6 => {
+                            #[cfg(feature = "agent")]
+                            if portable && let Some(collector) = collector.as_mut() {
+                                collector.set_blocker("Portable save");
+                            }
+                            let result = if portable {
+                                self.paint_items(screen, &mut state, 1, inspection.as_mut())
+                            } else {
+                                MenuScreenResult::default()
+                            };
+                            system_command = Some(
+                                self.system
+                                    .inner::<super::system_menu::Pal4SystemMenu>()
+                                    .paint_in_menu(
+                                        screen,
+                                        owner.admits(
+                                            if portable {
+                                                Owner::PortableSave
+                                            } else {
+                                                Owner::System
+                                            },
+                                            pointer,
+                                        ),
+                                        #[cfg(feature = "agent")]
+                                        collector.as_mut(),
+                                    ),
+                            );
+                            result
+                        }
+                        3 => self
+                            .magic
+                            .inner::<super::magic_menu::Pal4MagicMenu>()
+                            .paint_screen(
+                                screen,
+                                state.role,
+                                #[cfg(feature = "agent")]
+                                collector.as_mut(),
+                            ),
+                        4 => {
+                            let (result, command) = self
+                                .forging
+                                .inner::<super::forging_menu::Pal4ForgingMenu>()
+                                .paint_screen(
+                                    screen,
+                                    owner.admits(Owner::Forging, pointer),
+                                    state.role,
+                                    #[cfg(feature = "agent")]
+                                    collector.as_mut(),
+                                );
+                            forging_command = command;
+                            result
+                        }
+                        5 => self
+                            .mission
+                            .inner::<super::mission_menu::Pal4MissionMenu>()
+                            .paint_screen(
+                                screen,
+                                #[cfg(feature = "agent")]
+                                collector.as_mut(),
+                            ),
+                        0 => shell.paint_status_screen(
+                            screen,
+                            #[cfg(feature = "agent")]
+                            collector.as_mut(),
+                        ),
+                        _ => self.paint_items(screen, &mut state, tab, inspection.as_mut()),
+                    };
+                    if owner == Owner::Body && self.actions.active() {
+                        owner = Owner::ItemModal;
+                    }
+                    match result.preview.take() {
+                        Some(MenuPreview::Show { item, area }) => {
+                            let preview_frame =
+                                screen.with_pointer(owner.admits(Owner::Body, screen.pointer));
+                            if let Some(preview) = shell.prepare_preview(preview_frame, item, area)
+                            {
+                                shell.present_preview(
+                                    preview_frame,
+                                    &preview,
+                                    inspection.as_mut().map(|layers| &mut layers.preview),
+                                );
+                            }
+                        }
+                        Some(MenuPreview::Reset) => self.shell.reset_preview(),
+                        None => shell.cancel_preview_gesture(),
+                    }
+                }
+                MenuLayer::ItemModal => {
+                    (item_modal, item_command) = self
+                        .actions
+                        .inner::<super::item_actions::Pal4ItemActions>()
+                        .paint_screen(frame.with_pointer(item_pointer), inspection.as_mut());
+                    #[cfg(feature = "agent")]
+                    if let Some(collector) = collector.as_mut() {
+                        if let Some((name, nodes)) =
+                            inspection.as_ref().and_then(|layers| layers.modal.as_ref())
+                        {
+                            let layer = match *name {
+                                "Item action popup" => "popup",
+                                "Target selector" => "targets",
+                                "Discard confirmation" => "confirmation",
+                                _ => "feedback",
+                            };
+                            collector.add_layer(
+                                layer,
+                                nodes,
+                                super::agent_ui_inspection::BoundsSpace::Screen,
+                            );
+                        }
+                        if owner == Owner::ItemModal
+                            && let Some(name) = item_modal
+                        {
+                            collector.set_blocker(name);
+                        }
+                    }
+                }
+                MenuLayer::Help => {
+                    if owner == Owner::Help {
+                        self.help
+                            .inner::<super::help_window::Pal4HelpWindow>()
+                            .paint_screen(
+                                frame,
+                                #[cfg(feature = "agent")]
+                                collector.as_mut(),
+                            );
+                        #[cfg(feature = "agent")]
+                        if let Some(collector) = collector.as_mut() {
+                            collector.set_blocker("Help");
+                        }
+                    }
+                }
+            }
+        }
+        if field_save {
+            let still_active = self.game.field_save_active();
             #[cfg(feature = "agent")]
             if let Some(collector) = collector
                 && let Some(agent) = agent_inspection.borrow_mut().as_mut()
             {
-                if self.game.field_save_active() {
+                if still_active {
                     collector.publish(agent);
                 } else {
                     agent.clear_frame();
                 }
             }
-            if self.game.field_save_active() {
-                system.commit(command);
+            if still_active && let Some(command) = system_command {
+                self.system
+                    .inner::<super::system_menu::Pal4SystemMenu>()
+                    .commit(command);
             }
             self.sync(&mut state);
             state.mouse = down;
             return;
         }
-        if tab < 0 {
-            self.toolbar.borrow_mut().reset();
-            if self.help.active() {
-                self.help
-                    .inner::<super::help_window::Pal4HelpWindow>()
-                    .paint_screen(
-                        frame,
-                        #[cfg(feature = "agent")]
-                        None,
-                    );
-            }
-        } else {
-            if tab != 6 {
-                self.ensure(&mut state);
-            }
-            #[cfg(feature = "agent")]
-            if let Some(collector) = collector.as_mut() {
-                let mut nodes = Vec::new();
-                self.shade.paint(ui, Some(&mut nodes));
-                collector.add_layer(
-                    "menu_shade",
-                    &nodes,
-                    super::agent_ui_inspection::BoundsSpace::Screen,
-                );
-            } else {
-                self.shade.paint(ui, None);
-            }
-            #[cfg(not(feature = "agent"))]
-            self.shade.paint(ui, None);
-            let blocked = self.help.active()
-                || self.actions.active()
-                || (tab == 4 && self.forging.captures_input())
-                || (tab == 6 && (self.system.captures_input() || self.game.system_busy()));
-            let toolbar_blocked = blocked || portable;
-            let mut inspection = ((matches!(tab, 1 | 2) || portable)
-                && self.inventory_list.borrow().inspection_enabled())
-            .then(InventoryLayers::default);
-            let (body_pointer, click, toolbar_frame) =
-                self.toolbar
-                    .borrow_mut()
-                    .update(frame, &self.game, tab, toolbar_blocked, portable);
-            let shell = self.shell.inner::<Pal4MenuShell>();
-            let controls = (matches!(tab, 1 | 2) || portable).then(|| {
-                self.inventory_controls.borrow_mut().update(
-                    ui,
-                    body_pointer,
-                    &self.game,
-                    state.category,
-                    (tab == 2).then(|| EquipmentControlsState {
-                        role: state.role,
-                        header: state.header,
-                        focused_slot: if state.focus >= 0 {
-                            self.shell.equipment_position(state.highlight)
-                        } else {
-                            -1
-                        },
-                    }),
-                    [x, y] != state.pointer,
-                )
-            });
-            let screen = frame.with_pointer(
-                controls
-                    .as_ref()
-                    .map_or(body_pointer, |controls| controls.list_pointer),
-            );
-            let toolbar_nodes = if inspection.is_some() {
-                self.toolbar.borrow().inspect_local(&toolbar_frame, frame)
-            } else {
-                Vec::new()
-            };
-            #[cfg(feature = "agent")]
-            if inspection.is_none()
-                && let Some(collector) = collector.as_mut()
-            {
-                self.toolbar
-                    .borrow()
-                    .collect_inspection(&toolbar_frame, collector);
-            }
-            if let (Some(layers), Some(controls)) = (&mut inspection, &controls) {
-                layers.controls = self
-                    .inventory_controls
-                    .borrow()
-                    .tree(tab == 2)
-                    .inspect_input_frame(&controls.frame);
-            }
-            if tab != 6 || portable {
-                self.toolbar
-                    .borrow()
-                    .paint(frame, ToolbarLayer::Info, &toolbar_frame);
-                if click == Some(ToolbarAction::Help) {
-                    self.help.open(match tab {
-                        0 => 2,
-                        1 => 3,
-                        2 => 4,
-                        3 => 5,
-                        4 => 9,
-                        5 => 6,
-                        _ => 0,
-                    });
-                }
-            }
-            self.toolbar
-                .borrow()
-                .paint(frame, ToolbarLayer::Frame, &toolbar_frame);
-            if let Some(controls) = &controls {
-                let index = if tab == 1 || portable { 1 } else { 2 };
-                if let Some(layout) = &self.layouts[index] {
-                    shell.paint_retained_art(
-                        frame,
-                        layout,
-                        index as i32,
-                        (
-                            self.inventory_controls.borrow().tree(tab == 2),
-                            &controls.frame,
-                        ),
-                    );
-                }
-            }
-            if tab != 2 {
-                self.toolbar
-                    .borrow()
-                    .paint(frame, ToolbarLayer::Tabs, &toolbar_frame);
-            }
-            if tab != 6 || portable {
-                self.toolbar.borrow().paint_labels(frame, &toolbar_frame);
-            }
-            let help_active = self.help.active();
-            let (help_routed_screen, modal_pointer) = if help_active {
-                (
-                    screen.with_pointer(UiPointer::disabled()),
-                    UiPointer::disabled(),
-                )
-            } else {
-                (screen, pointer)
-            };
-            let mut forging_command = None;
-            let mut system_command = None;
-            let result = match tab {
-                6 => {
-                    let result = if portable {
-                        self.paint_items(screen, &mut state, 1, inspection.as_mut())
-                    } else {
-                        MenuScreenResult::default()
-                    };
-                    system_command = Some(
-                        self.system
-                            .inner::<super::system_menu::Pal4SystemMenu>()
-                            .paint_in_menu(
-                                help_routed_screen,
-                                modal_pointer,
-                                #[cfg(feature = "agent")]
-                                collector.as_mut(),
-                            ),
-                    );
-                    result
-                }
-                3 => self
-                    .magic
-                    .inner::<super::magic_menu::Pal4MagicMenu>()
-                    .paint_screen(
-                        screen,
-                        state.role,
-                        #[cfg(feature = "agent")]
-                        collector.as_mut(),
-                    ),
-                4 => {
-                    let (result, command) = self
-                        .forging
-                        .inner::<super::forging_menu::Pal4ForgingMenu>()
-                        .paint_screen(
-                            screen,
-                            modal_pointer,
-                            state.role,
-                            #[cfg(feature = "agent")]
-                            collector.as_mut(),
-                        );
-                    forging_command = command;
-                    result
-                }
-                5 => self
-                    .mission
-                    .inner::<super::mission_menu::Pal4MissionMenu>()
-                    .paint_screen(
-                        screen,
-                        #[cfg(feature = "agent")]
-                        collector.as_mut(),
-                    ),
-                0 => shell.paint_status_screen(
-                    help_routed_screen,
+        let inspecting = inspection.is_some();
+        if active_menu && self.game.active_tab() == tab {
+            if let Some(mut layers) = inspection {
+                layers.input_blocker = match owner {
+                    Owner::Help => Some("Help"),
+                    Owner::PortableSave => Some("Portable save"),
+                    Owner::ItemModal => item_modal,
+                    _ => None,
+                };
+                layers.equipment_focus = (tab == 2 && state.focus >= 0).then_some(state.focus);
+                self.inventory_list.borrow_mut().finish_inspection(
+                    frame,
+                    state.hovered,
+                    &layers,
                     #[cfg(feature = "agent")]
                     collector.as_mut(),
-                ),
-                _ => self.paint_items(screen, &mut state, tab, inspection.as_mut()),
-            };
-            if let Some(preview) = result.preview {
-                let preview_frame = if blocked || self.help.active() || self.actions.active() {
-                    screen.with_pointer(UiPointer::disabled())
-                } else {
-                    screen
-                };
-                preview.paint_inspected(
-                    preview_frame,
-                    &self.shell,
-                    inspection.as_mut().map(|layers| &mut layers.preview),
                 );
-            } else {
-                shell.cancel_preview_gesture();
             }
-            if tab == 2 {
-                self.toolbar
-                    .borrow()
-                    .paint(frame, ToolbarLayer::Tabs, &toolbar_frame);
+            #[cfg(feature = "agent")]
+            if let Some(collector) = collector
+                && let Some(agent) = agent_inspection.borrow_mut().as_mut()
+            {
+                collector.publish(agent);
             }
-            let (item_modal, item_command) = self
-                .actions
-                .inner::<super::item_actions::Pal4ItemActions>()
-                .paint_screen(
-                    frame.with_pointer(UiPointer {
-                        clicked: press && blocked && !help_active,
-                        released: release && blocked && !help_active,
-                        ..pointer
-                    }),
-                    inspection.as_mut(),
+            // Commit control actions only after painting and inspecting the old model.
+            if let Some(command) = item_command {
+                self.actions
+                    .inner::<super::item_actions::Pal4ItemActions>()
+                    .commit(command);
+            }
+            if let Some(command) = system_command {
+                self.system
+                    .inner::<super::system_menu::Pal4SystemMenu>()
+                    .commit(command);
+                self.sync(&mut state);
+            }
+            if self.game.active_tab() != tab {
+                state.mouse = down;
+                state.pointer = [x, y];
+                return;
+            }
+            if let Some(command) = forging_command {
+                self.forging
+                    .inner::<super::forging_menu::Pal4ForgingMenu>()
+                    .commit(state.role, command);
+            }
+            if let Some(controls) = controls {
+                self.apply_inventory_controls(
+                    &mut state,
+                    if portable { 1 } else { tab },
+                    controls,
+                    inspecting,
                 );
-            let help_painted = self.help.active();
-            if help_painted {
-                self.help
-                    .inner::<super::help_window::Pal4HelpWindow>()
-                    .paint_screen(
-                        frame,
-                        #[cfg(feature = "agent")]
-                        collector.as_mut(),
-                    );
             }
-            let inspecting = inspection.is_some();
-            if self.game.active_tab() == tab {
-                if let Some(mut layers) = inspection {
-                    layers.toolbar = toolbar_nodes;
-                    layers.input_blocker = if help_painted {
-                        Some("Help")
-                    } else if portable {
-                        Some("Portable save")
-                    } else {
-                        item_modal
-                    };
-                    layers.equipment_focus = (tab == 2 && state.focus >= 0).then_some(state.focus);
-                    self.inventory_list.borrow_mut().finish_inspection(
-                        frame,
-                        state.hovered,
-                        &layers,
-                        #[cfg(feature = "agent")]
-                        collector.as_mut(),
-                    );
+            match result.action {
+                Some(MenuScreenAction::CycleRole(delta)) => self.next_role(&mut state, delta),
+                Some(MenuScreenAction::Magic(action)) => {
+                    self.magic
+                        .inner::<super::magic_menu::Pal4MagicMenu>()
+                        .apply_action(state.role, action);
                 }
-                #[cfg(feature = "agent")]
-                if let Some(mut collector) = collector
-                    && let Some(agent) = agent_inspection.borrow_mut().as_mut()
-                {
-                    if help_painted {
-                        collector.set_blocker("Help");
-                    }
-                    collector.publish(agent);
+                Some(MenuScreenAction::SelectLeader(role)) if self.game.set_leader(role) => {
+                    state.role = role;
                 }
-                // Commit control actions only after painting and inspecting the old model.
-                if let Some(command) = item_command {
-                    self.actions
-                        .inner::<super::item_actions::Pal4ItemActions>()
-                        .commit(command);
-                }
-                if let Some(command) = system_command {
-                    self.system
-                        .inner::<super::system_menu::Pal4SystemMenu>()
-                        .commit(command);
+                _ => {}
+            }
+            match click {
+                Some(ToolbarAction::Close) => {
+                    self.game.close();
                     self.sync(&mut state);
                 }
-                if self.game.active_tab() != tab {
-                    state.mouse = down;
-                    state.pointer = [x, y];
-                    return;
+                Some(ToolbarAction::OpenTab(id)) if self.game.open(id) => {
+                    self.reset(&mut state);
                 }
-                if let Some(command) = forging_command {
-                    self.forging
-                        .inner::<super::forging_menu::Pal4ForgingMenu>()
-                        .commit(state.role, command);
-                }
-                if let Some(controls) = controls {
-                    self.apply_inventory_controls(
-                        &mut state,
-                        if portable { 1 } else { tab },
-                        controls,
-                        inspecting,
-                    );
-                }
-                match result.action {
-                    Some(MenuScreenAction::CycleRole(delta)) => self.next_role(&mut state, delta),
-                    Some(MenuScreenAction::Magic(action)) => {
-                        self.magic
-                            .inner::<super::magic_menu::Pal4MagicMenu>()
-                            .apply_action(state.role, action);
-                    }
-                    Some(MenuScreenAction::SelectLeader(role)) if self.game.set_leader(role) => {
-                        state.role = role;
-                    }
-                    _ => {}
-                }
-                match click {
-                    Some(ToolbarAction::Close) => {
-                        self.game.close();
-                        self.sync(&mut state);
-                    }
-                    Some(ToolbarAction::OpenTab(id)) if self.game.open(id) => {
-                        self.reset(&mut state);
-                    }
-                    _ => {}
-                }
+                _ => {}
             }
         }
         state.mouse = down;
@@ -1652,6 +1757,17 @@ mod tests {
                 serde_json::json!(framebuffer_scale)
             );
             frame
+        };
+        #[cfg(feature = "agent")]
+        let toolbar_order = |frame: &serde_json::Value, name: &str| {
+            frame["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["layer"] == "toolbar" && node["name"] == name)
+                .unwrap()["paint_order"]
+                .as_u64()
+                .unwrap()
         };
         #[cfg(feature = "agent")]
         {
@@ -2554,6 +2670,53 @@ mod tests {
             recording.set_mouse_down(false);
             menu.render(ui.clone(), 0.);
         };
+        #[cfg(feature = "agent")]
+        {
+            let popup = inspect();
+            let discard = popup["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["layer"] == "popup" && node["name"] == "Discard")
+                .unwrap();
+            let bounds = discard["bounds"].as_array().unwrap();
+            let coordinate = |i: usize| {
+                (bounds[i].as_f64().unwrap() + bounds[i + 2].as_f64().unwrap() * 0.5) as f32
+            };
+            panel.help.open(3);
+            *recording.mouse_pos.borrow_mut() = (coordinate(0), coordinate(1));
+            recording.set_mouse_down(true);
+            menu.render(ui.clone(), 0.);
+            let covered = inspect();
+            assert_eq!(covered["active_modal"], "Help");
+            assert_eq!(covered["painted_modal"], "Item action popup");
+            let nodes = covered["nodes"].as_array().unwrap();
+            let popup = nodes
+                .iter()
+                .position(|node| node["layer"] == "popup")
+                .unwrap();
+            let help = nodes
+                .iter()
+                .position(|node| node["layer"] == "help")
+                .unwrap();
+            assert!(popup < help);
+            assert!(
+                nodes
+                    .iter()
+                    .filter(|node| node["layer"] == "popup")
+                    .all(|node| { node["hovered"] == false && node["captured"] == false })
+            );
+            recording.set_mouse_down(false);
+            menu.render(ui.clone(), 0.);
+            assert_eq!(
+                panel.actions.mode(),
+                0,
+                "Help owns the release above the popup"
+            );
+            panel.help.close();
+            menu.render(ui.clone(), 0.);
+            assert_eq!(inspect()["active_modal"], "Item action popup");
+        }
         let dialogs =
             MenuDialogs::from_layout(load("/gamedata/ui/layouts/CommonDialog.xml").unwrap())
                 .unwrap();
@@ -2728,6 +2891,10 @@ mod tests {
         #[cfg(feature = "agent")]
         {
             let nodes = before_filter["nodes"].as_array().unwrap();
+            assert!(
+                toolbar_order(&before_filter, "ToolbarTabs")
+                    < toolbar_order(&before_filter, "ToolbarLabels")
+            );
             let title = nodes
                 .iter()
                 .find(|node| node["layer"] == "inventory_category")
@@ -3075,6 +3242,7 @@ mod tests {
             menu.render(ui.clone(), 0.);
             assert!(slot_state());
             let frame = inspect();
+            assert!(toolbar_order(&frame, "ToolbarLabels") < toolbar_order(&frame, "ToolbarTabs"));
             for (layer, name) in [
                 ("equipment_role", "EquipmentRoleName"),
                 ("equipment_stats", "EquipmentLevel"),

@@ -153,9 +153,7 @@ impl InventoryInspector {
         for node in self.nodes.iter().filter(|node| node.custom_paint) {
             collector.add_layer("list", std::slice::from_ref(node), BoundsSpace::MenuLocal);
         }
-        for (layer, controls) in [("toolbar", &layers.toolbar), ("controls", &layers.controls)] {
-            collector.add_layer(layer, controls, BoundsSpace::MenuLocal);
-        }
+        collector.add_layer("controls", &layers.controls, BoundsSpace::MenuLocal);
         for (layer, nodes) in [
             ("inventory_category", &layers.category_title),
             ("equipment_role", &layers.role_name),
@@ -164,18 +162,6 @@ impl InventoryInspector {
             ("preview", &layers.preview),
         ] {
             collector.add_layer(layer, nodes, BoundsSpace::Screen);
-        }
-        if let Some((name, controls)) = &layers.modal {
-            let layer = match *name {
-                "Item action popup" => "popup",
-                "Target selector" => "targets",
-                "Discard confirmation" => "confirmation",
-                _ => "feedback",
-            };
-            collector.add_modal(layer, name, controls);
-        }
-        if let Some(name) = layers.input_blocker {
-            collector.set_blocker(name);
         }
         collector.set_inventory_details(InventoryDetails {
             browsed_row: hovered,
