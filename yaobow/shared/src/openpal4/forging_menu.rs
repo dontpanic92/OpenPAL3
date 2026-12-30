@@ -17,6 +17,7 @@ use crate::loaders::cegui::ui_tree::{build_ui_tree, set_node_sprite};
 use super::{
     comdef::{IPal4ForgingMenu, IPal4ForgingMenuImpl, IPal4MenuState},
     common_dialog::{DialogButtons, DialogResult, MenuDialogs, modal_shade, paint_modal_shade},
+    menu_preview::PreparedPreview,
     native_ui::{
         ListChrome, MenuFrameContext, MenuListGeometry, MenuListState, MenuPreview,
         MenuScreenAction, MenuScreenResult, NativeLayout, NativeList, NativeListRow,
@@ -50,6 +51,9 @@ const PRODUCT_ATTR: u32 = PRODUCT_CAPTION + 11;
 const MODAL_SHADE: u32 = PRODUCT_CAPTION + 12;
 const RECIPE_TABLE: u32 = PRODUCT_CAPTION + 13;
 const EQUIPMENT_TABLE: u32 = PRODUCT_CAPTION + 14;
+const SHOP_PREVIEW: u32 = PRODUCT_CAPTION + 15;
+
+type PreparePreview<'a> = dyn Fn(MenuFrameContext<'_>, i32, Rect) -> Option<PreparedPreview> + 'a;
 const RECIPE_SCROLLBAR: u32 = u32::MAX - 10;
 const DIALOG_ORIGIN: [f32; 2] = [263.5, 230.];
 const ROW_STYLE: NativeListStyle = NativeListStyle {
@@ -967,6 +971,7 @@ impl Pal4ForgingMenu {
         context: MenuFrameContext<'_>,
         page: &ForgingPage,
         modal: bool,
+        preview: Option<&PreparedPreview>,
         inspection: Option<&mut Vec<UiNodeInspection>>,
     ) {
         let mut tree = self.tree.borrow_mut();
@@ -974,10 +979,11 @@ impl Pal4ForgingMenu {
             return;
         };
         let mut visibility_changed = false;
-        for id in PRODUCT_CAPTION..=MODAL_SHADE {
+        for id in (PRODUCT_CAPTION..=MODAL_SHADE).chain([SHOP_PREVIEW]) {
             let node = tree.node_mut(id).expect("installed Forging paint region");
             let visible = match node.id {
                 MODAL_SHADE => modal,
+                SHOP_PREVIEW => preview.is_some_and(|preview| preview.texture != 0),
                 PRODUCT_CAPTION => page.product_caption.is_some(),
                 EQUIPMENT_HEADER | EQUIPMENT_BODY => page.equipment.is_some(),
                 EQUIPMENT_INFO | EQUIPMENT_ATTR | RECIPE_INFO | RECIPE_ATTR | PRODUCT_INFO
@@ -993,7 +999,13 @@ impl Pal4ForgingMenu {
         });
         let resolved = refreshed.as_ref().unwrap_or(&controls.frame);
         tree.paint_frame_with(context.ui, resolved, &|_, ctx| {
-            self.paint_content(context.ui, ctx, page);
+            if ctx.id == SHOP_PREVIEW {
+                if let Some(preview) = preview {
+                    preview.paint(context.ui, None);
+                }
+            } else {
+                self.paint_content(context.ui, ctx, page);
+            }
         });
         if let Some(nodes) = inspection {
             *nodes = tree.inspect_frame(resolved);
@@ -1101,14 +1113,23 @@ impl Pal4ForgingMenu {
         #[cfg(feature = "agent")]
         if let Some(inspection) = inspection {
             let mut painted = ForgingInspection::default();
-            let result = self.paint_native(frame, dialog_pointer, role, Some(&mut painted));
+            let result = self.paint_native(frame, dialog_pointer, role, Some(&mut painted), None);
             inspection.add_screen_layer("forging", &painted.controls, BoundsSpace::Screen);
             if let Some((name, nodes)) = painted.modal {
                 inspection.add_modal("forging_dialog", name, &nodes);
             }
             return result;
         }
-        self.paint_native(frame, dialog_pointer, role, None)
+        self.paint_native(frame, dialog_pointer, role, None, None)
+    }
+
+    pub(super) fn paint_shop_screen(
+        &self,
+        frame: MenuFrameContext<'_>,
+        role: i32,
+        preview: &PreparePreview<'_>,
+    ) -> (MenuScreenResult, Option<ForgingCommand>) {
+        self.paint_native(frame, frame.pointer, role, None, Some(preview))
     }
 
     fn paint_native(
@@ -1117,6 +1138,7 @@ impl Pal4ForgingMenu {
         dialog_pointer: UiPointer,
         role: i32,
         mut inspection: Option<&mut ForgingInspection>,
+        prepare_preview: Option<&PreparePreview<'_>>,
     ) -> (MenuScreenResult, Option<ForgingCommand>) {
         let mut state = self.state.borrow_mut();
         if state.role != Some(role) {
@@ -1133,10 +1155,12 @@ impl Pal4ForgingMenu {
         let dialog =
             modal.then(|| self.prepare_dialog(context.with_pointer(dialog_pointer), role, &state));
         drop(state);
+        let area = self.preview_area.get();
+        let preview = prepare_preview.and_then(|prepare| prepare(controls, page.product, area));
         let mut result = MenuScreenResult {
             preview: (page.product > 0).then(|| MenuPreview::Show {
                 item: page.product,
-                area: self.preview_area.get(),
+                area,
             }),
             ..MenuScreenResult::default()
         };
@@ -1144,6 +1168,7 @@ impl Pal4ForgingMenu {
             controls,
             &page,
             modal,
+            preview.as_ref(),
             inspection.as_mut().map(|frame| &mut frame.controls),
         );
         let command = if let Some((dialog, command)) = dialog {
@@ -1227,6 +1252,11 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
                 );
             }
             install_content(&mut tree, &art);
+            let mut preview =
+                paint_region(SHOP_PREVIEW, "ShopSmithPreview", self.preview_area.get());
+            preview.visible = false;
+            preview.clip_custom_paint = false;
+            tree.push_root(preview);
             tree.push_root(modal_shade(MODAL_SHADE, "ForgingModalShade"));
             tree.node_mut(RECIPE_BODY)
                 .expect("installed recipe list")
@@ -1349,6 +1379,7 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
             },
             pointer,
             role,
+            None,
             None,
         );
         if let Some(command) = command {
@@ -1537,6 +1568,7 @@ mod tests {
                 pointer,
                 0,
                 Some(&mut frame),
+                None,
             );
             let product = match result.preview {
                 Some(MenuPreview::Show { item, area }) => {
@@ -1718,6 +1750,57 @@ mod tests {
         assert!(!named(&unavailable, "anniu1").enabled);
         assert_eq!(game.item_quantity(weapon), stock + 1);
         assert_eq!(game.money(), 15);
+
+        panel.state.borrow_mut().feedback = "Preview layer test".into();
+        recording.calls.borrow_mut().clear();
+        let gesture = RefCell::new(super::super::menu_preview::PreviewGesture::default());
+        const TEXTURE: i32 = 123456;
+        panel.paint_shop_screen(
+            MenuFrameContext {
+                ui: &ui,
+                origin: [fitted.x, fitted.y],
+                scale,
+                pointer: UiPointer::new(action, true, true),
+                clock: 0.,
+            },
+            0,
+            &|frame, id, rect| {
+                assert_eq!(id, weapon);
+                assert!(!frame.pointer.clicked && !frame.pointer.down);
+                let mut gesture = gesture.borrow_mut();
+                let (resolved, _) = gesture.prepare(frame, id, rect).unwrap();
+                Some(gesture.prepare_artwork(resolved, TEXTURE))
+            },
+        );
+        let calls = recording.calls.borrow();
+        let model = calls
+            .iter()
+            .position(|call| {
+                matches!(
+                    call,
+                    UiCall::ImageRect {
+                        texture_com_id: TEXTURE,
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        let shade = calls
+            .iter()
+            .position(|call| {
+                matches!(
+                    call,
+                    UiCall::FillRect {
+                        r: 0.,
+                        g: 0.,
+                        b: 0.,
+                        a: 0.35,
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        assert!(model < shade);
     }
 
     #[test]

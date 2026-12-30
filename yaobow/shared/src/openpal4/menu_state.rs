@@ -824,10 +824,24 @@ impl Pal4MenuState {
         }
     }
 
-    pub(crate) fn update_preview(&self, tab: Option<i32>) {
+    pub(super) fn update_preview(&self, source: Option<super::menu_preview::PreviewSource>) {
         if let Some(preview) = self.preview.borrow_mut().as_mut() {
-            preview.update(tab);
+            preview.update(source);
         }
+    }
+
+    pub(super) fn request_preview(
+        &self,
+        source: super::menu_preview::PreviewSource,
+        id: i32,
+        width: f32,
+        height: f32,
+        yaw: f32,
+    ) -> i32 {
+        self.preview
+            .borrow_mut()
+            .as_mut()
+            .map_or(0, |preview| preview.request(source, id, width, height, yaw))
     }
 
     fn action_allowed(&self, tab: i32) -> bool {
@@ -1666,10 +1680,13 @@ impl IPal4MenuStateImpl for Pal4MenuState {
         if !matches!(tab, 1 | 2 | 4) || !self.action_allowed(tab) {
             return 0;
         }
-        self.preview
-            .borrow_mut()
-            .as_mut()
-            .map_or(0, |preview| preview.request(tab, id, width, height, yaw))
+        self.request_preview(
+            super::menu_preview::PreviewSource::MenuTab(tab),
+            id,
+            width,
+            height,
+            yaw,
+        )
     }
     fn leader(&self) -> i32 {
         self.session.borrow().state().leader() as i32

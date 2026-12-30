@@ -1432,11 +1432,21 @@ impl Pal4MenuShell {
         id: i32,
         area: Rect,
     ) -> Option<PreparedPreview> {
+        self.prepare_preview_with(frame, id, area, |id, w, h, yaw| {
+            self.game.preview_texture(id, w, h, yaw)
+        })
+    }
+
+    pub(super) fn prepare_preview_with(
+        &self,
+        frame: MenuFrameContext<'_>,
+        id: i32,
+        area: Rect,
+        request_texture: impl FnOnce(i32, f32, f32, f32) -> i32,
+    ) -> Option<PreparedPreview> {
         let (resolved, yaw) = self.preview.borrow_mut().prepare(frame, id, area)?;
         let scale = frame.scale;
-        let texture = self
-            .game
-            .preview_texture(id, area.w * scale, area.h * scale, yaw);
+        let texture = request_texture(id, area.w * scale, area.h * scale, yaw);
         Some(self.preview.borrow().prepare_artwork(resolved, texture))
     }
 
@@ -1522,13 +1532,8 @@ impl PreparedEquipmentStats {
                     let (base, delta) = &stats.values[(ctx.id - FIRST_STAT) as usize];
                     painter.font_label([0.; 2], 0., 0, black, base);
                     if *delta != 0 {
-                        let color = if *delta > 0 {
-                            [20. / 255., 84. / 255., 208. / 255., 1.]
-                        } else {
-                            [204. / 255., 48. / 255., 0., 1.]
-                        };
                         let x = ui.text_width_native(0, 13. * scale, base) / scale;
-                        painter.font_label([x, 0.], 0., 0, color, &format!("{delta:+}"));
+                        painter.signed_delta([x, 0.], *delta);
                     }
                 }
                 FIRST_SLOT.. => {

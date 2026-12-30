@@ -13,6 +13,7 @@ use crate::loaders::cegui::{
 use super::comdef::IPal4SaveSlots;
 
 mod list;
+pub(super) mod quantity;
 pub(super) use list::{InteractiveList, NativeList, NativeListRow, NativeListStyle, NativeTable};
 
 #[derive(Clone, Copy)]
@@ -238,6 +239,15 @@ impl<'a> NativePainter<'a> {
             a,
             text,
         );
+    }
+
+    pub(super) fn signed_delta(self, offset: [f32; 2], delta: i32) {
+        let color = match delta.cmp(&0) {
+            std::cmp::Ordering::Greater => [20. / 255., 84. / 255., 208. / 255., 1.],
+            std::cmp::Ordering::Less => [204. / 255., 48. / 255., 0., 1.],
+            std::cmp::Ordering::Equal => return,
+        };
+        self.font_label(offset, 0., 0, color, &format!("{delta:+}"));
     }
 
     fn draw_label(self, bounds: Rect, text: &str, gray: f32, centered: bool, wrap: bool) {
@@ -1081,18 +1091,11 @@ pub(crate) fn bitmap_level(
     if glyphs.len() != 10 || rect.w <= 0. || rect.h <= 0. {
         return false;
     }
-    let rows = if value <= 0 || value >= 100 {
-        vec![0]
-    } else if value < 10 {
-        vec![value, -1, -1]
-    } else {
-        vec![
-            value / 10,
-            if value % 10 == 0 { -1 } else { 0 },
-            if value % 10 == 0 { 0 } else { value % 10 },
-            -1,
-            -1,
-        ]
+    let rows: &[i32] = match level_digits(value) {
+        [0, -1, _] => &[0],
+        [digit, -1, _] => &[digit, -1, -1],
+        [tens, 0, -1] => &[tens, -1, 0, -1, -1],
+        [tens, zero, ones] => &[tens, zero, ones, -1, -1],
     };
     let height = glyphs.iter().map(|(_, _, h)| *h).fold(0_f32, f32::max);
     let y = rect.y + (rect.h - height * rows.len() as f32) / 2.;
@@ -1115,6 +1118,48 @@ pub(crate) fn bitmap_level(
         );
     }
     true
+}
+
+fn level_digits(value: i32) -> [i32; 3] {
+    match value {
+        1..=9 => [value, -1, -1],
+        10..=99 if value % 10 == 0 => [value / 10, 0, -1],
+        10..=99 => [value / 10, 0, value % 10],
+        _ => [0, -1, -1],
+    }
+}
+
+pub(super) fn bitmap_level_line(
+    glyphs: &[(Sprite, f32, f32)],
+    ui: &ComRc<IUiHost>,
+    value: i32,
+    rect: Rect,
+    scale: f32,
+) {
+    if glyphs.len() != 10 {
+        return;
+    }
+    let mut x = 0.;
+    for digit in level_digits(value)
+        .into_iter()
+        .take_while(|digit| *digit >= 0)
+    {
+        let (sprite, w, h) = &glyphs[digit as usize];
+        sprite.draw_tinted(
+            ui,
+            Rect {
+                x,
+                y: (rect.h - h) / 2.,
+                w: *w,
+                h: *h,
+            },
+            rect.x,
+            rect.y,
+            scale,
+            [251. / 255., 1., 216. / 255.],
+        );
+        x += w;
+    }
 }
 
 pub(super) fn confirmation_text(painter: NativePainter<'_>, r: Rect, prefix: &str, name: &str) {

@@ -1171,13 +1171,31 @@ impl Pal4PersistentState {
         Ok(())
     }
 
-    /// Predicts `projected - current` for `stat_name` if `role` equips plain
-    /// candidate `item_id` into its native target slot, preserving other slots'
-    /// forged-instance bonuses and the character's magic elemental investments.
+    /// Inventory comparison uses the latest forged backpack copy, if any.
     pub fn compare_equipment_stat(
         &self,
         role: usize,
         item_id: i32,
+        stat_name: &str,
+        catalog: &GameplayCatalog,
+    ) -> i32 {
+        self.project_equipment_delta(
+            role,
+            item_id,
+            self.backpack_forged_instance(item_id)
+                .map(|instance| instance.id),
+            stat_name,
+            catalog,
+        )
+    }
+
+    /// Project the selected copy (or a plain item) while retaining other slots
+    /// and magic investments.
+    pub(in crate::openpal4) fn project_equipment_delta(
+        &self,
+        role: usize,
+        item_id: i32,
+        handle: Option<u64>,
         stat_name: &str,
         catalog: &GameplayCatalog,
     ) -> i32 {
@@ -1195,7 +1213,10 @@ impl Pal4PersistentState {
         for slot_idx in 0..6 {
             if slot_idx == position {
                 predicted = predicted.saturating_add(candidate.stats.integer(stat_name));
-                if let Some(bonus) = self.backpack_forged_instance(item_id) {
+                if let Some(bonus) = handle
+                    .and_then(|handle| self.forged_instances.get(&handle))
+                    .filter(|instance| instance.item_id == item_id)
+                {
                     predicted = predicted.saturating_add(bonus.bonus_stats.integer(stat_name));
                 }
             } else if let Some(equipped_id) = self.equipped_item_at(role, slot_idx) {

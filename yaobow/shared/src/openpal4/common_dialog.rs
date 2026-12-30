@@ -398,23 +398,47 @@ impl CommonDialog {
         text: &str,
         inspection: Option<&mut Vec<UiNodeInspection>>,
     ) {
+        self.present_message_with(ui, frame, inspection, |painter, bounds| {
+            if let Some(prompt) = prompt {
+                confirmation_text(painter, bounds, prompt, text);
+            } else {
+                painter.wrapped_label(bounds, 0, [1.; 4], text);
+            }
+        });
+    }
+
+    pub(super) fn present_unclipped_message(
+        &self,
+        ui: &ComRc<IUiHost>,
+        frame: &UiTreeFrame,
+        text: &str,
+    ) {
+        self.present_message_with(ui, frame, None, |painter, bounds| {
+            painter.font_label([0.; 2], bounds.w, 0, [1.; 4], text);
+        });
+    }
+
+    fn present_message_with(
+        &self,
+        ui: &ComRc<IUiHost>,
+        frame: &UiTreeFrame,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+        paint: impl Fn(NativePainter<'_>, Rect),
+    ) {
         if let Some(nodes) = inspection {
             *nodes = self.tree.inspect_frame(frame);
         }
         self.tree.paint_frame_with(ui, frame, &|_, ctx| {
             if ctx.id == MESSAGE {
                 let [w, h] = ctx.logical_size;
-                let bounds = Rect {
-                    w,
-                    h,
-                    ..Rect::default()
-                };
-                let painter = NativePainter::for_node(ui, ctx);
-                if let Some(prompt) = prompt {
-                    confirmation_text(painter, bounds, prompt, text);
-                } else {
-                    painter.wrapped_label(bounds, 0, [1.; 4], text);
-                }
+                paint(
+                    NativePainter::for_node(ui, ctx),
+                    Rect {
+                        w,
+                        h,
+                        ..Rect::default()
+                    },
+                );
             }
         });
     }

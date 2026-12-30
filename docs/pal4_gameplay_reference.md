@@ -188,6 +188,36 @@ Yaobow paints the prepared Trade list and any open dialog before committing
 cart changes or a transaction. The confirmation release therefore still shows
 the old balance and cart; the success or failure notice appears on the next
 frame. Held quantity repeats keep their original delay and row ownership.
+Trade's quantity cells use the retained ListBox's resolved visible rows.
+For equipment, the ListBox and Trade share one virtual row mapping: the
+display uses the entry's label, and Trade uses the offset within that entry
+to resolve the exact equipment handle without expanding the run.
+
+Equipment buy and sell both use the authored `WindowRoleState` pane;
+property and recipe modes use `daoju` instead (`0x48bc19`). The equipment
+pane packs present roles in role-index order and leaves unused slots hidden
+(`0x48fa20`). It shows each role's compact portrait and bitmap level. A
+candidate with no positive level requirement for that role, or a
+requirement above the role's level, tints the portrait RGB `(147,185,222)`
+and hides the deltas (`0x490302`). With no selected candidate the deltas are
+also blank. Eligible cards show only nonzero changes to physical attack,
+defense, speed, luck, and magic attack, in bold blue for gains and red for
+losses (`0x4903c5`–`0x4909ce`).
+
+Retail buy comparison resolves a stock equipment definition (`0x490100`),
+while sell comparison looks up the selected equipment instance (`0x490140`).
+Yaobow projects the same replacement slot as Equipment and preserves the
+other slots, but only the sale uses the selected copy's forged bonuses. A
+shop purchase never borrows bonuses from an owned copy of that item.
+Comparison reads the same selection as the painted list, before deferred
+keyboard actions or transaction commits.
+
+Trade and shop Smith hit-test in the UI host's logical coordinates, matching
+the fitted 800×600 artwork even when the framebuffer uses a higher DPI scale.
+Shop Smith's Found preview shares the main-menu model renderer, but its
+requests are serviced during Trade's update, while the field and merchant
+script remain paused. Leaving Smith retires the shop preview without
+activating a main-menu tab.
 
 The property cell wrapper follows `+0x1a8` to its spin control, where
 `+0x1b8` holds the selected quantity (`0x4b15d0`). It starts at zero, with
@@ -16175,6 +16205,9 @@ Inspection of owned `pal4_dump.exe` (`0x00492dc0..0x00493340`,
   Smithery/AddMagic modes (`mode > 0`), `StaticEquipmentCaption` switches to
   the active equipment's `zi0` category image (`jian`, `shuangjian`, `qing`,
   `toubufanju`, `shengtifangju`, `zhubufangju`, `peidaia`) or hides when empty.
+  Yaobow's shop-embedded Smith uses the same Found viewport, preview renderer,
+  and drag handling as the main menu. Preview requests belong to the shop child,
+  so returning to the selector retires the preview without opening the main menu.
 - `ListPrescription` columns (`0x00498441..0x00498c5f`):
   - Mode 0 (Found): `0.50` `zi0:mingcheng` (37×17), `0.197` `zi0:leibie`
     (37×17), `0.197` `zi0:dengji` (37×17).

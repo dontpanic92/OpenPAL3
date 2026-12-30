@@ -1131,6 +1131,32 @@ fn equipment_comparison_preserves_magic_affinity_and_unrelated_forged_bonuses() 
         state.compare_equipment_stat(0, 3501, "CA_PHYSICAL", &catalog),
         -12
     );
+
+    state.equip_from_inventory(0, 3502, &catalog).unwrap();
+    let forged = state.backpack_forged_instance(3501).unwrap().id;
+    let plain = state
+        .backpack_equipment_ranges(&catalog)
+        .into_iter()
+        .filter(|(_, item)| *item == 3501)
+        .flat_map(|(handles, _)| handles)
+        .find(|&handle| handle != forged)
+        .unwrap();
+    assert_eq!(
+        state.project_equipment_delta(0, 3501, None, "CA_PHYSICAL", &catalog),
+        -10
+    );
+    assert_eq!(
+        state.project_equipment_delta(0, 3501, Some(plain), "CA_PHYSICAL", &catalog),
+        -10
+    );
+    assert_eq!(
+        state.project_equipment_delta(0, 3501, Some(forged), "CA_PHYSICAL", &catalog),
+        2
+    );
+    assert_eq!(
+        state.compare_equipment_stat(0, 3501, "CA_PHYSICAL", &catalog),
+        2
+    );
 }
 
 #[test]

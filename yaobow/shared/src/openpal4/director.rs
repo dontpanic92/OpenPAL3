@@ -25,6 +25,7 @@ use super::{
     asset_loader::AssetLoader,
     comdef::IPal4LoadingOverlay,
     comdef::pal4_debug::{IPal4DebugContext, IPal4DebugOverlay},
+    menu_preview::PreviewSource,
     pal4_debug::Pal4DebugState,
     scene::Pal4Scene,
     scripting::create_script_vm,
@@ -908,14 +909,21 @@ impl IDirectorImpl for OpenPAL4Director {
             self.end_agent_frame();
             return None;
         }
-        if self
+        let trade_preview = self
             .vm
             .borrow()
             .vm_context
             .trade
             .as_ref()
-            .is_some_and(|window| !window.closed())
-        {
+            .filter(|window| !window.closed())
+            .map(|window| window.smith_active().then_some(PreviewSource::ShopSmith));
+        if let Some(preview) = trade_preview {
+            // Trade bypasses main-menu update but still owns the render target lifecycle.
+            if let Some((state, _)) = self.game_menu.borrow().as_ref() {
+                state
+                    .inner::<super::menu_state::Pal4MenuState>()
+                    .update_preview(preview);
+            }
             #[cfg(feature = "agent")]
             self.end_agent_frame();
             return None;
@@ -1001,7 +1009,7 @@ impl IDirectorImpl for OpenPAL4Director {
                     }
                 }
             }
-            menu_state.update_preview(session.borrow().menu_tab());
+            menu_state.update_preview(session.borrow().menu_tab().map(PreviewSource::MenuTab));
             if session.borrow().menu_tab().is_some() {
                 self.vm
                     .borrow_mut()
@@ -1922,7 +1930,7 @@ impl IUiLayerImpl for OpenPAL4Director {
             }
         }
         let menu = self.game_menu.borrow().clone();
-        if let Some((state, menu)) = menu {
+        if let Some((state, menu)) = &menu {
             let leap_hud = if state.available() {
                 self.vm.borrow().vm_context.leap_hud_state()
             } else {
@@ -1956,8 +1964,27 @@ impl IUiLayerImpl for OpenPAL4Director {
                 let session = vm.vm_context.session_handle();
                 let ui_manager = vm.vm_context.ui.clone();
                 if let Some(window) = vm.vm_context.trade.as_mut() {
+                    let preview = menu
+                        .as_ref()
+                        .map(|(state, _)| state.inner::<super::menu_state::Pal4MenuState>());
                     let callback = window
-                        .paint_screen(&ui, ui_manager.ui(), &session, &globals)
+                        .paint_screen(
+                            &ui,
+                            ui_manager.ui(),
+                            &session,
+                            &globals,
+                            |id, width, height, yaw| {
+                                preview.map_or(0, |state| {
+                                    state.request_preview(
+                                        PreviewSource::ShopSmith,
+                                        id,
+                                        width,
+                                        height,
+                                        yaw,
+                                    )
+                                })
+                            },
+                        )
                         .and_then(|command| window.commit(command, &session, &globals));
                     if let Some((module, name)) = callback
                         && !vm.start_task_script(module, &name)
@@ -1970,7 +1997,12 @@ impl IUiLayerImpl for OpenPAL4Director {
         {
             let mut vm = self.vm.borrow_mut();
             let ui_manager = vm.vm_context.ui.clone();
-            if let Some(board) = vm.vm_context.puzzle.as_mut().filter(|board| !board.closed()) {
+            if let Some(board) = vm
+                .vm_context
+                .puzzle
+                .as_mut()
+                .filter(|board| !board.closed())
+            {
                 self.rendered_clean_frame.set(false);
                 board.draw(&ui, ui_manager.ui());
             }

@@ -18,6 +18,7 @@ pub mod tree;
 pub mod widgets;
 
 pub use bound_list::{UiBoundList, UiBoundRow};
+pub use list_box::ListBoxRows;
 pub use navigation::{
     RoutedUiInput, UiButtonCommand, UiButtonFocus, UiFocusEntry, UiInputFrame, UiInputMode,
     UiInputRouter, UiLayeredPointer, UiModal, UiModalInput, UiModalRoute, UiNavigationFrame,

@@ -440,7 +440,7 @@ impl UiNode {
             ..
         } = &mut self.kind
         {
-            let len = row_ends.last().copied().unwrap_or(items.len());
+            let len = super::ListBoxRows::new(items.len(), row_ends).row_count();
             if row >= len {
                 return;
             }
@@ -1354,7 +1354,7 @@ impl UiTree {
                         } => {
                             let visible_rows =
                                 list_capacity(node.rect.height, *row_height, *visible_rows);
-                            let len = row_ends.last().copied().unwrap_or(items.len());
+                            let len = super::ListBoxRows::new(items.len(), row_ends).row_count();
                             let max_scroll = super::bound_list::max_first(len, visible_rows);
                             *scroll = scroll
                                 .saturating_add_signed(delta.signum() as isize)

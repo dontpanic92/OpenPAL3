@@ -143,9 +143,15 @@ impl PreviewGesture {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PreviewSource {
+    MenuTab(i32),
+    ShopSmith,
+}
+
 #[derive(Clone, Copy)]
 struct Request {
-    tab: i32,
+    source: PreviewSource,
     id: i32,
     size: (u32, u32),
     yaw: f32,
@@ -156,7 +162,7 @@ struct ActivePreview {
     texture: ComRc<IRenderTarget>,
     target: Rc<RefCell<Box<dyn RenderTarget>>>,
     scene: ComRc<IScene>,
-    key: (i32, i32),
+    key: (PreviewSource, i32),
     center: Vec3,
     radius: f32,
 }
@@ -169,7 +175,7 @@ pub struct Pal4MenuPreview {
     request: Option<Request>,
     active: Option<ActivePreview>,
     retired: Vec<(u8, ActivePreview)>,
-    failed: Option<(i32, i32)>,
+    failed: Option<(PreviewSource, i32)>,
 }
 
 impl Pal4MenuPreview {
@@ -191,22 +197,34 @@ impl Pal4MenuPreview {
         }
     }
 
-    pub fn request(&mut self, tab: i32, id: i32, width: f32, height: f32, yaw: f32) -> i32 {
+    pub(super) fn request(
+        &mut self,
+        source: PreviewSource,
+        id: i32,
+        width: f32,
+        height: f32,
+        yaw: f32,
+    ) -> i32 {
         let Some(size) = preview_extent(width, height) else {
             return 0;
         };
         if !yaw.is_finite() {
             return 0;
         }
-        self.request = Some(Request { tab, id, size, yaw });
+        self.request = Some(Request {
+            source,
+            id,
+            size,
+            yaw,
+        });
         self.active
             .as_ref()
-            .filter(|active| active.key == (tab, id))
+            .filter(|active| active.key == (source, id))
             .map_or(0, |active| active.texture.texture_id())
     }
 
     /// Runs during director update, never while the imgui texture cache is borrowed.
-    pub fn update(&mut self, tab: Option<i32>) {
+    pub(super) fn update(&mut self, source: Option<PreviewSource>) {
         for (frames, _) in &mut self.retired {
             *frames = frames.saturating_sub(1);
         }
@@ -214,13 +232,13 @@ impl Pal4MenuPreview {
         let request = self
             .request
             .take()
-            .filter(|request| Some(request.tab) == tab);
+            .filter(|request| Some(request.source) == source);
         let Some(request) = request else {
             self.retire_active();
             self.failed = None;
             return;
         };
-        let key = (request.tab, request.id);
+        let key = (request.source, request.id);
         if self.failed == Some(key) {
             return;
         }
@@ -270,7 +288,11 @@ impl Pal4MenuPreview {
     }
 
     fn load(&self, request: Request) -> Result<ActivePreview> {
-        let (model, texture) = if request.tab == 1 {
+        let equipment = matches!(
+            request.source,
+            PreviewSource::MenuTab(2 | 4) | PreviewSource::ShopSmith
+        );
+        let (model, texture) = if request.source == PreviewSource::MenuTab(1) {
             let item = self
                 .catalog
                 .properties
@@ -278,7 +300,7 @@ impl Pal4MenuPreview {
                 .context("unknown property")?;
             (&item.model, &item.texture)
         } else {
-            ensure!(matches!(request.tab, 2 | 4), "unsupported preview tab");
+            ensure!(equipment, "unsupported preview source");
             let item = self
                 .catalog
                 .equipment
@@ -286,12 +308,7 @@ impl Pal4MenuPreview {
                 .context("unknown equipment")?;
             (&item.model, &item.texture)
         };
-        let (path, chunks) = read_preview_model(
-            self.loader.vfs(),
-            matches!(request.tab, 2 | 4),
-            model,
-            texture,
-        )?;
+        let (path, chunks) = read_preview_model(self.loader.vfs(), equipment, model, texture)?;
         let factory = self.loader.component_factory();
         let resolver = CatalogTextureResolver;
         let mut config = DffLoaderConfig::new(&resolver);
@@ -329,7 +346,7 @@ impl Pal4MenuPreview {
             texture,
             target,
             scene,
-            key: (request.tab, request.id),
+            key: (request.source, request.id),
             center,
             radius,
         })
