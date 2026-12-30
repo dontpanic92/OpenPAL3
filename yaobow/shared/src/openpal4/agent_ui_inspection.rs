@@ -20,6 +20,8 @@ struct Snapshot {
     inventory: Option<InventoryDetails>,
     #[serde(skip_serializing_if = "Option::is_none")]
     system: Option<SystemDetails>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trade: Option<TradeDetails>,
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +52,7 @@ pub(super) struct InspectionCollector<'a> {
     nodes: Vec<Node>,
     inventory: Option<InventoryDetails>,
     system: Option<SystemDetails>,
+    trade: Option<TradeDetails>,
     has_screen: bool,
 }
 
@@ -69,6 +72,7 @@ impl<'a> InspectionCollector<'a> {
             nodes: Vec::new(),
             inventory: None,
             system: None,
+            trade: None,
             has_screen: false,
         }
     }
@@ -144,6 +148,10 @@ impl<'a> InspectionCollector<'a> {
         self.system = Some(details);
     }
 
+    pub(super) fn set_trade_details(&mut self, details: TradeDetails) {
+        self.trade = Some(details);
+    }
+
     pub(super) fn publish(self, agent: &mut AgentUiInspection) {
         if !self.has_screen && self.inventory.is_none() {
             agent.clear_frame();
@@ -159,10 +167,38 @@ impl<'a> InspectionCollector<'a> {
                 nodes: self.nodes,
                 inventory: self.inventory,
                 system: self.system,
+                trade: self.trade,
             },
             self.frame.ui,
         );
     }
+}
+
+#[derive(Serialize)]
+pub(super) struct TradeDetails {
+    pub mode: &'static str,
+    pub category: Option<i32>,
+    pub rows: Vec<TradeRow>,
+    pub cards: Vec<TradeCard>,
+    pub preview_item: Option<i32>,
+}
+
+#[derive(Serialize)]
+pub(super) struct TradeRow {
+    pub index: usize,
+    pub item: i32,
+    pub equipment_handle: Option<String>,
+    pub selected: bool,
+    pub bounds: [f32; 4],
+    pub quantity: Option<i32>,
+}
+
+#[derive(Serialize)]
+pub(super) struct TradeCard {
+    pub role: usize,
+    pub slot: usize,
+    pub eligible: Option<bool>,
+    pub deltas: [i32; 5],
 }
 
 #[derive(Serialize)]
@@ -509,18 +545,34 @@ impl AgentUiInspection {
         portable: bool,
         field_save: bool,
     ) -> AgentResponse {
+        self.dispatch_for(command, tab, portable, field_save, false)
+    }
+
+    pub(super) fn dispatch_trade(&mut self, command: AgentCommand) -> AgentResponse {
+        self.dispatch_for(command, -1, false, false, true)
+    }
+
+    fn dispatch_for(
+        &mut self,
+        command: AgentCommand,
+        tab: i32,
+        portable: bool,
+        field_save: bool,
+        trade: bool,
+    ) -> AgentResponse {
         if matches!(command, AgentCommand::HighlightUi(UiHighlightParams::Clear)) {
             self.highlight = None;
             return AgentResponse::Ok;
         }
         let Some(snapshot) = self.latest.as_ref().filter(|frame| {
-            supports_inspection(tab)
+            (trade || supports_inspection(tab))
                 && frame.tab == tab
                 && frame.portable_save == portable
                 && frame.field_save == field_save
+                && frame.trade.is_some() == trade
         }) else {
             return AgentResponse::err(AgentError::conflict(
-                "open a PAL4 menu or standalone save and wait for a rendered UI frame",
+                "open a PAL4 menu, shop, or standalone save and wait for a rendered UI frame",
             ));
         };
         match command {

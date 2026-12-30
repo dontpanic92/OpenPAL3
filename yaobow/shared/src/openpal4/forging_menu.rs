@@ -1,10 +1,11 @@
-use std::cell::{Cell, RefCell};
+use std::{cell::RefCell, rc::Rc};
 
 #[cfg(feature = "agent")]
 use super::agent_ui_inspection::{BoundsSpace, InspectionCollector};
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
+    input::Key,
     ui::{
         ControlKind, UiBoundList, UiEvent, UiNodeInspection, UiPaintContext, UiPointer, UiRect,
         UiTree, UiTreeFrame,
@@ -16,7 +17,10 @@ use crate::loaders::cegui::ui_tree::{build_ui_tree, set_node_sprite};
 
 use super::{
     comdef::{IPal4ForgingMenu, IPal4ForgingMenuImpl, IPal4MenuState},
-    common_dialog::{DialogButtons, DialogResult, MenuDialogs, modal_shade, paint_modal_shade},
+    common_dialog::{
+        DialogButtons, DialogResult, MenuDialogs, PreparedDialogControls, modal_shade,
+        paint_modal_shade,
+    },
     menu_preview::PreparedPreview,
     native_ui::{
         ListChrome, MenuFrameContext, MenuListGeometry, MenuListState, MenuPreview,
@@ -108,8 +112,104 @@ struct ForgingPage {
 
 struct ForgingDialog {
     buttons: DialogButtons,
-    controls: Option<UiTreeFrame>,
+    controls: Option<PreparedDialogControls>,
     message: String,
+}
+
+#[derive(Default)]
+struct ForgingArt {
+    chrome: ListChrome,
+    headers: [Sprite; 5],
+}
+
+pub(super) struct PreparedForging {
+    tree: Option<Rc<UiTree>>,
+    art: Rc<ForgingArt>,
+    page: ForgingPage,
+    preview: Option<PreparedPreview>,
+    dialog: Option<ForgingDialog>,
+    origin: [f32; 2],
+    scale: f32,
+}
+
+impl PreparedForging {
+    pub(super) fn paint(&self, ui: &ComRc<IUiHost>) {
+        self.present(ui, None);
+    }
+
+    fn inspect_controls(&self, tree: &UiTree, frame: &UiTreeFrame) -> Vec<UiNodeInspection> {
+        let mut nodes = tree.inspect_frame(frame);
+        if let Some(preview) = self.preview.as_ref().filter(|preview| preview.texture != 0) {
+            if let Some(node) = nodes.iter_mut().find(|node| node.id == SHOP_PREVIEW) {
+                let gesture = preview.gesture_state();
+                node.hovered = gesture.hovered;
+                node.captured = gesture.pressed;
+                node.interactive = true;
+            }
+        } else {
+            nodes.retain(|node| node.id != SHOP_PREVIEW);
+        }
+        nodes
+    }
+
+    #[cfg(feature = "agent")]
+    pub(super) fn inspect_shop(&self, collector: &mut InspectionCollector<'_>) {
+        if let (Some(tree), Some(controls)) = (&self.tree, &self.page.controls) {
+            let nodes = self.inspect_controls(tree, &controls.frame);
+            collector.add_screen_layer("shop_smith", &nodes, BoundsSpace::Screen);
+        }
+        if let Some(dialog) = &self.dialog {
+            let name = match dialog.buttons {
+                DialogButtons::YesNo => "Smith confirmation",
+                DialogButtons::Ok => "Smith feedback",
+            };
+            let nodes = dialog
+                .controls
+                .as_ref()
+                .map_or_else(Vec::new, PreparedDialogControls::inspect);
+            collector.add_modal("shop_smith_dialog", name, &nodes);
+        }
+    }
+
+    fn present(&self, ui: &ComRc<IUiHost>, mut inspection: Option<&mut ForgingInspection>) {
+        if let (Some(tree), Some(controls)) = (&self.tree, &self.page.controls) {
+            tree.paint_frame_with(ui, &controls.frame, &|_, ctx| {
+                if ctx.id == SHOP_PREVIEW {
+                    if let Some(preview) =
+                        self.preview.as_ref().filter(|preview| preview.texture != 0)
+                    {
+                        preview.paint(ui, None);
+                    }
+                } else {
+                    Pal4ForgingMenu::paint_content(&self.art, ui, ctx, &self.page);
+                }
+            });
+            if let Some(inspection) = inspection.as_mut() {
+                inspection.controls = self.inspect_controls(tree, &controls.frame);
+            }
+        }
+        if let Some(dialog) = &self.dialog {
+            let nodes = inspection.map(|frame| {
+                let name = match dialog.buttons {
+                    DialogButtons::YesNo => "Forging confirmation",
+                    DialogButtons::Ok => "Forging feedback",
+                };
+                &mut frame.modal.insert((name, Vec::new())).1
+            });
+            if let Some(controls) = &dialog.controls {
+                controls.paint_message(ui, &dialog.message, nodes);
+            } else {
+                let [dx, dy] = DIALOG_ORIGIN;
+                NativePainter::new(ui, self.origin, self.scale).font_label(
+                    [dx + 22., dy + 18.],
+                    232.,
+                    0,
+                    [1.; 4],
+                    &dialog.message,
+                );
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -261,12 +361,10 @@ pub(crate) struct Pal4ForgingMenu {
     game: ComRc<IPal4MenuState>,
     input: ComRc<IInputService>,
     layout: RefCell<Option<ComRc<IUiLayoutHandle>>>,
-    tree: RefCell<Option<UiTree>>,
+    tree: RefCell<Option<Rc<UiTree>>>,
     recipes: RefCell<UiBoundList>,
     dialogs: RefCell<Option<MenuDialogs>>,
-    chrome: RefCell<ListChrome>,
-    headers: RefCell<[Sprite; 5]>,
-    preview_area: Cell<Rect>,
+    artwork: RefCell<Rc<ForgingArt>>,
     state: RefCell<State>,
 }
 
@@ -284,9 +382,7 @@ impl Pal4ForgingMenu {
             tree: RefCell::new(None),
             recipes: RefCell::new(UiBoundList::new([])),
             dialogs: RefCell::new(None),
-            chrome: RefCell::new(ListChrome::default()),
-            headers: RefCell::new(std::array::from_fn(|_| Sprite::default())),
-            preview_area: Cell::new(Rect::default()),
+            artwork: RefCell::new(Rc::default()),
             state: RefCell::new(State::default()),
         })
     }
@@ -395,7 +491,7 @@ impl Pal4ForgingMenu {
 
     fn reset_capture(&self) {
         if let Some(tree) = self.tree.borrow_mut().as_mut() {
-            tree.reset_pointer();
+            Rc::make_mut(tree).reset_pointer();
         }
         if let Some(dialogs) = self.dialogs.borrow_mut().as_mut() {
             dialogs.reset();
@@ -462,7 +558,7 @@ impl Pal4ForgingMenu {
         equipment: MenuListGeometry,
     ) -> Option<(ForgingControls, Option<ForgingAction>)> {
         let mut tree_guard = self.tree.borrow_mut();
-        let tree = tree_guard.as_mut()?;
+        let tree = Rc::make_mut(tree_guard.as_mut()?);
         let mode = state.mode;
         let handles = self
             .game
@@ -630,18 +726,16 @@ impl Pal4ForgingMenu {
     }
 
     fn header(
-        &self,
+        art: &ForgingArt,
         painter: NativePainter<'_>,
         list: Rect,
         table: &NativeTable<3>,
         labels: [usize; 3],
         label_widths: [f32; 3],
     ) {
-        let chrome = self.chrome.borrow();
-        let headers = self.headers.borrow();
         table.paint_header(
             painter,
-            &chrome,
+            &art.chrome,
             Rect {
                 x: list.x + 2.,
                 y: list.y + 2.,
@@ -654,7 +748,7 @@ impl Pal4ForgingMenu {
                 w: (list.w - 34.).max(0.),
                 h: 4.,
             },
-            std::array::from_fn(|i| (&headers[labels[i]], label_widths[i])),
+            std::array::from_fn(|i| (&art.headers[labels[i]], label_widths[i])),
             false,
         );
     }
@@ -678,7 +772,7 @@ impl Pal4ForgingMenu {
                     let origin = std::array::from_fn(|i| {
                         context.origin[i] + DIALOG_ORIGIN[i] * context.scale
                     });
-                    let (controls, result) = dialogs.get_mut(buttons).resolve_pointer(
+                    let (controls, result) = dialogs.get_mut(buttons).prepare_pointer(
                         context.ui,
                         origin,
                         context.scale,
@@ -748,7 +842,7 @@ impl Pal4ForgingMenu {
             self.tree.borrow_mut().as_mut(),
         ) {
             set_node_sprite(
-                tree,
+                Rc::make_mut(tree),
                 layout,
                 "StaticPrescriptionCaption",
                 0,
@@ -778,7 +872,14 @@ impl Pal4ForgingMenu {
                     self.layout.borrow().as_ref(),
                     self.tree.borrow_mut().as_mut(),
                 ) {
-                    set_node_sprite(tree, layout, "StaticEquipmentCaption", 0, "zi0", image);
+                    set_node_sprite(
+                        Rc::make_mut(tree),
+                        layout,
+                        "StaticEquipmentCaption",
+                        0,
+                        "zi0",
+                        image,
+                    );
                 }
                 has_eq_caption = true;
             }
@@ -966,24 +1067,21 @@ impl Pal4ForgingMenu {
         )
     }
 
-    fn present_page(
+    fn prepare_page_artwork(
         &self,
         context: MenuFrameContext<'_>,
-        page: &ForgingPage,
+        page: &mut ForgingPage,
         modal: bool,
-        preview: Option<&PreparedPreview>,
-        inspection: Option<&mut Vec<UiNodeInspection>>,
-    ) {
-        let mut tree = self.tree.borrow_mut();
-        let (Some(tree), Some(controls)) = (tree.as_mut(), page.controls.as_ref()) else {
-            return;
-        };
+    ) -> Option<Rc<UiTree>> {
+        let controls = page.controls.as_mut()?;
+        let mut holder = self.tree.borrow_mut();
+        let snapshot = holder.as_mut()?;
+        let tree = Rc::make_mut(snapshot);
         let mut visibility_changed = false;
-        for id in (PRODUCT_CAPTION..=MODAL_SHADE).chain([SHOP_PREVIEW]) {
+        for id in PRODUCT_CAPTION..=MODAL_SHADE {
             let node = tree.node_mut(id).expect("installed Forging paint region");
             let visible = match node.id {
                 MODAL_SHADE => modal,
-                SHOP_PREVIEW => preview.is_some_and(|preview| preview.texture != 0),
                 PRODUCT_CAPTION => page.product_caption.is_some(),
                 EQUIPMENT_HEADER | EQUIPMENT_BODY => page.equipment.is_some(),
                 EQUIPMENT_INFO | EQUIPMENT_ATTR | RECIPE_INFO | RECIPE_ATTR | PRODUCT_INFO
@@ -993,26 +1091,20 @@ impl Pal4ForgingMenu {
             visibility_changed |= visible != node.visible;
             node.visible = visible;
         }
-        let refreshed = visibility_changed.then(|| {
+        if visibility_changed {
             let pointer = context.screen_pointer();
-            tree.refresh_frame(context.ui, &controls.frame, [pointer.x, pointer.y])
-        });
-        let resolved = refreshed.as_ref().unwrap_or(&controls.frame);
-        tree.paint_frame_with(context.ui, resolved, &|_, ctx| {
-            if ctx.id == SHOP_PREVIEW {
-                if let Some(preview) = preview {
-                    preview.paint(context.ui, None);
-                }
-            } else {
-                self.paint_content(context.ui, ctx, page);
-            }
-        });
-        if let Some(nodes) = inspection {
-            *nodes = tree.inspect_frame(resolved);
+            controls.frame =
+                tree.refresh_frame(context.ui, &controls.frame, [pointer.x, pointer.y]);
         }
+        Some(snapshot.clone())
     }
 
-    fn paint_content(&self, ui: &ComRc<IUiHost>, ctx: UiPaintContext, page: &ForgingPage) {
+    fn paint_content(
+        art: &ForgingArt,
+        ui: &ComRc<IUiHost>,
+        ctx: UiPaintContext,
+        page: &ForgingPage,
+    ) {
         let painter = NativePainter::for_node(ui, ctx);
         let [w, h] = ctx.logical_size;
         let bounds = Rect {
@@ -1029,16 +1121,21 @@ impl Pal4ForgingMenu {
             }
             EQUIPMENT_HEADER => {
                 if let Some(equipment) = &page.equipment {
-                    self.header(painter, bounds, &equipment.table, [0, 2, 0], [37., 37., 0.]);
+                    Self::header(
+                        art,
+                        painter,
+                        bounds,
+                        &equipment.table,
+                        [0, 2, 0],
+                        [37., 37., 0.],
+                    );
                 }
             }
             EQUIPMENT_BODY => {
                 if let Some(equipment) = &page.equipment {
-                    equipment.table.paint_list_content(
-                        painter,
-                        &self.chrome.borrow(),
-                        &equipment.list,
-                    );
+                    equipment
+                        .table
+                        .paint_list_content(painter, &art.chrome, &equipment.list);
                 }
             }
             RECIPE_HEADER => {
@@ -1047,7 +1144,8 @@ impl Pal4ForgingMenu {
                     1 => 3,
                     _ => 4,
                 };
-                self.header(
+                Self::header(
+                    art,
                     painter,
                     bounds,
                     &page.recipes.table,
@@ -1055,11 +1153,11 @@ impl Pal4ForgingMenu {
                     [37., if page.mode == 0 { 37. } else { 73. }, 37.],
                 );
             }
-            RECIPE_BODY => page.recipes.table.paint_list_content(
-                painter,
-                &self.chrome.borrow(),
-                &page.recipes.list,
-            ),
+            RECIPE_BODY => {
+                page.recipes
+                    .table
+                    .paint_list_content(painter, &art.chrome, &page.recipes.list)
+            }
             EQUIPMENT_INFO | EQUIPMENT_ATTR | RECIPE_INFO | RECIPE_ATTR | PRODUCT_INFO
             | PRODUCT_ATTR => {
                 if let Some((_, text)) = page.details.iter().find(|(id, _)| *id == ctx.id) {
@@ -1077,30 +1175,6 @@ impl Pal4ForgingMenu {
             }
             _ => {}
         }
-    }
-
-    fn present_dialog(
-        &self,
-        context: MenuFrameContext<'_>,
-        dialog: ForgingDialog,
-        inspection: Option<&mut Vec<UiNodeInspection>>,
-    ) {
-        if let (Some(dialogs), Some(controls)) =
-            (self.dialogs.borrow().as_ref(), dialog.controls.as_ref())
-        {
-            dialogs.get(dialog.buttons).present_message(
-                context.ui,
-                controls,
-                None,
-                &dialog.message,
-                inspection,
-            );
-            return;
-        }
-        let [dx, dy] = DIALOG_ORIGIN;
-        context
-            .painter()
-            .font_label([dx + 22., dy + 18.], 232., 0, [1.; 4], &dialog.message);
     }
 
     pub(super) fn paint_screen(
@@ -1123,7 +1197,8 @@ impl Pal4ForgingMenu {
         self.paint_native(frame, dialog_pointer, role, None, None)
     }
 
-    pub(super) fn paint_shop_screen(
+    #[cfg(test)]
+    fn paint_shop_screen(
         &self,
         frame: MenuFrameContext<'_>,
         role: i32,
@@ -1137,58 +1212,139 @@ impl Pal4ForgingMenu {
         context: MenuFrameContext<'_>,
         dialog_pointer: UiPointer,
         role: i32,
-        mut inspection: Option<&mut ForgingInspection>,
+        inspection: Option<&mut ForgingInspection>,
         prepare_preview: Option<&PreparePreview<'_>>,
     ) -> (MenuScreenResult, Option<ForgingCommand>) {
+        let (frame, result, command) =
+            self.prepare_screen(context, dialog_pointer, role, prepare_preview, None);
+        frame.present(context.ui, inspection);
+        (result, command)
+    }
+
+    pub(super) fn prepare_shop_screen(
+        &self,
+        context: MenuFrameContext<'_>,
+        role: i32,
+        escape: bool,
+        preview: &PreparePreview<'_>,
+    ) -> (PreparedForging, MenuScreenResult, Option<ForgingCommand>) {
+        let key_command = self.keyboard_command(role, escape);
+        self.prepare_screen(context, context.pointer, role, Some(preview), key_command)
+    }
+
+    fn prepare_screen(
+        &self,
+        context: MenuFrameContext<'_>,
+        dialog_pointer: UiPointer,
+        role: i32,
+        prepare_preview: Option<&PreparePreview<'_>>,
+        key_command: Option<ForgingCommand>,
+    ) -> (PreparedForging, MenuScreenResult, Option<ForgingCommand>) {
         let mut state = self.state.borrow_mut();
         if state.role != Some(role) {
             self.reset_capture();
             state.role = Some(role);
         }
         let modal = state.pending.is_some() || !state.feedback.is_empty();
-        let controls = if modal {
+        let controls = if modal || key_command.is_some() {
             context.with_pointer(UiPointer::disabled())
         } else {
             context
         };
-        let (page, action) = self.prepare_tab(controls, role, &mut state);
-        let dialog =
-            modal.then(|| self.prepare_dialog(context.with_pointer(dialog_pointer), role, &state));
+        let (mut page, action) = self.prepare_tab(controls, role, &mut state);
+        let dialog_pointer = if key_command.is_some() {
+            UiPointer::disabled()
+        } else {
+            dialog_pointer
+        };
+        let (dialog, dialog_command) = modal
+            .then(|| self.prepare_dialog(context.with_pointer(dialog_pointer), role, &state))
+            .map_or((None, None), |(dialog, command)| (Some(dialog), command));
         drop(state);
-        let area = self.preview_area.get();
-        let preview = prepare_preview.and_then(|prepare| prepare(controls, page.product, area));
+        let region = self.tree.borrow().as_ref().and_then(|tree| {
+            let node = tree.roots().iter().find(|node| node.id == SHOP_PREVIEW)?;
+            let bounds = tree.screen_rect(SHOP_PREVIEW, [0.; 2], 1.)?;
+            (node.visible && bounds.width > 0. && bounds.height > 0.).then_some((
+                Rect {
+                    x: bounds.x,
+                    y: bounds.y,
+                    w: bounds.width,
+                    h: bounds.height,
+                },
+                node.enabled,
+            ))
+        });
+        let preview = region.and_then(|(area, enabled)| {
+            let frame = if enabled {
+                controls
+            } else {
+                controls.with_pointer(UiPointer::disabled())
+            };
+            prepare_preview.and_then(|prepare| prepare(frame, page.product, area))
+        });
         let mut result = MenuScreenResult {
-            preview: (page.product > 0).then(|| MenuPreview::Show {
-                item: page.product,
-                area,
-            }),
+            preview: region
+                .filter(|_| page.product > 0)
+                .map(|(area, _)| MenuPreview::Show {
+                    item: page.product,
+                    area,
+                }),
             ..MenuScreenResult::default()
         };
-        self.present_page(
-            controls,
-            &page,
-            modal,
-            preview.as_ref(),
-            inspection.as_mut().map(|frame| &mut frame.controls),
-        );
-        let command = if let Some((dialog, command)) = dialog {
-            let nodes = inspection.map(|frame| {
-                let name = if matches!(dialog.buttons, DialogButtons::YesNo) {
-                    "Forging confirmation"
-                } else {
-                    "Forging feedback"
-                };
-                &mut frame.modal.insert((name, Vec::new())).1
-            });
-            self.present_dialog(context, dialog, nodes);
-            command
+        let command = if modal {
+            key_command.or(dialog_command)
         } else if let Some(ForgingAction::Role(direction)) = action {
             result.action = Some(MenuScreenAction::CycleRole(direction));
             None
         } else {
-            action.map(ForgingCommand)
+            key_command.or_else(|| action.map(ForgingCommand))
         };
-        (result, command)
+        let tree = self.prepare_page_artwork(controls, &mut page, modal);
+        (
+            PreparedForging {
+                tree,
+                art: self.artwork.borrow().clone(),
+                page,
+                preview,
+                dialog,
+                origin: context.origin,
+                scale: context.scale,
+            },
+            result,
+            command,
+        )
+    }
+
+    fn keyboard_command(&self, role: i32, escape: bool) -> Option<ForgingCommand> {
+        let mut state = self.state.borrow_mut();
+        let accept =
+            self.input.key_pressed(Key::Enter as i32) || self.input.key_pressed(Key::Space as i32);
+        if state.pending.is_some() || !state.feedback.is_empty() {
+            return (escape || accept).then(|| {
+                ForgingCommand(ForgingAction::Dialog(if escape {
+                    DialogResult::No
+                } else if state.pending.is_none() {
+                    DialogResult::Ok
+                } else {
+                    DialogResult::Yes
+                }))
+            });
+        }
+        let count = self.game.prescription_count(state.mode);
+        state.recipes.navigate(
+            list_geometry(self.art().rect("ListPrescription")),
+            count,
+            self.input.key_pressed(Key::Up as i32),
+            self.input.key_pressed(Key::Down as i32),
+        );
+        if !accept {
+            return None;
+        }
+        let id = self
+            .game
+            .prescription_id(state.mode, state.recipes.selected);
+        self.can_activate(&state, role, id)
+            .then(|| ForgingCommand(ForgingAction::Activate(self.activation(&state, role, id))))
     }
 }
 
@@ -1212,10 +1368,11 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
         dialog: Option<ComRc<IUiLayoutHandle>>,
     ) {
         let art = NativeLayout(layout.clone());
-        self.preview_area.set(art.rect("ListEquipment"));
         art.image("zuozi", 0, "zi0", "zhuzao");
-        *self.chrome.borrow_mut() = ListChrome::from_window(&art, "ListPrescription");
-        *self.headers.borrow_mut() = HEADER_LABELS.map(|image| art.sprite("zi0", image));
+        *self.artwork.borrow_mut() = Rc::new(ForgingArt {
+            chrome: ListChrome::from_window(&art, "ListPrescription"),
+            headers: HEADER_LABELS.map(|image| art.sprite("zi0", image)),
+        });
         let recipe_slots = list_geometry(art.rect("ListPrescription")).slots();
         let recipes = RECIPE_ROW..RECIPE_ROW + recipe_slots;
         *self.recipes.borrow_mut() = UiBoundList::new(recipes.clone());
@@ -1252,11 +1409,11 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
                 );
             }
             install_content(&mut tree, &art);
-            let mut preview =
-                paint_region(SHOP_PREVIEW, "ShopSmithPreview", self.preview_area.get());
-            preview.visible = false;
-            preview.clip_custom_paint = false;
-            tree.push_root(preview);
+            tree.push_root(paint_region(
+                SHOP_PREVIEW,
+                "ShopSmithPreview",
+                art.rect("ListEquipment"),
+            ));
             tree.push_root(modal_shade(MODAL_SHADE, "ForgingModalShade"));
             tree.node_mut(RECIPE_BODY)
                 .expect("installed recipe list")
@@ -1303,7 +1460,7 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
                         || ancestor.is_some_and(|id| art.is_under(node.id, id))
                 });
             }
-            UiTree::from_roots(nodes)
+            Rc::new(UiTree::from_roots(nodes))
         });
         *self.dialogs.borrow_mut() =
             MenuDialogs::install(dialog, "forging").map(|dialogs| dialogs.with_message(45.));
@@ -1324,27 +1481,8 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
         self.cancel_state(&mut self.state.borrow_mut())
     }
     fn tick(&self, role: i32) {
-        let mut state = self.state.borrow_mut();
-        let accept = self.input.key_pressed(51) || self.input.key_pressed(0);
-        if state.pending.is_some() || !state.feedback.is_empty() {
-            if accept {
-                self.apply_action(&mut state, role, ForgingAction::Dialog(DialogResult::Yes));
-            }
-            return;
-        }
-        let count = self.game.prescription_count(state.mode);
-        state.recipes.navigate(
-            list_geometry(self.art().rect("ListPrescription")),
-            count,
-            self.input.key_pressed(40),
-            self.input.key_pressed(42),
-        );
-        if accept {
-            let id = self
-                .game
-                .prescription_id(state.mode, state.recipes.selected);
-            let activation = self.activation(&state, role, id);
-            self.apply_action(&mut state, role, ForgingAction::Activate(activation));
+        if let Some(command) = self.keyboard_command(role, false) {
+            self.commit(role, command);
         }
     }
     fn paint(
@@ -1801,6 +1939,105 @@ mod tests {
             })
             .unwrap();
         assert!(model < shade);
+        drop(calls);
+        panel.state.borrow_mut().feedback.clear();
+
+        let moved = UiRect::new(
+            preview_area.x + preview_area.w,
+            preview_area.y + 220.,
+            160.,
+            75.,
+        );
+        Rc::make_mut(panel.tree.borrow_mut().as_mut().unwrap())
+            .node_mut(SHOP_PREVIEW)
+            .unwrap()
+            .rect = moved;
+        let paint_preview = |pointer, captured: Option<bool>| {
+            recording.calls.borrow_mut().clear();
+            let yaw = std::cell::Cell::new(None);
+            let mut inspection = ForgingInspection::default();
+            panel.paint_native(
+                MenuFrameContext {
+                    ui: &ui,
+                    origin: [fitted.x, fitted.y],
+                    scale,
+                    pointer,
+                    clock: 0.,
+                },
+                pointer,
+                0,
+                Some(&mut inspection),
+                Some(&|frame, id, rect| {
+                    assert_eq!(
+                        [rect.x, rect.y, rect.w, rect.h],
+                        [moved.x, moved.y, moved.width, moved.height]
+                    );
+                    let mut gesture = gesture.borrow_mut();
+                    let (resolved, angle) = gesture.prepare(frame, id, rect).unwrap();
+                    yaw.set(Some(angle));
+                    Some(gesture.prepare_artwork(resolved, TEXTURE))
+                }),
+            );
+            assert_eq!(
+                inspection
+                    .controls
+                    .iter()
+                    .find(|node| node.id == SHOP_PREVIEW)
+                    .map(|node| (node.interactive, node.captured)),
+                captured.map(|held| (true, held))
+            );
+            yaw.get()
+        };
+        let original = [preview_area.x + 10., preview_area.y + 10.];
+        let start = paint_preview(UiPointer::new(original, true, true), Some(false)).unwrap();
+        assert_eq!(
+            paint_preview(
+                UiPointer::new([original[0] + 20., original[1]], true, false),
+                Some(false)
+            ),
+            Some(start)
+        );
+        paint_preview(UiPointer::default(), Some(false));
+        let point = [moved.x + 10., moved.y + 10.];
+        let start = paint_preview(UiPointer::new(point, true, true), Some(true)).unwrap();
+        let end = paint_preview(
+            UiPointer::new([point[0] + 20., point[1]], true, false),
+            Some(true),
+        )
+        .unwrap();
+        assert!((end - start - 0.2 * scale).abs() < 0.001);
+        let screen = moved.scaled([fitted.x, fitted.y], scale);
+        let bounds = [
+            screen.x,
+            screen.y,
+            screen.x + screen.width,
+            screen.y + screen.height,
+        ];
+        let calls = recording.calls.borrow();
+        assert!(calls.windows(3).any(|window| matches!(window, [
+            UiCall::ClipRect { x0, y0, x1, y1 },
+            UiCall::BodyEnter("clip_rect"),
+            UiCall::ImageRect { texture_com_id: TEXTURE, x0: ix0, y0: iy0, x1: ix1, y1: iy1, .. },
+        ] if [*x0, *y0, *x1, *y1] == bounds && [*ix0, *iy0, *ix1, *iy1] == bounds)));
+        drop(calls);
+        Rc::make_mut(panel.tree.borrow_mut().as_mut().unwrap()).set_enabled(SHOP_PREVIEW, false);
+        let disabled = paint_preview(UiPointer::new(point, true, true), Some(false)).unwrap();
+        assert_eq!(
+            paint_preview(
+                UiPointer::new([point[0] + 20., point[1]], true, false),
+                Some(false)
+            ),
+            Some(disabled)
+        );
+        Rc::make_mut(panel.tree.borrow_mut().as_mut().unwrap()).set_visible(SHOP_PREVIEW, false);
+        assert!(paint_preview(UiPointer::new(point, true, true), None).is_none());
+        assert!(!recording.calls.borrow().iter().any(|call| matches!(
+            call,
+            UiCall::ImageRect {
+                texture_com_id: TEXTURE,
+                ..
+            }
+        )));
     }
 
     #[test]
@@ -1872,6 +2109,22 @@ mod tests {
         assert!(panel.state.borrow().pending.is_none());
         assert!(!panel.state.borrow().feedback.is_empty());
         click(ok);
+        assert!(!menu.captures_input());
+
+        open();
+        let context = MenuFrameContext {
+            ui: &ui,
+            origin: [20., 30.],
+            scale: 1.5,
+            pointer: UiPointer::disabled(),
+            clock: 0.,
+        };
+        let (outgoing, _, cancel) = panel.prepare_shop_screen(context, 0, true, &|_, _, _| None);
+        assert!(menu.captures_input());
+        outgoing.paint(&ui);
+        assert!(panel.state.borrow().pending.is_some());
+        panel.commit(0, cancel.expect("keyboard dialog cancellation"));
+        outgoing.paint(&ui);
         assert!(!menu.captures_input());
     }
 }

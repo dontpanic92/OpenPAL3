@@ -37,6 +37,26 @@ rules, asset conventions, or compatibility quirks. Keep that logic in the
 game layer (for example, `yaobow/shared`) and expose only game-agnostic
 interfaces and mechanisms in Radiance.
 
+## Retained game UI
+
+Game screens must paint through retained tree traversal or explicitly
+composed retained layers. Immediate-mode drawing is allowed inside a
+registered custom-paint component. Do not use screen-level drawing after
+traversal to fill in missing widget content. The owning node or layer must
+control the content's geometry, visibility, clipping, and paint order.
+
+| Permitted | Not permitted |
+| --- | --- |
+| Custom drawing inside a retained quantity widget | A screen-level loop that paints quantities after traversal |
+| A retained node that paints a prepared preview texture | An independent model overlay pass |
+| A retained dialog layer that owns its message text | Drawing the message manually after painting the dialog tree |
+| Native timing policy inside a component, such as hold-to-repeat | An independent screen-owned pointer capture implementation |
+| Preparing game-specific data before presentation | Gameplay lookups or mutations during painting |
+
+When reviewing a screen, flag loops that paint dynamic widget content after
+`tree.paint_frame_with(...)`. Move that drawing into the owning node's
+custom paint or an explicitly composed retained layer.
+
 ## Build, test, lint
 
 * **Build everything:** `cargo build --workspace` (release: `--release`). CI runs `cargo build --workspace --release --verbose` on Windows/Linux/macOS.

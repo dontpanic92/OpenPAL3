@@ -9,7 +9,7 @@ use radiance::{
     math::{Vec3, transform_aabb},
     rendering::{RenderTarget, RenderingEngine},
     scene::{Camera, CoreScene},
-    ui::{UiNodeInspection, UiPointer, UiRect, UiTree, UiTreeFrame},
+    ui::{UiControlState, UiNodeInspection, UiPointer, UiRect, UiTree, UiTreeFrame},
 };
 use radiance_scripting::{
     comdef::services::IRenderTarget,
@@ -39,6 +39,10 @@ pub(super) struct PreparedPreview {
 }
 
 impl PreparedPreview {
+    pub(super) fn gesture_state(&self) -> UiControlState {
+        self.frame.root_control_state(&self.tree.roots()[0])
+    }
+
     pub(super) fn paint(
         &self,
         ui: &ComRc<radiance::comdef::IUiHost>,

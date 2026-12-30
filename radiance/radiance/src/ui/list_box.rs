@@ -2,7 +2,9 @@ use std::ops::Range;
 
 use super::bound_list::visible_range;
 use super::tree::WidgetInput;
-use super::{ControlKind, ListBoxRow, UiEvent, UiNode, UiRect, UiSurface, render_list_box};
+use super::{
+    ControlKind, ListBoxRow, UiEvent, UiNode, UiPointer, UiRect, UiSurface, render_list_box,
+};
 
 /// Resolves visible row indices into source entries without expanding repeated rows.
 /// A nonempty `ends` contains one exclusive cumulative row end per entry.
@@ -47,6 +49,7 @@ pub(super) struct ListBoxFrame {
     pitch: f32,
     has_fixed_pitch: bool,
     hovered: Option<usize>,
+    pub(super) pointer: UiPointer,
 }
 
 impl ListBoxFrame {
@@ -85,6 +88,16 @@ impl ListBoxFrame {
             pitch,
             has_fixed_pitch: row_pitch.is_some(),
             hovered: None,
+            pointer: UiPointer {
+                clicked: enabled && input.pressed,
+                down: enabled && input.held,
+                released: enabled && input.released,
+                ..if enabled && input.over(rect) {
+                    UiPointer::new([input.x, input.y], false, false)
+                } else {
+                    UiPointer::disabled()
+                }
+            },
         };
         if enabled {
             let hovered = frame

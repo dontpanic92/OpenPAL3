@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, rc::Rc};
 
 use anyhow::{Context, Result, ensure};
 use crosscom::ComRc;
@@ -87,10 +87,45 @@ pub(super) enum DialogResult {
 
 pub(super) struct CommonDialog {
     _layout: ComRc<IUiLayoutHandle>,
-    tree: UiTree,
+    tree: Rc<UiTree>,
     navigation: UiOrderedNavigation,
     bounds: UiRect,
     buttons: Vec<(u32, DialogResult)>,
+}
+
+pub(super) struct PreparedDialogControls {
+    tree: Rc<UiTree>,
+    frame: UiTreeFrame,
+}
+
+impl PreparedDialogControls {
+    #[cfg(feature = "agent")]
+    pub fn inspect(&self) -> Vec<UiNodeInspection> {
+        self.tree.inspect_frame(&self.frame)
+    }
+
+    pub fn paint_message(
+        &self,
+        ui: &ComRc<IUiHost>,
+        text: &str,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) {
+        CommonDialog::present_message_with(
+            &self.tree,
+            ui,
+            &self.frame,
+            inspection,
+            |painter, bounds| {
+                painter.wrapped_label(bounds, 0, [1.; 4], text);
+            },
+        );
+    }
+
+    pub fn paint_unclipped_message(&self, ui: &ComRc<IUiHost>, text: &str) {
+        CommonDialog::present_message_with(&self.tree, ui, &self.frame, None, |painter, bounds| {
+            painter.font_label([0.; 2], bounds.w, 0, [1.; 4], text);
+        });
+    }
 }
 
 pub(super) struct MenuDialogs {
@@ -112,7 +147,10 @@ impl MenuDialogs {
                 },
             );
             node.clip_custom_paint = false;
-            dialog.tree.root_mut().children.push(node);
+            Rc::make_mut(&mut dialog.tree)
+                .root_mut()
+                .children
+                .push(node);
         }
         self
     }
@@ -148,7 +186,7 @@ impl MenuDialogs {
                 Rect::default(),
                 |_| true,
             );
-            dialog.tree = UiTree::from_roots(nodes);
+            dialog.tree = Rc::new(UiTree::from_roots(nodes));
             Ok(dialog)
         };
         Ok(Self {
@@ -172,8 +210,8 @@ impl MenuDialogs {
     }
 
     pub(super) fn reset(&mut self) {
-        self.confirm.tree.reset_pointer();
-        self.notice.tree.reset_pointer();
+        Rc::make_mut(&mut self.confirm.tree).reset_pointer();
+        Rc::make_mut(&mut self.notice.tree).reset_pointer();
     }
 
     #[cfg(test)]
@@ -197,7 +235,7 @@ impl CommonDialog {
             .find(|&&(_, answer)| answer == result)
             .expect("caption requires a configured dialog button")
             .0;
-        self.tree
+        Rc::make_mut(&mut self.tree)
             .node_mut(id)
             .unwrap()
             .set_caption(Some(caption.into()));
@@ -289,7 +327,7 @@ impl CommonDialog {
         }
         Ok(Self {
             _layout: layout,
-            tree,
+            tree: Rc::new(tree),
             navigation: UiOrderedNavigation::new(buttons.iter().map(|&(id, _)| id).collect(), true)
                 .with_focus_entry(if pointer_only {
                     UiFocusEntry::FollowPointer
@@ -302,8 +340,7 @@ impl CommonDialog {
     }
 
     pub(super) fn set_message(&mut self, message: &str, centered: bool) {
-        let caption = self
-            .tree
+        let caption = Rc::make_mut(&mut self.tree)
             .find_mut("Message")
             .expect("authored CommonDialog Message");
         caption.caption_style.colored_markup = true;
@@ -319,7 +356,7 @@ impl CommonDialog {
     }
 
     pub(super) fn open(&mut self, pointer: UiPointer) {
-        self.navigation.enter(&mut self.tree, pointer);
+        self.navigation.enter(Rc::make_mut(&mut self.tree), pointer);
     }
 
     pub(super) fn run_frame(
@@ -335,9 +372,14 @@ impl CommonDialog {
             viewport.x + (viewport.w - bounds.width * scale) * 0.5 - bounds.x * scale,
             viewport.y + (viewport.h - bounds.height * scale) * 0.5 - bounds.y * scale,
         ];
-        let routed = self
-            .navigation
-            .route(&mut self.tree, origin, scale, input, keys, true);
+        let routed = self.navigation.route(
+            Rc::make_mut(&mut self.tree),
+            origin,
+            scale,
+            input,
+            keys,
+            true,
+        );
         let (frame, result) = self.resolve(surface, origin, scale, routed.pointer, routed.activate);
         self.present(surface, &frame, None);
         if routed.cancelled {
@@ -357,6 +399,23 @@ impl CommonDialog {
         self.resolve(surface, origin, scale, pointer, None)
     }
 
+    pub(super) fn prepare_pointer(
+        &mut self,
+        surface: &dyn UiSurface,
+        origin: [f32; 2],
+        scale: f32,
+        pointer: UiPointer,
+    ) -> (PreparedDialogControls, Option<DialogResult>) {
+        let (frame, result) = self.resolve_pointer(surface, origin, scale, pointer);
+        (
+            PreparedDialogControls {
+                tree: self.tree.clone(),
+                frame,
+            },
+            result,
+        )
+    }
+
     fn resolve(
         &mut self,
         surface: &dyn UiSurface,
@@ -365,8 +424,7 @@ impl CommonDialog {
         pointer: UiPointer,
         activate: Option<u32>,
     ) -> (UiTreeFrame, Option<DialogResult>) {
-        let (frame, events) = self
-            .tree
+        let (frame, events) = Rc::make_mut(&mut self.tree)
             .update_frame(surface, origin, [scale; 2], pointer, activate);
         let result = events.into_iter().find_map(|event| match event {
             UiEvent::Clicked { id, .. } => self
@@ -398,7 +456,7 @@ impl CommonDialog {
         text: &str,
         inspection: Option<&mut Vec<UiNodeInspection>>,
     ) {
-        self.present_message_with(ui, frame, inspection, |painter, bounds| {
+        Self::present_message_with(&self.tree, ui, frame, inspection, |painter, bounds| {
             if let Some(prompt) = prompt {
                 confirmation_text(painter, bounds, prompt, text);
             } else {
@@ -407,28 +465,17 @@ impl CommonDialog {
         });
     }
 
-    pub(super) fn present_unclipped_message(
-        &self,
-        ui: &ComRc<IUiHost>,
-        frame: &UiTreeFrame,
-        text: &str,
-    ) {
-        self.present_message_with(ui, frame, None, |painter, bounds| {
-            painter.font_label([0.; 2], bounds.w, 0, [1.; 4], text);
-        });
-    }
-
     fn present_message_with(
-        &self,
+        tree: &UiTree,
         ui: &ComRc<IUiHost>,
         frame: &UiTreeFrame,
         inspection: Option<&mut Vec<UiNodeInspection>>,
         paint: impl Fn(NativePainter<'_>, Rect),
     ) {
         if let Some(nodes) = inspection {
-            *nodes = self.tree.inspect_frame(frame);
+            *nodes = tree.inspect_frame(frame);
         }
-        self.tree.paint_frame_with(ui, frame, &|_, ctx| {
+        tree.paint_frame_with(ui, frame, &|_, ctx| {
             if ctx.id == MESSAGE {
                 let [w, h] = ctx.logical_size;
                 paint(

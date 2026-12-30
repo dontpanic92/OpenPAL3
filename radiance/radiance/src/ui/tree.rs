@@ -805,14 +805,21 @@ impl UiTreeFrame {
     /// Data indices and screen-space bounds prepared for a retained list box.
     /// Use these for row overlays so painting and hit-testing agree after scrolling.
     pub fn list_box_rows(&self, id: u32) -> impl Iterator<Item = (usize, UiRect)> + '_ {
-        self.widgets
-            .get(&id)
-            .and_then(|widget| match widget {
-                WidgetFrame::ListBox(list) => Some(list),
-                _ => None,
-            })
-            .into_iter()
-            .flat_map(ListBoxFrame::rows)
+        self.list_box(id).into_iter().flat_map(ListBoxFrame::rows)
+    }
+
+    /// Pointer routed to a list's custom row content. `down` means the list
+    /// owns capture; coordinates are valid only when the pointer is over it.
+    pub fn list_box_pointer(&self, id: u32) -> UiPointer {
+        self.list_box(id)
+            .map_or_else(UiPointer::disabled, |list| list.pointer)
+    }
+
+    fn list_box(&self, id: u32) -> Option<&ListBoxFrame> {
+        match self.widgets.get(&id)? {
+            WidgetFrame::ListBox(list) => Some(list),
+            _ => None,
+        }
     }
 }
 

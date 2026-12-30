@@ -150,7 +150,8 @@ mid-opening and resumes without repeating earlier grants after load.
 
 ### PAL4 menu inspection
 
-Start PAL4 with the agent server, then open a main-menu tab or a standalone save browser. The API
+Start PAL4 with the agent server, then open a main-menu tab, a standalone save browser,
+or a merchant's Trade selector. The API
 does not require `YAOBOW_UI_INSPECT=1`; that flag only shows the full local
 debug overlay. Use the same bearer and instance headers as for other agent
 requests.
@@ -224,6 +225,24 @@ requests.
    Equipment also reports the role-name artwork or text in `equipment_role`
    and the prepared stat labels in `equipment_stats`. The `preview` layer
    reports the preview bounds and capture state only when a texture was drawn.
+   Trade uses `tab: -1` and a `trade` object, independent of the main menu.
+   `trade.mode` is `selector`, `buy_equipment`, `sell_equipment`, `buy_property`,
+   `sell_property`, `buy_recipe`, or `smith`. `category` is the current authored
+   category ID, or `null`. Visible list `rows` report the zero-based list
+   `index`, `item` ID, exact decimal-string `equipment_handle` (or `null`),
+   painted `selected` state, `bounds` in logical screen coordinates, and
+   `quantity` for property rows. Comparison `cards` report the `role`, packed
+   `slot`, `eligible` state (`null` without a selection), and signed `deltas`
+   for physical attack, defense, speed, luck, and will, in that order.
+   Shop Smith reports the Found product ID in `preview_item` when a preview
+   is requested. `ShopSmithPreview` describes the painted viewport and its
+   drag capture when the model texture is available.
+   Layers are `trade_selector`, `trade_list`, `trade_dialog`, `shop_smith`,
+   `shop_smith_dialog`, and `shop_smith_toolbar`. Trade confirmation and result
+   dialogs describe the frame actually painted, including their dismissal
+   frame. Returning from a list or Smith to the selector stays in Trade and
+   does not resume the merchant script. Exiting Trade removes its snapshot;
+   the routes then return to normal menu inspection behavior.
    Node IDs are scoped to their layers and source `tree_index`; `parent`
    refers to the source tree. `paint_order` follows the visible node traversal
    within a layer (not draw calls), and is null for hidden nodes or input-only

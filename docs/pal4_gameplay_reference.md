@@ -162,8 +162,9 @@ PAL4_ASSET_ROOT=/path/to/PAL4 cargo test -p shared --lib --features pal4 \
 ```
 
 For stock Q09, the loose `Q09.csb` matches `script.cpk` byte for byte.
-`func5003` reads shared global 39 (`Rdga4 -40` at `0x0140`). Only
-value `0` reaches the Task-enabled `shop005` call at `0x01e4`.
+NPC `5003` in block `N05` invokes `func5003` and offers property buying
+and selling at `shop005`. `func5003` reads shared global 39 (`Rdga4 -40`
+at `0x0140`). Only value `0` reaches the Task-enabled `shop005` call at `0x01e4`.
 Answering Yes in `Buiness_Q09_5003` writes `1` (`0x00a0`).
 Value `1` opens trade with an empty task at `0x0440`; having property
 3254 also runs the reward branch first and writes `2` (`0x03ac`).
@@ -188,7 +189,10 @@ Yaobow paints the prepared Trade list and any open dialog before committing
 cart changes or a transaction. The confirmation release therefore still shows
 the old balance and cart; the success or failure notice appears on the next
 frame. Held quantity repeats keep their original delay and row ownership.
-Trade's quantity cells use the retained ListBox's resolved visible rows.
+Trade's quantity cells paint inside the retained ListBox's clip and use
+its resolved visible rows and pointer capture. The stepper keeps the
+pressed row and item binding for repeats even if the list scrolls. A
+release cannot act on a different row that scrolled under the pointer.
 For equipment, the ListBox and Trade share one virtual row mapping: the
 display uses the entry's label, and Trade uses the offset within that entry
 to resolve the exact equipment handle without expanding the run.
@@ -218,6 +222,19 @@ Shop Smith's Found preview shares the main-menu model renderer, but its
 requests are serviced during Trade's update, while the field and merchant
 script remain paused. Leaving Smith retires the shop preview without
 activating a main-menu tab.
+The retained preview region, initialized from `ListEquipment`, sets the
+texture viewport and drag bounds. Hiding it skips the model request;
+disabling it leaves the model visible without accepting drag input.
+Shop Smith resolves keyboard accept/cancel and pointer activation to the
+same Forging commands. It paints the outgoing screen or dialog before
+committing the command, and a pending dialog retains input for that frame.
+This does not change the main menu's existing keyboard update timing.
+
+Prepared selector, list, and Shop Smith frames retain their tree bindings
+and presentation data. Repainting them does not process input, play
+interaction sounds, run repeat timers, or commit a transaction. The
+prepared Smith preview refers to the current renderer-owned texture;
+replay does not preserve old GPU pixels after a render target is reused.
 
 The property cell wrapper follows `+0x1a8` to its spin control, where
 `+0x1b8` holds the selected quantity (`0x4b15d0`). It starts at zero, with

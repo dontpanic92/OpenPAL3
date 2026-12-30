@@ -50,10 +50,16 @@ impl QuantityStepper {
         }
     }
 
-    pub fn paint(&self, ui: &ComRc<IUiHost>, scale: f32, hovered: Option<QuantityDirection>) {
+    pub fn paint(
+        &self,
+        ui: &ComRc<IUiHost>,
+        scale: f32,
+        enabled: bool,
+        hovered: Option<QuantityDirection>,
+    ) {
         let value = self.value.to_string();
         let hover_cell = hovered.map(|direction| (direction.delta() + 1) as usize);
-        for (i, ((cell, enabled), label)) in self
+        for (i, ((cell, cell_enabled), label)) in self
             .cells
             .into_iter()
             .zip(self.enabled())
@@ -72,7 +78,7 @@ impl QuantityStepper {
                     0.2,
                 );
             }
-            let shade = if enabled { 1. } else { 0.5 };
+            let shade = if enabled && cell_enabled { 1. } else { 0.5 };
             ui.text_at_native(
                 0,
                 cell.x + 5. * scale,
@@ -90,14 +96,14 @@ impl QuantityStepper {
     }
 }
 
-pub(in crate::openpal4) struct HeldQuantity<T> {
-    pub target: T,
+struct HeldQuantity<T> {
+    target: T,
     delay: Option<f32>,
     remaining: f32,
 }
 
 impl<T> HeldQuantity<T> {
-    pub fn new(target: T) -> Self {
+    fn new(target: T) -> Self {
         Self {
             target,
             delay: Some(0.2),
@@ -105,7 +111,7 @@ impl<T> HeldQuantity<T> {
         }
     }
 
-    pub fn tick(&mut self, delta: f32) -> bool {
+    fn tick(&mut self, delta: f32) -> bool {
         if let Some(delay) = self.delay.as_mut() {
             if *delay >= delta {
                 *delay -= delta;
@@ -120,6 +126,51 @@ impl<T> HeldQuantity<T> {
         }
         self.remaining = (0.1 - (delta - self.remaining)).max(0.);
         true
+    }
+}
+
+pub(in crate::openpal4) struct QuantityGesture<T> {
+    held: Option<HeldQuantity<T>>,
+}
+
+impl<T: Copy + Eq> QuantityGesture<T> {
+    pub fn new() -> Self {
+        Self { held: None }
+    }
+
+    pub fn cancel(&mut self) {
+        self.held = None;
+    }
+
+    #[cfg(test)]
+    pub fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// The list owns pointer capture; only the pressed binding and native
+    /// repeat clock persist here, even if the row scrolls out of view.
+    pub fn update(
+        &mut self,
+        pointer: UiPointer,
+        hovered: Option<T>,
+        delta: f32,
+        still_bound: impl FnOnce(T) -> bool,
+    ) -> (Option<T>, Option<T>) {
+        if pointer.clicked {
+            self.held = hovered.map(HeldQuantity::new);
+        }
+        let Some(mut held) = self.held.take().filter(|held| still_bound(held.target)) else {
+            return (None, None);
+        };
+        if pointer.released {
+            return (hovered.filter(|target| *target == held.target), None);
+        }
+        if !pointer.down {
+            return (None, None);
+        }
+        let repeated = held.tick(delta).then_some(held.target);
+        self.held = Some(held);
+        (None, repeated)
     }
 }
 
@@ -139,7 +190,7 @@ mod tests {
         let plus = hit(&empty, 42.);
         assert!(matches!(plus, Some(QuantityDirection::Increase)));
         assert!(hit(&empty, 58.).is_none());
-        empty.paint(&ui, 1.5, plus);
+        empty.paint(&ui, 1.5, true, plus);
         assert!(recording.calls.borrow().iter().any(|call| matches!(
             call,
             UiCall::FillRect {

@@ -230,6 +230,16 @@ impl OpenPAL4Director {
         command: agent_server::AgentCommand,
     ) -> agent_server::AgentResponse {
         use agent_server::{AgentError, AgentResponse};
+        if let Some(window) = self
+            .vm
+            .borrow_mut()
+            .vm_context
+            .trade
+            .as_mut()
+            .filter(|window| !window.closed())
+        {
+            return window.inspect_command(command);
+        }
         let menu = self.game_menu.borrow();
         let Some((state, _)) = menu.as_ref() else {
             return AgentResponse::err(AgentError::conflict("PAL4 menu is not available"));
@@ -1964,6 +1974,10 @@ impl IUiLayerImpl for OpenPAL4Director {
                 let session = vm.vm_context.session_handle();
                 let ui_manager = vm.vm_context.ui.clone();
                 if let Some(window) = vm.vm_context.trade.as_mut() {
+                    #[cfg(feature = "agent")]
+                    if self.agent.borrow().is_some() {
+                        window.enable_inspection();
+                    }
                     let preview = menu
                         .as_ref()
                         .map(|(state, _)| state.inner::<super::menu_state::Pal4MenuState>());
