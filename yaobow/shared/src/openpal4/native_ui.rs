@@ -1,12 +1,7 @@
-use std::cell::RefCell;
-
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{
-        ControlKind, UiNode, UiPaintContext, UiPainter, UiPointer, UiRect, UiSurface, UiTree,
-        UiTreeFrame,
-    },
+    ui::{ControlKind, UiNode, UiPaintContext, UiPointer, UiRect, UiSurface, UiTree, UiTreeFrame},
 };
 use radiance_scripting::comdef::services::{ISprite, IUiLayoutHandle};
 
@@ -72,6 +67,22 @@ impl<'a> MenuFrameContext<'a> {
 
     pub fn with_pointer(self, pointer: UiPointer) -> Self {
         Self { pointer, ..self }
+    }
+
+    pub fn translated_panel(self, offset: [f32; 2]) -> Self {
+        let [dx, dy] = offset;
+        if offset == [0.; 2] {
+            return self;
+        }
+        Self {
+            origin: self.painter().point(dx, dy),
+            pointer: UiPointer {
+                x: self.pointer.x - dx,
+                y: self.pointer.y - dy,
+                ..self.pointer
+            },
+            ..self
+        }
     }
 
     pub fn screen_pointer(self) -> UiPointer {
@@ -290,6 +301,7 @@ impl NativeAuthoredLabel {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct NativeTextBlock {
     pub bounds: Rect,
     font: i32,
@@ -438,7 +450,6 @@ pub(super) fn hit_button(id: u32, name: &str, rect: Rect) -> UiNode {
 /// installation. Neither root list may be reordered without rebuilding it.
 pub(super) struct ArtworkBindings {
     bindings: Vec<(usize, usize)>,
-    hidden_for_paint: RefCell<Vec<usize>>,
 }
 
 impl ArtworkBindings {
@@ -473,25 +484,19 @@ impl ArtworkBindings {
                 log::warn!("PAL4 {layout_name}: missing artwork binding for '{name}'");
             }
         }
-        Self {
-            hidden_for_paint: RefCell::new(Vec::with_capacity(bindings.len())),
-            bindings,
-        }
+        Self { bindings }
     }
 
-    pub(super) fn paint(
+    pub(super) fn prepare(
         &self,
-        artwork: &mut UiTree,
-        surface: &dyn UiSurface,
+        mut artwork: UiTree,
         origin: [f32; 2],
         scale: f32,
         controls: &UiTree,
         frame: &UiTreeFrame,
-        painter: Option<&UiPainter<'_>>,
-    ) -> UiTreeFrame {
+    ) -> PreparedMenuArtwork {
         let mut hovered = None;
         let mut pressed = None;
-        let mut hidden = self.hidden_for_paint.borrow_mut();
         for &(art, control) in &self.bindings {
             let node = &mut artwork.roots_mut()[art];
             if !node.visible {
@@ -500,7 +505,6 @@ impl ArtworkBindings {
             let state = frame.root_control_state(&controls.roots()[control]);
             if !state.visible {
                 node.visible = false;
-                hidden.push(art);
                 continue;
             }
             node.enabled = state.enabled;
@@ -513,16 +517,19 @@ impl ArtworkBindings {
                 pressed = Some(node.id);
             }
         }
-        let frame = artwork.artwork_frame(origin, scale, hovered, pressed);
-        if let Some(painter) = painter {
-            artwork.paint_frame_with(surface, &frame, painter);
-        } else {
-            artwork.paint_frame(surface, &frame);
-        }
-        for art in hidden.drain(..) {
-            artwork.roots_mut()[art].visible = true;
-        }
-        frame
+        let resolved = artwork.artwork_frame(origin, scale, hovered, pressed);
+        PreparedMenuArtwork { artwork, resolved }
+    }
+}
+
+pub(super) struct PreparedMenuArtwork {
+    artwork: UiTree,
+    resolved: UiTreeFrame,
+}
+
+impl PreparedMenuArtwork {
+    pub(super) fn paint(&self, ui: &ComRc<IUiHost>) {
+        self.artwork.paint_frame(ui, &self.resolved);
     }
 }
 
@@ -1568,13 +1575,17 @@ mod tests {
             UiPointer::new([10., 10.], true, true),
             None,
         );
-        bindings.paint(&mut artwork, &ui, [0.; 2], 1., &controls, &frame, None);
+        bindings
+            .prepare(artwork.clone(), [0.; 2], 1., &controls, &frame)
+            .paint(&ui);
         assert_eq!(textures(), [1, 3]);
 
         recording.calls.borrow_mut().clear();
         controls.root_mut().enabled = false;
         let (frame, _) = controls.update_frame(&ui, [0.; 2], [1.; 2], UiPointer::disabled(), None);
-        bindings.paint(&mut artwork, &ui, [0.; 2], 1., &controls, &frame, None);
+        bindings
+            .prepare(artwork.clone(), [0.; 2], 1., &controls, &frame)
+            .paint(&ui);
         assert_eq!(textures(), [1, 4]);
 
         artwork.roots_mut()[1].custom_paint = true;
@@ -1592,15 +1603,10 @@ mod tests {
             artwork.roots_mut()[1].visible = art_visible;
             let (frame, _) =
                 controls.update_frame(&ui, [0.; 2], [1.; 2], UiPointer::disabled(), None);
-            bindings.paint(
-                &mut artwork,
-                &ui,
-                [0.; 2],
-                1.,
-                &controls,
-                &frame,
-                Some(&paint),
-            );
+            let prepared = bindings.prepare(artwork.clone(), [0.; 2], 1., &controls, &frame);
+            prepared
+                .artwork
+                .paint_frame_with(&ui, &prepared.resolved, &paint);
             assert_eq!(textures(), expected);
             assert_eq!(artwork.roots()[1].visible, art_visible);
         }

@@ -24,8 +24,21 @@ struct Snapshot {
 
 #[derive(Clone, Copy)]
 pub(super) enum BoundsSpace {
-    MenuLocal,
+    Local([f32; 2], f32),
     Screen,
+}
+
+impl BoundsSpace {
+    fn project(self, bounds: UiRect) -> UiRect {
+        match self {
+            Self::Local(origin, scale) => bounds.scaled(origin, scale),
+            Self::Screen => bounds,
+        }
+    }
+
+    pub(super) fn bounds(self, bounds: UiRect) -> [f32; 4] {
+        rect_array(self.project(bounds))
+    }
 }
 
 pub(super) struct InspectionCollector<'a> {
@@ -60,17 +73,6 @@ impl<'a> InspectionCollector<'a> {
         }
     }
 
-    fn project(&self, bounds: UiRect, space: BoundsSpace) -> UiRect {
-        match space {
-            BoundsSpace::MenuLocal => bounds.scaled(self.frame.origin, self.frame.scale),
-            BoundsSpace::Screen => bounds,
-        }
-    }
-
-    pub(super) fn local_bounds(&self, bounds: UiRect) -> [f32; 4] {
-        rect_array(self.project(bounds, BoundsSpace::MenuLocal))
-    }
-
     pub(super) fn add_layer(
         &mut self,
         layer: &'static str,
@@ -79,7 +81,7 @@ impl<'a> InspectionCollector<'a> {
     ) {
         for node in nodes {
             self.nodes
-                .push(Node::new(layer, node, self.project(node.bounds, space)));
+                .push(Node::new(layer, node, space.project(node.bounds)));
         }
     }
 
@@ -107,19 +109,20 @@ impl<'a> InspectionCollector<'a> {
         self.active_modal = Some(name);
     }
 
+    pub(super) fn mark_screen(&mut self) {
+        self.has_screen = true;
+    }
+
     pub(super) fn add_inventory_row(
         &mut self,
         node: &UiNodeInspection,
         row: Option<(i32, UiRect)>,
+        space: BoundsSpace,
     ) {
-        let mut out = Node::new(
-            "rows",
-            node,
-            self.project(node.bounds, BoundsSpace::MenuLocal),
-        );
+        let mut out = Node::new("rows", node, space.project(node.bounds));
         if let Some((index, hover)) = row {
             out.row_index = Some(index);
-            out.hover_bounds = Some(self.local_bounds(hover));
+            out.hover_bounds = Some(space.bounds(hover));
         }
         self.nodes.push(out);
     }
@@ -308,7 +311,11 @@ mod tests {
         let mut agent = AgentUiInspection::default();
         let nodes = std::slice::from_ref(&node);
         let mut collector = InspectionCollector::new(frame, 4, false, false);
-        collector.add_layer("toolbar", nodes, BoundsSpace::MenuLocal);
+        collector.add_layer(
+            "toolbar",
+            nodes,
+            BoundsSpace::Local(frame.origin, frame.scale),
+        );
         let adjacent = UiNodeInspection {
             binding_key: Some((1 << 63) + 2),
             ..node.clone()
@@ -397,7 +404,11 @@ mod tests {
         assert!(agent.highlight.is_none(), "must not fall back to tree 0");
 
         let mut collector = InspectionCollector::new(frame, 4, false, false);
-        collector.add_layer("toolbar", nodes, BoundsSpace::MenuLocal);
+        collector.add_layer(
+            "toolbar",
+            nodes,
+            BoundsSpace::Local(frame.origin, frame.scale),
+        );
         collector.publish(&mut agent);
         assert!(matches!(
             agent.dispatch(AgentCommand::InspectUi, 4, false, false),

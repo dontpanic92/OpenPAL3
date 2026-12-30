@@ -24,7 +24,7 @@ use super::{
         InventoryListFrame, InventoryListLayout, LIST_BODY, LIST_HEADER, LIST_SCROLLBAR,
         ScrollbarGeometry, legacy_text_cells,
     },
-    menu_preview::PreviewGesture,
+    menu_preview::{PreparedPreview, PreviewGesture},
     native_ui::{
         ArtworkBindings, ListChrome, MenuFrameContext, MenuScreenAction, MenuScreenResult,
         NativeAuthoredLabel, NativeLayout, NativePainter, NativeTable, Rect, Sprite, bitmap_level,
@@ -65,6 +65,13 @@ struct EquipmentStats {
     portrait_tint: [f32; 3],
     values: [(String, i32); 10],
     equipped: [Option<String>; 6],
+}
+
+pub(super) struct PreparedEquipmentStats {
+    stats: EquipmentStats,
+    tree: UiTree,
+    portraits: Vec<Sprite>,
+    levels: Vec<(Sprite, f32, f32)>,
 }
 
 struct InventoryCell {
@@ -371,11 +378,6 @@ impl InventoryScrollbar {
         }
         offset - wheel * step
     }
-}
-
-pub(super) struct PreparedPreview {
-    resolved: UiTreeFrame,
-    texture: i32,
 }
 
 pub(crate) struct Pal4MenuShell {
@@ -699,28 +701,36 @@ impl Pal4MenuShell {
         self.retained_art.borrow_mut().insert(kind, (art, bindings));
     }
 
-    pub(super) fn paint_retained_art(
+    pub(super) fn prepare_retained_art(
         &self,
         frame: MenuFrameContext<'_>,
         layout: &ComRc<IUiLayoutHandle>,
         kind: i32,
         controls: (&UiTree, &radiance::ui::UiTreeFrame),
-    ) {
-        self.draw_menu_art(
-            frame.ui,
-            layout,
-            kind,
-            0,
-            -1,
-            0,
-            -1,
-            -1,
-            frame.origin,
-            frame.scale,
-            frame.clock,
-            Some(controls),
-            UiPointer::disabled(),
-        );
+    ) -> super::native_ui::PreparedMenuArtwork {
+        layout.set_animation_time(frame.clock);
+        let retained = self.retained_art.borrow();
+        let (tree, bindings) = retained
+            .get(&kind)
+            .expect("installed retained menu artwork");
+        let mut tree = tree.clone();
+        for node in tree.roots_mut() {
+            node.visible = Self::inventory_art_visible(kind, &node.name);
+        }
+        bindings.prepare(tree, frame.origin, frame.scale, controls.0, controls.1)
+    }
+
+    fn inventory_art_visible(kind: i32, name: &str) -> bool {
+        match kind {
+            1 => ![
+                "PropertyText",
+                "PropertyLeftArrowButton",
+                "PropertyRightArrowButton",
+            ]
+            .contains(&name),
+            2 => name != "StaticRoleName" && !(0..4).any(|i| name == format!("ImgRole{i}")),
+            _ => true,
+        }
     }
 
     fn draw_menu_art(
@@ -736,7 +746,6 @@ impl Pal4MenuShell {
         origin: [f32; 2],
         scale: f32,
         clock: f32,
-        controls: Option<(&UiTree, &radiance::ui::UiTreeFrame)>,
         pointer: UiPointer,
     ) {
         layout.set_animation_time(clock);
@@ -756,16 +765,8 @@ impl Pal4MenuShell {
             "BtnEquipmentClass3",
             "BtnEquipmentClass4",
         ];
-        let mut retained;
-        let mut legacy;
-        let (tree, bindings) = if let Some((controls, frame)) = controls {
-            retained = self.retained_art.borrow_mut();
-            let (tree, bindings) = retained
-                .get_mut(&kind)
-                .expect("installed retained menu artwork");
-            (tree, Some((bindings, controls, frame)))
-        } else {
-            legacy = self.trees.borrow_mut();
+        let mut legacy = self.trees.borrow_mut();
+        let tree = {
             let layout_key = &**layout as *const IUiLayoutHandle as usize;
             let entry = legacy
                 .entry(kind)
@@ -773,7 +774,7 @@ impl Pal4MenuShell {
             if entry.0 != layout_key {
                 *entry = (layout_key, build_ui_tree(layout));
             }
-            (&mut entry.1, None)
+            &mut entry.1
         };
 
         for node in tree.roots_mut() {
@@ -793,18 +794,7 @@ impl Pal4MenuShell {
                 visible = false;
             } else if kind == 7 && ["SceneTimer", "StaticTimer", "ImgMinimap"].contains(&name) {
                 visible = false;
-            } else if kind == 2
-                && (name == "StaticRoleName" || (0..4).any(|i| name == format!("ImgRole{i}")))
-            {
-                visible = false;
-            } else if kind == 1
-                && [
-                    "PropertyText",
-                    "PropertyLeftArrowButton",
-                    "PropertyRightArrowButton",
-                ]
-                .contains(&name)
-            {
+            } else if !Self::inventory_art_visible(kind, name) {
                 visible = false;
             } else if kind == 0 {
                 if (1..=4).any(|i| name == format!("baise{i}") || name == format!("RoleName{i}")) {
@@ -841,7 +831,7 @@ impl Pal4MenuShell {
             let mut enabled = true;
             let mut sel = false;
             let mut slot_hover = false;
-            if controls.is_none() && kind == 2 {
+            if kind == 2 {
                 for control in 0..6 {
                     if name == format!("ImageRoleEquip{}", control + 1) {
                         enabled = self.equipment_enabled(role, control);
@@ -849,7 +839,7 @@ impl Pal4MenuShell {
                     }
                 }
             }
-            if controls.is_none() && kind == 4 {
+            if kind == 4 {
                 for (tab, button) in TAB_NAMES.iter().enumerate() {
                     if name == *button {
                         enabled = self.game.tab_enabled(tab as i32);
@@ -861,7 +851,7 @@ impl Pal4MenuShell {
                     }
                 }
             }
-            if controls.is_none() && matches!(kind, 1 | 2) {
+            if matches!(kind, 1 | 2) {
                 let buttons = if kind == 1 { &properties } else { &equipment };
                 for (index, button) in buttons.iter().enumerate() {
                     if name == *button {
@@ -909,9 +899,7 @@ impl Pal4MenuShell {
                 }
             }
         }
-        if let Some((bindings, controls, frame)) = bindings {
-            bindings.paint(tree, ui, origin, scale, controls, frame, None);
-        } else if kind == 0 {
+        if kind == 0 {
             tree.paint_artwork(ui, origin, scale, None, None);
         } else {
             tree.render(ui, origin, scale, pointer);
@@ -1082,7 +1070,6 @@ impl IPal4MenuShellImpl for Pal4MenuShell {
             [ox, oy],
             scale,
             clock,
-            None,
             UiPointer::new([ox + x * scale, oy + y * scale], down, false),
         );
     }
@@ -1435,7 +1422,7 @@ impl Pal4MenuShell {
         let Some(preview) = self.prepare_preview(frame, id, area) else {
             return 0;
         };
-        self.present_preview(frame, &preview, None);
+        preview.paint(frame.ui, None);
         preview.texture
     }
 
@@ -1450,21 +1437,10 @@ impl Pal4MenuShell {
         let texture = self
             .game
             .preview_texture(id, area.w * scale, area.h * scale, yaw);
-        Some(PreparedPreview { resolved, texture })
+        Some(self.preview.borrow().prepare_artwork(resolved, texture))
     }
 
-    pub(super) fn present_preview(
-        &self,
-        frame: MenuFrameContext<'_>,
-        preview: &PreparedPreview,
-        inspection: Option<&mut Vec<UiNodeInspection>>,
-    ) {
-        self.preview
-            .borrow_mut()
-            .present(frame, &preview.resolved, preview.texture, inspection);
-    }
-
-    pub(super) fn paint_equipment_stats(
+    fn paint_equipment_stats(
         &self,
         ui: &ComRc<IUiHost>,
         role: i32,
@@ -1474,8 +1450,18 @@ impl Pal4MenuShell {
         scale: f32,
         inspection: Option<&mut Vec<UiNodeInspection>>,
     ) {
+        self.prepare_equipment_presentation(role, detail, retained)
+            .paint(ui, origin, scale, inspection);
+    }
+
+    pub(super) fn prepare_equipment_presentation(
+        &self,
+        role: i32,
+        detail: i32,
+        retained: bool,
+    ) -> PreparedEquipmentStats {
         let stats = self.prepare_equipment_stats(role, detail, retained);
-        let mut tree = self.equipment_stats.borrow_mut();
+        let mut tree = self.equipment_stats.borrow().clone();
         for node in tree.roots_mut() {
             node.visible = node.rect.width > 0.
                 && node.rect.height > 0.
@@ -1485,9 +1471,30 @@ impl Pal4MenuShell {
                     _ => true,
                 };
         }
+        PreparedEquipmentStats {
+            stats,
+            tree,
+            portraits: self.equipment_portraits.borrow().clone(),
+            levels: self.levels.borrow().clone(),
+        }
+    }
+}
+
+impl PreparedEquipmentStats {
+    pub(super) fn paint(
+        &self,
+        ui: &ComRc<IUiHost>,
+        origin: [f32; 2],
+        scale: f32,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) {
+        let Self {
+            stats,
+            tree,
+            portraits,
+            levels,
+        } = self;
         let frame = tree.artwork_frame(origin, scale, None, None);
-        let portraits = self.equipment_portraits.borrow();
-        let levels = self.levels.borrow();
         tree.paint_frame_with(ui, &frame, &|_, ctx| {
             let painter = NativePainter::for_node(ui, ctx);
             let [w, h] = ctx.logical_size;
@@ -1505,7 +1512,7 @@ impl Pal4MenuShell {
                     }
                 }
                 LEVEL_LABEL => {
-                    if !bitmap_level(&levels, ui, stats.level, bounds, x, y, scale) {
+                    if !bitmap_level(levels, ui, stats.level, bounds, x, y, scale) {
                         painter.clipped(bounds, |painter| {
                             painter.font_label([0.; 2], 0., 1, black, &stats.level.to_string());
                         });
@@ -1535,7 +1542,9 @@ impl Pal4MenuShell {
             tree.append_inspection(&frame, nodes);
         }
     }
+}
 
+impl Pal4MenuShell {
     pub(super) fn paint_status_screen(
         &self,
         context: MenuFrameContext<'_>,
@@ -1669,17 +1678,61 @@ mod tests {
     use super::*;
 
     #[test]
-    fn inventory_cells_replay_after_the_game_source_is_dropped() {
+    fn prepared_equipment_stats_replay_without_the_menu_shell() {
         use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
 
-        let layout = InventoryListLayout::new(Rect {
+        let prepared = {
+            let shell = test_shell(test_catalog());
+            let shell = shell.inner::<Pal4MenuShell>();
+            *shell.equipment_stats.borrow_mut() = UiTree::from_roots(vec![paint_region(
+                LEVEL_LABEL,
+                "EquipmentLevel",
+                Rect {
+                    x: 34.,
+                    y: 42.,
+                    w: 70.,
+                    h: 20.,
+                },
+            )]);
+            shell.prepare_equipment_presentation(0, 0, false)
+        };
+        let (recording, ui) = RecordingUiHost::create();
+        let mut nodes = Vec::new();
+        prepared.paint(&ui, [120., 0.], 1.2, Some(&mut nodes));
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.visible && node.name == "EquipmentLevel")
+        );
+        let expected = std::mem::take(&mut *recording.calls.borrow_mut());
+        assert!(
+            expected
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "1"))
+        );
+        prepared.paint(&ui, [120., 0.], 1.2, None);
+        assert_eq!(*recording.calls.borrow(), expected);
+    }
+
+    #[test]
+    fn prepared_inventory_list_replays_after_the_game_and_controls_are_dropped() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let bounds = Rect {
             x: 10.,
             y: 20.,
             w: 240.,
             h: 120.,
-        });
-        let list = layout.prepare(0, 1, 1, 0., [(3001, 7)]);
-        let rows = {
+        };
+        let (recording, ui) = RecordingUiHost::create();
+        let context = MenuFrameContext {
+            ui: &ui,
+            origin: [50., 70.],
+            scale: 1.2,
+            pointer: UiPointer::disabled(),
+            clock: 0.,
+        };
+        let prepared = {
             let mut catalog = test_catalog();
             catalog.properties.insert(
                 3001,
@@ -1701,23 +1754,14 @@ mod tests {
                 },
             );
             let shell = test_shell(catalog);
-            shell.inner::<Pal4MenuShell>().prepare_rows(1, 0, &list)
+            let mut list = crate::openpal4::inventory_list::InventoryList::new();
+            list.update(context, bounds, 1, 1, 0, 0., false, true, false, |_| {
+                (3001, 7)
+            })
+            .prepare_paint(shell.inner::<Pal4MenuShell>(), context, 1, 0, 3001, -1)
         };
-        let tree = UiTree::from_roots(Vec::from(layout.paint_nodes()));
-        let frame = tree.artwork_frame([50., 70.], 2., None, None);
-        let (recording, ui) = RecordingUiHost::create();
-        let replay = || {
-            rows.paint(
-                &ui,
-                &tree,
-                &frame,
-                &list,
-                0,
-                -1,
-                InventoryScrollbar::new().visuals(),
-            )
-        };
-        replay();
+        recording.calls.borrow_mut().clear();
+        prepared.paint(&ui);
         let first = std::mem::take(&mut *recording.calls.borrow_mut());
         for expected in ["Test herb", "7"] {
             assert!(
@@ -1727,7 +1771,7 @@ mod tests {
                 "missing prepared cell text {expected}"
             );
         }
-        replay();
+        prepared.paint(&ui);
         assert_eq!(*recording.calls.borrow(), first);
     }
 

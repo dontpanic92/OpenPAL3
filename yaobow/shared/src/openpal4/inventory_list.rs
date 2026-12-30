@@ -9,7 +9,9 @@ use radiance::{
 
 use super::{
     inventory_layout::{InventoryListFrame, InventoryListLayout},
-    menu_shell::{InventoryScrollbar, InventoryScrollbarVisuals, Pal4MenuShell},
+    menu_shell::{
+        InventoryRowsPaint, InventoryScrollbar, InventoryScrollbarVisuals, Pal4MenuShell,
+    },
     native_ui::{MenuFrameContext, Rect},
 };
 
@@ -31,13 +33,22 @@ pub(super) struct InventoryList {
 
 pub(super) struct InventoryListUpdate {
     layout: InventoryListFrame,
-    frame: UiTreeFrame,
     scroll_visuals: InventoryScrollbarVisuals,
     pub(super) first: i32,
     pub(super) offset: f32,
     pub(super) marked: Option<i32>,
     pub(super) hovered: Option<i32>,
     pub(super) activated: bool,
+}
+
+pub(super) struct PreparedInventoryList {
+    layout: InventoryListFrame,
+    tree: UiTree,
+    frame: UiTreeFrame,
+    rows: InventoryRowsPaint,
+    marked: i32,
+    hovered: i32,
+    scroll_visuals: InventoryScrollbarVisuals,
 }
 
 impl InventoryList {
@@ -86,10 +97,18 @@ impl InventoryList {
         first: i32,
         offset: f32,
         frozen_window: bool,
+        enabled: bool,
         moved: bool,
         cell: impl FnMut(i32) -> (i32, i32),
     ) -> InventoryListUpdate {
-        let pointer = frame.pointer;
+        if !enabled {
+            self.reset();
+        }
+        let pointer = if enabled {
+            frame.pointer
+        } else {
+            UiPointer::disabled()
+        };
         let layout = InventoryListLayout::new(list);
         let geometry = layout.scrollbar(count, offset);
         let over_scrollbar = geometry.contains(pointer.x, pointer.y);
@@ -131,7 +150,7 @@ impl InventoryList {
         } else {
             None
         };
-        let (resolved, activated) = self.update_rows(
+        let activated = self.update_rows(
             frame,
             UiPointer {
                 wheel: 0.,
@@ -140,10 +159,10 @@ impl InventoryList {
             &layout,
             offset,
             dragging,
+            enabled,
         );
         InventoryListUpdate {
             layout,
-            frame: resolved,
             scroll_visuals: self.scrollbar.visuals(),
             first,
             offset,
@@ -160,12 +179,12 @@ impl InventoryList {
         layout: &InventoryListFrame,
         offset: f32,
         dragging: bool,
-    ) -> (UiTreeFrame, bool) {
+        enabled: bool,
+    ) -> bool {
         for (id, r) in layout.layout.paint_bounds() {
-            self.tree
-                .node_mut(id)
-                .expect("retained inventory region")
-                .rect = UiRect::new(r.x, r.y, r.w, r.h);
+            let node = self.tree.node_mut(id).expect("retained inventory region");
+            node.rect = UiRect::new(r.x, r.y, r.w, r.h);
+            node.enabled = enabled;
         }
         let first = layout.first as usize;
         self.rows.bind_range(
@@ -204,11 +223,10 @@ impl InventoryList {
             }
             inspector.record(nodes, layout, offset, dragging, events.iter());
         }
-        let activated = pointer.released
+        pointer.released
             && events
                 .iter()
-                .any(|event| matches!(event, UiEvent::Clicked { .. }));
-        (resolved, activated)
+                .any(|event| matches!(event, UiEvent::Clicked { .. }))
     }
 
     pub(super) fn finish_inspection(
@@ -225,7 +243,12 @@ impl InventoryList {
             }
             #[cfg(feature = "agent")]
             if let Some(collector) = collector {
-                inspector.collect(collector, layers, hovered);
+                inspector.collect(
+                    collector,
+                    layers,
+                    hovered,
+                    super::agent_ui_inspection::BoundsSpace::Local(frame.origin, frame.scale),
+                );
             }
         }
     }
@@ -257,18 +280,17 @@ impl InventoryList {
     }
 }
 
-impl InventoryList {
-    pub(super) fn paint(
-        &self,
-        update: InventoryListUpdate,
+impl InventoryListUpdate {
+    pub(super) fn prepare_paint(
+        self,
         shell: &Pal4MenuShell,
-        ui: &ComRc<IUiHost>,
+        context: MenuFrameContext<'_>,
         tab: i32,
         role: i32,
         marked: i32,
         hovered: i32,
-    ) {
-        let marked_index = update
+    ) -> PreparedInventoryList {
+        let marked = self
             .layout
             .rows
             .iter()
@@ -279,14 +301,95 @@ impl InventoryList {
                     .map(|_| row.index)
             })
             .unwrap_or(-1);
-        shell.prepare_rows(tab, role, &update.layout).paint(
+        let rows = shell.prepare_rows(tab, role, &self.layout);
+        let tree = UiTree::from_roots(Vec::from(self.layout.layout.paint_nodes()));
+        let frame = tree.artwork_frame(context.origin, context.scale, None, None);
+        PreparedInventoryList {
+            layout: self.layout,
+            tree,
+            frame,
+            rows,
+            marked,
+            hovered,
+            scroll_visuals: self.scroll_visuals,
+        }
+    }
+}
+
+impl PreparedInventoryList {
+    pub(super) fn paint(&self, ui: &ComRc<IUiHost>) {
+        self.rows.paint(
             ui,
             &self.tree,
-            &update.frame,
-            &update.layout,
-            marked_index,
-            hovered,
-            update.scroll_visuals,
+            &self.frame,
+            &self.layout,
+            self.marked,
+            self.hovered,
+            self.scroll_visuals,
         );
+    }
+
+    #[cfg(feature = "agent")]
+    pub(super) fn inspect(&self) -> Vec<radiance::ui::UiNodeInspection> {
+        self.tree.inspect_frame(&self.frame)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+
+    #[test]
+    fn disabling_the_list_cancels_capture_and_ignores_wheel() {
+        let (_, ui) = RecordingUiHost::create();
+        let frame = MenuFrameContext {
+            ui: &ui,
+            origin: [120., 60.],
+            scale: 1.5,
+            pointer: UiPointer::disabled(),
+            clock: 0.,
+        };
+        let bounds = Rect {
+            x: 10.,
+            y: 20.,
+            w: 240.,
+            h: 120.,
+        };
+        let mut list = InventoryList::new();
+        let mut update = |pointer, enabled| {
+            list.update(
+                frame.with_pointer(pointer),
+                bounds,
+                2,
+                20,
+                0,
+                0.,
+                false,
+                enabled,
+                true,
+                |index| (3501 + index, 1),
+            )
+        };
+        let press = UiPointer::new([40., 58.], true, true);
+        assert_eq!(update(press, true).marked, Some(3501));
+        let held = UiPointer {
+            clicked: false,
+            wheel: -1.,
+            ..press
+        };
+        let disabled = update(held, false);
+        assert_eq!(disabled.offset, 0.);
+        assert_eq!(disabled.hovered, None);
+        let release = UiPointer {
+            x: 40.,
+            y: 58.,
+            released: true,
+            ..UiPointer::default()
+        };
+        assert!(!update(release, true).activated);
+        update(press, true);
+        assert!(update(release, true).activated);
+        assert!(update(held, true).offset > 0.);
     }
 }

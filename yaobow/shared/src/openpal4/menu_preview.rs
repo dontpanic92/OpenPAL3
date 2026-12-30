@@ -32,6 +32,27 @@ pub(super) struct PreviewGesture {
     viewport: ([f32; 2], f32),
 }
 
+pub(super) struct PreparedPreview {
+    tree: UiTree,
+    frame: UiTreeFrame,
+    pub(super) texture: i32,
+}
+
+impl PreparedPreview {
+    pub(super) fn paint(
+        &self,
+        ui: &ComRc<radiance::comdef::IUiHost>,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) {
+        self.tree.paint_frame(ui, &self.frame);
+        if self.texture != 0
+            && let Some(nodes) = inspection
+        {
+            self.tree.append_inspection(&self.frame, nodes);
+        }
+    }
+}
+
 impl Default for PreviewGesture {
     fn default() -> Self {
         Self {
@@ -106,19 +127,13 @@ impl PreviewGesture {
         ))
     }
 
-    pub(super) fn present(
-        &mut self,
-        frame: MenuFrameContext<'_>,
-        resolved: &UiTreeFrame,
-        texture: i32,
-        inspection: Option<&mut Vec<UiNodeInspection>>,
-    ) {
-        self.tree.set_texture(0, (texture != 0).then_some(texture));
-        self.tree.paint_frame(frame.ui, resolved);
-        if texture != 0
-            && let Some(nodes) = inspection
-        {
-            nodes.extend(self.tree.inspect_frame(resolved));
+    pub(super) fn prepare_artwork(&self, frame: UiTreeFrame, texture: i32) -> PreparedPreview {
+        let mut tree = self.tree.clone();
+        tree.set_texture(0, (texture != 0).then_some(texture));
+        PreparedPreview {
+            tree,
+            frame,
+            texture,
         }
     }
 
@@ -428,21 +443,18 @@ mod tests {
             pointer: UiPointer::new([20., 30.], true, true),
         };
         let mut gesture = PreviewGesture::default();
-        let (resolved, _) = gesture
-            .prepare(
-                frame,
-                1,
-                Rect {
-                    x: 10.,
-                    y: 20.,
-                    w: 60.,
-                    h: 40.,
-                },
-            )
-            .unwrap();
+        let area = Rect {
+            x: 10.,
+            y: 20.,
+            w: 60.,
+            h: 40.,
+        };
+        let (resolved, _) = gesture.prepare(frame, 1, area).unwrap();
         assert!(gesture.tree.inspect_frame(&resolved)[0].captured);
         let mut nodes = Vec::new();
-        gesture.present(frame, &resolved, 17, Some(&mut nodes));
+        gesture
+            .prepare_artwork(resolved, 17)
+            .paint(frame.ui, Some(&mut nodes));
         assert_eq!(nodes[0].bounds, UiRect::new(120., 100., 120., 80.));
         assert!(recording.calls.borrow().iter().any(|call| matches!(
             call, UiCall::ImageRect { x0, y0, x1, y1, .. }
@@ -450,7 +462,10 @@ mod tests {
         )));
         recording.calls.borrow_mut().clear();
         nodes.clear();
-        gesture.present(frame, &resolved, 0, Some(&mut nodes));
+        let (resolved, _) = gesture.prepare(frame, 1, area).unwrap();
+        gesture
+            .prepare_artwork(resolved, 0)
+            .paint(frame.ui, Some(&mut nodes));
         assert!(nodes.is_empty());
         assert!(
             !recording

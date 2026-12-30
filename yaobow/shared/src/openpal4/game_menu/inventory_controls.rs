@@ -1,17 +1,14 @@
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{
-        ControlKind, UiEvent, UiLayeredPointer, UiNode, UiNodeInspection, UiPointer, UiRect,
-        UiTree, UiTreeFrame,
-    },
+    ui::{ControlKind, UiEvent, UiLayeredPointer, UiNode, UiPointer, UiRect, UiTree, UiTreeFrame},
 };
 
 use super::{NativeLayout, Rect};
 use crate::openpal4::{
     comdef::IPal4MenuState,
     menu_state::Pal4MenuState,
-    native_ui::{MenuFrameContext, Sprite, hit_button},
+    native_ui::{Sprite, hit_button},
 };
 
 const PROPERTY: [&str; 6] = [
@@ -185,22 +182,13 @@ impl InventoryControls {
         }
     }
 
-    pub(super) fn paint_category_title(
-        &mut self,
-        frame: MenuFrameContext<'_>,
-        category: i32,
-        inspection: Option<&mut Vec<UiNodeInspection>>,
-    ) {
-        let title = &mut self.categories.title;
+    pub(super) fn prepare_category_title(&self, category: i32) -> UiTree {
+        let mut title = self.categories.title.clone();
         let sprite = self.categories.titles.get((category + 1) as usize);
         let node = &mut title.roots_mut()[0];
         node.visible = sprite.is_some_and(|sprite| sprite.texture() != 0);
         node.visual = sprite.map(Sprite::to_ui_visual).unwrap_or_default();
-        let resolved = title.artwork_frame(frame.origin, frame.scale, None, None);
-        title.paint_frame(frame.ui, &resolved);
-        if let Some(nodes) = inspection {
-            *nodes = title.inspect_frame(&resolved);
-        }
+        title
     }
 
     pub(super) fn reset(&mut self) {

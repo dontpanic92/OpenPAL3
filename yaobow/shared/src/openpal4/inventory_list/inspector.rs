@@ -13,6 +13,8 @@ const EVENT_LIMIT: usize = 5;
 pub(in crate::openpal4) struct InventoryLayers {
     pub(in crate::openpal4) toolbar: Vec<UiNodeInspection>,
     pub(in crate::openpal4) controls: Vec<UiNodeInspection>,
+    #[cfg(feature = "agent")]
+    pub(in crate::openpal4) list_art: Vec<UiNodeInspection>,
     pub(in crate::openpal4) category_title: Vec<UiNodeInspection>,
     pub(in crate::openpal4) role_name: Vec<UiNodeInspection>,
     pub(in crate::openpal4) details: Vec<UiNodeInspection>,
@@ -142,18 +144,18 @@ impl InventoryInspector {
         collector: &mut InspectionCollector<'_>,
         layers: &InventoryLayers,
         hovered: i32,
+        space: BoundsSpace,
     ) {
         let ui_rect = |r: Rect| UiRect::new(r.x, r.y, r.w, r.h);
         for node in self.nodes.iter().filter(|node| node.interactive) {
             collector.add_inventory_row(
                 node,
                 self.row_for(node).map(|(row, hover)| (row, ui_rect(hover))),
+                space,
             );
         }
-        for node in self.nodes.iter().filter(|node| node.custom_paint) {
-            collector.add_layer("list", std::slice::from_ref(node), BoundsSpace::MenuLocal);
-        }
-        collector.add_layer("controls", &layers.controls, BoundsSpace::MenuLocal);
+        collector.add_layer("list", &layers.list_art, BoundsSpace::Screen);
+        collector.add_layer("controls", &layers.controls, space);
         for (layer, nodes) in [
             ("inventory_category", &layers.category_title),
             ("equipment_role", &layers.role_name),
@@ -172,9 +174,9 @@ impl InventoryInspector {
             equipment_focus: layers.equipment_focus,
             details_item: layers.details_item,
             preview_item: layers.preview_item,
-            hover_bounds: collector.local_bounds(ui_rect(self.hover)),
-            activation_bounds: collector.local_bounds(ui_rect(self.activation)),
-            paint_clip: collector.local_bounds(ui_rect(self.paint_clip)),
+            hover_bounds: space.bounds(ui_rect(self.hover)),
+            activation_bounds: space.bounds(ui_rect(self.activation)),
+            paint_clip: space.bounds(ui_rect(self.paint_clip)),
             events: self.events.iter().cloned().collect(),
         });
     }

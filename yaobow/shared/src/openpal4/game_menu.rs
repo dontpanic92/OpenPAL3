@@ -1,4 +1,7 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use crosscom::ComRc;
 use radiance::{comdef::IUiHost, ui::UiPointer};
@@ -8,10 +11,12 @@ use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 use super::agent_ui_inspection::{InspectionCollector, supports_inspection};
 use super::{
     comdef::{IPal4GameMenu, IPal4GameMenuImpl, IPal4MenuState},
-    inventory_list::{InventoryLayers, InventoryList},
+    inventory_list::{InventoryLayers, InventoryList, PreparedInventoryList},
+    menu_preview::PreparedPreview,
     menu_shell::Pal4MenuShell,
     native_ui::{
-        MenuFrameContext, MenuPreview, MenuScreenAction, MenuScreenResult, NativeLayout, Rect,
+        MenuFrameContext, MenuPreview, MenuScreenAction, MenuScreenResult, NativeLayout,
+        PreparedMenuArtwork, Rect,
     },
     ui_action::ui_action,
 };
@@ -22,7 +27,7 @@ pub(super) mod menu_toolbar;
 use inventory_controls::{
     EquipmentControlsState, InventoryClick, InventoryControls, InventoryControlsFrame,
 };
-use inventory_details::{InventoryPreview, ItemDetails};
+use inventory_details::{InventoryPreview, ItemDetails, PreparedItemDetails, PreparedItemHeading};
 use menu_toolbar::{MenuToolbar, ToolbarAction, ToolbarLayer, ToolbarPart};
 
 #[derive(Clone, Copy)]
@@ -82,6 +87,87 @@ enum MenuInputOwner {
     Help,
 }
 
+#[derive(Clone, Copy)]
+struct EquipmentPanel {
+    offset: [f32; 2],
+    list_enabled: bool,
+    details_visible: bool,
+    visible: bool,
+}
+
+impl Default for EquipmentPanel {
+    fn default() -> Self {
+        Self {
+            offset: [0.; 2],
+            list_enabled: true,
+            details_visible: true,
+            visible: true,
+        }
+    }
+}
+
+#[derive(Default)]
+struct PreparedInventoryScreen {
+    artwork: Option<PreparedMenuArtwork>,
+    body: Option<PreparedInventoryBody>,
+}
+
+impl PreparedInventoryScreen {
+    fn paint_artwork(&self, ui: &ComRc<IUiHost>) {
+        if let Some(artwork) = &self.artwork {
+            artwork.paint(ui);
+        }
+    }
+
+    fn paint_body(&self, ui: &ComRc<IUiHost>, mut inspection: Option<&mut InventoryLayers>) {
+        let Some(body) = &self.body else { return };
+        let frame = MenuFrameContext {
+            ui,
+            origin: body.origin,
+            scale: body.scale,
+            pointer: UiPointer::disabled(),
+            clock: 0.,
+        };
+        if let Some(heading) = &body.heading {
+            heading.paint(
+                frame,
+                inspection.as_deref_mut().map(|layers| {
+                    if body.equipment {
+                        &mut layers.role_name
+                    } else {
+                        &mut layers.category_title
+                    }
+                }),
+            );
+        }
+        body.list.paint(frame.ui);
+        #[cfg(feature = "agent")]
+        if let Some(layers) = inspection.as_deref_mut() {
+            layers.list_art = body.list.inspect();
+        }
+        let (detail_nodes, stats_nodes) =
+            inspection.as_deref_mut().map_or((None, None), |layers| {
+                (Some(&mut layers.details), Some(&mut layers.equipment_stats))
+            });
+        if let Some(details) = &body.details {
+            details.paint(frame, detail_nodes, stats_nodes);
+        }
+        if let Some(preview) = &body.preview {
+            preview.paint(frame.ui, inspection.map(|layers| &mut layers.preview));
+        }
+    }
+}
+
+struct PreparedInventoryBody {
+    origin: [f32; 2],
+    scale: f32,
+    equipment: bool,
+    heading: Option<PreparedItemHeading>,
+    list: PreparedInventoryList,
+    details: Option<PreparedItemDetails>,
+    preview: Option<PreparedPreview>,
+}
+
 impl MenuInputOwner {
     fn admits(self, layer: Self, pointer: UiPointer) -> UiPointer {
         if self == layer {
@@ -110,6 +196,7 @@ struct State {
     scroll: f32,
     clock: f32,
     pointer: [f32; 2],
+    panel_offset: [f32; 2],
     minimap: bool,
 }
 impl Default for State {
@@ -132,6 +219,7 @@ impl Default for State {
             scroll: 0.,
             clock: 0.,
             pointer: [-1., -1.],
+            panel_offset: [0.; 2],
             minimap: true,
         }
     }
@@ -156,6 +244,7 @@ pub(crate) struct Pal4GameMenu {
     inventory_list: RefCell<InventoryList>,
     item_details: ItemDetails,
     inventory_preview: InventoryPreview,
+    equipment_panel: Cell<EquipmentPanel>,
     state: RefCell<State>,
 }
 
@@ -254,6 +343,7 @@ impl Pal4GameMenu {
             inventory_list: RefCell::new(InventoryList::new()),
             item_details,
             inventory_preview,
+            equipment_panel: Cell::new(EquipmentPanel::default()),
             state: RefCell::new(State::default()),
         })
     }
@@ -485,7 +575,12 @@ impl Pal4GameMenu {
             ..
         } = controls;
         if let Some(slot) = hovered_slot {
-            if [controls_pointer.x, controls_pointer.y] != state.pointer {
+            if [controls_pointer.x, controls_pointer.y]
+                != [
+                    state.pointer[0] - state.panel_offset[0],
+                    state.pointer[1] - state.panel_offset[1],
+                ]
+            {
                 state.highlight = -1;
             }
             if controls_pointer.released && state.focus >= 0 {
@@ -543,37 +638,25 @@ impl Pal4GameMenu {
         }
     }
 
-    fn paint_items(
+    fn prepare_items(
         &self,
         frame: MenuFrameContext<'_>,
         state: &mut State,
         tab: i32,
+        panel: EquipmentPanel,
         mut inspection: Option<&mut InventoryLayers>,
-    ) -> MenuScreenResult {
-        let MenuFrameContext {
-            ui,
-            pointer: list_pointer,
-            ..
-        } = frame;
+    ) -> PreparedInventoryBody {
+        let list_pointer = frame.pointer;
         let art = if tab == 1 { self.art(1) } else { self.art(2) };
-        if tab == 1 {
-            self.inventory_controls.borrow_mut().paint_category_title(
-                frame,
-                state.category,
-                inspection
-                    .as_deref_mut()
-                    .map(|layers| &mut layers.category_title),
-            );
+        let heading = if tab == 1 {
+            Some(PreparedItemHeading::artwork(
+                self.inventory_controls
+                    .borrow()
+                    .prepare_category_title(state.category),
+            ))
         } else {
-            self.item_details.paint_role_name(
-                frame,
-                &self.game,
-                state.role,
-                inspection
-                    .as_deref_mut()
-                    .map(|layers| &mut layers.role_name),
-            );
-        }
+            self.item_details.prepare_role_name(&self.game, state.role)
+        };
         let list = art.rect(if tab == 1 { "PropertyList" } else { "List" });
         let portable = self.game.portable_save_active();
         let count = if portable {
@@ -589,7 +672,12 @@ impl Pal4GameMenu {
             state.first,
             state.scroll,
             portable,
-            [list_pointer.x, list_pointer.y] != state.pointer,
+            panel.list_enabled,
+            [list_pointer.x, list_pointer.y]
+                != [
+                    state.pointer[0] - state.panel_offset[0],
+                    state.pointer[1] - state.panel_offset[1],
+                ],
             |index| {
                 let id = self.row(state, tab, index);
                 let quantity = if tab == 1 && id > 0 {
@@ -612,20 +700,19 @@ impl Pal4GameMenu {
             state.hovered = hovered;
         }
         let activated = update.activated;
-        self.inventory_list.borrow().paint(
-            update,
-            self.shell.inner::<Pal4MenuShell>(),
-            ui,
-            tab,
-            state.role,
-            state.marked,
-            state.hovered,
-        );
+        let shell = self.shell.inner::<Pal4MenuShell>();
+        let list = update.prepare_paint(shell, frame, tab, state.role, state.marked, state.hovered);
         if activated {
             // Retail activates the hovered item, even if keyboard navigation moved it.
             let hovered = self.row(state, tab, state.hovered);
             if hovered > 0 {
-                self.open_actions(state, tab, hovered, list_pointer.x, list_pointer.y);
+                self.open_actions(
+                    state,
+                    tab,
+                    hovered,
+                    list_pointer.x + panel.offset[0],
+                    list_pointer.y + panel.offset[1],
+                );
             }
         }
         let id = if portable {
@@ -647,23 +734,18 @@ impl Pal4GameMenu {
             id
         };
         if let Some(layers) = inspection.as_mut() {
-            layers.details_item = (detail > 0).then_some(detail);
+            layers.details_item = (panel.details_visible && detail > 0).then_some(detail);
         }
-        let (detail_nodes, stats_nodes) =
-            inspection.as_deref_mut().map_or((None, None), |layers| {
-                (Some(&mut layers.details), Some(&mut layers.equipment_stats))
-            });
-        self.item_details.paint(
-            frame,
-            &self.game,
-            &self.shell,
-            tab == 2,
-            state.role,
-            detail,
-            state.detail > 0,
-            detail_nodes,
-            stats_nodes,
-        );
+        let details = panel.details_visible.then(|| {
+            self.item_details.prepare(
+                &self.game,
+                &self.shell,
+                tab == 2,
+                state.role,
+                detail,
+                state.detail > 0,
+            )
+        });
         let preview = if !portable {
             let preview = if id > 0 {
                 id
@@ -679,9 +761,32 @@ impl Pal4GameMenu {
         } else {
             None
         };
-        MenuScreenResult {
+        let preview = match preview {
+            Some(MenuPreview::Show { item, area }) => {
+                let pointer = if self.actions.active() {
+                    UiPointer::disabled()
+                } else {
+                    frame.pointer
+                };
+                shell.prepare_preview(frame.with_pointer(pointer), item, area)
+            }
+            Some(MenuPreview::Reset) => {
+                self.shell.reset_preview();
+                None
+            }
+            None => {
+                shell.cancel_preview_gesture();
+                None
+            }
+        };
+        PreparedInventoryBody {
+            origin: frame.origin,
+            scale: frame.scale,
+            equipment: tab == 2,
+            heading,
+            list,
+            details,
             preview,
-            ..MenuScreenResult::default()
         }
     }
 }
@@ -778,6 +883,10 @@ impl IPal4GameMenuImpl for Pal4GameMenu {
             }
             _ => {}
         }
+        let panel = self.equipment_panel.get();
+        if tab == 2 && !panel.visible {
+            return;
+        }
         self.ensure(&mut state);
         if tab == 2 {
             if self.input.key_pressed(52) {
@@ -836,6 +945,19 @@ impl IPal4GameMenuImpl for Pal4GameMenu {
                     return;
                 }
             }
+        }
+        if tab == 2 && !panel.list_enabled {
+            let direction = self.shell.role_direction(self.input.clone(), tab);
+            if direction != 0 {
+                self.next_role(&mut state, direction);
+            } else if self.input.key_pressed(39) {
+                self.next_role(&mut state, -1);
+                state.header = 1;
+            } else if self.input.key_pressed(41) {
+                self.next_role(&mut state, 1);
+                state.header = 2;
+            }
+            return;
         }
         if tab == 2 && self.game.inventory_count(tab, state.category) > 0 {
             if state.header != 0 && state.focus < 0 {
@@ -1092,28 +1214,42 @@ impl Pal4GameMenu {
             .as_ref()
             .map_or_else(UiPointer::disabled, |(pointer, _, _)| *pointer);
         let click = toolbar.as_ref().and_then(|(_, click, _)| *click);
-        let controls = (active_menu && (matches!(tab, 1 | 2) || portable)).then(|| {
-            self.inventory_controls.borrow_mut().update(
-                ui,
-                body_pointer,
-                &self.game,
-                state.category,
-                (tab == 2).then(|| EquipmentControlsState {
-                    role: state.role,
-                    header: state.header,
-                    focused_slot: if state.focus >= 0 {
-                        self.shell.equipment_position(state.highlight)
-                    } else {
-                        -1
-                    },
-                }),
-                [x, y] != state.pointer,
-            )
-        });
-        let screen = frame.with_pointer(
+        let panel = if tab == 2 {
+            self.equipment_panel.get()
+        } else {
+            EquipmentPanel::default()
+        };
+        if state.panel_offset != panel.offset || !panel.visible {
+            self.inventory_list.borrow_mut().reset();
+            self.inventory_controls.borrow_mut().reset();
+            shell.cancel_preview_gesture();
+        }
+        let panel_frame = frame
+            .with_pointer(body_pointer)
+            .translated_panel(panel.offset);
+        let controls =
+            (active_menu && panel.visible && (matches!(tab, 1 | 2) || portable)).then(|| {
+                self.inventory_controls.borrow_mut().update(
+                    ui,
+                    panel_frame.pointer,
+                    &self.game,
+                    state.category,
+                    (tab == 2).then(|| EquipmentControlsState {
+                        role: state.role,
+                        header: state.header,
+                        focused_slot: if state.focus >= 0 {
+                            self.shell.equipment_position(state.highlight)
+                        } else {
+                            -1
+                        },
+                    }),
+                    [x, y] != state.pointer || panel.offset != state.panel_offset,
+                )
+            });
+        let screen = panel_frame.with_pointer(
             controls
                 .as_ref()
-                .map_or(body_pointer, |controls| controls.list_pointer),
+                .map_or(panel_frame.pointer, |controls| controls.list_pointer),
         );
         if let (Some(layers), Some(controls)) = (&mut inspection, &controls) {
             layers.controls = self
@@ -1125,6 +1261,7 @@ impl Pal4GameMenu {
         let mut forging_command = None;
         let mut system_command = None;
         let mut result = MenuScreenResult::default();
+        let mut inventory = PreparedInventoryScreen::default();
         let (mut item_modal, mut item_command) = (None, None);
         for &layer in composition {
             match layer {
@@ -1150,7 +1287,7 @@ impl Pal4GameMenu {
                         continue;
                     }
                     if let Some(layers) = inspection.as_mut() {
-                        layers.toolbar = toolbar.inspect_local(toolbar_frame, frame);
+                        layers.toolbar = toolbar.inspect_local(toolbar_frame, panel_frame);
                     }
                     #[cfg(feature = "agent")]
                     if let Some(collector) = collector.as_mut() {
@@ -1182,22 +1319,33 @@ impl Pal4GameMenu {
                     );
                 }
                 MenuLayer::InventoryArtwork => {
+                    if !panel.visible {
+                        continue;
+                    }
                     if let Some(controls) = &controls {
                         let index = if tab == 1 || portable { 1 } else { 2 };
                         if let Some(layout) = &self.layouts[index] {
-                            shell.paint_retained_art(
-                                frame,
+                            inventory.artwork = Some(shell.prepare_retained_art(
+                                panel_frame,
                                 layout,
                                 index as i32,
                                 (
                                     self.inventory_controls.borrow().tree(tab == 2),
                                     &controls.frame,
                                 ),
-                            );
+                            ));
+                            inventory.paint_artwork(ui);
                         }
                     }
                 }
                 MenuLayer::Screen => {
+                    if !panel.visible {
+                        #[cfg(feature = "agent")]
+                        if let Some(collector) = collector.as_mut() {
+                            collector.mark_screen();
+                        }
+                        continue;
+                    }
                     let screen = screen.with_pointer(owner.admits(Owner::Body, screen.pointer));
                     result = match tab {
                         6 => {
@@ -1205,11 +1353,16 @@ impl Pal4GameMenu {
                             if portable && let Some(collector) = collector.as_mut() {
                                 collector.set_blocker("Portable save");
                             }
-                            let result = if portable {
-                                self.paint_items(screen, &mut state, 1, inspection.as_mut())
-                            } else {
-                                MenuScreenResult::default()
-                            };
+                            if portable {
+                                inventory.body = Some(self.prepare_items(
+                                    screen,
+                                    &mut state,
+                                    1,
+                                    panel,
+                                    inspection.as_mut(),
+                                ));
+                                inventory.paint_body(ui, inspection.as_mut());
+                            }
                             system_command = Some(
                                 self.system
                                     .inner::<super::system_menu::Pal4SystemMenu>()
@@ -1227,7 +1380,7 @@ impl Pal4GameMenu {
                                         collector.as_mut(),
                                     ),
                             );
-                            result
+                            MenuScreenResult::default()
                         }
                         3 => self
                             .magic
@@ -1265,7 +1418,17 @@ impl Pal4GameMenu {
                             #[cfg(feature = "agent")]
                             collector.as_mut(),
                         ),
-                        _ => self.paint_items(screen, &mut state, tab, inspection.as_mut()),
+                        _ => {
+                            inventory.body = Some(self.prepare_items(
+                                screen,
+                                &mut state,
+                                tab,
+                                panel,
+                                inspection.as_mut(),
+                            ));
+                            inventory.paint_body(ui, inspection.as_mut());
+                            MenuScreenResult::default()
+                        }
                     };
                     if owner == Owner::Body && self.actions.active() {
                         owner = Owner::ItemModal;
@@ -1276,15 +1439,15 @@ impl Pal4GameMenu {
                                 screen.with_pointer(owner.admits(Owner::Body, screen.pointer));
                             if let Some(preview) = shell.prepare_preview(preview_frame, item, area)
                             {
-                                shell.present_preview(
-                                    preview_frame,
-                                    &preview,
+                                preview.paint(
+                                    preview_frame.ui,
                                     inspection.as_mut().map(|layers| &mut layers.preview),
                                 );
                             }
                         }
                         Some(MenuPreview::Reset) => self.shell.reset_preview(),
-                        None => shell.cancel_preview_gesture(),
+                        None if inventory.body.is_none() => shell.cancel_preview_gesture(),
+                        None => {}
                     }
                 }
                 MenuLayer::ItemModal => {
@@ -1356,7 +1519,7 @@ impl Pal4GameMenu {
         }
         let inspecting = inspection.is_some();
         if active_menu && self.game.active_tab() == tab {
-            if let Some(mut layers) = inspection {
+            if let Some(mut layers) = inspection.filter(|_| panel.visible) {
                 layers.input_blocker = match owner {
                     Owner::Help => Some("Help"),
                     Owner::PortableSave => Some("Portable save"),
@@ -1365,7 +1528,7 @@ impl Pal4GameMenu {
                 };
                 layers.equipment_focus = (tab == 2 && state.focus >= 0).then_some(state.focus);
                 self.inventory_list.borrow_mut().finish_inspection(
-                    frame,
+                    panel_frame,
                     state.hovered,
                     &layers,
                     #[cfg(feature = "agent")]
@@ -1393,6 +1556,7 @@ impl Pal4GameMenu {
             if self.game.active_tab() != tab {
                 state.mouse = down;
                 state.pointer = [x, y];
+                state.panel_offset = panel.offset;
                 return;
             }
             if let Some(command) = forging_command {
@@ -1433,6 +1597,7 @@ impl Pal4GameMenu {
         }
         state.mouse = down;
         state.pointer = [x, y];
+        state.panel_offset = panel.offset;
     }
 }
 
@@ -2922,6 +3087,7 @@ mod tests {
                 .find(|node| node["layer"] == "list" && node["name"] == "InventoryListContent")
                 .unwrap();
             assert_eq!(body["custom_paint"], true);
+            assert!(body["paint_order"].is_number());
             for (bound, clip) in body["bounds"]
                 .as_array()
                 .unwrap()
@@ -3221,6 +3387,57 @@ mod tests {
         assert_eq!(panel.state.borrow().role, 0);
         let (right_x, right_y) = center(2, "BtnRightArrow");
         #[cfg(feature = "agent")]
+        let stock_equipment = inspect();
+        let [dx, dy] = [32., 48.];
+        panel.equipment_panel.set(EquipmentPanel {
+            offset: [dx, dy],
+            ..EquipmentPanel::default()
+        });
+        #[cfg(feature = "agent")]
+        {
+            let [dx_px, dy_px] = [dx * scale, dy * scale];
+            move_pointer(right_x, right_y);
+            menu.render(ui.clone(), 0.);
+            let translated = inspect();
+            let node = |snapshot: &serde_json::Value, layer, name| {
+                snapshot["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|node| node["layer"] == layer && node["name"] == name)
+                    .unwrap()
+                    .clone()
+            };
+            for (layer, name) in [
+                ("controls", "BtnRightArrow"),
+                ("list", "InventoryListContent"),
+                ("list", "InventoryListScrollbar"),
+                ("equipment_role", "EquipmentRoleName"),
+                ("equipment_stats", "EquipmentLevel"),
+                ("toolbar", "Equipment"),
+            ] {
+                let before = node(&stock_equipment, layer, name);
+                let after = node(&translated, layer, name);
+                let shift = if layer == "toolbar" {
+                    [0.; 4]
+                } else {
+                    [dx_px, dy_px, 0., 0.]
+                };
+                for (i, delta) in shift.into_iter().enumerate() {
+                    let observed = after["bounds"][i].as_f64().unwrap()
+                        - before["bounds"][i].as_f64().unwrap();
+                    assert!(
+                        (observed - f64::from(delta)).abs() < 0.01,
+                        "{layer}/{name} component {i}"
+                    );
+                }
+            }
+            assert_eq!(
+                node(&translated, "controls", "BtnRightArrow")["hovered"],
+                false
+            );
+        }
+        #[cfg(feature = "agent")]
         let slot_state = || {
             inspect()["nodes"]
                 .as_array()
@@ -3231,8 +3448,65 @@ mod tests {
                 .as_bool()
                 .unwrap()
         };
+        click(right_x + dx, right_y + dy);
+        assert_eq!(panel.state.borrow().role, 2);
+        panel.state.borrow_mut().detail = hat;
+        menu.render(ui.clone(), 0.);
+        #[cfg(feature = "agent")]
+        assert!(
+            inspect()["nodes"].as_array().unwrap().iter().any(|node| {
+                node["layer"] == "details" && node["name"] == "InventoryDescription"
+            })
+        );
+        let selection = panel.state.borrow().selected;
+        panel.equipment_panel.set(EquipmentPanel {
+            list_enabled: false,
+            details_visible: false,
+            ..EquipmentPanel::default()
+        });
+        input.borrow().tap(Key::Down);
+        menu.tick();
+        input.borrow().end_frame();
+        assert_eq!(panel.state.borrow().selected, selection);
+        menu.render(ui.clone(), 0.);
+        #[cfg(feature = "agent")]
+        {
+            let snapshot = inspect();
+            let nodes = snapshot["nodes"].as_array().unwrap();
+            assert!(nodes.iter().any(|node| node["layer"] == "list"));
+            assert!(
+                !nodes.iter().any(|node| {
+                    node["layer"] == "details" || node["layer"] == "equipment_stats"
+                })
+            );
+        }
+        panel.equipment_panel.set(EquipmentPanel {
+            visible: false,
+            ..EquipmentPanel::default()
+        });
         click(right_x, right_y);
         assert_eq!(panel.state.borrow().role, 2);
+        #[cfg(feature = "agent")]
+        {
+            let snapshot = inspect();
+            let nodes = snapshot["nodes"].as_array().unwrap();
+            assert!(nodes.iter().any(|node| node["layer"] == "toolbar"));
+            assert!(!nodes.iter().any(|node| matches!(
+                node["layer"].as_str(),
+                Some("list" | "controls" | "equipment_role" | "preview")
+            )));
+        }
+        panel.equipment_panel.set(EquipmentPanel {
+            list_enabled: false,
+            details_visible: false,
+            ..EquipmentPanel::default()
+        });
+        click(right_x, right_y);
+        assert_ne!(panel.state.borrow().role, 2);
+        let (left_x, left_y) = center(2, "BtnLeftArrow");
+        click(left_x, left_y);
+        assert_eq!(panel.state.borrow().role, 2);
+        panel.equipment_panel.set(EquipmentPanel::default());
         #[cfg(feature = "agent")]
         {
             assert!(
@@ -3340,5 +3614,73 @@ mod tests {
         assert_eq!(game.active_tab(), 1);
         click(close_x, close_y);
         assert_eq!(game.active_tab(), -1);
+
+        assert!(game.open(2));
+        menu.tick();
+        let panel_options = EquipmentPanel {
+            offset: [18., 23.],
+            ..EquipmentPanel::default()
+        };
+        let frame = MenuFrameContext::from_viewport(&ui, false, false, 0.)
+            .unwrap()
+            .with_pointer(UiPointer::disabled())
+            .translated_panel(panel_options.offset);
+        let prepared = {
+            let mut state = panel.state.borrow_mut();
+            state.detail = hat;
+            let mut controls = panel.inventory_controls.borrow_mut();
+            let input_frame = controls.update(
+                &ui,
+                frame.pointer,
+                &game,
+                state.category,
+                Some(EquipmentControlsState {
+                    role: state.role,
+                    header: state.header,
+                    focused_slot: -1,
+                }),
+                false,
+            );
+            let artwork = panel.shell.inner::<Pal4MenuShell>().prepare_retained_art(
+                frame,
+                panel.layouts[2].as_ref().unwrap(),
+                2,
+                (controls.tree(true), &input_frame.frame),
+            );
+            drop(controls);
+            let mut body = panel.prepare_items(frame, &mut state, 2, panel_options, None);
+            let Some(MenuPreview::Show { item, area }) = panel.inventory_preview.resolve(true, hat)
+            else {
+                panic!("stock Equipment preview area");
+            };
+            let mut gesture = super::super::menu_preview::PreviewGesture::default();
+            let (resolved, _) = gesture.prepare(frame, item, area).unwrap();
+            body.preview = Some(gesture.prepare_artwork(resolved, 12345));
+            PreparedInventoryScreen {
+                artwork: Some(artwork),
+                body: Some(body),
+            }
+        };
+        let replay = || {
+            recording.calls.borrow_mut().clear();
+            prepared.paint_artwork(&ui);
+            prepared.paint_body(&ui, None);
+            std::mem::take(&mut *recording.calls.borrow_mut())
+        };
+        let first = replay();
+        assert!(
+            first.iter().any(|call| matches!(
+                call,
+                UiCall::ImageRect {
+                    texture_com_id: 12345,
+                    ..
+                }
+            )),
+            "prepared preview texture was not drawn"
+        );
+        drop(menu);
+        drop(game);
+        drop(session);
+        assert_eq!(replay(), first);
     }
 }
