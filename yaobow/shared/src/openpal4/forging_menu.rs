@@ -291,10 +291,6 @@ impl Pal4ForgingMenu {
         NativeLayout(self.layout.borrow().clone())
     }
 
-    pub(super) fn install_preview(&self, equipment: &NativeLayout) {
-        self.preview_area.set(equipment.rect("ListEquipment"));
-    }
-
     fn product(&self, state: &State) -> i32 {
         if state.mode != 0 {
             return 0;
@@ -1191,6 +1187,7 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
         dialog: Option<ComRc<IUiLayoutHandle>>,
     ) {
         let art = NativeLayout(layout.clone());
+        self.preview_area.set(art.rect("ListEquipment"));
         art.image("zuozi", 0, "zi0", "zhuzao");
         *self.chrome.borrow_mut() = ListChrome::from_window(&art, "ListPrescription");
         *self.headers.borrow_mut() = HEADER_LABELS.map(|image| art.sprite("zi0", image));
@@ -1514,9 +1511,8 @@ mod tests {
         );
         menu.install(art.0.clone(), Some(layout("CommonDialog")));
         let panel = menu.inner::<Pal4ForgingMenu>();
-        let equipment_art = NativeLayout(Some(layout("EquipmentWindow")));
-        let preview_area = equipment_art.rect("ListEquipment");
-        panel.install_preview(&equipment_art);
+        let preview_area = art.rect("ListEquipment");
+        assert!(preview_area.w > 0. && preview_area.h > 0.);
         let (recording, ui) = RecordingUiHost::create();
         let render_deferred = |[x, y]: [f32; 2], down, clicked, released, wheel| {
             recording.calls.borrow_mut().clear();

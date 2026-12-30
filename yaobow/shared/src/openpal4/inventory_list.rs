@@ -33,6 +33,7 @@ pub(super) struct InventoryList {
 
 pub(super) struct InventoryListUpdate {
     layout: InventoryListFrame,
+    enabled: bool,
     scroll_visuals: InventoryScrollbarVisuals,
     pub(super) first: i32,
     pub(super) offset: f32,
@@ -163,6 +164,7 @@ impl InventoryList {
         );
         InventoryListUpdate {
             layout,
+            enabled,
             scroll_visuals: self.scrollbar.visuals(),
             first,
             offset,
@@ -302,7 +304,11 @@ impl InventoryListUpdate {
             })
             .unwrap_or(-1);
         let rows = shell.prepare_rows(tab, role, &self.layout);
-        let tree = UiTree::from_roots(Vec::from(self.layout.layout.paint_nodes()));
+        let mut roots = self.layout.layout.paint_nodes();
+        for node in &mut roots {
+            node.enabled = self.enabled;
+        }
+        let tree = UiTree::from_roots(Vec::from(roots));
         let frame = tree.artwork_frame(context.origin, context.scale, None, None);
         PreparedInventoryList {
             layout: self.layout,

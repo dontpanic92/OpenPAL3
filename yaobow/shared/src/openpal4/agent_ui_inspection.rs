@@ -2,7 +2,7 @@ use agent_server::{AgentCommand, AgentError, AgentResponse, protocol::UiHighligh
 use radiance::ui::{UiNodeInspection, UiRect, UiSurface};
 use serde::Serialize;
 
-use super::native_ui::MenuFrameContext;
+use super::{menu_preview::PreparedPreview, native_ui::MenuFrameContext};
 
 pub(super) fn supports_inspection(tab: i32) -> bool {
     matches!(tab, 0..=6)
@@ -103,6 +103,12 @@ impl<'a> InspectionCollector<'a> {
     ) {
         self.set_blocker(name);
         self.add_layer(layer, nodes, BoundsSpace::Screen);
+    }
+
+    pub(super) fn paint_preview(&mut self, preview: &PreparedPreview) {
+        let mut nodes = Vec::new();
+        preview.paint(self.frame.ui, Some(&mut nodes));
+        self.add_screen_layer("preview", &nodes, BoundsSpace::Screen);
     }
 
     pub(super) fn set_blocker(&mut self, name: &'static str) {
@@ -278,8 +284,59 @@ struct Highlight {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::openpal4::{menu_preview::PreviewGesture, native_ui::Rect};
     use radiance::ui::UiPointer;
-    use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+    use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+    #[test]
+    fn forging_collects_only_drawn_previews_in_screen_space() {
+        let (recording, ui) = RecordingUiHost::create();
+        let frame = MenuFrameContext {
+            ui: &ui,
+            origin: [100., 50.],
+            scale: 1.5,
+            pointer: UiPointer::disabled(),
+            clock: 0.,
+        };
+        let mut gesture = PreviewGesture::default();
+        let mut agent = AgentUiInspection::default();
+        for texture in [0, 12345] {
+            let (resolved, _) = gesture
+                .prepare(
+                    frame,
+                    3505,
+                    Rect {
+                        x: 8.,
+                        y: 12.,
+                        w: 40.,
+                        h: 60.,
+                    },
+                )
+                .unwrap();
+            let preview = gesture.prepare_artwork(resolved, texture);
+            let mut collector = InspectionCollector::new(frame, 4, false, false);
+            collector.mark_screen();
+            recording.calls.borrow_mut().clear();
+            collector.paint_preview(&preview);
+            collector.publish(&mut agent);
+            let AgentResponse::UiInspection(snapshot) =
+                agent.dispatch(AgentCommand::InspectUi, 4, false, false)
+            else {
+                panic!("expected Forging inspection");
+            };
+            let nodes = snapshot["nodes"].as_array().unwrap();
+            assert_eq!(nodes.len(), usize::from(texture != 0));
+            let drawn = recording.calls.borrow().iter().any(|call| {
+                matches!(call, UiCall::ImageRect { texture_com_id, .. } if *texture_com_id == texture)
+            });
+            assert_eq!(drawn, texture != 0);
+            if let Some(node) = nodes.first() {
+                assert_eq!(node["layer"], "preview");
+                assert_eq!(node["name"], "Preview");
+                assert_eq!(node["bounds"], serde_json::json!([112., 68., 60., 90.]));
+            }
+        }
+    }
 
     #[test]
     fn collector_projects_local_layers_once_and_requires_a_screen() {

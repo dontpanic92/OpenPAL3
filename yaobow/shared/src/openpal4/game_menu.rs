@@ -150,10 +150,10 @@ impl PreparedInventoryScreen {
                 (Some(&mut layers.details), Some(&mut layers.equipment_stats))
             });
         if let Some(details) = &body.details {
-            details.paint(frame, detail_nodes, stats_nodes);
-        }
-        if let Some(preview) = &body.preview {
-            preview.paint(frame.ui, inspection.map(|layers| &mut layers.preview));
+            details.item.paint(frame, detail_nodes, stats_nodes);
+            if let Some(preview) = &details.preview {
+                preview.paint(frame.ui, inspection.map(|layers| &mut layers.preview));
+            }
         }
     }
 }
@@ -164,7 +164,11 @@ struct PreparedInventoryBody {
     equipment: bool,
     heading: Option<PreparedItemHeading>,
     list: PreparedInventoryList,
-    details: Option<PreparedItemDetails>,
+    details: Option<PreparedInventoryDetails>,
+}
+
+struct PreparedInventoryDetails {
+    item: PreparedItemDetails,
     preview: Option<PreparedPreview>,
 }
 
@@ -298,9 +302,6 @@ impl Pal4GameMenu {
         help.install(layout("HelpWindow"));
         let properties = NativeLayout(layouts[1].clone());
         let equipment = NativeLayout(layouts[2].clone());
-        forging
-            .inner::<super::forging_menu::Pal4ForgingMenu>()
-            .install_preview(&equipment);
         let inventory_controls = InventoryControls::new(&properties, &equipment);
         let native_shell = shell.inner::<Pal4MenuShell>();
         for (kind, name, art) in [
@@ -746,7 +747,7 @@ impl Pal4GameMenu {
                 state.detail > 0,
             )
         });
-        let preview = if !portable {
+        let preview = if details.is_some() && !portable {
             let preview = if id > 0 {
                 id
             } else if tab == 2 {
@@ -754,7 +755,7 @@ impl Pal4GameMenu {
             } else {
                 0
             };
-            if let Some(layers) = inspection {
+            if let Some(layers) = inspection.as_mut() {
                 layers.preview_item = (preview > 0).then_some(preview);
             }
             self.inventory_preview.resolve(tab == 2, preview)
@@ -785,8 +786,7 @@ impl Pal4GameMenu {
             equipment: tab == 2,
             heading,
             list,
-            details,
-            preview,
+            details: details.map(|item| PreparedInventoryDetails { item, preview }),
         }
     }
 }
@@ -1439,10 +1439,14 @@ impl Pal4GameMenu {
                                 screen.with_pointer(owner.admits(Owner::Body, screen.pointer));
                             if let Some(preview) = shell.prepare_preview(preview_frame, item, area)
                             {
-                                preview.paint(
-                                    preview_frame.ui,
-                                    inspection.as_mut().map(|layers| &mut layers.preview),
-                                );
+                                #[cfg(feature = "agent")]
+                                if let Some(collector) = collector.as_mut() {
+                                    collector.paint_preview(&preview);
+                                } else {
+                                    preview.paint(preview_frame.ui, None);
+                                }
+                                #[cfg(not(feature = "agent"))]
+                                preview.paint(preview_frame.ui, None);
                             }
                         }
                         Some(MenuPreview::Reset) => self.shell.reset_preview(),
@@ -3473,12 +3477,25 @@ mod tests {
         {
             let snapshot = inspect();
             let nodes = snapshot["nodes"].as_array().unwrap();
-            assert!(nodes.iter().any(|node| node["layer"] == "list"));
-            assert!(
-                !nodes.iter().any(|node| {
-                    node["layer"] == "details" || node["layer"] == "equipment_stats"
-                })
-            );
+            for name in [
+                "InventoryListHeader",
+                "InventoryListContent",
+                "InventoryListScrollbar",
+            ] {
+                let region = nodes
+                    .iter()
+                    .find(|node| node["layer"] == "list" && node["name"] == name)
+                    .unwrap();
+                assert_eq!(region["visible"], true, "{name}");
+                assert_eq!(region["enabled"], false, "{name}");
+            }
+            assert!(snapshot["preview_item"].is_null());
+            assert!(!nodes.iter().any(|node| {
+                matches!(
+                    node["layer"].as_str(),
+                    Some("details" | "equipment_stats" | "preview")
+                )
+            }));
         }
         panel.equipment_panel.set(EquipmentPanel {
             visible: false,
@@ -3649,13 +3666,28 @@ mod tests {
             );
             drop(controls);
             let mut body = panel.prepare_items(frame, &mut state, 2, panel_options, None);
+            assert!(
+                body.details.as_ref().unwrap().preview.is_some(),
+                "stock selection must reach preview preparation even without a renderer"
+            );
+            let hidden = panel.prepare_items(
+                frame,
+                &mut state,
+                2,
+                EquipmentPanel {
+                    details_visible: false,
+                    ..panel_options
+                },
+                None,
+            );
+            assert!(hidden.details.is_none());
             let Some(MenuPreview::Show { item, area }) = panel.inventory_preview.resolve(true, hat)
             else {
                 panic!("stock Equipment preview area");
             };
             let mut gesture = super::super::menu_preview::PreviewGesture::default();
             let (resolved, _) = gesture.prepare(frame, item, area).unwrap();
-            body.preview = Some(gesture.prepare_artwork(resolved, 12345));
+            body.details.as_mut().unwrap().preview = Some(gesture.prepare_artwork(resolved, 12345));
             PreparedInventoryScreen {
                 artwork: Some(artwork),
                 body: Some(body),
