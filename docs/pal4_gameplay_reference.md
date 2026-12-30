@@ -15277,6 +15277,12 @@ and isolated live acceptance (owned PID 57052, 2560x1782, visually confirming
 red `hp5` at 105/210 HP and blue `mp6` at 60/100 Rage around Tianhe's HUD
 portrait, all real saves and `yaobow.toml` hash-identical) passed.
 
+The Rust field HUD prepares the portrait controls, gauge sprites, and
+displayed timer caption together. The authored `StaticTimer` node paints
+last in the portrait tree, without clipping its bitmap digits. Repainting
+the prepared portrait does not advance the timer, replay sounds, or apply
+button actions; those remain the responsibility of the live HUD frame.
+
 ### Tab 0 `RoleStateWindow` interactive party-leader switching
 
 `IPal4MenuState::set_leader(int role) -> bool` (`openpal4.idl`, `menu_state.rs`)
@@ -15298,7 +15304,7 @@ Q01 pose and Lingsha's HUD portrait + `hp9`/`mp4` gauges, all real saves and
 ### Adventure HUD minimap and scene-name plaque (`minimap.xml`)
 
 PAL4's adventure HUD mounts `/gamedata/ui/layouts/minimap.xml` (`StaticScene`,
-`ImgMinimap`, `BtnMinimap`) at the top-left of the 800x600 canvas alongside
+`ImgMinimap`, `BtnMinimap`) at the bottom-left of the 800x600 canvas alongside
 `portrait.xml` at the top-right. Scene minimaps live in `scenedata.cpk` at
 `/gamedata/scenedata/<scene>/<block>/MiniMap_0.png` and store `alpha = 0` on
 all raw pixels (fog-of-war mask in the original renderer).
@@ -15531,10 +15537,13 @@ change it. Both retail builds verified the latch and toggle in controlled
 replay with adapted UI endpoints. OpenPAL4 applies the same gate to its
 map texture, icons and frame without gating the existing inputs or plaque.
 
-`game_menu.p7` now captures `minimap_frame` (`zyixiakuang1..8`) in
-`install_minimap()`, draws `ImgMinimap` texture + `actor.png` + 8-piece frame
-before `self.draw(c, self.minimap, 7, ...)`, centers `StaticScene` using
-`self.minimap.color("StaticScene", 0..3)`, and wires `Key::M` in `tick()`.
+The Rust field HUD prepares the projection texture and icons, centered
+scene caption, and hover hint before painting. The minimap tree draws the
+projection and eight-piece border below its controls and the caption above
+them; the hint is a separate retained layer. The surface gate hides the
+projection and border without hiding the caption or disabling the controls.
+Repainting these layers does not recalculate visibility, look up icons, or
+advance the hint timeout.
 
 Validation: `minimap_hud_m_key_toggles_visibility_only_when_hud_available`,
 `role_state_window_tracks_active_leader_and_hover_highlights`,
