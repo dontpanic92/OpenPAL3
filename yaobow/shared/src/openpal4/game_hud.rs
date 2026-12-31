@@ -278,6 +278,7 @@ struct PreparedHud {
     portrait: Option<PreparedPortrait>,
     minimap: Option<PreparedMinimap>,
     hint: Option<PreparedMapHint>,
+    leap: Option<super::leap_hud::PreparedLeapHud>,
 }
 
 impl PreparedHud {
@@ -290,6 +291,9 @@ impl PreparedHud {
         }
         if let Some(hint) = &self.hint {
             hint.paint(ui);
+        }
+        if let Some(leap) = &self.leap {
+            leap.paint(ui);
         }
     }
 
@@ -341,6 +345,9 @@ impl PreparedHud {
             );
             hint.label.to_string()
         });
+        if let Some(leap) = &self.leap {
+            leap.inspect(collector);
+        }
         collector.set_hud_details(HudDetails {
             portrait,
             minimap,
@@ -469,6 +476,7 @@ pub(crate) struct Pal4GameHud {
     minimap_art: RefCell<Option<Rc<MinimapArt>>>,
     map_hint: RefCell<MapHint>,
     map_hint_art: RefCell<Option<Rc<MapHintArt>>>,
+    leap: RefCell<Option<super::leap_hud::LeapHud>>,
     state: RefCell<State>,
 }
 
@@ -486,8 +494,20 @@ impl Pal4GameHud {
             minimap_art: RefCell::new(None),
             map_hint: RefCell::new(MapHint::default()),
             map_hint_art: RefCell::new(None),
+            leap: RefCell::new(None),
             state: RefCell::new(State::default()),
         })
+    }
+
+    pub(super) fn install_leap(
+        &self,
+        portrait: Option<ComRc<IUiLayoutHandle>>,
+        charge: Option<ComRc<IUiLayoutHandle>>,
+    ) {
+        *self.leap.borrow_mut() = Some(super::leap_hud::LeapHud::new(
+            NativeLayout(portrait),
+            NativeLayout(charge),
+        ));
     }
 
     pub(super) fn install_minimap_hint(&self, layout: Option<ComRc<IUiLayoutHandle>>) {
@@ -716,6 +736,9 @@ impl Pal4GameHud {
         if let Some(tree) = self.minimap_tree.borrow_mut().as_mut() {
             Rc::make_mut(tree).reset_pointer();
         }
+        if let Some(leap) = self.leap.borrow().as_ref() {
+            leap.reset();
+        }
     }
 
     #[cfg(feature = "agent")]
@@ -886,6 +909,7 @@ impl Pal4GameHud {
         scale: f32,
         pointer: UiPointer,
         minimap_visible: bool,
+        dt: f32,
     ) -> (PreparedHud, Vec<HudAction>) {
         let mut state = self.state.borrow_mut();
         let (portrait, portrait_events) = self
@@ -904,6 +928,15 @@ impl Pal4GameHud {
         let hint = minimap
             .as_ref()
             .and_then(|_| self.prepare_minimap_hint(ui, viewport.w / 800.));
+        let leap = self.leap.borrow().as_ref().and_then(|leap| {
+            leap.prepare(
+                viewport,
+                fitted,
+                scale,
+                self.game.inner::<Pal4MenuState>().leap_hud.get(),
+                dt,
+            )
+        });
         let actions = portrait_events
             .into_iter()
             .chain(minimap_events)
@@ -914,6 +947,7 @@ impl Pal4GameHud {
                 portrait,
                 minimap,
                 hint,
+                leap,
             },
             actions,
         )
@@ -1135,20 +1169,6 @@ impl IPal4GameHudImpl for Pal4GameHud {
         release: bool,
         minimap_visible: bool,
     ) -> i32 {
-        if !self.game.available() {
-            self.reset_pointer();
-            #[cfg(feature = "agent")]
-            self.clear_inspection();
-            return 0;
-        }
-        let viewport = Rect::viewport(&ui);
-        let (fitted, scale) = viewport.fit(800., 600.);
-        if scale <= 0. {
-            self.reset_pointer();
-            #[cfg(feature = "agent")]
-            self.clear_inspection();
-            return 0;
-        }
         let pointer = UiPointer {
             x: mouse_x,
             y: mouse_y,
@@ -1157,9 +1177,29 @@ impl IPal4GameHudImpl for Pal4GameHud {
             released: release,
             ..UiPointer::default()
         };
+        self.paint_field(&ui, pointer, minimap_visible, 0.)
+    }
+}
+
+impl Pal4GameHud {
+    pub(super) fn paint_field(
+        &self,
+        ui: &ComRc<IUiHost>,
+        pointer: UiPointer,
+        minimap_visible: bool,
+        dt: f32,
+    ) -> i32 {
+        let viewport = Rect::viewport(ui);
+        let (fitted, scale) = viewport.fit(800., 600.);
+        if !self.game.available() || scale <= 0. {
+            self.reset_pointer();
+            #[cfg(feature = "agent")]
+            self.clear_inspection();
+            return 0;
+        }
         let (frame, actions) =
-            self.prepare_frame(&ui, viewport, fitted, scale, pointer, minimap_visible);
-        frame.paint(&ui);
+            self.prepare_frame(ui, viewport, fitted, scale, pointer, minimap_visible, dt);
+        frame.paint(ui);
         #[cfg(feature = "agent")]
         if let Some(agent) = self
             .game
@@ -1169,7 +1209,7 @@ impl IPal4GameHudImpl for Pal4GameHud {
             .as_mut()
         {
             let context = MenuFrameContext {
-                ui: &ui,
+                ui,
                 origin: [fitted.x, fitted.y],
                 scale,
                 pointer,
@@ -1180,7 +1220,7 @@ impl IPal4GameHudImpl for Pal4GameHud {
             frame.inspect(&mut collector);
             collector.publish(agent);
         }
-        self.commit(actions, |id| radiance::ui::UiSurface::play_sound(&ui, id))
+        self.commit(actions, |id| radiance::ui::UiSurface::play_sound(ui, id))
     }
 }
 
@@ -1271,10 +1311,19 @@ mod tests {
         let game = Pal4MenuState::create(session.clone());
         game.inner::<Pal4MenuState>().set_available(true);
         let hud = Pal4GameHud::create(game.clone());
-        hud.install(Some(layout));
+        hud.install(Some(layout.clone()));
         hud.install_minimap(Some(load("/gamedata/ui/layouts/minimap.xml")));
         let hud = hud.inner::<Pal4GameHud>();
         hud.install_minimap_hint(Some(load("/gamedata/ui/layouts/minimaphintWindow.xml")));
+        hud.install_leap(
+            Some(layout),
+            Some(load("/gamedata/ui/layouts/JumpHintWindow.xml")),
+        );
+        let leap = &game.inner::<Pal4MenuState>().leap_hud;
+        leap.set(super::super::leap_hud::LeapHudState {
+            hint: Some([0.25, 0.5]),
+            charge: Some(0.75),
+        });
         let mut tree = hud.portrait_tree.borrow_mut();
         let run = Rc::make_mut(tree.as_mut().unwrap())
             .find_mut("BtnRun")
@@ -1300,7 +1349,7 @@ mod tests {
         let prepare = |pointer| {
             let viewport = Rect::viewport(&ui);
             let (fitted, scale) = viewport.fit(800., 600.);
-            hud.prepare_frame(&ui, viewport, fitted, scale, pointer, true)
+            hud.prepare_frame(&ui, viewport, fitted, scale, pointer, true, 0.)
         };
         let record = |frame: &PreparedHud| {
             recording.calls.borrow_mut().clear();
@@ -1327,7 +1376,17 @@ mod tests {
         ));
         let initial_mode = game.field_locomotion_mode();
         let old_calls = record(&old_frame);
-        assert!(matches!(old_calls.last(), Some(UiCall::TextAt { s, .. }) if s == "Old hint"));
+        let hint_index = old_calls
+            .iter()
+            .position(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Old hint"))
+            .unwrap();
+        let leap_calls = &old_calls[hint_index + 1..];
+        assert_eq!(leap_calls.len(), 4);
+        assert!(
+            leap_calls
+                .iter()
+                .all(|call| matches!(call, UiCall::ImageRect { .. }))
+        );
         let old_scene = game.scene_display_name().to_owned();
         assert!(
             old_calls
@@ -1373,6 +1432,7 @@ mod tests {
             .state_mut()
             .set_scene("Q01".into(), "Q01".into());
         hud.advance_minimap_hint(4.);
+        leap.set(Default::default());
         recording.set_display_size(1440, 900);
         let (new_frame, _) = prepare(UiPointer::default());
         let leader_art = |frame: &PreparedHud| {
@@ -1400,6 +1460,7 @@ mod tests {
                 .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == &new_scene))
         );
         assert!(new_frame.hint.is_none());
+        assert!(new_frame.leap.is_none());
         assert_eq!(record(&old_frame), old_calls);
         assert_eq!(sounds, [42]);
         assert_eq!(game.leader(), 1);
@@ -1413,6 +1474,10 @@ mod tests {
             use agent_server::{AgentCommand, AgentResponse, protocol::UiHighlightParams};
 
             let inspection = &game.inner::<Pal4MenuState>().ui_inspection;
+            leap.set(super::super::leap_hud::LeapHudState {
+                hint: Some([0.5, 0.5]),
+                charge: Some(1.),
+            });
             inspection.borrow_mut().get_or_insert_default();
             session.borrow().ui_timer().start(90, "expiry".into());
             hud.map_hint.borrow_mut().shown = Some(("New hint".into(), [200., 400.], 4.));
@@ -1440,6 +1505,9 @@ mod tests {
                 })
             };
             assert!(visible_nodes(&snapshot, "hud_minimap_hint", "ImgFrame"));
+            assert!(visible_nodes(&snapshot, "hud_leap", "ImgJumpHint"));
+            assert!(visible_nodes(&snapshot, "hud_leap", "nenliangtiao"));
+            assert!(!visible_nodes(&snapshot, "hud_leap", "ImgProgess"));
             let projection = snapshot["nodes"]
                 .as_array()
                 .unwrap()
@@ -1462,9 +1530,17 @@ mod tests {
             };
             assert!(matches!(highlight_projection(), AgentResponse::Ok));
             hud.advance_minimap_hint(4.);
+            leap.set(Default::default());
             let hidden = inspect(false);
             assert_eq!(hidden["hud"]["minimap"]["surface_visible"], false);
             assert!(hidden["hud"]["hint"].is_null());
+            assert!(
+                !hidden["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|node| node["layer"] == "hud_leap")
+            );
             assert!(!visible_nodes(&hidden, "hud_minimap", "MinimapProjection"));
             assert!(visible_nodes(&hidden, "hud_minimap", "BtnMinimap"));
             assert!(visible_nodes(&hidden, "hud_minimap", "MinimapSceneCaption"));

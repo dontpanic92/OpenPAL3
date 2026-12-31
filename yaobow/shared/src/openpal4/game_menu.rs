@@ -235,7 +235,6 @@ pub(crate) struct Pal4GameMenu {
     input: ComRc<IInputService>,
     layouts: [Option<ComRc<IUiLayoutHandle>>; 4],
     hud: ComRc<super::comdef::IPal4GameHud>,
-    leap_hud: super::leap_hud::LeapHud,
     shell: ComRc<super::comdef::IPal4MenuShell>,
     system: ComRc<super::comdef::IPal4SystemMenu>,
     actions: ComRc<super::comdef::IPal4ItemActions>,
@@ -277,10 +276,8 @@ impl Pal4GameMenu {
         hud.install_minimap(layout("minimap"));
         hud.inner::<super::game_hud::Pal4GameHud>()
             .install_minimap_hint(layout("minimaphintWindow"));
-        let leap_hud = super::leap_hud::LeapHud::new(
-            &NativeLayout(layouts[3].clone()),
-            NativeLayout(layout("JumpHintWindow")),
-        );
+        hud.inner::<super::game_hud::Pal4GameHud>()
+            .install_leap(layouts[3].clone(), layout("JumpHintWindow"));
         let shell = game.create_menu_shell();
         shell.install(layouts[0].clone(), layouts[1].clone(), layouts[2].clone());
         let system = game.create_system_menu(input.clone());
@@ -331,7 +328,6 @@ impl Pal4GameMenu {
             input,
             layouts,
             hud,
-            leap_hud,
             shell,
             system,
             actions,
@@ -1055,7 +1051,6 @@ impl IPal4GameMenuImpl for Pal4GameMenu {
         }
         if tab >= 0 || !self.game.available() || help {
             hud.reset_pointer();
-            self.leap_hud.reset();
         }
         if tab < 0 && !self.game.available() && !help {
             #[cfg(feature = "agent")]
@@ -1071,21 +1066,17 @@ impl IPal4GameMenuImpl for Pal4GameMenu {
                 let release = !down && state.mouse && !state.guard;
                 state.guard = false;
                 self.toolbar.borrow_mut().reset();
-                let event = self.hud.paint(
-                    ui.clone(),
-                    ui.mouse_pos_x(),
-                    ui.mouse_pos_y(),
-                    down,
-                    press,
-                    release,
-                    state.minimap,
-                );
-                self.leap_hud.paint(
+                let event = hud.paint_field(
                     &ui,
-                    self.game
-                        .inner::<super::menu_state::Pal4MenuState>()
-                        .leap_hud
-                        .get(),
+                    UiPointer {
+                        x: ui.mouse_pos_x(),
+                        y: ui.mouse_pos_y(),
+                        down,
+                        clicked: press,
+                        released: release,
+                        ..UiPointer::default()
+                    },
+                    state.minimap,
                     dt,
                 );
                 if event == 1 && self.game.open(0) {

@@ -106,6 +106,10 @@ impl CombatLayout {
         [vw / self.native_size[0], vh / self.native_size[1]]
     }
 
+    pub(super) fn window_rect(&self, name: &str) -> Option<UiRect> {
+        self.window_rects.get(&name.to_ascii_lowercase()).copied()
+    }
+
     pub(super) fn widget_normal_art(
         &self,
         name: &str,
@@ -244,7 +248,7 @@ impl CombatCeguiLayouts {
 
 /// Finds a window's scaled screen rect by exact CEGUI window name.
 pub fn find_window_rect(layout: &CombatLayout, name: &str, vw: f32, vh: f32) -> Option<ScreenRect> {
-    let rect = layout.window_rects.get(&name.to_ascii_lowercase())?;
+    let rect = layout.window_rect(name)?;
     let [sx, sy] = layout.scale(vw, vh);
     Some(ScreenRect {
         x: rect.x * sx,

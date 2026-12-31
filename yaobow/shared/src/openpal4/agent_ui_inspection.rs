@@ -105,6 +105,19 @@ impl<'a> InspectionCollector<'a> {
         self.add_layer(layer, nodes, space);
     }
 
+    pub(super) fn add_indexed_screen_layer(
+        &mut self,
+        layer: &'static str,
+        nodes: impl IntoIterator<Item = (UiNodeInspection, Option<i32>)>,
+    ) {
+        for (node, row_index) in nodes {
+            let mut out = Node::new(layer, &node, node.bounds);
+            out.row_index = row_index;
+            self.nodes.push(out);
+            self.has_screen = true;
+        }
+    }
+
     pub(super) fn add_modal(
         &mut self,
         layer: &'static str,

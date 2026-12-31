@@ -148,7 +148,7 @@ pub enum CommandSubmenu {
     Magic,
     Stunt,
     Item,
-    Swap,
+    Swap { out_actor: Option<CombatantId> },
     SelectTarget(PendingTargetAction),
 }
 
@@ -458,36 +458,48 @@ fn popup_opacity(kind: PopupKind, age: f32, lifetime: f32) -> f32 {
 const LIST_BODY: u32 = 0;
 const LIST_UP: u32 = 1;
 const LIST_DOWN: u32 = 2;
+const LIST_THUMB: u32 = 3;
 
 #[derive(Debug)]
 struct CombatListCursor {
     hover: usize,
     selected: Option<usize>,
-    controls: UiTree,
+    controls: Rc<UiTree>,
 }
 
 impl Default for CombatListCursor {
     fn default() -> Self {
-        let controls = UiTree::from_roots(
-            [(LIST_BODY, "List"), (LIST_UP, "Up"), (LIST_DOWN, "Down")]
-                .into_iter()
-                .map(|(id, name)| {
-                    let mut button = hit_button(id, name, Rect::default());
-                    button.report_pointer_press = true;
-                    button
-                })
-                .collect(),
+        let mut roots: Vec<_> = [
+            (LIST_BODY, "List"),
+            (LIST_UP, "Scroll up"),
+            (LIST_DOWN, "Scroll down"),
+        ]
+        .into_iter()
+        .map(|(id, name)| {
+            let mut button = hit_button(id, name, Rect::default());
+            button.report_pointer_press = true;
+            button.custom_paint = id != LIST_BODY;
+            button
+        })
+        .collect();
+        let mut thumb = UiNode::new(
+            LIST_THUMB,
+            "Scroll thumb",
+            UiRect::default(),
+            ControlKind::Static,
         );
+        thumb.custom_paint = true;
+        roots.push(thumb);
         Self {
             hover: 0,
             selected: None,
-            controls,
+            controls: Rc::new(UiTree::from_roots(roots)),
         }
     }
 }
 
 #[derive(Debug)]
-struct CombatTabControls(UiTree);
+struct CombatTabControls(Rc<UiTree>);
 
 impl Default for CombatTabControls {
     fn default() -> Self {
@@ -497,7 +509,7 @@ impl Default for CombatTabControls {
                 .collect(),
         );
         tree.root_hit_first = true;
-        Self(tree)
+        Self(Rc::new(tree))
     }
 }
 
@@ -508,14 +520,20 @@ enum CombatTabAction<T> {
 
 struct PreparedSelectorChrome<'a> {
     base: PreparedCombatLayout<'a>,
-    tabs: Option<(UiTree, UiTreeFrame)>,
+    tabs: Option<(Rc<UiTree>, UiTreeFrame)>,
 }
 
 impl PreparedSelectorChrome<'_> {
     fn inspect(&self, inspection: &mut CombatInspection<'_>) {
         self.base.inspect(inspection, "selector_header");
-        if let Some((tree, frame)) = &self.tabs {
-            inspection.layer("selector_tabs", tree, frame);
+        #[cfg(feature = "agent")]
+        if let Some((tree, frame)) = &self.tabs
+            && let Some(collector) = &mut inspection.collector
+        {
+            use crate::openpal4::agent_ui_inspection::BoundsSpace;
+            let mut nodes = tree.inspect_frame(frame);
+            nodes.retain(|node| node.visible);
+            collector.add_screen_layer("selector_tabs", &nodes, BoundsSpace::Screen);
         }
     }
 
@@ -537,23 +555,30 @@ impl CombatTabControls {
         tabs: &[(&str, T, bool)],
         active: Option<T>,
     ) -> (PreparedSelectorChrome<'a>, Option<CombatTabAction<T>>) {
-        let tree = &mut self.0;
-        let controls = std::iter::once(("anniu-shu", true))
-            .chain(tabs.iter().map(|&(name, _, enabled)| (name, enabled)))
-            .map(Some)
-            .chain(std::iter::repeat(None));
-        for (node, control) in tree.roots_mut().iter_mut().zip(controls) {
+        let tree = Rc::make_mut(&mut self.0);
+        let scale = layout.scale(w, h);
+        let (return_button, tab_nodes) = tree.roots_mut().split_first_mut().unwrap();
+        // Return stays in the base chrome to retain its authored paint order.
+        let return_rect = layout.window_rect("anniu-shu");
+        return_button.visible = return_rect.is_some();
+        if let Some(rect) = return_rect {
+            return_button.rect = rect;
+        }
+        for (index, node) in tab_nodes.iter_mut().enumerate() {
             node.visible = false;
-            if let Some((name, enabled)) = control
-                && let Some(rect) = find_window_rect(layout, name, w, h)
+            if let Some(&(name, value, enabled)) = tabs.get(index)
+                && let Some((rect, visual)) = layout.widget_normal_art(name, [1.; 2])
             {
-                node.rect = UiRect::new(rect.x, rect.y, rect.w, rect.h);
+                node.name = name.into();
+                node.rect = rect;
+                node.visual = visual;
                 node.visible = true;
                 node.enabled = enabled;
+                node.set_selected(active == Some(value));
             }
         }
         let (frame, events) =
-            tree.update_frame(ui, [0.; 2], [1.; 2], press_activation(pointer), None);
+            tree.update_frame(ui, [0.; 2], scale, press_activation(pointer), None);
         let action = events.into_iter().find_map(|event| match event {
             UiEvent::Clicked { id: 0, .. } => Some(CombatTabAction::Close),
             UiEvent::Clicked { id, .. } => tabs.get(id as usize - 1).and_then(|&(_, value, _)| {
@@ -569,38 +594,31 @@ impl CombatTabControls {
                     && !tabs.iter().any(|&(tab, _, _)| name == tab);
             }
         });
-        let tabs =
-            (!matches!(action, Some(CombatTabAction::Close)) && !tabs.is_empty()).then(|| {
-                let mut artwork = UiTree::from_roots(
-                    tabs.iter()
-                        .zip(tree.roots().iter().skip(1))
-                        .filter_map(|(&(name, value, enabled), node)| {
-                            let control = frame.root_control_state(node);
-                            let art = if !enabled {
-                                CeguiButtonState::Disabled
-                            } else if active == Some(value) {
-                                CeguiButtonState::Pressed
-                            } else if control.hovered {
-                                CeguiButtonState::Hover
-                            } else {
-                                CeguiButtonState::Normal
-                            };
-                            let (rect, visual) = layout.widget_art(name, [1.; 2], art)?;
-                            let mut tab = UiNode::new(node.id, name, rect, ControlKind::Static);
-                            tab.visual = visual;
-                            Some(tab)
-                        })
-                        .collect(),
-                );
-                let (frame, _) = artwork.update_frame(
-                    ui,
-                    [0.; 2],
-                    layout.scale(w, h),
-                    UiPointer::disabled(),
-                    None,
-                );
-                (artwork, frame)
-            });
+        tree.roots_mut()[0].visible = false;
+        let show_tabs = !matches!(action, Some(CombatTabAction::Close)) && !tabs.is_empty();
+        if show_tabs {
+            for node in tree
+                .roots_mut()
+                .iter_mut()
+                .skip(1)
+                .filter(|node| node.visible)
+            {
+                let control = frame.root_control_state(node);
+                let art = if !control.enabled {
+                    CeguiButtonState::Disabled
+                } else if control.selected {
+                    CeguiButtonState::Pressed
+                } else if control.hovered {
+                    CeguiButtonState::Hover
+                } else {
+                    continue;
+                };
+                if let Some((_, visual)) = layout.widget_art(&node.name, [1.; 2], art) {
+                    node.visual = visual;
+                }
+            }
+        }
+        let tabs = show_tabs.then(|| (self.0.clone(), frame));
         (PreparedSelectorChrome { base, tabs }, action)
     }
 }
@@ -843,6 +861,31 @@ impl CombatHudInput {
             self.submenu_confirm = false;
         }
     }
+
+    fn request_party_swap(
+        &mut self,
+        reserve: &[super::state::ReserveMember],
+        actor_id: CombatantId,
+        out_actor: CombatantId,
+    ) -> Option<CombatUiAction> {
+        let mut living = reserve.iter().filter(|member| member.hp > 0);
+        let first = living.next()?;
+        if living.next().is_some() {
+            self.set_submenu(CommandSubmenu::Swap {
+                out_actor: Some(out_actor),
+            });
+            None
+        } else {
+            self.set_submenu(CommandSubmenu::Root);
+            Some(CombatUiAction::SubmitCommand(
+                actor_id,
+                CombatCommand::Swap {
+                    reserve_role_slot: first.role_slot,
+                    out_actor: Some(out_actor),
+                },
+            ))
+        }
+    }
 }
 
 pub(super) struct CombatInspection<'a> {
@@ -979,7 +1022,10 @@ impl PreparedCombatFrame<'_> {
                 CombatLayer::Overlay(name, layer) => (*name, &layer.tree, &layer.frame),
                 CombatLayer::Timeline(layer) => ("atb", &layer.tree, &layer.frame),
                 CombatLayer::Notice(name, layer) => (*name, &layer.tree, &layer.frame),
-                CombatLayer::Targets(layer) => ("target_labels", &layer.tree, &layer.frame),
+                CombatLayer::Targets(layer) => {
+                    layer.inspect(inspection);
+                    continue;
+                }
                 CombatLayer::EnemyStrip(layer) => ("enemy_strip", &layer.tree, &layer.frame),
                 CombatLayer::Popups(layer) => ("popups", &layer.tree, &layer.frame),
                 CombatLayer::Party(layer) => ("party", &layer.tree, &layer.frame),
@@ -992,7 +1038,10 @@ impl PreparedCombatFrame<'_> {
                     layer.inspect(inspection);
                     continue;
                 }
-                CombatLayer::SelectorList(layer) => ("selector_list", &layer.tree, &layer.frame),
+                CombatLayer::SelectorList(layer) => {
+                    layer.inspect(inspection);
+                    continue;
+                }
                 CombatLayer::SelectorDescription(layer) => {
                     ("selector_description", &layer.tree, &layer.frame)
                 }
@@ -1372,11 +1421,12 @@ pub(super) fn prepare_combat_frame<'a>(
             pointer,
             selecting_enemy,
             ally_pick_spec.is_some(),
+            waiting_actor.is_some() && hud.submenu == CommandSubmenu::Root,
             active_pick_target,
             |id, height| pres.actor_screen_pos(id, height, aspect),
         );
         screen.layers.push(CombatLayer::Targets(labels));
-        if label_click.is_some() && waiting_actor.is_some() && hud.submenu == CommandSubmenu::Root {
+        if label_click.is_some() {
             picked_target = label_click;
         }
     }
@@ -1485,18 +1535,8 @@ pub(super) fn prepare_combat_frame<'a>(
             }
         }
         if let (Some(actor_id), Some(out_id)) = (waiting_actor, swap_out_from_bar) {
-            let alive_reserves: Vec<_> = sim.reserve.iter().filter(|r| r.hp > 0).collect();
-            if alive_reserves.len() == 1 {
-                action = Some(CombatUiAction::SubmitCommand(
-                    actor_id,
-                    CombatCommand::Swap {
-                        reserve_role_slot: alive_reserves[0].role_slot,
-                        out_actor: Some(out_id),
-                    },
-                ));
-                hud.set_submenu(CommandSubmenu::Root);
-            } else if !alive_reserves.is_empty() {
-                hud.set_submenu(CommandSubmenu::Swap);
+            if let Some(swap) = hud.request_party_swap(&sim.reserve, actor_id, out_id) {
+                action = Some(swap);
             }
         }
     }
@@ -1915,6 +1955,8 @@ struct PreparedTargetLabels<'a> {
     tree: UiTree,
     frame: UiTreeFrame,
     labels: Vec<TargetLabel>,
+    #[cfg(feature = "agent")]
+    active: Option<CombatantId>,
     _atlases: [Option<&'a CombatChromeAtlas>; 2],
 }
 
@@ -1928,19 +1970,29 @@ impl<'a> PreparedTargetLabels<'a> {
         pointer: UiPointer,
         target_mode: bool,
         selecting_ally: bool,
+        label_pick_enabled: bool,
         active: Option<CombatantId>,
         mut project: impl FnMut(CombatantId, f32) -> Option<(f32, f32)>,
     ) -> (Self, Option<CombatantId>) {
         let mut roots = Vec::new();
         let mut labels = Vec::new();
-        let mut push = |rect, content| {
-            let mut node = UiNode::new(
-                roots.len() as u32,
-                "PanelMonsterInfo",
-                rect,
-                ControlKind::Static,
-            );
+        let mut hovered_label = None;
+        let mut push = |id, rect, content, interactive, hovered| {
+            let kind = if interactive {
+                ControlKind::Button {
+                    hover_sound: None,
+                    click_sound: None,
+                    selected: false,
+                }
+            } else {
+                ControlKind::Static
+            };
+            let mut node = UiNode::new(roots.len() as u32, "PanelMonsterInfo", rect, kind);
             node.custom_paint = true;
+            node.set_binding_key(Some(u64::from(id)));
+            if hovered {
+                hovered_label = Some(node.id);
+            }
             if let Some(atlas) = chrome {
                 node.visual = atlas.nine_slice_visual("guaiwuxuantingkuang", rect, 11., 9.);
             }
@@ -1990,13 +2042,13 @@ impl<'a> PreparedTargetLabels<'a> {
             let rect = UiRect::new(cx - 66., cy - height, 132., height);
             // Inside the selector the label reports the retained target, but does not pick it.
             let hovered = !target_mode && !selecting_ally && inclusive_pointer_over(pointer, rect);
-            if hovered && pointer.clicked {
+            if label_pick_enabled && hovered && pointer.clicked {
                 clicked_id = Some(c.id);
             }
             if (hovered || active == Some(c.id))
                 && let Some(content) = panel_monster_info_content(c, false)
             {
-                push(rect, content);
+                push(c.id, rect, content, label_pick_enabled, hovered);
             }
         }
         if selecting_ally
@@ -2007,20 +2059,42 @@ impl<'a> PreparedTargetLabels<'a> {
         {
             let (cx, cy) = (nx * w, ny * h);
             if cx >= 40. && cx <= w - 40. && cy >= 52. && cy <= h - 145. {
-                push(UiRect::new(cx - 48., cy - 28., 96., 28.), content);
+                push(
+                    c.id,
+                    UiRect::new(cx - 48., cy - 28., 96., 28.),
+                    content,
+                    false,
+                    false,
+                );
             }
         }
         let tree = UiTree::from_roots(roots);
-        let frame = tree.artwork_frame([0.; 2], 1., None, None);
+        let frame = tree.artwork_frame([0.; 2], 1., hovered_label, None);
         (
             Self {
                 tree,
                 frame,
                 labels,
+                #[cfg(feature = "agent")]
+                active,
                 _atlases: [chrome, status_icons],
             },
             clicked_id,
         )
+    }
+
+    fn inspect(&self, _inspection: &mut CombatInspection<'_>) {
+        #[cfg(feature = "agent")]
+        if let Some(collector) = &mut _inspection.collector {
+            use crate::openpal4::agent_ui_inspection::BoundsSpace;
+            let mut nodes = self.tree.inspect_frame(&self.frame);
+            if let Some(active) = self.active {
+                for node in &mut nodes {
+                    node.selected = node.binding_key == Some(u64::from(active));
+                }
+            }
+            collector.add_screen_layer("target_labels", &nodes, BoundsSpace::Screen);
+        }
     }
 
     fn paint(&self, ui: &ComRc<IUiHost>) {
@@ -2090,17 +2164,26 @@ impl<'a> PreparedEnemyStrip<'a> {
             .iter()
             .filter(|c| c.side == CombatSide::Enemy && c.alive())
         {
-            let rect = UiRect::new(w - card_w - 14., y, card_w, card_h);
             let id = nodes.len() as u32;
-            let mut node = UiNode::new(id, "Off-screen enemy", rect, ControlKind::Static);
+            let mut node = hit_button(
+                id,
+                "Off-screen enemy",
+                Rect {
+                    x: w - card_w - 14.,
+                    y,
+                    w: card_w,
+                    h: card_h,
+                },
+            );
             node.custom_paint = true;
-            nodes.push(node);
-            if inclusive_pointer_over(pointer, rect) {
+            node.set_binding_key(Some(u64::from(c.id)));
+            if inclusive_pointer_over(pointer, node.rect) {
                 hovered = Some(id);
                 if pointer.clicked {
                     picked = Some(c.id);
                 }
             }
+            nodes.push(node);
             let mut icons = [None; 4];
             if let Some(atlas) = status_icons {
                 for (icon, status) in icons.iter_mut().zip(&c.statuses) {
@@ -3303,7 +3386,7 @@ impl RootCommand {
             Self::Magic => hud.submenu = CommandSubmenu::Magic,
             Self::Stunt => hud.submenu = CommandSubmenu::Stunt,
             Self::Item => hud.submenu = CommandSubmenu::Item,
-            Self::Swap => hud.submenu = CommandSubmenu::Swap,
+            Self::Swap => hud.submenu = CommandSubmenu::Swap { out_actor: None },
             Self::Defend => {
                 return Some(CombatUiAction::SubmitCommand(actor, CombatCommand::Defend));
             }
@@ -3547,24 +3630,29 @@ impl<'a> PreparedReservePicker<'a> {
         }
         let mut action = None;
         let mut hovered = None;
-        let mut push = |id, name, local: UiRect, enabled| {
-            let mut node = UiNode::new(id, name, local, ControlKind::Static);
-            node.enabled = enabled;
+        let mut push = |mut node: UiNode| {
+            let screen = node.rect.scaled_xy([panel.x, panel.y], [1.; 2]);
+            let over = node.enabled && inclusive_pointer_over(pointer, screen);
+            if over {
+                hovered = Some(node.id);
+            }
             node.custom_paint = true;
             root.children.push(node);
-            let screen = UiRect::new(
-                panel.x + local.x,
-                panel.y + local.y,
-                local.width,
-                local.height,
-            );
-            let over = enabled && inclusive_pointer_over(pointer, screen);
-            if over {
-                hovered = Some(id);
-            }
             over && pointer.clicked
         };
-        if push(1, "Reserve return", UiRect::new(188., 4., 54., 20.), true) {
+        let button = |id, name, rect| {
+            UiNode::new(
+                id,
+                name,
+                rect,
+                ControlKind::Button {
+                    hover_sound: None,
+                    click_sound: None,
+                    selected: false,
+                },
+            )
+        };
+        if push(button(1, "Reserve return", UiRect::new(188., 4., 54., 20.))) {
             action = Some(ReservePickerAction::Close);
         }
         let mut labels = Vec::new();
@@ -3574,18 +3662,23 @@ impl<'a> PreparedReservePicker<'a> {
                 member.name, member.hp, member.stats.max_hp
             ));
             let rect = UiRect::new(8., 30. + i as f32 * 30., 234., 26.);
-            if push(i as u32 + 2, "Reserve role", rect, member.hp > 0) {
+            let mut row = button(i as u32 + 2, "Reserve role", rect);
+            row.enabled = member.hp > 0;
+            row.set_binding_key(Some(u64::from(member.id)));
+            if push(row) {
                 action = Some(ReservePickerAction::Select(member.role_slot));
                 break;
             }
         }
         if reserve.is_empty() {
-            push(
+            let mut empty = UiNode::new(
                 2,
                 "Empty reserve list",
                 UiRect::new(12., 30., 0., 0.),
-                false,
+                ControlKind::Static,
             );
+            empty.enabled = false;
+            push(empty);
         }
         let tree = UiTree::from_roots(vec![root]);
         let frame = tree.artwork_frame([0.; 2], 1., hovered, None);
@@ -3788,9 +3881,9 @@ fn prepare_command_panel<'a>(
                     ))
                 })
                 .collect();
-            let row_labels: Vec<(&str, &str, bool)> = entries
+            let row_labels: Vec<_> = entries
                 .iter()
-                .map(|(_, name, right, ok, _, _)| (name.as_str(), right.as_str(), *ok))
+                .map(|(id, name, right, ok, _, _)| (*id, name.as_str(), right.as_str(), *ok))
                 .collect();
             let nav_delta = routing.take_key(&mut hud.submenu_nav_delta);
             let kb_confirm = routing.take_key(&mut hud.submenu_confirm);
@@ -3801,6 +3894,7 @@ fn prepare_command_panel<'a>(
                 list_rect.w,
                 list_rect.h.max(56.0),
                 &row_labels,
+                actor_id,
                 &mut hud.submenu_scroll,
                 &mut hud.submenu_selected,
                 nav_delta,
@@ -3935,9 +4029,9 @@ fn prepare_command_panel<'a>(
                     ))
                 })
                 .collect();
-            let row_labels: Vec<(&str, &str, bool)> = entries
+            let row_labels: Vec<_> = entries
                 .iter()
-                .map(|(_, name, right, ok, _, _)| (name.as_str(), right.as_str(), *ok))
+                .map(|(id, name, right, ok, _, _)| (*id, name.as_str(), right.as_str(), *ok))
                 .collect();
             hud.submenu_tab_delta = 0;
             let nav_delta = routing.take_key(&mut hud.submenu_nav_delta);
@@ -3949,6 +4043,7 @@ fn prepare_command_panel<'a>(
                 list_rect.w,
                 list_rect.h.max(56.0),
                 &row_labels,
+                actor_id,
                 &mut hud.submenu_scroll,
                 &mut hud.submenu_selected,
                 nav_delta,
@@ -4058,13 +4153,13 @@ fn prepare_command_panel<'a>(
             };
             let role_slot = actor.role_slot.unwrap_or(0);
             let entries = combat_item_entries_for_tab(sim, state, role_slot, active_cat);
-            let row_labels: Vec<(&str, &str, bool)> = entries
+            let row_labels: Vec<_> = entries
                 .iter()
-                .map(|(_, lbl, ok, _, _)| {
+                .map(|(id, lbl, ok, _, _)| {
                     if let Some((name, count)) = lbl.rsplit_once(" x") {
-                        (name, count, *ok)
+                        (*id, name, count, *ok)
                     } else {
-                        (lbl.as_str(), "", *ok)
+                        (*id, lbl.as_str(), "", *ok)
                     }
                 })
                 .collect();
@@ -4077,6 +4172,7 @@ fn prepare_command_panel<'a>(
                 list_rect.w,
                 list_rect.h.max(56.0),
                 &row_labels,
+                actor_id,
                 &mut hud.submenu_scroll,
                 &mut hud.submenu_selected,
                 nav_delta,
@@ -4116,7 +4212,7 @@ fn prepare_command_panel<'a>(
             }
             None
         }
-        CommandSubmenu::Swap => {
+        CommandSubmenu::Swap { out_actor } => {
             let (frame, action) = PreparedReservePicker::prepare(
                 &sim.reserve,
                 assets.chrome.as_ref(),
@@ -4135,7 +4231,7 @@ fn prepare_command_panel<'a>(
                         actor_id,
                         CombatCommand::Swap {
                             reserve_role_slot,
-                            out_actor: None,
+                            out_actor,
                         },
                     ))
                 }
@@ -5824,10 +5920,8 @@ enum CombatListPaint<'a> {
         left: String,
         right: String,
         right_width: f32,
-        selected: bool,
-        hovered: bool,
-        enabled: bool,
     },
+    FlatRow(String),
     FlatButton {
         label: std::borrow::Cow<'a, str>,
         enabled: bool,
@@ -5835,14 +5929,41 @@ enum CombatListPaint<'a> {
         selected: bool,
     },
     NativeTrack,
-    NativeArrow {
-        down: bool,
-        state: usize,
-    },
-    NativeThumb {
-        hovered: bool,
-    },
     Fill([f32; 4]),
+}
+
+struct PreparedNativeListControls {
+    tree: Rc<UiTree>,
+    frame: UiTreeFrame,
+    thumb_hovered: bool,
+}
+
+impl PreparedNativeListControls {
+    fn paint(&self, ui: &ComRc<IUiHost>, chrome: &ListChrome) {
+        self.tree.paint_frame_with(ui, &self.frame, &|_, ctx| {
+            let rect = Rect {
+                x: ctx.bounds.x,
+                y: ctx.bounds.y,
+                w: ctx.bounds.width,
+                h: ctx.bounds.height,
+            };
+            if ctx.id == LIST_THUMB {
+                chrome.draw_thumb(ui, rect, 4., self.thumb_hovered, 0., 0., 1.);
+            } else {
+                let art = if ctx.id == LIST_DOWN {
+                    &chrome.down
+                } else {
+                    &chrome.up
+                };
+                let state = if ctx.hovered && ctx.pressed {
+                    2
+                } else {
+                    usize::from(ctx.hovered)
+                };
+                art[state].draw(ui, rect, 0., 0., 1.);
+            }
+        });
+    }
 }
 
 struct PreparedCombatList<'a> {
@@ -5850,9 +5971,46 @@ struct PreparedCombatList<'a> {
     frame: UiTreeFrame,
     paints: Vec<CombatListPaint<'a>>,
     chrome: Option<&'a ListChrome>,
+    native_controls: Option<PreparedNativeListControls>,
+    #[cfg(feature = "agent")]
+    first_row: usize,
+    hover_row: Option<u32>,
 }
 
 impl PreparedCombatList<'_> {
+    fn inspect(&self, _inspection: &mut CombatInspection<'_>) {
+        #[cfg(feature = "agent")]
+        if let Some(collector) = &mut _inspection.collector {
+            let mut rows = self.first_row..;
+            let mut nodes = self.tree.inspect_frame(&self.frame);
+            if let Some(controls) = &self.native_controls {
+                let first_control = nodes.len();
+                controls.tree.append_inspection(&controls.frame, &mut nodes);
+                for node in &mut nodes[first_control..] {
+                    if node.id == LIST_BODY {
+                        node.paint_order = None;
+                    } else {
+                        node.paint_order = node.paint_order.map(|order| order - 1);
+                        if node.id == LIST_THUMB {
+                            node.hovered = controls.thumb_hovered;
+                        }
+                    }
+                }
+            }
+            collector.add_indexed_screen_layer(
+                "selector_list",
+                nodes.into_iter().map(|mut node| {
+                    let index = node.binding_key.map(|_| rows.next().unwrap() as i32);
+                    if index.is_some() {
+                        // The native cursor may rest on a disabled row without activating it.
+                        node.hovered = self.hover_row == Some(node.id);
+                    }
+                    (node, index)
+                }),
+            );
+        }
+    }
+
     fn paint(&self, ui: &ComRc<IUiHost>) {
         let painter = NativePainter::new(ui, [0.; 2], 1.);
         self.tree.paint_frame_with(ui, &self.frame, &|_, ctx| {
@@ -5872,14 +6030,18 @@ impl PreparedCombatList<'_> {
                     left,
                     right,
                     right_width,
-                    selected,
-                    hovered,
-                    enabled,
                 } => {
-                    self.chrome
-                        .unwrap()
-                        .paint_brushes(painter, rect, *selected, *hovered, false);
-                    let [r, g, b, a] = if *enabled {
+                    let state = self
+                        .frame
+                        .root_control_state(&self.tree.roots()[ctx.id as usize]);
+                    self.chrome.unwrap().paint_brushes(
+                        painter,
+                        rect,
+                        state.selected,
+                        self.hover_row == Some(ctx.id),
+                        false,
+                    );
+                    let [r, g, b, a] = if ctx.enabled {
                         [0.06, 0.11, 0.18, 1.]
                     } else {
                         [0.42, 0.48, 0.55, 0.88]
@@ -5889,6 +6051,19 @@ impl PreparedCombatList<'_> {
                         let rx = (x + w - right_width - 10.).max(x + w * 0.56);
                         ui.text_at_small(rx, y + 4., r, g, b, a, right);
                     }
+                }
+                CombatListPaint::FlatRow(label) => {
+                    let state = self
+                        .frame
+                        .root_control_state(&self.tree.roots()[ctx.id as usize]);
+                    paint_flat_button(
+                        ui,
+                        ctx.bounds,
+                        label,
+                        ctx.enabled,
+                        ctx.hovered,
+                        state.selected,
+                    );
                 }
                 CombatListPaint::FlatButton {
                     label,
@@ -5901,49 +6076,48 @@ impl PreparedCombatList<'_> {
                 CombatListPaint::NativeTrack => {
                     self.chrome.unwrap().track.draw(ui, rect, 0., 0., 1.)
                 }
-                CombatListPaint::NativeArrow { down, state } => {
-                    let chrome = self.chrome.unwrap();
-                    let art = if *down { &chrome.down } else { &chrome.up };
-                    art[*state].draw(ui, rect, 0., 0., 1.);
-                }
-                CombatListPaint::NativeThumb { hovered } => {
-                    self.chrome
-                        .unwrap()
-                        .draw_thumb(ui, rect, 4., *hovered, 0., 0., 1.);
-                }
                 CombatListPaint::Fill([r, g, b, a]) => {
                     ui.fill_rect(x, y, x + w, y + h, *r, *g, *b, *a);
                 }
             }
         });
+        if let (Some(controls), Some(chrome)) = (&self.native_controls, self.chrome) {
+            controls.paint(ui, chrome);
+        }
     }
 }
 
 fn build_combat_list<'a>(
     chrome: Option<&'a ListChrome>,
-    compose: impl FnOnce(&mut dyn FnMut(Rect, CombatListPaint<'a>)),
+    _first_row: usize,
+    compose: impl FnOnce(&mut Vec<UiNode>, &mut Vec<CombatListPaint<'a>>) -> Option<u32>,
 ) -> PreparedCombatList<'a> {
     let mut nodes = Vec::new();
     let mut paints = Vec::new();
-    compose(&mut |rect, paint| {
-        let mut node = UiNode::new(
-            nodes.len() as u32,
-            "Combat list artwork",
-            UiRect::new(rect.x, rect.y, rect.w, rect.h),
-            ControlKind::Static,
-        );
-        node.custom_paint = true;
-        nodes.push(node);
-        paints.push(paint);
-    });
+    let hover_row = compose(&mut nodes, &mut paints);
     let tree = UiTree::from_roots(nodes);
-    let frame = tree.artwork_frame([0.; 2], 1., None, None);
+    let frame = tree.artwork_frame([0.; 2], 1., hover_row, None);
     PreparedCombatList {
         tree,
         frame,
         paints,
         chrome,
+        native_controls: None,
+        #[cfg(feature = "agent")]
+        first_row: _first_row,
+        hover_row,
     }
+}
+
+fn combat_list_node(index: usize, rect: Rect) -> UiNode {
+    let mut node = UiNode::new(
+        index as u32,
+        "Combat list artwork",
+        UiRect::new(rect.x, rect.y, rect.w, rect.h),
+        ControlKind::Static,
+    );
+    node.custom_paint = true;
+    node
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5953,7 +6127,8 @@ fn prepare_scrollable_list<'a>(
     y: f32,
     w: f32,
     h: f32,
-    items: &[(&str, &str, bool)],
+    items: &[(i32, &str, &str, bool)],
+    actor_id: CombatantId,
     scroll: &mut usize,
     selected: &mut usize,
     nav_delta: i32,
@@ -5968,8 +6143,10 @@ fn prepare_scrollable_list<'a>(
         *scroll = 0;
         *selected = 0;
         *cursor = CombatListCursor::default();
-        let frame = build_combat_list(chrome, |push| {
-            push(Rect { x, y, w, h }, CombatListPaint::Empty(empty_label));
+        let frame = build_combat_list(chrome, 0, |nodes, paints| {
+            nodes.push(combat_list_node(0, Rect { x, y, w, h }));
+            paints.push(CombatListPaint::Empty(empty_label));
+            None
         });
         return (frame, None, None);
     }
@@ -6030,35 +6207,40 @@ fn prepare_scrollable_list<'a>(
         y: y + h - up.h,
         ..up
     };
-    let mut arrow_states = [0; 2];
-    if chrome.is_some() {
+    let thumb_rect = |track: Rect, scroll| {
+        let thumb_h = (track.h * (visible as f32 / items.len() as f32)).clamp(12., track.h);
+        Rect {
+            y: track.y + (track.h - thumb_h) * (scroll as f32 / max_scroll as f32),
+            h: thumb_h,
+            ..track
+        }
+    };
+    let native_track = Rect {
+        y: y + up.h,
+        h: h - 2. * up.h,
+        ..up
+    };
+    let native_controls = if chrome.is_some() {
         let body = Rect { x, y, w: item_w, h };
-        let hit = body
+        let tree = Rc::make_mut(&mut cursor.controls);
+        for (node, (rect, visible)) in tree.roots_mut().iter_mut().zip([
+            (body, true),
+            (up, need_bar),
+            (down_button, need_bar),
+            (Rect::default(), false),
+        ]) {
+            node.rect = UiRect::new(rect.x, rect.y, rect.w, rect.h);
+            node.visible = visible;
+        }
+        let hit = tree.roots()[0]
+            .rect
             .contains(mx, my)
             .then(|| first + ((my - y) / row_step) as usize)
             .filter(|&idx| idx < end);
         if pointer_moved && let Some(idx) = hit {
             cursor.hover = idx;
         }
-        for (node, (rect, visible)) in cursor.controls.roots_mut().iter_mut().zip([
-            (body, true),
-            (up, need_bar),
-            (down_button, need_bar),
-        ]) {
-            node.rect = UiRect::new(rect.x, rect.y, rect.w, rect.h);
-            node.visible = visible;
-        }
-        let (frame, events) = cursor
-            .controls
-            .update_frame(ui, [0.; 2], [1.; 2], pointer, None);
-        arrow_states = [LIST_UP, LIST_DOWN].map(|id| {
-            let state = frame.root_control_state(cursor.controls.node(id).unwrap());
-            if state.hovered && state.pressed {
-                2
-            } else {
-                usize::from(state.hovered)
-            }
-        });
+        let (frame, events) = tree.update_frame(ui, [0.; 2], [1.; 2], pointer, None);
         let mut released = false;
         for event in events {
             match event {
@@ -6071,10 +6253,27 @@ fn prepare_scrollable_list<'a>(
         }
         hovered = Some(cursor.hover);
         // The native click confirms the hover cursor, not the selected row on mouse-down.
-        if (kb_confirm || released) && items[cursor.hover].2 {
+        if (kb_confirm || released) && items[cursor.hover].3 {
             picked = hovered;
         }
-    }
+        // An arrow press updates the thumb now; row bindings still use `first`.
+        let thumb_hovered = if need_bar {
+            let rect = thumb_rect(native_track, *scroll);
+            let thumb = &mut tree.roots_mut()[LIST_THUMB as usize];
+            thumb.rect = UiRect::new(rect.x, rect.y, rect.w, rect.h);
+            thumb.visible = true;
+            rect.contains(mx, my)
+        } else {
+            false
+        };
+        Some(PreparedNativeListControls {
+            tree: cursor.controls.clone(),
+            frame,
+            thumb_hovered,
+        })
+    } else {
+        None
+    };
     let row_rect = |idx| Rect {
         x,
         y: y + (idx - first) as f32 * row_step,
@@ -6082,11 +6281,22 @@ fn prepare_scrollable_list<'a>(
         h: row_h,
     };
     let fallback_hit = |Rect { x, y, w, h }| ScreenRect { x, y, w, h }.contains(mx, my);
-    let frame = build_combat_list(chrome, |push| {
+    let mut frame = build_combat_list(chrome, first, |nodes, paints| {
+        fn push<'a>(
+            nodes: &mut Vec<UiNode>,
+            paints: &mut Vec<CombatListPaint<'a>>,
+            rect: Rect,
+            paint: CombatListPaint<'a>,
+        ) {
+            nodes.push(combat_list_node(nodes.len(), rect));
+            paints.push(paint);
+        }
         if chrome.is_some() {
             for idx in first..end {
                 let row = row_rect(idx);
                 push(
+                    nodes,
+                    paints,
                     Rect {
                         y: row.y + row_h,
                         h: row_step - row_h,
@@ -6096,74 +6306,68 @@ fn prepare_scrollable_list<'a>(
                 );
             }
         }
+        let mut hover_row = None;
         for idx in first..end {
-            let (left, right, enabled) = items[idx];
-            let row = row_rect(idx);
+            let (id, left, right, enabled) = items[idx];
+            let mut row = combat_list_node(nodes.len(), row_rect(idx));
+            row.name = left.into();
+            row.enabled = enabled;
+            row.set_binding_key(Some((u64::from(actor_id) << 32) | u64::from(id as u32)));
+            let (over, is_selected);
             let paint = if chrome.is_some() {
+                over = cursor.hover == idx;
+                is_selected = cursor.selected == Some(idx);
                 CombatListPaint::NativeRow {
                     left: left.to_owned(),
                     right: right.to_owned(),
                     right_width: estimate_small_text_width(right),
-                    selected: cursor.selected == Some(idx),
-                    hovered: cursor.hover == idx,
-                    enabled,
                 }
             } else {
-                let over = fallback_hit(row);
-                if over {
+                let hit = inclusive_pointer_over(pointer, row.rect);
+                if hit {
                     hovered = Some(idx);
                     *selected = idx;
                     if clicked && enabled {
                         picked = Some(idx);
                     }
                 }
-                CombatListPaint::FlatButton {
-                    label: if right.is_empty() {
-                        left.to_owned().into()
-                    } else {
-                        format!("{left} ({right})").into()
-                    },
-                    enabled,
-                    hovered: over && enabled,
-                    selected: *selected == idx,
-                }
+                over = hit;
+                is_selected = *selected == idx;
+                CombatListPaint::FlatRow(if right.is_empty() {
+                    left.to_owned()
+                } else {
+                    format!("{left} ({right})")
+                })
             };
-            push(row, paint);
+            row.kind = ControlKind::Button {
+                hover_sound: None,
+                click_sound: None,
+                selected: is_selected,
+            };
+            if over {
+                hover_row = Some(row.id);
+            }
+            nodes.push(row);
+            paints.push(paint);
         }
         if chrome.is_none()
             && picked.is_none()
             && kb_confirm
-            && items.get(*selected).is_some_and(|row| row.2)
+            && items.get(*selected).is_some_and(|row| row.3)
         {
             picked = Some(*selected);
         }
         if need_bar {
-            let native = chrome.is_some();
-            let track = if native {
-                Rect {
-                    y: y + up.h,
-                    h: h - 2. * up.h,
-                    ..up
-                }
+            if chrome.is_some() {
+                push(nodes, paints, native_track, CombatListPaint::NativeTrack);
             } else {
-                Rect {
+                let track = Rect {
                     x: up.x + 3.,
                     y: y + up.h + 2.,
                     w: bar_w - 6.,
                     h: (h - 2. * up.h - 4.).max(12.),
-                }
-            };
-            if native {
-                push(track, CombatListPaint::NativeTrack);
-            }
-            for (i, rect) in [up, down_button].into_iter().enumerate() {
-                let down = i == 1;
-                let paint = if native {
-                    CombatListPaint::NativeArrow {
-                        down,
-                        state: arrow_states[i],
-                    }
-                } else {
+                };
+                for (down, rect) in [(false, up), (true, down_button)] {
                     let enabled = if down {
                         *scroll < max_scroll
                     } else {
@@ -6177,43 +6381,39 @@ fn prepare_scrollable_list<'a>(
                             scroll.saturating_sub(1)
                         };
                     }
-                    CombatListPaint::FlatButton {
-                        label: if down { "▼" } else { "▲" }.into(),
-                        enabled,
-                        hovered,
-                        selected: false,
-                    }
-                };
-                push(rect, paint);
-            }
-            if !native {
-                push(track, CombatListPaint::Fill([0.12, 0.15, 0.22, 0.85]));
-            }
-            let thumb_h = (track.h * (visible as f32 / items.len() as f32)).clamp(12., track.h);
-            let thumb = Rect {
-                y: track.y + (track.h - thumb_h) * (*scroll as f32 / max_scroll as f32),
-                h: thumb_h,
-                ..track
-            };
-            if native {
+                    push(
+                        nodes,
+                        paints,
+                        rect,
+                        CombatListPaint::FlatButton {
+                            label: if down { "▼" } else { "▲" }.into(),
+                            enabled,
+                            hovered,
+                            selected: false,
+                        },
+                    );
+                }
                 push(
-                    thumb,
-                    CombatListPaint::NativeThumb {
-                        hovered: thumb.contains(mx, my),
-                    },
+                    nodes,
+                    paints,
+                    track,
+                    CombatListPaint::Fill([0.12, 0.15, 0.22, 0.85]),
                 );
-            } else {
                 push(
+                    nodes,
+                    paints,
                     Rect {
                         x: up.x + 2.,
                         w: bar_w - 4.,
-                        ..thumb
+                        ..thumb_rect(track, *scroll)
                     },
                     CombatListPaint::Fill([0.56, 0.72, 0.88, 0.92]),
                 );
             }
         }
+        hover_row
     });
+    frame.native_controls = native_controls;
     (frame, picked, hovered)
 }
 
@@ -6683,7 +6883,9 @@ mod tests {
         ];
         reserve[0].hp = 0;
         reserve[0].name = "Downed".into();
+        reserve[1].id = 2;
         reserve[1].role_slot = 3;
+        reserve[2].id = 3;
         reserve[2].name = "Later".into();
         let (recording, ui) = RecordingUiHost::create();
         let take = || std::mem::take(&mut *recording.calls.borrow_mut());
@@ -6693,6 +6895,16 @@ mod tests {
         assert_eq!(prepare(&reserve, [258., 472.], 600.).1, None);
         let (selected, action) = prepare(&reserve, [258., 502.], 600.);
         assert_eq!(action, Some(ReservePickerAction::Select(3)));
+        let nodes = selected.tree.inspect_frame(&selected.frame);
+        assert!(
+            nodes
+                .iter()
+                .any(|row| row.binding_key == Some(1) && row.interactive && !row.enabled)
+        );
+        assert!(nodes.iter().any(|row| row.binding_key == Some(2)
+            && row.interactive
+            && row.enabled
+            && row.hovered));
         assert!(take().is_empty());
         selected.paint(&ui);
         let expected = take();
@@ -6709,6 +6921,141 @@ mod tests {
         assert!(has_later(&take()));
         selected.paint(&ui);
         assert_eq!(take(), expected);
+    }
+
+    #[test]
+    fn reserve_picker_submits_the_party_card_actor_not_the_turn_actor() {
+        use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+
+        let (_, ui) = RecordingUiHost::create();
+        let mut sim = party_test_sim();
+        let mut outgoing = sim.combatants[0].clone();
+        outgoing.id = 4;
+        outgoing.role_slot = Some(2);
+        sim.combatants.push(outgoing);
+        sim.reserve = vec![
+            reserve_test_member(),
+            super::super::state::ReserveMember {
+                id: 2,
+                role_slot: 3,
+                ..reserve_test_member()
+            },
+        ];
+        let state = Pal4PersistentState::new("reserve-picker-test".into());
+        let assets = CombatHudAssets::default();
+        let mut hud = CombatHudInput::default();
+        hud.reset_for_actor(Some(0));
+        let pick = |hud: &mut CombatHudInput, pos| {
+            let input = CombatFrameInput {
+                viewport: [800., 600.],
+                pointer: UiPointer::new(pos, true, true),
+                cancel: false,
+            };
+            let mut frame = PreparedCombatFrame::default();
+            prepare_command_panel(
+                &ui,
+                &sim,
+                &state,
+                0,
+                input.viewport,
+                &input.route_combat(hud.submenu, false, false),
+                &assets,
+                hud,
+                &mut frame,
+                &mut Vec::new(),
+            )
+        };
+
+        assert!(hud.request_party_swap(&sim.reserve, 0, 4).is_none());
+        assert!(matches!(
+            pick(&mut hud, [30., 490.]),
+            Some(CombatUiAction::SubmitCommand(
+                0,
+                CombatCommand::Swap {
+                    reserve_role_slot: 3,
+                    out_actor: Some(4)
+                }
+            ))
+        ));
+        assert_eq!(hud.submenu, CommandSubmenu::Root);
+        assert!(matches!(
+            hud.request_party_swap(&sim.reserve[1..], 0, 4),
+            Some(CombatUiAction::SubmitCommand(
+                0,
+                CombatCommand::Swap {
+                    reserve_role_slot: 3,
+                    out_actor: Some(4)
+                }
+            ))
+        ));
+
+        assert!(hud.request_party_swap(&sim.reserve, 0, 4).is_none());
+        assert!(pick(&mut hud, [220., 425.]).is_none());
+        assert_eq!(hud.submenu, CommandSubmenu::Root);
+        assert!(RootCommand::Swap.apply(&mut hud, 0).is_none());
+        assert!(matches!(
+            pick(&mut hud, [30., 490.]),
+            Some(CombatUiAction::SubmitCommand(
+                0,
+                CombatCommand::Swap {
+                    reserve_role_slot: 3,
+                    out_actor: None
+                }
+            ))
+        ));
+
+        assert!(hud.request_party_swap(&sim.reserve, 0, 4).is_none());
+        hud.reset_for_actor(Some(4));
+        assert_eq!(hud.submenu, CommandSubmenu::Root);
+    }
+
+    #[cfg(feature = "agent")]
+    #[test]
+    fn reserve_inspection_drops_a_highlight_when_the_row_is_rebound() {
+        use crate::openpal4::agent_ui_inspection::{AgentUiInspection, COMBAT_TAB};
+        use agent_server::{AgentCommand, AgentResponse, protocol::UiHighlightParams};
+        use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+
+        let (recording, ui) = RecordingUiHost::create();
+        let mut agent = AgentUiInspection::default();
+        let publish_row = |reserve: &[_], agent: &mut AgentUiInspection| {
+            let (row, _) =
+                PreparedReservePicker::prepare(reserve, None, 16., 600., UiPointer::disabled());
+            let screen = PreparedCombatFrame {
+                layers: vec![CombatLayer::Reserve(row)],
+                modal: Some(CombatModal::Reserve),
+            };
+            let mut inspection = CombatInspection::new(&ui, true);
+            screen.inspect(&mut inspection);
+            inspection.publish(agent);
+        };
+        let mut member = reserve_test_member();
+        publish_row(std::slice::from_ref(&member), &mut agent);
+        assert!(matches!(
+            agent.dispatch(
+                AgentCommand::HighlightUi(UiHighlightParams::Set {
+                    layer: "reserve".into(),
+                    id: 2,
+                    tree_index: Some(0),
+                }),
+                COMBAT_TAB,
+                false,
+                false,
+            ),
+            AgentResponse::Ok
+        ));
+        publish_row(std::slice::from_ref(&member), &mut agent);
+        assert!(!std::mem::take(&mut *recording.calls.borrow_mut()).is_empty());
+
+        member.id += 1;
+        publish_row(std::slice::from_ref(&member), &mut agent);
+        assert!(recording.calls.borrow().is_empty());
+        member.id -= 1;
+        publish_row(std::slice::from_ref(&member), &mut agent);
+        assert!(
+            recording.calls.borrow().is_empty(),
+            "a cleared highlight must not reappear"
+        );
     }
 
     #[test]
@@ -6735,10 +7082,16 @@ mod tests {
             press,
             false,
             false,
+            true,
             None,
             |_, _| Some((0.4, 0.5)),
         );
         assert_eq!(picked, Some(1));
+        let nodes = before.tree.inspect_frame(&before.frame);
+        assert_eq!(nodes[0].binding_key, Some(0));
+        assert_eq!(nodes[1].binding_key, Some(1));
+        assert!(nodes[1].interactive && nodes[1].hovered);
+        assert!(!nodes[0].hovered);
         assert!(take().is_empty());
         before.paint(&ui);
         let expected = take();
@@ -6760,10 +7113,31 @@ mod tests {
             press,
             true,
             false,
+            false,
             Some(0),
             |_, _| Some((0.4, 0.5)),
         );
         assert_eq!(picked, None);
+        let nodes = target.tree.inspect_frame(&target.frame);
+        assert_eq!(nodes[0].binding_key, Some(0));
+        assert!(!nodes[0].interactive);
+        #[cfg(feature = "agent")]
+        {
+            use crate::openpal4::agent_ui_inspection::{AgentUiInspection, COMBAT_TAB};
+            use agent_server::{AgentCommand, AgentResponse};
+
+            let mut agent = AgentUiInspection::default();
+            let mut inspection = CombatInspection::new(&ui, true);
+            target.inspect(&mut inspection);
+            inspection.publish(&mut agent);
+            let AgentResponse::UiInspection(frame) =
+                agent.dispatch(AgentCommand::InspectUi, COMBAT_TAB, false, false)
+            else {
+                panic!("expected target inspection");
+            };
+            assert_eq!(frame["nodes"][0]["selected"], true);
+            assert_eq!(frame["nodes"][0]["interactive"], false);
+        }
         target.paint(&ui);
         assert_eq!(text(&take()), ["Raven"]);
 
@@ -6778,6 +7152,7 @@ mod tests {
             press,
             false,
             true,
+            false,
             Some(0),
             |id, height| (id == 0 && height == 86.).then_some((0.5, 0.5)),
         );
@@ -7309,12 +7684,29 @@ mod tests {
                         tabs.prepare(&ui, &layout, positions, click(second), &choices, Some(0));
                     assert!(action.is_none());
                     assert!(take().is_empty());
+                    let (tree, frame) = old.tabs.as_ref().unwrap();
+                    let nodes = tree.inspect_frame(frame);
+                    for (tab, selected, enabled) in [(first, true, true), (second, false, false)] {
+                        let node = nodes.iter().find(|node| node.name == tab).unwrap();
+                        assert!(node.visible && node.interactive);
+                        assert_eq!((node.selected, node.enabled), (selected, enabled));
+                        let rect = find_window_rect(&layout, tab, width, height).unwrap();
+                        assert_eq!(node.bounds, UiRect::new(rect.x, rect.y, rect.w, rect.h));
+                    }
                     old.paint(&ui);
                     assert_eq!(take(), expected);
                     let choices = [(first, 0, true), (second, 1, true)];
-                    let (_, action) =
+                    let (outgoing, action) =
                         tabs.prepare(&ui, &layout, positions, click(second), &choices, Some(0));
                     assert!(matches!(action, Some(CombatTabAction::Select(1))));
+                    let (tree, frame) = outgoing.tabs.as_ref().unwrap();
+                    let nodes = tree.inspect_frame(frame);
+                    assert!(nodes.iter().any(|node| node.name == first && node.selected));
+                    assert!(
+                        nodes
+                            .iter()
+                            .any(|node| node.name == second && node.hovered && !node.selected)
+                    );
                     let (_, action) =
                         tabs.prepare(&ui, &layout, positions, click(second), &choices, Some(1));
                     assert!(action.is_none());
@@ -7339,11 +7731,11 @@ mod tests {
                 let list = find_window_rect(&layout, "List", width, height).unwrap();
                 let mut cursor = CombatListCursor::default();
                 let (mut scroll, mut selected) = (0, 0);
-                let mut rows = vec![("other row", "", true); 32];
+                let mut rows: Vec<_> = (0..32).map(|id| (id, "other row", "", true)).collect();
                 rows[..3].copy_from_slice(&[
-                    ("first", "", true),
-                    ("second", "", true),
-                    ("disabled", "", false),
+                    (0, "first", "", true),
+                    (1, "second", "", true),
+                    (2, "disabled", "", false),
                 ]);
                 let mut frame = |nav, confirm, moved, pressed, held| {
                     let (frame, picked, hovered) = prepare_scrollable_list(
@@ -7353,6 +7745,7 @@ mod tests {
                         list.w,
                         list.h,
                         &rows,
+                        1,
                         &mut scroll,
                         &mut selected,
                         nav,
@@ -7405,6 +7798,7 @@ mod tests {
                         list.w,
                         list.h,
                         &rows,
+                        1,
                         &mut scroll,
                         &mut selected,
                         0,
@@ -7434,12 +7828,43 @@ mod tests {
                 recording.calls.borrow_mut().clear();
                 let (held, picked, _) = frame(UiPointer::new(down_arrow, true, false));
                 assert_eq!(picked, None);
+                let controls = held.native_controls.as_ref().unwrap();
+                let nodes = controls.tree.inspect_frame(&controls.frame);
+                assert!(
+                    nodes
+                        .iter()
+                        .any(|node| node.id == LIST_BODY && node.captured)
+                );
+                assert!(
+                    nodes
+                        .iter()
+                        .any(|node| node.id == LIST_DOWN && !node.captured)
+                );
+                let old_thumb = nodes
+                    .iter()
+                    .find(|node| node.id == LIST_THUMB)
+                    .unwrap()
+                    .bounds;
                 held.paint(&ui);
                 assert!(arrow_painted(0) && !arrow_painted(2));
                 assert_eq!(frame(UiPointer::new(down_arrow, false, false)).1, None);
                 recording.calls.borrow_mut().clear();
                 let (outgoing, picked, _) = frame(UiPointer::new(down_arrow, true, true));
                 assert_eq!(picked, None);
+                let controls = outgoing.native_controls.as_ref().unwrap();
+                let nodes = controls.tree.inspect_frame(&controls.frame);
+                let arrow = nodes.iter().find(|node| node.id == LIST_DOWN).unwrap();
+                assert!(arrow.interactive && arrow.hovered && arrow.captured && arrow.custom_paint);
+                assert!(arrow.bounds.contains(down_arrow[0], down_arrow[1]));
+                let thumb = nodes
+                    .iter()
+                    .find(|node| node.id == LIST_THUMB)
+                    .unwrap()
+                    .bounds;
+                assert!(
+                    thumb.y > old_thumb.y,
+                    "the thumb advances on the outgoing frame"
+                );
                 assert!(recording.calls.borrow().is_empty());
                 outgoing.paint(&ui);
                 assert!(arrow_painted(2));
@@ -7531,7 +7956,7 @@ mod tests {
         let take = || std::mem::take(&mut *recording.calls.borrow_mut());
         let mut cursor = CombatListCursor::default();
         let (mut scroll, mut selected) = (0, 0);
-        let mut prepare = |rows: &[(&'static str, &'static str, bool)], pointer| {
+        let mut prepare = |rows: &[(i32, &str, &str, bool)], pointer| {
             prepare_scrollable_list(
                 &ui,
                 24.,
@@ -7539,6 +7964,7 @@ mod tests {
                 160.,
                 72.,
                 rows,
+                1,
                 &mut scroll,
                 &mut selected,
                 0,
@@ -7551,10 +7977,10 @@ mod tests {
             )
         };
         let rows = [
-            ("One", "1", true),
-            ("Two", "", false),
-            ("Three", "", true),
-            ("Four", "", true),
+            (10, "One", "1", true),
+            (20, "Two", "", false),
+            (30, "Three", "", true),
+            (40, "Four", "", true),
         ];
         let (before, picked, hovered) = prepare(&rows, UiPointer::new([162., 122.], true, true));
         assert_eq!((picked, hovered), (Some(0), Some(0)));
@@ -7585,6 +8011,97 @@ mod tests {
         );
         before.paint(&ui);
         assert_eq!(take(), expected);
+    }
+
+    #[cfg(feature = "agent")]
+    #[test]
+    fn combat_selector_inspection_clears_highlights_on_scroll_category_and_actor_rebind() {
+        use crate::openpal4::agent_ui_inspection::{AgentUiInspection, COMBAT_TAB};
+        use agent_server::{AgentCommand, AgentResponse, protocol::UiHighlightParams};
+        use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+
+        let (recording, ui) = RecordingUiHost::create();
+        let mut agent = AgentUiInspection::default();
+        let rows = [
+            (10, "First", "", false),
+            (20, "Second", "", true),
+            (30, "Third", "", true),
+        ];
+        let another_category = [(40, "First", "", false), rows[1], rows[2]];
+        let publish = |agent: &mut AgentUiInspection, entries: &[_], actor, wheel| {
+            let (list, picked, _) = prepare_scrollable_list(
+                &ui,
+                24.,
+                100.,
+                160.,
+                56.,
+                entries,
+                actor,
+                &mut 0,
+                &mut 0,
+                0,
+                false,
+                UiPointer {
+                    wheel,
+                    ..UiPointer::new([30., 110.], true, true)
+                },
+                None,
+                &mut CombatListCursor::default(),
+                true,
+                "",
+            );
+            let screen = PreparedCombatFrame {
+                layers: vec![CombatLayer::SelectorList(list)],
+                modal: Some(CombatModal::Magic),
+            };
+            let mut inspection = CombatInspection::new(&ui, true);
+            screen.inspect(&mut inspection);
+            inspection.publish(agent);
+            let AgentResponse::UiInspection(frame) =
+                agent.dispatch(AgentCommand::InspectUi, COMBAT_TAB, false, false)
+            else {
+                panic!("expected selector inspection");
+            };
+            (frame["nodes"][0].clone(), picked)
+        };
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        for (replacement, actor, scroll) in [
+            (&rows[..], 1, 1),
+            (&another_category[..], 1, 0),
+            (&rows[..], 2, 0),
+        ] {
+            let (first, picked) = publish(&mut agent, &rows, 1, 0.);
+            assert_eq!(picked, None);
+            assert_eq!(first["row_index"], 0);
+            assert_eq!(first["interactive"], true);
+            assert_eq!(first["enabled"], false);
+            assert_eq!(first["hovered"], true);
+            assert_eq!(first["selected"], true);
+            assert!(matches!(
+                agent.dispatch(
+                    AgentCommand::HighlightUi(UiHighlightParams::Set {
+                        layer: "selector_list".into(),
+                        id: 0,
+                        tree_index: Some(0),
+                    }),
+                    COMBAT_TAB,
+                    false,
+                    false,
+                ),
+                AgentResponse::Ok
+            ));
+            publish(&mut agent, &rows, 1, 0.);
+            assert!(!take().is_empty());
+
+            let (rebound, _) = publish(&mut agent, replacement, actor, -(scroll as f32));
+            assert_eq!(rebound["id"], first["id"]);
+            assert_eq!(rebound["bounds"], first["bounds"]);
+            assert_eq!(rebound["row_index"], scroll);
+            assert_ne!(rebound["binding_key_text"], first["binding_key_text"]);
+            assert!(take().is_empty());
+            publish(&mut agent, &rows, 1, 0.);
+            assert!(take().is_empty());
+        }
     }
 
     use super::*;
@@ -7791,6 +8308,9 @@ mod tests {
             UiPointer::new(edge, true, true),
         );
         assert_eq!(picked, Some(0));
+        let nodes = old.tree.inspect_frame(&old.frame);
+        assert_eq!(nodes[0].binding_key, Some(0));
+        assert!(nodes[0].interactive && nodes[0].hovered);
         let (recording, ui) = RecordingUiHost::create();
         let take = || std::mem::take(&mut *recording.calls.borrow_mut());
         old.paint(&ui);

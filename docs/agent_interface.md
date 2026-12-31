@@ -163,7 +163,9 @@ requests.
    `custom_paint` identifies retained nodes whose content is supplied by a
    paint callback rather than an authored visual alone.
    The field HUD uses `tab: -1` and reports `hud_portrait`, `hud_minimap`,
-   and, while painted, `hud_minimap_hint` layers. `hud.portrait` gives the
+   and, while painted, `hud_minimap_hint` and `hud_leap` layers. `hud_leap`
+   reports the projected jump hint and the charge bar's visible pieces.
+   `hud.portrait` gives the
    leader, gauge steps, locomotion mode, and displayed timer. `hud.minimap`
    gives the surface gate, drawn texture bounds, scene caption, and marker
    counts. `projection_bounds` is `null` whenever no map texture was painted,
@@ -176,6 +178,17 @@ requests.
    overlays, not a reconstruction from the current battle state. `active_modal`
    identifies the top painted modal when present. The separate scripted entry
    prompt and 3D world rendering are not part of this snapshot.
+   `selector_list` rows report their index in the filtered list before
+   scrolling, a binding key scoped to the acting combatant, and the painted
+   selection. A disabled row can still be the selector's hover cursor and
+   provide its description, but cannot activate. Native scroll arrows report
+   capture from the controls that paint them. On an arrow press, the thumb
+   moves on the outgoing frame; new rows appear on the next frame.
+   `selector_tabs` reports enabled, hovered, and selected states on the
+   authored category buttons. A category click reports the outgoing tab art.
+   `target_labels` and fallback `enemy_strip` cards are bound to their
+   combatants. A projected label can describe the selected target without
+   being clickable itself.
    Use `binding_key_text` (a decimal string or `null`) to compare bindings
    losslessly. The legacy numeric `binding_key` remains available, but
    JavaScript numbers can round large keys.

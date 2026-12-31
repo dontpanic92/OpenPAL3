@@ -8452,6 +8452,10 @@ class-2 contact, not merely `giAlwaysJump`, and can remain visible during
 charge. The charge widget uses `JumpHintWindow.xml`: the black cover's
 left edge advances with charge while its right edge stays fixed
 (`0x004b4f70`). Both are hidden outside the exploration HUD.
+The retained field HUD samples the leap hint frame and charge geometry
+before drawing. The hint uses viewport projection; the bar uses the fitted
+800×600 canvas and paints fill, cover, then frame. Replaying a HUD frame
+does not advance or reset the leap animation.
 An OpenPAL4 M03/1 screenshot replay matched the hint against its
 shipped sprites, saw the bar fill from the left during a held Space,
 and found no hint in flight, in the role menu, or after leaving class-2
@@ -13852,7 +13856,11 @@ on the outgoing frame when Defend, Flee, or Auto is pressed.
 The reserve picker prepares its panel and visible rows before applying
 Return or Swap. Return leaves the whole outgoing roster visible; selecting
 a living reserve paints through that row only. Defeated reserves remain
-visible but disabled.
+visible but disabled. A substitution opened from a party card keeps that
+card's actor as the outgoing role, including when several living reserves
+require a picker. The root Swap command still substitutes the turn actor.
+Inspection identifies reserve rows by combatant so a highlight clears if
+another reserve takes over the same row.
 
 Projected target labels prepare their screen bounds, status art, and text
 before paint. In target selection the label reports the current target
