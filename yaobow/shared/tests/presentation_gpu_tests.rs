@@ -272,6 +272,25 @@ fn gpu_stage_zero_inheritance_keeps_each_axis_without_overriding_authored_draws(
 fn gpu_frame_plan_reordering_and_omission_are_authoritative() {
     let mut renderer = HeadlessSceneRenderer::try_new(64, 64)
         .expect("Vulkan headless renderer requires a Vulkan ICD / MoltenVK");
+    let recorded_counts = || {
+        let metrics = radiance::perf::snapshot();
+        [
+            "vulkan.bucket_record.indexed_draws",
+            "vulkan.bucket_record.pipeline_binds",
+        ]
+        .map(|name| {
+            metrics
+                .iter()
+                .find_map(|(metric, stat)| match stat {
+                    radiance::perf::MetricSnapshot::Counter { total, .. } if *metric == name => {
+                        Some(*total)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default()
+        })
+    };
+    let [draws_before, binds_before] = recorded_counts();
 
     struct ReverseOrderPreparer;
     impl ScenePreparer for ReverseOrderPreparer {
@@ -398,6 +417,10 @@ fn gpu_frame_plan_reordering_and_omission_are_authoritative() {
         px_omit_loser, px_default,
         "omitting candidate 0 must leave candidate 1's color"
     );
+    if radiance::perf::enabled() {
+        let [draws, binds] = recorded_counts();
+        assert_eq!([draws - draws_before, binds - binds_before], [6, 4]);
+    }
 }
 
 #[test]

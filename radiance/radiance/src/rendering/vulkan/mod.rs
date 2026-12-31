@@ -9,6 +9,7 @@ mod descriptor_pool;
 mod descriptor_set_layout;
 mod device;
 mod draw_frame;
+mod draw_trace;
 mod error;
 mod factory;
 mod frame_history;

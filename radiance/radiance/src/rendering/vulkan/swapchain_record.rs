@@ -353,6 +353,7 @@ impl SwapChain {
         let mut last_material_ptr: *const super::material::VulkanMaterial = std::ptr::null();
         let mut last_vertex_buffer: vk::Buffer = vk::Buffer::null();
         let mut last_index_buffer: vk::Buffer = vk::Buffer::null();
+        let mut perf_counts = crate::perf::enabled().then_some((0, 0));
 
         let mut draw = |pipelines: &mut super::pipeline_manager::PipelineManager,
                         object: &'a Rc<VulkanRenderObject>,
@@ -400,6 +401,9 @@ impl SwapChain {
                     vk::PipelineBindPoint::GRAPHICS,
                     pipeline.vk_pipeline(),
                 );
+                if let Some((_, binds)) = &mut perf_counts {
+                    *binds += 1;
+                }
                 last_key = Some(key);
                 last_material_ptr = std::ptr::null();
             }
@@ -448,6 +452,9 @@ impl SwapChain {
             }
             let index_count = object.active_index_count();
             device.cmd_draw_indexed(command_buffer, index_count, 1, 0, 0, 0);
+            if let Some((draws, _)) = &mut perf_counts {
+                *draws += 1;
+            }
             on_draw(object, object_material, split_tail, index_count);
         };
 
@@ -517,5 +524,9 @@ impl SwapChain {
             finish(&mut draw, pipelines, object);
         }
         flush(&mut draw, pipelines, &mut batches);
+        if let Some((draws, binds)) = perf_counts {
+            crate::perf::count("vulkan.bucket_record.indexed_draws", draws);
+            crate::perf::count("vulkan.bucket_record.pipeline_binds", binds);
+        }
     }
 }

@@ -672,6 +672,19 @@ The `vulkan.capture.main_draws`, `mirror_draws`, `shadow_draws`, and
 and their preparation inputs. Compare their `last` values within
 one paused process only; draw identities are process-local.
 
+For cross-process Vulkan main-view comparisons, launch with
+`RADIANCE_MAIN_DRAW_TRACE=120..123` to log prepared views 120 through 122
+(zero-based), or `RADIANCE_MAIN_DRAW_TRACE=3` for the first three. Look for
+`radiance::main_draw_trace` at info level. Compare the same scene, camera,
+extent, and entity traversal: the trace uses scene traversal and subdraw indices,
+not native addresses. It records planned main-color draw ranges and material
+state, not secondary passes, backend-injected draws, or GPU submissions.
+Leave tracing disabled during `RADIANCE_PERF` timing runs. For those runs,
+`vulkan.bucket_record.indexed_draws` and `vulkan.bucket_record.pipeline_binds`
+count Vulkan bucket commands recorded, including split and follow-up
+draws. They do not count commands from separate UI, shadow, or fullscreen
+recorders or indicate whether a command buffer was submitted.
+
 ### Persistence
 
 | Method | Path                                | Body                          |

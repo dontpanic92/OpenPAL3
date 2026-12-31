@@ -2909,6 +2909,7 @@ impl FrameScratch {
             },
             |index| self.candidate_object(index).clone(),
         );
+        super::draw_trace::record(&prepared, &ctx);
         Ok(PreparedViewExecution {
             compiled,
             main_draws,

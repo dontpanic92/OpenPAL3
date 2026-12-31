@@ -165,6 +165,55 @@ impl ValidatedPreparedView {
         }
     }
 
+    pub(super) fn write_main_draw_trace(
+        &self,
+        out: &mut impl std::fmt::Write,
+        ctx: &ScenePrepareContext<'_>,
+    ) -> std::fmt::Result {
+        writeln!(
+            out,
+            "view={:?} extent={}x{}",
+            ctx.view_purpose, ctx.viewport_extent.0, ctx.viewport_extent.1,
+        )?;
+        for (pass, op) in self.plan().passes().iter().enumerate() {
+            let FramePass::DrawRange {
+                label,
+                target,
+                load_op,
+                depth,
+                list: DrawListKind::Main,
+                range,
+                ..
+            } = op
+            else {
+                continue;
+            };
+            writeln!(
+                out,
+                "pass={pass} label={label:?} target={target:?} load={load_op:?} depth={depth:?} range={range:?}",
+            )?;
+            for slot in range.clone() {
+                let index = self
+                    .view
+                    .custom_draws
+                    .as_ref()
+                    .map_or(slot, |draws| draws[slot].candidate_index);
+                let draw = &ctx.candidates[index];
+                writeln!(
+                    out,
+                    "draw={slot} entity={} object={} program={:?} blend={:?} depth={:?} cull={:?}",
+                    draw.entity_index,
+                    draw.object_index,
+                    draw.program.0,
+                    draw.blend,
+                    draw.depth,
+                    draw.cull,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// Resolve the selected sequence without reordering it. The default
     /// producer must follow candidate order and can stream native buckets.
     pub(super) fn resolve_main_draws<T>(
@@ -1104,6 +1153,27 @@ mod tests {
             ],
         );
         assert_eq!(selected.first_main_draw_at_or_after(2), Some(0));
+        let mut trace = String::new();
+        selected.write_main_draw_trace(&mut trace, &ctx).unwrap();
+        let mut lines = trace.lines();
+        assert_eq!(lines.next(), Some("view=Capture extent=32x32"));
+        assert_eq!(
+            lines.next(),
+            Some("pass=0 label=\"ordered\" target=PrimaryColor load=Clear depth=Clear range=0..3")
+        );
+        for (slot, (object, state)) in [
+            (2, "blend=AlphaTest depth=TestWriteLessEqual cull=Back"),
+            (1, "blend=AlphaBlend depth=TestOnly cull=Back"),
+            (2, "blend=AlphaTest depth=TestWriteLessEqual cull=Back"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let line = lines.next().unwrap();
+            assert!(line.starts_with(&format!("draw={slot} entity=0 object={object} ")));
+            assert!(line.ends_with(state));
+        }
+        assert_eq!(lines.next(), None);
         assert!(matches!(
             prepare_main_view(&Selection(&[1], 2), &ctx),
             Err(crate::rendering::FramePlanError::OutOfBoundsDrawRange { available: 1, .. })
