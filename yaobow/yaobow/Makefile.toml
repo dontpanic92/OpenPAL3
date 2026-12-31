@@ -2,7 +2,7 @@
 TITLE = "妖弓"
 TITLEID = "YAOBOW000"
 
-# Directory holding static files. There should be at least a "sce_sys" directory in there for app metadata (title, icons, description...)
+# Directory holding optional static files, such as LiveArea artwork in sce_sys.
 # You can find sample assets for that on $VITASDK/share/gcc-arm-vita-eabi/samples/hello_world/sce_sys/
 STATIC_DIR = "static"   # Folder where static assets should be placed (sce_sys folder is at $STATIC_DIR/sce_sys)
 CARGO_TARGET_DIR = { script = ["echo ${CARGO_TARGET_DIR:=target}"] }
@@ -15,18 +15,11 @@ TARGET_CC = "arm-vita-eabi-gcc"
 TARGET_CXX = "arm-vita-eabi-g++"
 TARGET_CFLAGS = "-fno-pic -fno-plt"
 TARGET_CXXFLAGS = "-fno-pic -fno-plt"
-FFMPEG_DIR = "${VITASDK}/arm-vita-eabi"
-BINDGEN_EXTRA_CLANG_ARGS = "--sysroot=${VITASDK} --target=armv7-vita-eabihf"
 
 [tasks.build]
 description = "Build the project using `cargo`."
 command = "cargo"
-args = ["build", "-Z", "build-std=std,panic_abort", "--target=${RUST_TARGET}", "--profile", "${CARGO_MAKE_CARGO_PROFILE}", "-vv"]
-
-[tasks.testbuild]
-script = '''
-cargo build -Z build-std=std,panic_abort --target=${RUST_TARGET} --profile ${CARGO_MAKE_CARGO_PROFILE} &> test.log
-'''
+args = ["build", "--locked", "--bin", "yaobow", "--no-default-features", "--features", "pal4,video-bink", "-Z", "build-std=std,panic_abort", "--target=${RUST_TARGET}", "--profile", "${CARGO_MAKE_CARGO_PROFILE}"]
 
 [tasks.strip]
 description = "Strip the produced ELF executable."
@@ -57,9 +50,9 @@ script = [
   'mkdir -p "${CARGO_OUT_DIR}"',
   '''
   if [ -d "${STATIC_DIR}" ]; then
-    find "${STATIC_DIR}" -type f > "${CARGO_OUT_DIR}/MANIFEST"
+    find "${STATIC_DIR}" -type f -print0 > "${CARGO_OUT_DIR}/MANIFEST"
   else
-    touch "${CARGO_OUT_DIR}/MANIFEST"
+    : > "${CARGO_OUT_DIR}/MANIFEST"
   fi
   '''
 ]
@@ -67,36 +60,12 @@ script = [
 [tasks.vpk]
 description = "Build a VPK distribution of the project executable and resources."
 dependencies = ["eboot-bin", "param-sfo", "manifest"]
-script_runner = "@rust"
-script = [
-    '''
-    use std::io::BufRead;
-    use std::fs::File;
-
-    fn main() {
-
-      let crate_name = env!("CARGO_MAKE_CRATE_NAME");
-      let static_dir = env!("STATIC_DIR");
-      let out_dir = std::path::PathBuf::from(env!("CARGO_OUT_DIR"));
-
-      let mut cmd = ::std::process::Command::new("vita-pack-vpk");
-      cmd.arg("-s").arg(out_dir.join("param.sfo"));
-      cmd.arg("-b").arg(out_dir.join("eboot.bin"));
-
-      // Add files from MANIFEST
-      if let Ok(file) = File::open(out_dir.join("MANIFEST")) {
-          let reader = std::io::BufReader::new(file);
-          let mut lines = reader.lines();
-          while let Some(Ok(line)) = lines.next() {
-              let p1 = ::std::path::PathBuf::from(line);          // path on FS
-              let p2 = p1.strip_prefix(static_dir).unwrap();      // path in VPK
-              cmd.arg("--add").arg(format!("{}={}", p1.display(), p2.display()));
-          }
-      }
-
-      cmd.arg(out_dir.join(format!("{}.vpk", crate_name)))
-        .output()
-        .expect("command failed.");
-    }
-    '''
-]
+script_runner = "bash"
+script = '''
+set -e
+args=(-s "$CARGO_OUT_DIR/param.sfo" -b "$CARGO_OUT_DIR/eboot.bin")
+while IFS= read -r -d '' file; do
+  args+=(--add "$file=${file#"$STATIC_DIR"/}")
+done < "$CARGO_OUT_DIR/MANIFEST"
+vita-pack-vpk "${args[@]}" "$CARGO_OUT_DIR/$CARGO_MAKE_CRATE_NAME.vpk"
+'''

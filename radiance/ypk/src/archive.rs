@@ -7,6 +7,11 @@ use std::{
 
 use binrw::{BinRead, BinWrite};
 use mini_fs::File;
+// The runtime xxh3 module selects unsupported 32-bit ARM NEON intrinsics on Vita.
+#[cfg(target_os = "vita")]
+use xxhash_rust::const_xxh3::xxh3_64;
+#[cfg(not(target_os = "vita"))]
+use xxhash_rust::xxh3::xxh3_64;
 
 use crate::file::{MemoryFile, StreamingFile};
 
@@ -62,8 +67,7 @@ impl YpkArchive {
                 anyhow::bail!("YPK entry has an invalid compression flag");
             }
             let entry_name = std::str::from_utf8(&entry.name)?;
-            let expected_hash =
-                xxhash_rust::xxh3::xxh3_64(normalize_path(entry_name).to_lowercase().as_bytes());
+            let expected_hash = xxh3_64(normalize_path(entry_name).to_lowercase().as_bytes());
             if entry.hash != expected_hash {
                 anyhow::bail!("YPK entry hash does not match its name");
             }
@@ -143,7 +147,7 @@ impl YpkArchive {
     fn get_entry(&self, name: &str) -> Option<&YpkEntry> {
         let name = normalize_path(name);
         let lower_name = name.to_lowercase();
-        let hash = xxhash_rust::xxh3::xxh3_64(lower_name.as_bytes());
+        let hash = xxh3_64(lower_name.as_bytes());
         self.entries_hash.get(&hash).and_then(|indices| {
             indices
                 .iter()
@@ -228,7 +232,7 @@ impl YpkWriter {
             )
         })?;
         self.entries.push(YpkEntry {
-            hash: xxhash_rust::xxh3::xxh3_64(lower_name.as_bytes()),
+            hash: xxh3_64(lower_name.as_bytes()),
             name_len,
             name: name.to_vec(),
             offset,
@@ -310,6 +314,16 @@ mod tests {
 
     fn load_bytes(bytes: Vec<u8>) -> anyhow::Result<YpkArchive> {
         YpkArchive::load(Arc::new(Mutex::new(Cursor::new(bytes))))
+    }
+
+    #[cfg(not(target_os = "vita"))]
+    #[test]
+    fn vita_hash_matches_desktop_archive_hash() {
+        let name = "scenes/fields/long_asset_name/".repeat(40);
+        for len in [0, 3, 8, 16, 17, 128, 129, 240, 241, name.len()] {
+            let bytes = &name.as_bytes()[..len];
+            assert_eq!(xxhash_rust::const_xxh3::xxh3_64(bytes), xxh3_64(bytes));
+        }
     }
 
     #[test]

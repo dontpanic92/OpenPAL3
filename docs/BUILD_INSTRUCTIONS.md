@@ -241,55 +241,39 @@ cargo build --workspace --release
 
 ## PlayStation Vita 构建
 
-Vita 的构建需要依赖 `vitasdk` 和 `cargo-make`。建议在 Linux 环境下进行。以下步骤基于 Ubuntu 22.04 版本，其他 Linux 发行版需要适当替换系统命令。
+Vita VPK 使用 `armv7-sony-vita-newlibeabihf` 目标，仅包含 PAL4 和内置 Bink 解码器，不需要 FFmpeg。不要用桌面端的默认功能集：其中 PAL5 的 Lua 构建不支持此目标。以下步骤以 Ubuntu 24.04 为例。
 
 ### 1. 准备环境
 
-*   安装系统工具：
-    ```bash
-    sudo apt install libarchive-tools libudev-dev
-    ```
-
 *   安装 Rust Nightly 和 `rust-src` 组件：
     ```bash
-    rustup toolchain install nightly
-    rustup component add rust-src --toolchain nightly
+    rustup toolchain install nightly --profile minimal --component rust-src
     ```
 
 *   安装 `cargo-make`：
     ```bash
-    cargo install cargo-make
+    cargo +nightly install --locked --version 0.38.3 cargo-make
     ```
 
 ### 2. 安装 VitaSDK
 
 ```bash
+mkdir -p "$HOME/repos/yaobow-toolchains"
+cd "$HOME/repos/yaobow-toolchains"
+export VITASDK="$PWD/vitasdk"
 git clone https://github.com/vitasdk/vdpm
-cd vdpm
-./bootstrap-vitasdk.sh
-./install-all.sh
+VITASDK_CHANNEL=2026.08 ./vdpm/bootstrap-vitasdk.sh
+export PATH="$VITASDK/bin:$PATH"
+VDPM_NONINTERACTIVE=1 vdpm vitaGL
 ```
 
-请确保设置了以下环境变量（建议写入 shell 配置文件）：
+### 3. 构建 VPK
+
+保留上述 `VITASDK` 和 `PATH` 环境变量，从仓库根目录执行：
 ```bash
-# 请将 /usr/local/vitasdk 替换为 vitasdk 的真实路径
-export VITASDK=/usr/local/vitasdk
-export PATH=$VITASDK/bin:$PATH
-```
-
-### 3. 为 Vita 安装 ffmpeg
-
-```bash
-cd yaobow/misc/
-vita-makepkg
-vdpm ffmpeg-7.1.1-1-arm.tar.xz
-```
-
-### 4. 构建 VPK
-
-```bash
+export CARGO_TARGET_DIR="$PWD/target"
 cd yaobow/yaobow
-cargo make vpk
+cargo +nightly make vpk
 ```
 
-构建成功后，`yaobow.vpk` 将位于 `target/armv7-sony-vita-newlibeabihf/vita-release/` 目录下。
+构建成功后，`yaobow.vpk` 将位于 `$CARGO_TARGET_DIR/armv7-sony-vita-newlibeabihf/vita-release/` 目录下。

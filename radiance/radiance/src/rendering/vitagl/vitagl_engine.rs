@@ -8,8 +8,8 @@ use crate::{
     comdef::IScene,
     imgui::ImguiFrame,
     math::Mat44,
-    rendering::{ComponentFactory, RenderingComponent, RenderingEngine},
-    scene::Viewport,
+    rendering::{ComponentFactory, RenderingEngine},
+    scene::{IEntityExt, ISceneExt, Viewport},
 };
 
 use super::{factory::VitaGLComponentFactory, render_object::VitaGLRenderObject};

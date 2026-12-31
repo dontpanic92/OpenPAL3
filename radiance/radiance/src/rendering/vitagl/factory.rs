@@ -4,8 +4,7 @@ use imgui::TextureId;
 
 use crate::rendering::{
     ComponentFactory, MaterialDef, ProgramDesc, ProgramKey, ProgramSpec, RenderObjectHandle,
-    RenderingComponent, Shader, Texture, TextureDef, VertexBuffer, VideoPlayer,
-    VitaGlProgramArtifacts,
+    RenderingComponent, Texture, TextureDef, VertexBuffer, VideoPlayer, VitaGlProgramArtifacts,
 };
 
 use super::{

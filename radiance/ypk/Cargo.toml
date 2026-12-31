@@ -8,5 +8,13 @@ description = "Lightweight reader, writer, and mini-fs store for Yaobow YPK arch
 anyhow = "1"
 binrw = { workspace = true }
 mini-fs = { workspace = true }
-xxhash-rust = { version = "0.8.16", features = ["xxh3"] }
 zstd = "0.13"
+
+[target.'cfg(not(target_os = "vita"))'.dependencies]
+xxhash-rust = { version = "0.8.16", features = ["xxh3"] }
+
+[target.'cfg(target_os = "vita")'.dependencies]
+xxhash-rust = { version = "0.8.16", features = ["const_xxh3"] }
+
+[target.'cfg(not(target_os = "vita"))'.dev-dependencies]
+xxhash-rust = { version = "0.8.16", features = ["const_xxh3"] }

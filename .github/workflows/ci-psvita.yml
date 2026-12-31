@@ -11,41 +11,33 @@ env:
 
 jobs:
   psvita-build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Install latest nightly
-        uses: actions-rs/toolchain@v1
-        with:
-          toolchain: nightly
-          override: true
-      - name: Install Deps
+      - name: Install build tools
         run: |
-          sudo apt install libarchive-tools libudev-dev
-      - name: Setup Environment Variables
+          rustup toolchain install nightly --profile minimal --component rust-src
+          cargo +nightly install --locked --version 0.38.3 cargo-make
+      - name: Install VitaSDK and vitaGL
+        env:
+          VITASDK_CHANNEL: "2026.08"
+          VDPM_NONINTERACTIVE: "1"
         run: |
-          echo "VITASDK=/vitasdk" >> $GITHUB_ENV
-          echo "PATH=/vitasdk/bin:$PATH" >> $GITHUB_ENV
-      - name: Install vitasdk
+          export VITASDK="$RUNNER_TEMP/vitasdk"
+          git clone https://github.com/vitasdk/vdpm "$RUNNER_TEMP/vdpm"
+          "$RUNNER_TEMP/vdpm/bootstrap-vitasdk.sh"
+          export PATH="$VITASDK/bin:$PATH"
+          vdpm vitaGL
+          echo "VITASDK=$VITASDK" >> "$GITHUB_ENV"
+          echo "$VITASDK/bin" >> "$GITHUB_PATH"
+      - name: Build VPK
+        working-directory: yaobow/yaobow
         run: |
-          git clone https://github.com/vitasdk/vdpm
-          cd vdpm
-          ./bootstrap-vitasdk.sh
-          ./install-all.sh
-      - name: Install ffmpeg
-        run: |
-          cd yaobow/misc/
-          vita-makepkg
-          vdpm ffmpeg-7.1.1-1-arm.tar.xz
-      - name: Build
-        run: |
-          rustup component add rust-src --toolchain nightly-x86_64-unknown-linux-gnu
-          cargo install cargo-make
-          cd yaobow/yaobow
-          cargo make vpk
+          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo +nightly make vpk
       - uses: actions/upload-artifact@v4
         with:
           name: yaobow-vpk
-          path: yaobow/yaobow/target/armv7-sony-vita-newlibeabihf/vita-release/yaobow.vpk
+          path: target/armv7-sony-vita-newlibeabihf/vita-release/yaobow.vpk
+          if-no-files-found: error

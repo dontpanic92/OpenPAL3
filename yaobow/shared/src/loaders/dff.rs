@@ -2987,25 +2987,27 @@ pub(crate) fn create_geometry_internal(
                     }
                 }
                 #[cfg(not(vita))]
-                let blended_caster = !prelit_gloss
-                    && blend == BlendMode::AlphaBlend
-                    && (foliage_shadow.is_some() || dynamic_lighting);
-                // The skin caster samples raw diffuse alpha, not main-pass coverage.
-                let skin_shadow_alpha =
-                    skin_bump_program || md.program() == &crate::programs::PAL5_SKIN_LIT_PROGRAM;
-                let shadow_alpha_ref = (if skin_shadow_alpha {
-                    Some(0.4)
-                } else {
-                    foliage_shadow
-                })
-                .filter(|_| matches!(blend, BlendMode::AlphaTest | BlendMode::AlphaBlend));
-                if blended_caster || shadow_alpha_ref.is_some() {
-                    let mut p = *md.params();
-                    p.casts_shadow = blended_caster;
-                    if let Some(alpha_ref) = shadow_alpha_ref {
-                        p.shadow_alpha_ref = alpha_ref;
+                {
+                    let blended_caster = !prelit_gloss
+                        && blend == BlendMode::AlphaBlend
+                        && (foliage_shadow.is_some() || dynamic_lighting);
+                    // The skin caster samples raw diffuse alpha, not main-pass coverage.
+                    let skin_shadow_alpha = skin_bump_program
+                        || md.program() == &crate::programs::PAL5_SKIN_LIT_PROGRAM;
+                    let shadow_alpha_ref = (if skin_shadow_alpha {
+                        Some(0.4)
+                    } else {
+                        foliage_shadow
+                    })
+                    .filter(|_| matches!(blend, BlendMode::AlphaTest | BlendMode::AlphaBlend));
+                    if blended_caster || shadow_alpha_ref.is_some() {
+                        let mut p = *md.params();
+                        p.casts_shadow = blended_caster;
+                        if let Some(alpha_ref) = shadow_alpha_ref {
+                            p.shadow_alpha_ref = alpha_ref;
+                        }
+                        md = md.with_params(p);
                     }
-                    md = md.with_params(p);
                 }
                 if matches!(blend, BlendMode::AlphaTest | BlendMode::AlphaBlend) {
                     if legacy_two_sided || rigid_state.is_some_and(|state| state.two_sided) {
