@@ -11,7 +11,7 @@ env:
 
 jobs:
   ubuntu-build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,20 +23,9 @@ jobs:
           rustflags: ''
       - name: Install Deps
         run: |
-          wget -qO- https://packages.lunarg.com/lunarg-signing-key-pub.asc | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/lunarg.gpg
-          sudo wget -qO /etc/apt/sources.list.d/lunarg-vulkan-jammy.list https://packages.lunarg.com/vulkan/lunarg-vulkan-jammy.list
-          sudo apt update
-          sudo apt install nasm vulkan-sdk libudev-dev libasound2-dev
-      - name: Cache ffmpeg
-        id: cache-ffmpeg
-        uses: actions/cache@v3
-        with:
-          path: vcpkg_installed
-          key: ${{ runner.os }}-vcpkg-${{ hashFiles('vcpkg.json') }}
-      - name: Install ffmpeg
-        if: steps.cache-ffmpeg.outputs.cache-hit != 'true'
-        run: |
-          vcpkg install --triplet=x64-linux
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config nasm glslc libshaderc-dev libudev-dev libasound2-dev
+          pkg-config --modversion shaderc
       - name: Build
         run: cargo build --workspace --release --verbose
       - name: Check isolated game builds
@@ -46,18 +35,19 @@ jobs:
             cargo check -p yaobow --no-default-features --features "$features" --all-targets
           done
           for features in pal3 pal4 pal5 swd5 pal3,pal4,launcher; do
-            cargo test -p yaobow --no-default-features --features "$features" --test game_selection
+            cargo test -p yaobow --no-default-features --features "$features" --bin yaobow
           done
           cargo test -p yaobow --no-default-features --features pal3 --tests
       - name: AppImage Packaging
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
         run: |
           cd target
           wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           chmod +x linuxdeploy-x86_64.AppImage
           ./linuxdeploy-x86_64.AppImage --appdir AppDir
           cp ../packaging/AppImage/* ./AppDir/
-          cp ./release/yaobow ./AppDir/usr/bin/
-          ./linuxdeploy-x86_64.AppImage --appdir AppDir --output appimage
+          ./linuxdeploy-x86_64.AppImage --appdir AppDir --executable ./release/yaobow --output appimage
       - uses: actions/upload-artifact@v4
         with:
           name: yaobow-AppImage

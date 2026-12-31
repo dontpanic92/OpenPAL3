@@ -725,6 +725,7 @@ fn pal3_cover_modernization_uses_pal3a_keyboard_controls() {
     assert_eq!(native.calls.new_games.get(), 1);
 
     cover_key(&native, Key::Tab);
+    native.frame(200., 40., false, 0.016);
     native.key.set(Key::Enter as i32);
     native.frame(200., 40., false, 0.016);
     native.key.set(-1);

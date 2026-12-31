@@ -67,8 +67,8 @@ cargo test -p shared --features all-games,tools,agent,protosept
       git submodule update --init --recursive
       ```
 
-3.  **vcpkg**:
-    - 本项目使用 `vcpkg` 管理 ffmpeg 依赖。
+3.  **vcpkg**（仅使用 `video-ffmpeg` 时需要）:
+    - 本项目使用 `vcpkg` 管理可选的 FFmpeg 依赖。
     - 请参考 [vcpkg 官方文档](https://github.com/microsoft/vcpkg) 安装 vcpkg，并确保将其添加到系统环境变量中，或者在构建时指定路径。
 
 4.  **CrossCom IDL**:
@@ -157,34 +157,35 @@ cargo build --workspace --release
 
 ## Linux 构建
 
-以下步骤基于 Ubuntu 22.04 测试，其他 Linux 发行版应当也可以构建成功，可能需要适当替换依赖的安装命令。
+以下命令适用于 Debian 13。其他发行版请安装对应的软件包。
 
 ### 1. 安装依赖
 
-- 构建时需要依赖 `nasm` 和 `libudev-dev`，可使用系统包管理器进行安装。 
-- Ubuntu 22.04 官方仓库没有提供 `vulkan-sdk` 包，需要添加 LunarG 的第三方软件源。
-  - 新版本 Ubuntu 和其他 Linux 发行版的官方仓库中可能已经包含了 Vulkan SDK，可以直接安装。
-
 ```bash
-# Ubuntu 2204: 导入 LunarG 签名及其仓库 (Vulkan SDK)
-wget -qO- https://packages.lunarg.com/lunarg-signing-key-pub.asc | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/lunarg.gpg
-sudo wget -qO /etc/apt/sources.list.d/lunarg-vulkan-jammy.list https://packages.lunarg.com/vulkan/lunarg-vulkan-jammy.list
-
 sudo apt update
-sudo apt install nasm vulkan-sdk libudev-dev libasound2-dev
+sudo apt install build-essential pkg-config nasm glslc libshaderc-dev libudev-dev libasound2-dev
 ```
 
-### 2. 安装 ffmpeg
+构建脚本通过 `PATH` 调用 `glslc` 编译 Vulkan 着色器；已安装 LunarG Vulkan SDK
+时，也可使用其中的 `glslc`。PAL4 构建时使用 `libshaderc-dev` 提供的预编译 Shaderc。
 
-```bash
-vcpkg install --triplet=x64-linux
-```
+如果报错找不到 `alsa.pc` 或 `libudev.pc`，请确认已安装对应的 `-dev` 软件包，
+而不只是运行时库。可用 `pkg-config --modversion alsa libudev` 检查。
 
-### 3. 构建
+### 2. 构建
 
 ```bash
 cargo build --workspace --release
 ```
+
+默认构建不需要 vcpkg 或 FFmpeg。如需启用 `video-ffmpeg`，请先安装
+`libclang-dev`，并在仓库根目录运行 `vcpkg install --triplet=x64-linux`，
+然后按[视频解码后端](#视频解码后端)中的说明选择功能开关。
+
+### 3. 运行
+
+运行桌面游戏需要 Vulkan 加载器和显卡驱动，以及 OpenAL。在 Debian 上可安装
+`libvulkan1`、适用于当前显卡的 Vulkan 驱动（例如 `mesa-vulkan-drivers`）和 `libopenal1`。
 
 ### 4. 打包 (AppImage) - 可选
 
@@ -199,10 +200,9 @@ chmod +x linuxdeploy-x86_64.AppImage
 # 准备 AppDir
 ./linuxdeploy-x86_64.AppImage --appdir AppDir
 cp ../packaging/AppImage/* ./AppDir/
-cp ./release/yaobow ./AppDir/usr/bin/
 
-# 生成 AppImage
-./linuxdeploy-x86_64.AppImage --appdir AppDir --output appimage
+# 部署程序及其共享库并生成 AppImage
+./linuxdeploy-x86_64.AppImage --appdir AppDir --executable ./release/yaobow --output appimage
 ```
 
 ---

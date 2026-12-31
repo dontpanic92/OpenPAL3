@@ -2775,6 +2775,7 @@ fn gpu_pal4_effect_and_multi_game_isolation_on_shared_renderer() {
     );
 }
 
+#[cfg(feature = "pal5-runtime")]
 #[test]
 #[ignore]
 fn gpu_multi_view_isolation_plain_and_two_custom_previews() {
