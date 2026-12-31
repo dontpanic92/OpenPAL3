@@ -13885,6 +13885,16 @@ The 2D EFT fallback captures each visible particle as a halo followed by
 its core, preserving sprite order. It still runs only without depth-tested
 3D EFT quads and is suppressed when combat is ending.
 
+The Rust combat HUD composes a complete ordered frame before painting.
+Inspection walks those same layers, including the outgoing selector when
+Return has already reset the next submenu. The director applies the target
+marker, UI sounds, and gameplay actions after paint and inspection. A
+scripted dialogue can leave the console visible underneath, but owns input
+until dismissed; combat settlement owns the click when ending. Native
+party substitution retains its existing availability while a role is
+choosing an action. The scripted native entry prompt and depth-tested 3D
+effects are presented separately from the retained combat HUD.
+
 #### Retained combat timeline and monster count
 
 Manual and automatic battle HUDs share a prepared ATB layer. The authored

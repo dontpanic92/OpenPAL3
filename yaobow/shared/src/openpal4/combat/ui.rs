@@ -685,6 +685,13 @@ enum PreparedSelectorHeader<'a> {
 }
 
 impl PreparedSelectorHeader<'_> {
+    fn inspect(&self, inspection: &mut CombatInspection<'_>) {
+        match self {
+            Self::Native(chrome) => chrome.inspect(inspection),
+            Self::Fallback(panel) => inspection.layer("selector_header", &panel.tree, &panel.frame),
+        }
+    }
+
     fn paint(&self, ui: &ComRc<IUiHost>) {
         match self {
             Self::Native(chrome) => chrome.paint(ui),
@@ -704,6 +711,12 @@ fn press_activation(pointer: UiPointer) -> UiPointer {
 
 #[derive(Debug, Default)]
 pub struct CombatHudState {
+    pub(super) input: CombatHudInput,
+    pub(super) assets: CombatHudAssets,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct CombatHudInput {
     pub submenu: CommandSubmenu,
     pub last_turn_actor: Option<CombatantId>,
     pub submenu_scroll: usize,
@@ -718,6 +731,10 @@ pub struct CombatHudState {
     pub item_category_filter: Option<i32>,
     pub(super) selector_target: Option<CombatantId>,
     last_target_pointer: Option<(f32, f32)>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct CombatHudAssets {
     pub portraits: Option<CombatPortraitAtlas>,
     pub chrome: Option<CombatChromeAtlas>,
     pub defeat_banner: Option<CombatChromeAtlas>,
@@ -738,7 +755,7 @@ impl Default for CommandSubmenu {
     }
 }
 
-impl CombatHudState {
+impl CombatHudAssets {
     pub fn init_portraits(&mut self, vfs: &MiniFs, cache: &Rc<RefCell<ImguiTextureCache>>) {
         if self.portraits.is_none() {
             self.portraits = CombatPortraitAtlas::load(vfs, cache);
@@ -799,8 +816,10 @@ impl CombatHudState {
             }
         }
     }
+}
 
-    pub fn reset_for_actor(&mut self, actor: Option<CombatantId>) {
+impl CombatHudInput {
+    fn reset_for_actor(&mut self, actor: Option<CombatantId>) {
         if self.last_turn_actor != actor {
             self.last_turn_actor = actor;
             self.submenu = CommandSubmenu::Root;
@@ -880,129 +899,318 @@ impl<'a> CombatInspection<'a> {
     }
 }
 
-pub(super) fn render_automatic_entry_prompt(
-    ui: &ComRc<IUiHost>,
-    text: &str,
-    inspection: &mut CombatInspection<'_>,
-) -> Option<bool> {
-    let w = ui.display_size_x().max(640) as f32;
-    let h = ui.display_size_y().max(480) as f32;
-    let pointer = UiPointer::sample_host(ui);
-    let (frame, choice) = PreparedCombatOverlay::automatic_entry([w, h], pointer, text);
-    frame.paint(ui);
-    inspection.layer("entry_prompt", &frame.tree, &frame.frame);
-    inspection.blocker("entry_prompt");
-    choice
+#[derive(Clone, Copy)]
+enum CombatModal {
+    EntryPrompt,
+    Target,
+    Magic,
+    Stunt,
+    Item,
+    Reserve,
+    Dialogue,
+    Settlement,
+    GameOver,
 }
 
-pub(super) fn render_automatic_battle_hud(
+impl CombatModal {
+    fn name(self) -> &'static str {
+        match self {
+            Self::EntryPrompt => "entry_prompt",
+            Self::Target => "target_selection",
+            Self::Magic => "magic",
+            Self::Stunt => "stunt",
+            Self::Item => "item",
+            Self::Reserve => "reserve",
+            Self::Dialogue => "dialogue",
+            Self::Settlement => "settlement",
+            Self::GameOver => "game_over",
+        }
+    }
+}
+
+enum CombatLayer<'a> {
+    Overlay(&'static str, PreparedCombatOverlay<'a>),
+    Timeline(PreparedAtb<'a>),
+    Notice(&'static str, PreparedCombatNotices<'a>),
+    Targets(PreparedTargetLabels<'a>),
+    EnemyStrip(PreparedEnemyStrip<'a>),
+    Popups(PreparedCombatPopups<'a>),
+    Party(PreparedPartyCards<'a>),
+    NativeConsole(PreparedCombatLayout<'a>),
+    FallbackConsole(PreparedFallbackConsole<'a>),
+    SelectorHeader(PreparedSelectorHeader<'a>),
+    SelectorList(PreparedCombatList<'a>),
+    SelectorDescription(PreparedCombatDescription),
+    Reserve(PreparedReservePicker<'a>),
+    Settlement(PreparedSettlement<'a>),
+}
+
+#[derive(Default)]
+pub(super) struct PreparedCombatFrame<'a> {
+    layers: Vec<CombatLayer<'a>>,
+    modal: Option<CombatModal>,
+}
+
+impl PreparedCombatFrame<'_> {
+    pub(super) fn paint(&self, ui: &ComRc<IUiHost>) {
+        for layer in &self.layers {
+            match layer {
+                CombatLayer::Overlay(_, layer) => layer.paint(ui),
+                CombatLayer::Timeline(layer) => layer.paint(ui),
+                CombatLayer::Notice(_, layer) => layer.paint(ui),
+                CombatLayer::Targets(layer) => layer.paint(ui),
+                CombatLayer::EnemyStrip(layer) => layer.paint(ui),
+                CombatLayer::Popups(layer) => layer.paint(ui),
+                CombatLayer::Party(layer) => layer.paint(ui),
+                CombatLayer::NativeConsole(layer) => layer.paint(ui),
+                CombatLayer::FallbackConsole(layer) => layer.paint(ui),
+                CombatLayer::SelectorHeader(layer) => layer.paint(ui),
+                CombatLayer::SelectorList(layer) => layer.paint(ui),
+                CombatLayer::SelectorDescription(layer) => layer.paint(ui),
+                CombatLayer::Reserve(layer) => layer.paint(ui),
+                CombatLayer::Settlement(layer) => layer.paint(ui),
+            }
+        }
+    }
+
+    pub(super) fn inspect(&self, inspection: &mut CombatInspection<'_>) {
+        for layer in &self.layers {
+            let (name, tree, frame) = match layer {
+                CombatLayer::Overlay(name, layer) => (*name, &layer.tree, &layer.frame),
+                CombatLayer::Timeline(layer) => ("atb", &layer.tree, &layer.frame),
+                CombatLayer::Notice(name, layer) => (*name, &layer.tree, &layer.frame),
+                CombatLayer::Targets(layer) => ("target_labels", &layer.tree, &layer.frame),
+                CombatLayer::EnemyStrip(layer) => ("enemy_strip", &layer.tree, &layer.frame),
+                CombatLayer::Popups(layer) => ("popups", &layer.tree, &layer.frame),
+                CombatLayer::Party(layer) => ("party", &layer.tree, &layer.frame),
+                CombatLayer::NativeConsole(layer) => {
+                    layer.inspect(inspection, "commands");
+                    continue;
+                }
+                CombatLayer::FallbackConsole(layer) => ("commands", &layer.tree, &layer.frame),
+                CombatLayer::SelectorHeader(layer) => {
+                    layer.inspect(inspection);
+                    continue;
+                }
+                CombatLayer::SelectorList(layer) => ("selector_list", &layer.tree, &layer.frame),
+                CombatLayer::SelectorDescription(layer) => {
+                    ("selector_description", &layer.tree, &layer.frame)
+                }
+                CombatLayer::Reserve(layer) => ("reserve", &layer.tree, &layer.frame),
+                CombatLayer::Settlement(layer) => {
+                    layer.inspect(inspection);
+                    continue;
+                }
+            };
+            inspection.layer(name, tree, frame);
+        }
+        if let Some(modal) = self.modal {
+            inspection.blocker(modal.name());
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct CombatFrameCommands {
+    pub(super) action: Option<CombatUiAction>,
+    pub(super) highlighted_target: Option<CombatantId>,
+    pub(super) widget_sounds: Vec<u32>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct CombatFrameInput {
+    viewport: [f32; 2],
+    pointer: UiPointer,
+    cancel: bool,
+}
+
+impl CombatFrameInput {
+    pub(super) fn sample(ui: &ComRc<IUiHost>) -> Self {
+        Self {
+            viewport: [
+                ui.display_size_x().max(640) as f32,
+                ui.display_size_y().max(480) as f32,
+            ],
+            pointer: UiPointer::sample_host(ui),
+            cancel: ui.mouse_clicked(1),
+        }
+    }
+
+    fn route_combat(
+        self,
+        submenu: CommandSubmenu,
+        dialogue: bool,
+        ending: bool,
+    ) -> CombatPointerRouting {
+        let controls = !dialogue && !ending;
+        let passive = UiPointer {
+            x: self.pointer.x,
+            y: self.pointer.y,
+            ..Default::default()
+        };
+        CombatPointerRouting {
+            world: if ending {
+                UiPointer::disabled()
+            } else if controls
+                && matches!(
+                    submenu,
+                    CommandSubmenu::Root | CommandSubmenu::SelectTarget(_)
+                )
+            {
+                self.pointer
+            } else {
+                passive
+            },
+            // Native substitution buttons remain available whenever a role is choosing an action.
+            party: if controls { self.pointer } else { passive },
+            commands: if controls {
+                self.pointer
+            } else {
+                UiPointer::disabled()
+            },
+            commands_enabled: controls,
+            cancel_commands: controls && self.cancel,
+            dialogue: if ending {
+                UiPointer::disabled()
+            } else {
+                self.pointer
+            },
+            settlement: if ending {
+                self.pointer
+            } else {
+                UiPointer::disabled()
+            },
+        }
+    }
+}
+
+struct CombatPointerRouting {
+    world: UiPointer,
+    party: UiPointer,
+    commands: UiPointer,
+    commands_enabled: bool,
+    cancel_commands: bool,
+    dialogue: UiPointer,
+    settlement: UiPointer,
+}
+
+impl CombatPointerRouting {
+    fn take_key<T: Default>(&self, pending: &mut T) -> T {
+        let value = std::mem::take(pending);
+        if self.commands_enabled {
+            value
+        } else {
+            T::default()
+        }
+    }
+}
+
+pub(super) fn prepare_automatic_entry_prompt(
+    input: CombatFrameInput,
+    text: &str,
+) -> (PreparedCombatFrame<'static>, Option<bool>) {
+    let (layer, choice) =
+        PreparedCombatOverlay::automatic_entry(input.viewport, input.pointer, text);
+    (
+        PreparedCombatFrame {
+            layers: vec![CombatLayer::Overlay("entry_prompt", layer)],
+            modal: Some(CombatModal::EntryPrompt),
+        },
+        choice,
+    )
+}
+
+pub(super) fn prepare_automatic_battle_hud<'a>(
     ui: &ComRc<IUiHost>,
     sim: &BattleSimulation,
-    hud: &CombatHudState,
+    hud: &'a CombatHudAssets,
     settlement: Option<&BattleSettlement>,
     phase: super::director::BattleDirectorPhase,
     ending_elapsed: f32,
-    inspection: &mut CombatInspection<'_>,
-) -> Option<CombatUiAction> {
+    input: CombatFrameInput,
+) -> (PreparedCombatFrame<'a>, Option<CombatUiAction>) {
     use super::director::BattleDirectorPhase;
 
-    let w = ui.display_size_x().max(640) as f32;
-    let h = ui.display_size_y().max(480) as f32;
-    let pointer = UiPointer::sample_host(ui);
+    let [w, h] = input.viewport;
+    let mut frame = PreparedCombatFrame::default();
     match phase {
         BattleDirectorPhase::Fighting => {
-            render_atb_bar(
-                ui,
-                sim,
-                hud.portraits.as_ref(),
-                hud.chrome.as_ref(),
-                hud.role_hp_dec.as_ref(),
-                hud.layouts.as_ref(),
-                w,
-                h,
-                inspection,
-            );
+            frame
+                .layers
+                .push(CombatLayer::Timeline(PreparedAtb::prepare(
+                    sim,
+                    hud.portraits.as_ref(),
+                    hud.chrome.as_ref(),
+                    hud.role_hp_dec.as_ref(),
+                    hud.layouts.as_ref().and_then(|l| l.main_window.as_ref()),
+                    w,
+                    h,
+                )));
             if let Some((speaker, text)) = &sim.active_dialogue {
-                let (frame, dismiss) = PreparedCombatOverlay::dialogue(
+                let (layer, dismiss) = PreparedCombatOverlay::dialogue(
                     hud.chrome.as_ref(),
                     speaker,
                     text,
                     [w, h],
-                    pointer,
+                    input.pointer,
                 );
-                frame.paint(ui);
-                inspection.layer("dialogue", &frame.tree, &frame.frame);
-                inspection.blocker("dialogue");
+                frame.layers.push(CombatLayer::Overlay("dialogue", layer));
+                frame.modal = Some(CombatModal::Dialogue);
                 if dismiss {
-                    return Some(CombatUiAction::DismissDialogue);
+                    return (frame, Some(CombatUiAction::DismissDialogue));
                 }
             }
         }
         BattleDirectorPhase::Ending => {
             if let Some(sett) = settlement
-                && render_settlement_overlay(
+                && prepare_settlement_layer(
                     ui,
                     sim,
                     sett,
                     ending_elapsed,
-                    hud.chrome.as_ref(),
-                    hud.defeat_banner.as_ref(),
-                    hud.layouts.as_ref(),
-                    w,
-                    h,
-                    pointer.x,
-                    pointer.y,
-                    pointer.clicked,
-                    inspection,
+                    hud,
+                    input.viewport,
+                    input.pointer,
+                    &mut frame,
                 )
             {
-                return Some(CombatUiAction::DismissEnding);
+                return (frame, Some(CombatUiAction::DismissEnding));
             }
         }
         BattleDirectorPhase::AwaitingEntryChoice
         | BattleDirectorPhase::GameOverScreen
         | BattleDirectorPhase::Done => {}
     }
-    None
+    (frame, None)
 }
 
-pub(super) fn render_game_over(
-    ui: &ComRc<IUiHost>,
-    hud: &CombatHudState,
+pub(super) fn prepare_game_over(
+    input: CombatFrameInput,
+    hud: &CombatHudAssets,
     alpha: f32,
-    inspection: &mut CombatInspection<'_>,
-) {
-    let w = ui.display_size_x().max(640) as f32;
-    let h = ui.display_size_y().max(480) as f32;
-    let frame = PreparedCombatOverlay::game_over(hud.combat_over.as_ref(), [w, h], alpha);
-    frame.paint(ui);
-    inspection.layer("game_over", &frame.tree, &frame.frame);
-    inspection.blocker("game_over");
+) -> PreparedCombatFrame<'_> {
+    let layer = PreparedCombatOverlay::game_over(hud.combat_over.as_ref(), input.viewport, alpha);
+    PreparedCombatFrame {
+        layers: vec![CombatLayer::Overlay("game_over", layer)],
+        modal: Some(CombatModal::GameOver),
+    }
 }
 
-pub(super) fn render_combat_hud(
+pub(super) fn prepare_combat_frame<'a>(
     ui: &ComRc<IUiHost>,
     sim: &BattleSimulation,
-    pres: &mut CombatPresentation,
+    pres: &CombatPresentation,
     state: &Pal4PersistentState,
     settlement: Option<&BattleSettlement>,
     ending: bool,
     ending_elapsed: f32,
     quick_combat_elapsed: Option<f32>,
-    hud: &mut CombatHudState,
-    inspection: &mut CombatInspection<'_>,
-) -> Option<CombatUiAction> {
-    let w = (ui.display_size_x().max(640)) as f32;
-    let h = (ui.display_size_y().max(480)) as f32;
+    assets: &'a CombatHudAssets,
+    hud: &mut CombatHudInput,
+    input: CombatFrameInput,
+) -> (PreparedCombatFrame<'a>, CombatFrameCommands) {
+    let [w, h] = input.viewport;
     let aspect = (w / h).max(0.5);
-    let pointer = UiPointer::sample_host(ui);
-    let UiPointer {
-        x: mx,
-        y: my,
-        clicked,
-        ..
-    } = pointer;
-    let cancel = ui.mouse_clicked(1);
 
     let waiting_actor = if pres.is_action_busy() {
         None
@@ -1014,6 +1222,16 @@ pub(super) fn render_combat_hud(
     };
     hud.reset_for_actor(waiting_actor);
 
+    let routing = input.route_combat(hud.submenu, sim.active_dialogue.is_some(), ending);
+    let pointer = routing.world;
+    let UiPointer {
+        x: mx,
+        y: my,
+        clicked,
+        ..
+    } = pointer;
+    let mut screen = PreparedCombatFrame::default();
+    let mut widget_sounds = Vec::new();
     let mut action: Option<CombatUiAction> = None;
 
     // Screen flash & spatial VFX bursts (suppressed once `CombatEndingWindow` takes over
@@ -1026,10 +1244,21 @@ pub(super) fn render_combat_hud(
                 [w, h],
                 [rgba[0], rgba[1], rgba[2], a],
             );
-            frame.paint(ui);
-            inspection.layer("screen_flash", &frame.tree, &frame.frame);
+            screen
+                .layers
+                .push(CombatLayer::Overlay("screen_flash", frame));
         }
-        render_vfx_bursts(ui, pres, w, h, inspection);
+        // The depth-tested 3D EFT renderer is independent of the UI frame.
+        if !pres.eft_player.renders_3d_quads()
+            && let Some(frame) =
+                prepare_vfx_bursts(pres.collect_effect_overlay_sprites(), [w, h], |pos| {
+                    pres.project_world_to_norm(pos)
+                })
+        {
+            screen
+                .layers
+                .push(CombatLayer::Overlay("eft_fallback", frame));
+        }
     }
 
     // Battle entry fade-in curtain.
@@ -1039,23 +1268,24 @@ pub(super) fn render_combat_hud(
             [w, h],
             [0., 0., 0., pres.entry_fade.clamp(0., 1.)],
         );
-        frame.paint(ui);
-        inspection.layer("entry_fade", &frame.tree, &frame.frame);
+        screen
+            .layers
+            .push(CombatLayer::Overlay("entry_fade", frame));
     }
 
     // 1. Top ATB Timeline Bar & Native Monster Counter (`CombatMainWindow.xml`: `guai`, `X`, `guaishuliang`)
     if !ending {
-        render_atb_bar(
-            ui,
-            sim,
-            hud.portraits.as_ref(),
-            hud.chrome.as_ref(),
-            hud.role_hp_dec.as_ref(),
-            hud.layouts.as_ref(),
-            w,
-            h,
-            inspection,
-        );
+        screen
+            .layers
+            .push(CombatLayer::Timeline(PreparedAtb::prepare(
+                sim,
+                assets.portraits.as_ref(),
+                assets.chrome.as_ref(),
+                assets.role_hp_dec.as_ref(),
+                assets.layouts.as_ref().and_then(|l| l.main_window.as_ref()),
+                w,
+                h,
+            )));
 
         if let Some(badge) = PreparedCombatNotices::encounter(
             sim.current_wave,
@@ -1063,8 +1293,7 @@ pub(super) fn render_combat_hud(
             sim.config.advantage,
             h,
         ) {
-            badge.paint(ui);
-            inspection.layer("encounter", &badge.tree, &badge.frame);
+            screen.layers.push(CombatLayer::Notice("encounter", badge));
         }
     }
 
@@ -1077,7 +1306,8 @@ pub(super) fn render_combat_hud(
     };
     let selecting_enemy = pick_spec.is_some_and(|s| s.side == CombatSide::Enemy);
     let ally_pick_spec = pick_spec.filter(|s| s.side == CombatSide::Player);
-    let pointer_changed = hud.last_target_pointer.replace((mx, my)) != Some((mx, my));
+    let pointer_changed =
+        routing.commands_enabled && hud.last_target_pointer.replace((mx, my)) != Some((mx, my));
     let mut hovered_target: Option<CombatantId> = None;
     let mut picked_target: Option<CombatantId> = None;
 
@@ -1132,12 +1362,12 @@ pub(super) fn render_combat_hud(
     // - Allies during `SelectTarget`: `cur_hp/max_hp` in `#FFF8C0` above the hovered/selected role.
     if !ending {
         if pick_spec.is_some() {
-            inspection.blocker("target_selection");
+            screen.modal = Some(CombatModal::Target);
         }
         let (labels, label_click) = PreparedTargetLabels::prepare(
             sim,
-            hud.chrome.as_ref(),
-            hud.status_icons.as_ref(),
+            assets.chrome.as_ref(),
+            assets.status_icons.as_ref(),
             [w, h],
             pointer,
             selecting_enemy,
@@ -1145,8 +1375,7 @@ pub(super) fn render_combat_hud(
             active_pick_target,
             |id, height| pres.actor_screen_pos(id, height, aspect),
         );
-        labels.paint(ui);
-        inspection.layer("target_labels", &labels.tree, &labels.frame);
+        screen.layers.push(CombatLayer::Targets(labels));
         if label_click.is_some() && waiting_actor.is_some() && hud.submenu == CommandSubmenu::Root {
             picked_target = label_click;
         }
@@ -1165,13 +1394,12 @@ pub(super) fn render_combat_hud(
     {
         let (strip, target) = PreparedEnemyStrip::prepare(
             sim,
-            hud.portraits.as_ref(),
-            hud.status_icons.as_ref(),
+            assets.portraits.as_ref(),
+            assets.status_icons.as_ref(),
             [w, h],
             pointer,
         );
-        strip.paint(ui);
-        inspection.layer("enemy_strip", &strip.tree, &strip.frame);
+        screen.layers.push(CombatLayer::EnemyStrip(strip));
         picked_target = target;
     }
 
@@ -1199,14 +1427,13 @@ pub(super) fn render_combat_hud(
             pres.action_banner.as_ref().map(|(text, _)| text.as_str()),
             pres.hint_toast.as_ref().map(|(text, _)| text.as_str()),
             pres.joint_attack_hint_timer,
-            hud.layouts.as_ref(),
-            hud.chrome.as_ref(),
-            hud.youshang.as_ref(),
+            assets.layouts.as_ref(),
+            assets.chrome.as_ref(),
+            assets.youshang.as_ref(),
             [w, h],
         )
     {
-        notices.paint(ui);
-        inspection.layer("notices", &notices.tree, &notices.frame);
+        screen.layers.push(CombatLayer::Notice("notices", notices));
     }
 
     // 4. Floating Damage / Heal / Status Popups (native bitmap digit fonts + 3D anchor projection;
@@ -1215,37 +1442,35 @@ pub(super) fn render_combat_hud(
         let frame = PreparedCombatPopups::prepare(
             &pres.popups,
             CombatPopupAtlases {
-                calligraphy: hud.defeat_banner.as_ref(),
-                role_damage: hud.role_hp_dec.as_ref(),
-                monster_damage: hud.monster_hp_dec.as_ref(),
-                heal: hud.hp_inc.as_ref(),
-                mp_heal: hud.mp_inc.as_ref(),
+                calligraphy: assets.defeat_banner.as_ref(),
+                role_damage: assets.role_hp_dec.as_ref(),
+                monster_damage: assets.monster_hp_dec.as_ref(),
+                heal: assets.hp_inc.as_ref(),
+                mp_heal: assets.mp_inc.as_ref(),
             },
             [w, h],
             |id| pres.actor_screen_pos(id, 56., aspect),
         );
-        frame.paint(ui);
-        inspection.layer("popups", &frame.tree, &frame.frame);
+        screen.layers.push(CombatLayer::Popups(frame));
     }
 
     // 5. Bottom Party Status Cards (driven by CombatRoleState.xml when loaded)
     if !ending {
         let (cards, picked_ally, swap_out_from_bar) = PreparedPartyCards::prepare(
             sim,
-            hud.portraits.as_ref(),
-            hud.bust_portraits.as_ref(),
-            hud.defeat_banner.as_ref(),
-            hud.status_icons.as_ref(),
-            hud.layouts.as_ref().and_then(|l| l.role_state.as_ref()),
+            assets.portraits.as_ref(),
+            assets.bust_portraits.as_ref(),
+            assets.defeat_banner.as_ref(),
+            assets.status_icons.as_ref(),
+            assets.layouts.as_ref().and_then(|l| l.role_state.as_ref()),
             w,
             h,
-            pointer,
+            routing.party,
             waiting_actor,
             ally_pick_spec,
             pres.elapsed,
         );
-        cards.paint(ui);
-        inspection.layer("party", &cards.tree, &cards.frame);
+        screen.layers.push(CombatLayer::Party(cards));
         if let Some(ally_id) = picked_ally {
             if let (Some(actor_id), CommandSubmenu::SelectTarget(pending)) =
                 (waiting_actor, hud.submenu)
@@ -1283,40 +1508,53 @@ pub(super) fn render_combat_hud(
         && let Some(actor_id) = waiting_actor
         && action.is_none()
     {
-        action = render_command_panel(
-            ui, sim, state, actor_id, w, h, pointer, cancel, hud, inspection,
+        action = prepare_command_panel(
+            ui,
+            sim,
+            state,
+            actor_id,
+            [w, h],
+            &routing,
+            assets,
+            hud,
+            &mut screen,
+            &mut widget_sounds,
         );
     }
     // Selector exit clears the marker before the next effect update (`0x53b5a0`).
-    pres.set_highlighted_target(
+    let highlighted_target =
         if pick_spec.is_some() && matches!(hud.submenu, CommandSubmenu::SelectTarget(_)) {
             active_pick_target
         } else {
             None
-        },
-    );
+        };
 
     // 6.4 Native Quick Combat overlay (`quickCombat.xml`: `PanelCombat` `kuang0:xiaoyouxikuang`
     //     + `tianhe1` `StaticSequence` alternating `gy0:tianhea` / `gy0:tianheb`).
     if let Some(elapsed) = quick_combat_elapsed {
         let frame = PreparedCombatOverlay::quick_combat(
-            hud.status_icons.as_ref(),
-            hud.bust_portraits.as_ref(),
-            hud.layouts.as_ref(),
+            assets.status_icons.as_ref(),
+            assets.bust_portraits.as_ref(),
+            assets.layouts.as_ref(),
             [w, h],
             elapsed,
         );
-        frame.paint(ui);
-        inspection.layer("quick_combat", &frame.tree, &frame.frame);
+        screen
+            .layers
+            .push(CombatLayer::Overlay("quick_combat", frame));
     }
 
     // 6.5 Mid-battle scripted dialogue overlay (pauses ATB until confirmed)
     if let Some((ref speaker, ref text)) = sim.active_dialogue {
-        let (frame, dismiss) =
-            PreparedCombatOverlay::dialogue(hud.chrome.as_ref(), speaker, text, [w, h], pointer);
-        frame.paint(ui);
-        inspection.layer("dialogue", &frame.tree, &frame.frame);
-        inspection.blocker("dialogue");
+        let (frame, dismiss) = PreparedCombatOverlay::dialogue(
+            assets.chrome.as_ref(),
+            speaker,
+            text,
+            [w, h],
+            routing.dialogue,
+        );
+        screen.layers.push(CombatLayer::Overlay("dialogue", frame));
+        screen.modal = Some(CombatModal::Dialogue);
         if dismiss {
             action = Some(CombatUiAction::DismissDialogue);
         }
@@ -1325,27 +1563,29 @@ pub(super) fn render_combat_hud(
     // 7. Settlement Overlay when battle ended (driven by CombatEndingWindow.xml when loaded)
     if ending {
         if let Some(sett) = settlement {
-            if render_settlement_overlay(
+            if prepare_settlement_layer(
                 ui,
                 sim,
                 sett,
                 ending_elapsed,
-                hud.chrome.as_ref(),
-                hud.defeat_banner.as_ref(),
-                hud.layouts.as_ref(),
-                w,
-                h,
-                mx,
-                my,
-                clicked,
-                inspection,
+                assets,
+                [w, h],
+                routing.settlement,
+                &mut screen,
             ) {
                 action = Some(CombatUiAction::DismissEnding);
             }
         }
     }
 
-    action
+    (
+        screen,
+        CombatFrameCommands {
+            action,
+            highlighted_target,
+            widget_sounds,
+        },
+    )
 }
 
 pub(super) fn build_targeted_command(
@@ -1367,30 +1607,6 @@ pub(super) fn build_targeted_command(
             target: CombatTarget::Single(target_id),
         },
     }
-}
-
-fn render_atb_bar(
-    ui: &ComRc<IUiHost>,
-    sim: &BattleSimulation,
-    portraits: Option<&CombatPortraitAtlas>,
-    chrome: Option<&CombatChromeAtlas>,
-    role_hp_dec: Option<&CombatChromeAtlas>,
-    layouts: Option<&CombatCeguiLayouts>,
-    w: f32,
-    h: f32,
-    inspection: &mut CombatInspection<'_>,
-) {
-    let frame = PreparedAtb::prepare(
-        sim,
-        portraits,
-        chrome,
-        role_hp_dec,
-        layouts.and_then(|l| l.main_window.as_ref()),
-        w,
-        h,
-    );
-    frame.paint(ui);
-    inspection.layer("atb", &frame.tree, &frame.frame);
 }
 
 const ATB_MONSTER: u32 = 0;
@@ -3079,7 +3295,7 @@ enum RootCommand {
 }
 
 impl RootCommand {
-    fn apply(self, hud: &mut CombatHudState, actor: CombatantId) -> Option<CombatUiAction> {
+    fn apply(self, hud: &mut CombatHudInput, actor: CombatantId) -> Option<CombatUiAction> {
         match self {
             Self::Attack => {
                 hud.set_submenu(CommandSubmenu::SelectTarget(PendingTargetAction::Attack))
@@ -3422,55 +3638,55 @@ impl<'a> PreparedReservePicker<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_command_panel(
+fn prepare_command_panel<'a>(
     ui: &ComRc<IUiHost>,
     sim: &BattleSimulation,
     state: &Pal4PersistentState,
     actor_id: CombatantId,
-    w: f32,
-    h: f32,
-    pointer: UiPointer,
-    cancel: bool,
-    hud: &mut CombatHudState,
-    inspection: &mut CombatInspection<'_>,
+    [w, h]: [f32; 2],
+    routing: &CombatPointerRouting,
+    assets: &'a CombatHudAssets,
+    hud: &mut CombatHudInput,
+    screen: &mut PreparedCombatFrame<'a>,
+    widget_sounds: &mut Vec<u32>,
 ) -> Option<CombatUiAction> {
     let actor = sim.combatant(actor_id)?;
     let x0 = 16.0;
+    let pointer = routing.commands;
     let position = (pointer.x, pointer.y);
     let pointer_moved = hud.last_list_pointer.replace(position) != Some(position);
 
     // Right-click cancels any open combat submenu back to the root action console.
-    if hud.submenu != CommandSubmenu::Root && cancel {
+    if hud.submenu != CommandSubmenu::Root && routing.cancel_commands {
         hud.set_submenu(CommandSubmenu::Root);
         return None;
     }
 
     match hud.submenu {
         CommandSubmenu::Root => {
-            if let Some(console_layout) =
-                hud.layouts.as_ref().and_then(|l| l.action_console.as_ref())
+            if let Some(console_layout) = assets
+                .layouts
+                .as_ref()
+                .and_then(|l| l.action_console.as_ref())
             {
                 let (frame, events, command) =
                     prepare_native_console(ui, console_layout, sim, actor, [w, h], pointer);
                 for event in events {
                     if let UiEvent::SoundRequested { sound_id } = event {
-                        radiance::ui::UiSurface::play_sound(ui, sound_id);
+                        widget_sounds.push(sound_id);
                     }
                 }
-                frame.paint(ui);
-                frame.inspect(inspection, "commands");
-                drop(frame);
+                screen.layers.push(CombatLayer::NativeConsole(frame));
                 return command.and_then(|command| command.apply(hud, actor_id));
             }
 
             let (frame, command) =
-                PreparedFallbackConsole::prepare(sim, actor, hud.chrome.as_ref(), h, pointer);
-            frame.paint(ui);
-            inspection.layer("commands", &frame.tree, &frame.frame);
+                PreparedFallbackConsole::prepare(sim, actor, assets.chrome.as_ref(), h, pointer);
+            screen.layers.push(CombatLayer::FallbackConsole(frame));
             command.and_then(|command| command.apply(hud, actor_id))
         }
         CommandSubmenu::Magic => {
-            inspection.blocker("magic");
+            screen.modal = Some(CombatModal::Magic);
             let has_magic_in_elem = |elem: usize| -> bool {
                 actor.magics.iter().any(|&mid| {
                     sim.gameplay.magics.get(&mid).is_some_and(|m| {
@@ -3480,7 +3696,7 @@ fn render_command_panel(
             };
             let mut active_elem =
                 resolve_combat_magic_tab(hud.magic_element_filter, has_magic_in_elem);
-            let tab_delta = std::mem::take(&mut hud.submenu_tab_delta);
+            let tab_delta = routing.take_key(&mut hud.submenu_tab_delta);
             if tab_delta != 0 {
                 let next = cycle_combat_magic_tab(active_elem, tab_delta, has_magic_in_elem);
                 if next != active_elem {
@@ -3491,7 +3707,10 @@ fn render_command_panel(
                 }
             }
             hud.magic_element_filter = Some(active_elem);
-            let magic_layout = hud.layouts.as_ref().and_then(|l| l.magic_select.as_ref());
+            let magic_layout = assets
+                .layouts
+                .as_ref()
+                .and_then(|l| l.magic_select.as_ref());
             let kind = CombatSelectorKind::Magic;
             let fallback = kind.fallback_list(x0, h);
             let (header, list_rect, desc_rect) = if let Some(ml) = magic_layout {
@@ -3510,8 +3729,9 @@ fn render_command_panel(
                         .prepare(ui, ml, [w, h], pointer, &elem_btns, Some(active_elem));
                 match action {
                     Some(CombatTabAction::Close) => {
-                        chrome.paint(ui);
-                        chrome.inspect(inspection);
+                        screen.layers.push(CombatLayer::SelectorHeader(
+                            PreparedSelectorHeader::Native(chrome),
+                        ));
                         hud.set_submenu(CommandSubmenu::Root);
                         return None;
                     }
@@ -3530,8 +3750,9 @@ fn render_command_panel(
             } else {
                 let (panel, close) = PreparedFallbackSelector::prepare(kind, fallback, pointer);
                 if close {
-                    panel.paint(ui);
-                    inspection.layer("selector_header", &panel.tree, &panel.frame);
+                    screen.layers.push(CombatLayer::SelectorHeader(
+                        PreparedSelectorHeader::Fallback(panel),
+                    ));
                     hud.set_submenu(CommandSubmenu::Root);
                     return None;
                 }
@@ -3571,8 +3792,8 @@ fn render_command_panel(
                 .iter()
                 .map(|(_, name, right, ok, _, _)| (name.as_str(), right.as_str(), *ok))
                 .collect();
-            let nav_delta = std::mem::take(&mut hud.submenu_nav_delta);
-            let kb_confirm = std::mem::take(&mut hud.submenu_confirm);
+            let nav_delta = routing.take_key(&mut hud.submenu_nav_delta);
+            let kb_confirm = routing.take_key(&mut hud.submenu_confirm);
             let (list_frame, picked_idx, hovered_idx) = prepare_scrollable_list(
                 ui,
                 list_rect.x,
@@ -3593,11 +3814,9 @@ fn render_command_panel(
             let desc_idx = hovered_idx.or_else(|| {
                 (!entries.is_empty()).then(|| hud.submenu_selected.min(entries.len() - 1))
             });
-            paint_combat_selector(
-                ui,
-                inspection,
+            screen.push_selector(
                 header,
-                &list_frame,
+                list_frame,
                 desc_rect
                     .zip(desc_idx)
                     .map(|(r, i)| (r, entries[i].5.as_str())),
@@ -3622,15 +3841,19 @@ fn render_command_panel(
             None
         }
         CommandSubmenu::Stunt => {
-            inspection.blocker("stunt");
-            let stunt_layout = hud.layouts.as_ref().and_then(|l| l.stunt_select.as_ref());
+            screen.modal = Some(CombatModal::Stunt);
+            let stunt_layout = assets
+                .layouts
+                .as_ref()
+                .and_then(|l| l.stunt_select.as_ref());
             let kind = CombatSelectorKind::Stunt;
             let fallback = kind.fallback_list(x0, h);
             let (header, list_rect, desc_rect) = if let Some(sl) = stunt_layout {
                 let (chrome, action) = hud.tabs.prepare::<()>(ui, sl, [w, h], pointer, &[], None);
                 if matches!(action, Some(CombatTabAction::Close)) {
-                    chrome.paint(ui);
-                    chrome.inspect(inspection);
+                    screen.layers.push(CombatLayer::SelectorHeader(
+                        PreparedSelectorHeader::Native(chrome),
+                    ));
                     hud.set_submenu(CommandSubmenu::Root);
                     return None;
                 }
@@ -3642,8 +3865,9 @@ fn render_command_panel(
             } else {
                 let (panel, close) = PreparedFallbackSelector::prepare(kind, fallback, pointer);
                 if close {
-                    panel.paint(ui);
-                    inspection.layer("selector_header", &panel.tree, &panel.frame);
+                    screen.layers.push(CombatLayer::SelectorHeader(
+                        PreparedSelectorHeader::Fallback(panel),
+                    ));
                     hud.set_submenu(CommandSubmenu::Root);
                     return None;
                 }
@@ -3716,8 +3940,8 @@ fn render_command_panel(
                 .map(|(_, name, right, ok, _, _)| (name.as_str(), right.as_str(), *ok))
                 .collect();
             hud.submenu_tab_delta = 0;
-            let nav_delta = std::mem::take(&mut hud.submenu_nav_delta);
-            let kb_confirm = std::mem::take(&mut hud.submenu_confirm);
+            let nav_delta = routing.take_key(&mut hud.submenu_nav_delta);
+            let kb_confirm = routing.take_key(&mut hud.submenu_confirm);
             let (list_frame, picked_idx, hovered_idx) = prepare_scrollable_list(
                 ui,
                 list_rect.x,
@@ -3738,11 +3962,9 @@ fn render_command_panel(
             let desc_idx = hovered_idx.or_else(|| {
                 (!entries.is_empty()).then(|| hud.submenu_selected.min(entries.len() - 1))
             });
-            paint_combat_selector(
-                ui,
-                inspection,
+            screen.push_selector(
                 header,
-                &list_frame,
+                list_frame,
                 desc_rect
                     .zip(desc_idx)
                     .map(|(r, i)| (r, entries[i].5.as_str())),
@@ -3767,8 +3989,8 @@ fn render_command_panel(
             None
         }
         CommandSubmenu::Item => {
-            inspection.blocker("item");
-            let prop_layout = hud
+            screen.modal = Some(CombatModal::Item);
+            let prop_layout = assets
                 .layouts
                 .as_ref()
                 .and_then(|l| l.property_select.as_ref());
@@ -3780,7 +4002,7 @@ fn render_command_panel(
                 })
             };
             let mut active_cat = resolve_combat_item_tab(hud.item_category_filter, tab_has_items);
-            let tab_delta = std::mem::take(&mut hud.submenu_tab_delta);
+            let tab_delta = routing.take_key(&mut hud.submenu_tab_delta);
             if tab_delta != 0 {
                 let next = cycle_combat_item_tab(active_cat, tab_delta, tab_has_items);
                 if next != active_cat {
@@ -3805,8 +4027,9 @@ fn render_command_panel(
                         .prepare(ui, pl, [w, h], pointer, &cat_btns, Some(active_cat));
                 match action {
                     Some(CombatTabAction::Close) => {
-                        chrome.paint(ui);
-                        chrome.inspect(inspection);
+                        screen.layers.push(CombatLayer::SelectorHeader(
+                            PreparedSelectorHeader::Native(chrome),
+                        ));
                         hud.set_submenu(CommandSubmenu::Root);
                         return None;
                     }
@@ -3825,8 +4048,9 @@ fn render_command_panel(
             } else {
                 let (panel, close) = PreparedFallbackSelector::prepare(kind, fallback, pointer);
                 if close {
-                    panel.paint(ui);
-                    inspection.layer("selector_header", &panel.tree, &panel.frame);
+                    screen.layers.push(CombatLayer::SelectorHeader(
+                        PreparedSelectorHeader::Fallback(panel),
+                    ));
                     hud.set_submenu(CommandSubmenu::Root);
                     return None;
                 }
@@ -3844,8 +4068,8 @@ fn render_command_panel(
                     }
                 })
                 .collect();
-            let nav_delta = std::mem::take(&mut hud.submenu_nav_delta);
-            let kb_confirm = std::mem::take(&mut hud.submenu_confirm);
+            let nav_delta = routing.take_key(&mut hud.submenu_nav_delta);
+            let kb_confirm = routing.take_key(&mut hud.submenu_confirm);
             let (list_frame, picked_idx, hovered_idx) = prepare_scrollable_list(
                 ui,
                 list_rect.x,
@@ -3866,11 +4090,9 @@ fn render_command_panel(
             let desc_idx = hovered_idx.or_else(|| {
                 (!entries.is_empty()).then(|| hud.submenu_selected.min(entries.len() - 1))
             });
-            paint_combat_selector(
-                ui,
-                inspection,
+            screen.push_selector(
                 header,
-                &list_frame,
+                list_frame,
                 desc_rect
                     .zip(desc_idx)
                     .map(|(r, i)| (r, entries[i].4.as_str())),
@@ -3895,11 +4117,15 @@ fn render_command_panel(
             None
         }
         CommandSubmenu::Swap => {
-            let (frame, action) =
-                PreparedReservePicker::prepare(&sim.reserve, hud.chrome.as_ref(), x0, h, pointer);
-            frame.paint(ui);
-            inspection.layer("reserve", &frame.tree, &frame.frame);
-            inspection.blocker("reserve");
+            let (frame, action) = PreparedReservePicker::prepare(
+                &sim.reserve,
+                assets.chrome.as_ref(),
+                x0,
+                h,
+                pointer,
+            );
+            screen.layers.push(CombatLayer::Reserve(frame));
+            screen.modal = Some(CombatModal::Reserve);
             if action.is_some() {
                 hud.submenu = CommandSubmenu::Root;
             }
@@ -4339,42 +4565,38 @@ impl PreparedSettlement<'_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_settlement_overlay(
+fn prepare_settlement_layer<'a>(
     ui: &ComRc<IUiHost>,
     sim: &BattleSimulation,
     sett: &BattleSettlement,
     ending_elapsed: f32,
-    chrome: Option<&CombatChromeAtlas>,
-    defeat_banner: Option<&CombatChromeAtlas>,
-    layouts: Option<&CombatCeguiLayouts>,
-    w: f32,
-    h: f32,
-    mx: f32,
-    my: f32,
-    clicked: bool,
-    inspection: &mut CombatInspection<'_>,
+    assets: &'a CombatHudAssets,
+    viewport: [f32; 2],
+    pointer: UiPointer,
+    screen: &mut PreparedCombatFrame<'a>,
 ) -> bool {
-    inspection.blocker("settlement");
+    screen.modal = Some(CombatModal::Settlement);
     if sett.outcome == BattleOutcome::Defeat {
-        let frame = prepare_defeat_banner(defeat_banner, ending_elapsed, [w, h]);
-        frame.paint(ui);
-        inspection.layer("defeat", &frame.tree, &frame.frame);
+        let frame = prepare_defeat_banner(assets.defeat_banner.as_ref(), ending_elapsed, viewport);
+        screen.layers.push(CombatLayer::Overlay("defeat", frame));
         return false;
     }
-    let pointer = UiPointer::new([mx, my], clicked, clicked);
+    let pointer = UiPointer::new([pointer.x, pointer.y], pointer.clicked, pointer.clicked);
     let (frame, dismiss) = prepare_settlement(
         ui,
         sim,
         sett,
         ending_elapsed,
-        chrome,
-        defeat_banner,
-        layouts.and_then(|l| l.ending_window.as_ref()),
-        [w, h],
+        assets.chrome.as_ref(),
+        assets.defeat_banner.as_ref(),
+        assets
+            .layouts
+            .as_ref()
+            .and_then(|l| l.ending_window.as_ref()),
+        viewport,
         pointer,
     );
-    frame.paint(ui);
-    frame.inspect(inspection);
+    screen.layers.push(CombatLayer::Settlement(frame));
     dismiss
 }
 
@@ -4902,26 +5124,6 @@ fn prepare_settlement<'a>(
         },
         hovered.is_some() && pointer.clicked,
     )
-}
-
-fn render_vfx_bursts(
-    ui: &ComRc<IUiHost>,
-    pres: &CombatPresentation,
-    w: f32,
-    h: f32,
-    inspection: &mut CombatInspection<'_>,
-) {
-    // 2D fallback only when 3D depth-tested textured EFT quads are unavailable (e.g. Vita).
-    if !pres.eft_player.renders_3d_quads() {
-        if let Some(frame) =
-            prepare_vfx_bursts(pres.collect_effect_overlay_sprites(), [w, h], |pos| {
-                pres.project_world_to_norm(pos)
-            })
-        {
-            frame.paint(ui);
-            inspection.layer("eft_fallback", &frame.tree, &frame.frame);
-        }
-    }
 }
 
 fn prepare_vfx_bursts(
@@ -5521,31 +5723,21 @@ fn grade_sprite_name(grade: CombatGrade) -> (&'static str, &'static str) {
     }
 }
 
-fn paint_combat_selector(
-    ui: &ComRc<IUiHost>,
-    inspection: &mut CombatInspection<'_>,
-    header: PreparedSelectorHeader<'_>,
-    list: &PreparedCombatList<'_>,
-    description: Option<(ScreenRect, &str)>,
-) {
-    let description =
-        description.and_then(|(rect, text)| PreparedCombatDescription::prepare(rect, text));
-    header.paint(ui);
-    match &header {
-        PreparedSelectorHeader::Native(chrome) => chrome.inspect(inspection),
-        PreparedSelectorHeader::Fallback(panel) => {
-            inspection.layer("selector_header", &panel.tree, &panel.frame);
+impl<'a> PreparedCombatFrame<'a> {
+    fn push_selector(
+        &mut self,
+        header: PreparedSelectorHeader<'a>,
+        list: PreparedCombatList<'a>,
+        description: Option<(ScreenRect, &str)>,
+    ) {
+        self.layers.push(CombatLayer::SelectorHeader(header));
+        self.layers.push(CombatLayer::SelectorList(list));
+        if let Some(description) =
+            description.and_then(|(rect, text)| PreparedCombatDescription::prepare(rect, text))
+        {
+            self.layers
+                .push(CombatLayer::SelectorDescription(description));
         }
-    }
-    list.paint(ui);
-    inspection.layer("selector_list", &list.tree, &list.frame);
-    if let Some(description) = description {
-        description.paint(ui);
-        inspection.layer(
-            "selector_description",
-            &description.tree,
-            &description.frame,
-        );
     }
 }
 
@@ -5629,8 +5821,8 @@ enum CombatListPaint<'a> {
     Empty(&'a str),
     Separator,
     NativeRow {
-        left: &'a str,
-        right: &'a str,
+        left: String,
+        right: String,
         right_width: f32,
         selected: bool,
         hovered: bool,
@@ -5761,7 +5953,7 @@ fn prepare_scrollable_list<'a>(
     y: f32,
     w: f32,
     h: f32,
-    items: &[(&'a str, &'a str, bool)],
+    items: &[(&str, &str, bool)],
     scroll: &mut usize,
     selected: &mut usize,
     nav_delta: i32,
@@ -5909,8 +6101,8 @@ fn prepare_scrollable_list<'a>(
             let row = row_rect(idx);
             let paint = if chrome.is_some() {
                 CombatListPaint::NativeRow {
-                    left,
-                    right,
+                    left: left.to_owned(),
+                    right: right.to_owned(),
                     right_width: estimate_small_text_width(right),
                     selected: cursor.selected == Some(idx),
                     hovered: cursor.hover == idx,
@@ -5927,7 +6119,7 @@ fn prepare_scrollable_list<'a>(
                 }
                 CombatListPaint::FlatButton {
                     label: if right.is_empty() {
-                        left.into()
+                        left.to_owned().into()
                     } else {
                         format!("{left} ({right})").into()
                     },
@@ -6052,6 +6244,175 @@ fn short_status(kind: StatusKind) -> &'static str {
 mod tests {
     use super::super::cegui_layouts::{draw_layout_filtered, draw_named_widget};
 
+    #[test]
+    fn prepared_combat_frame_replays_the_outgoing_command_after_battle_changes() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let (recording, ui) = RecordingUiHost::create();
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        let mut sim = party_test_sim();
+        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+        let loader = eft_fixture_loader(MiniFs::new(false));
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.screen_flash = Some(([1., 0., 0., 1.], 0.125));
+        pres.entry_fade = 0.03;
+        pres.action_banner = Some(("Before".into(), 1.));
+        let state = Pal4PersistentState::new("combat-frame-test".into());
+        let mut hud = CombatHudInput::default();
+        let assets = CombatHudAssets::default();
+        let input = CombatFrameInput {
+            viewport: [800., 600.],
+            pointer: UiPointer::new([118., 516.], true, true),
+            cancel: false,
+        };
+        let (frame, commands) = prepare_combat_frame(
+            &ui,
+            &sim,
+            &pres,
+            &state,
+            None,
+            false,
+            0.,
+            Some(0.),
+            &assets,
+            &mut hud,
+            input,
+        );
+        assert!(matches!(
+            commands.action,
+            Some(CombatUiAction::SubmitCommand(0, CombatCommand::Defend))
+        ));
+        assert!(commands.widget_sounds.is_empty());
+        assert!(
+            take().is_empty(),
+            "preparation must not submit any draw calls"
+        );
+        frame.paint(&ui);
+        let recorded = take();
+        let text = |calls: &[UiCall], label| {
+            calls
+                .iter()
+                .position(|call| matches!(call, UiCall::TextAt { s, .. } if s == label))
+        };
+        let banner = text(&recorded, "Before").unwrap();
+        let title = text(&recorded, "Raven 的行动").unwrap();
+        let defend = text(&recorded, "防御 [D]").unwrap();
+        assert!(banner < title && title < defend);
+        assert!(text(&recorded, "速战 [Q]").is_none());
+        assert!(matches!(recorded.first(), Some(UiCall::FillRect { .. })));
+
+        hud.set_submenu(CommandSubmenu::Stunt);
+        let (outgoing, commands) = prepare_combat_frame(
+            &ui,
+            &sim,
+            &pres,
+            &state,
+            None,
+            false,
+            0.,
+            None,
+            &assets,
+            &mut hud,
+            CombatFrameInput {
+                pointer: UiPointer::new([210., 396.], true, true),
+                ..input
+            },
+        );
+        assert!(commands.action.is_none());
+        assert_eq!(hud.submenu, CommandSubmenu::Root);
+        assert!(matches!(outgoing.modal, Some(CombatModal::Stunt)));
+        outgoing.paint(&ui);
+        let outgoing_calls = take();
+        assert!(text(&outgoing_calls, "选择特技").is_some());
+        assert!(text(&outgoing_calls, "返回").is_some());
+        assert!(text(&outgoing_calls, "没有可用特技").is_none());
+        assert!(text(&outgoing_calls, "Raven 的行动").is_none());
+
+        sim.combatants[0].name = "After".into();
+        sim.phase = BattlePhase::AtbRunning;
+        pres.elapsed = 5.;
+        pres.screen_flash = None;
+        pres.entry_fade = 0.;
+        pres.action_banner = None;
+        let settlement = settlement_fixture();
+        let (next, commands) = prepare_combat_frame(
+            &ui,
+            &sim,
+            &pres,
+            &state,
+            Some(&settlement),
+            true,
+            1.,
+            None,
+            &assets,
+            &mut hud,
+            CombatFrameInput {
+                viewport: [1024., 768.],
+                pointer: UiPointer::disabled(),
+                cancel: false,
+            },
+        );
+        assert!(commands.action.is_none());
+        next.paint(&ui);
+        assert_ne!(take(), recorded);
+        frame.paint(&ui);
+        assert_eq!(take(), recorded);
+        assert_eq!(pres.elapsed, 5.);
+        assert!(matches!(sim.phase, BattlePhase::AtbRunning));
+    }
+
+    #[test]
+    fn combat_dialogue_owns_activation_without_removing_the_underlying_console() {
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+
+        let (_, ui) = RecordingUiHost::create();
+        let mut sim = party_test_sim();
+        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+        sim.active_dialogue = Some(("Speaker".into(), "Sample".into()));
+        let loader = eft_fixture_loader(MiniFs::new(false));
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.entry_fade = 0.;
+        let state = Pal4PersistentState::new("combat-modal-test".into());
+        let mut hud = CombatHudInput::default();
+        let assets = CombatHudAssets::default();
+
+        for (pos, dismisses) in [([118., 516.], false), ([560., 430.], true)] {
+            let input = CombatFrameInput {
+                viewport: [800., 600.],
+                pointer: UiPointer::new(pos, true, true),
+                cancel: false,
+            };
+            let (frame, commands) = prepare_combat_frame(
+                &ui, &sim, &pres, &state, None, false, 0., None, &assets, &mut hud, input,
+            );
+            assert!(matches!(frame.modal, Some(CombatModal::Dialogue)));
+            assert!(
+                frame
+                    .layers
+                    .iter()
+                    .any(|layer| matches!(layer, CombatLayer::FallbackConsole(_)))
+            );
+            assert!(matches!(
+                frame.layers.last(),
+                Some(CombatLayer::Overlay("dialogue", _))
+            ));
+            if dismisses {
+                assert!(matches!(
+                    commands.action,
+                    Some(CombatUiAction::DismissDialogue)
+                ));
+            } else {
+                assert!(
+                    commands.action.is_none(),
+                    "Defend must not receive the click behind dialogue"
+                );
+            }
+            assert_eq!(hud.submenu, CommandSubmenu::Root);
+        }
+    }
+
     #[cfg(feature = "agent")]
     #[test]
     fn combat_inspection_publishes_painted_layers_and_drops_stale_highlights() {
@@ -6063,11 +6424,21 @@ mod tests {
         let (_, ui) = RecordingUiHost::create();
         let mut sim = atb_test_sim();
         sim.active_dialogue = Some(("Speaker".into(), "Sample".into()));
-        let hud = CombatHudState::default();
+        let hud = CombatHudAssets::default();
         let mut agent = AgentUiInspection::default();
         let render = |phase, settlement, agent: &mut AgentUiInspection| {
             let mut inspection = CombatInspection::new(&ui, true);
-            render_automatic_battle_hud(&ui, &sim, &hud, settlement, phase, 1., &mut inspection);
+            let (frame, _) = prepare_automatic_battle_hud(
+                &ui,
+                &sim,
+                &hud,
+                settlement,
+                phase,
+                1.,
+                CombatFrameInput::sample(&ui),
+            );
+            frame.paint(&ui);
+            frame.inspect(&mut inspection);
             inspection.publish(agent);
             agent.dispatch(AgentCommand::InspectUi, COMBAT_TAB, false, false)
         };
@@ -8164,7 +8535,7 @@ mod tests {
         assert_eq!(resolve_pick_target(&sim, revive, Some(0), Some(1)), Some(1));
         let heal = target_pick_spec(PendingTargetAction::Magic(101), &sim.gameplay);
         assert_eq!(resolve_pick_target(&sim, heal, None, None), Some(0));
-        let mut hud = CombatHudState::default();
+        let mut hud = CombatHudInput::default();
         let revive_menu = CommandSubmenu::SelectTarget(PendingTargetAction::Magic(102));
         hud.set_submenu(revive_menu);
         hud.selector_target = Some(1);

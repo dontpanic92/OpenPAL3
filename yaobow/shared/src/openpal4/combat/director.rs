@@ -41,7 +41,7 @@ use super::{
     BattleOutcome, BattlePhase, BattleSettlement, BattleSimulation, CombatCommand, CombatEvent,
     CombatSide, CombatantId,
     presentation::CombatPresentation,
-    ui::{CombatHudState, CombatUiAction, render_combat_hud},
+    ui::{CombatFrameInput, CombatHudState, CombatUiAction, prepare_combat_frame},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -349,6 +349,7 @@ impl Pal4BattleDirector {
             Ok(events) => {
                 self.hud
                     .borrow_mut()
+                    .input
                     .set_submenu(super::ui::CommandSubmenu::Root);
                 if let Some(pres) = self.presentation.borrow_mut().as_mut() {
                     pres.set_highlighted_target(None);
@@ -466,7 +467,7 @@ impl Pal4BattleDirector {
         super::ui::command_pick_target(
             &self.sim.borrow(),
             pending,
-            self.hud.borrow().selector_target,
+            self.hud.borrow().input.selector_target,
         )
     }
 
@@ -614,8 +615,10 @@ impl Pal4BattleDirector {
                 }
             }
             BattleDirectorPhase::Fighting => {
-                if confirm && self.sim.borrow().active_dialogue.is_some() {
-                    self.sim.borrow_mut().dismiss_dialogue();
+                if self.sim.borrow().active_dialogue.is_some() {
+                    if confirm {
+                        self.sim.borrow_mut().dismiss_dialogue();
+                    }
                     return;
                 }
                 if self.entry.get() == BattleEntry::Automatic {
@@ -654,6 +657,7 @@ impl Pal4BattleDirector {
                     if cancel {
                         self.hud
                             .borrow_mut()
+                            .input
                             .set_submenu(super::ui::CommandSubmenu::Root);
                         if let Some(pres) = self.presentation.borrow_mut().as_mut() {
                             pres.set_highlighted_target(None);
@@ -664,13 +668,13 @@ impl Pal4BattleDirector {
                     // `CombatPropertySelectWindow` (`0x553780`), and `CombatStuntSelectWindow`
                     // (`0x554640`): Left/Right switch tabs, Up/Down move list cursor, Enter confirms.
                     let in_list_submenu = matches!(
-                        self.hud.borrow().submenu,
+                        self.hud.borrow().input.submenu,
                         super::ui::CommandSubmenu::Magic
                             | super::ui::CommandSubmenu::Item
                             | super::ui::CommandSubmenu::Stunt
                     );
                     if in_list_submenu {
-                        let mut hud = self.hud.borrow_mut();
+                        let hud = &mut self.hud.borrow_mut().input;
                         if key_left {
                             hud.submenu_tab_delta = -1;
                             return;
@@ -694,7 +698,7 @@ impl Pal4BattleDirector {
                     }
                     if target_prev || target_next {
                         let sim = self.sim.borrow();
-                        let mut hud = self.hud.borrow_mut();
+                        let hud = &mut self.hud.borrow_mut().input;
                         if let super::ui::CommandSubmenu::SelectTarget(pending) = hud.submenu {
                             let direction = if key_left || key_up {
                                 super::ui::SelectorDirection::Forward
@@ -778,7 +782,7 @@ impl Pal4BattleDirector {
                     // `pal4_dump.exe` `0x54193d..0x5419b8`: 1=Attack, 2=Item, 3=Magic, 4=Stunt, 5=Defend, 6=Flee.
                     if key_1 {
                         let already_attack_pick = matches!(
-                            self.hud.borrow().submenu,
+                            self.hud.borrow().input.submenu,
                             super::ui::CommandSubmenu::SelectTarget(
                                 super::ui::PendingTargetAction::Attack
                             )
@@ -790,7 +794,7 @@ impl Pal4BattleDirector {
                                 self.submit_command(actor_id, CombatCommand::Attack { target });
                             }
                         } else {
-                            self.hud.borrow_mut().set_submenu(
+                            self.hud.borrow_mut().input.set_submenu(
                                 super::ui::CommandSubmenu::SelectTarget(
                                     super::ui::PendingTargetAction::Attack,
                                 ),
@@ -799,21 +803,24 @@ impl Pal4BattleDirector {
                     } else if key_2 {
                         self.hud
                             .borrow_mut()
+                            .input
                             .set_submenu(super::ui::CommandSubmenu::Item);
                     } else if key_3 {
                         self.hud
                             .borrow_mut()
+                            .input
                             .set_submenu(super::ui::CommandSubmenu::Magic);
                     } else if key_4 {
                         self.hud
                             .borrow_mut()
+                            .input
                             .set_submenu(super::ui::CommandSubmenu::Stunt);
                     } else if key_5 || defend {
                         self.submit_command(actor_id, CombatCommand::Defend);
                     } else if key_6 || flee {
                         self.submit_command(actor_id, CombatCommand::Flee);
                     } else if confirm {
-                        let pending_sel = match self.hud.borrow().submenu {
+                        let pending_sel = match self.hud.borrow().input.submenu {
                             super::ui::CommandSubmenu::SelectTarget(pending) => Some(pending),
                             _ => None,
                         };
@@ -950,6 +957,7 @@ impl IDirectorImpl for Pal4BattleDirector {
         if let Some(cache) = self.session.borrow().texture_cache() {
             self.hud
                 .borrow_mut()
+                .assets
                 .init_portraits(self.loader.vfs(), &cache);
         }
         if self.entry.get() == BattleEntry::Ask {
@@ -1014,7 +1022,7 @@ impl IDirectorImpl for Pal4BattleDirector {
                 && let Some(ref mut pres) = *self.presentation.borrow_mut()
             {
                 let in_target_select = matches!(
-                    self.hud.borrow().submenu,
+                    self.hud.borrow().input.submenu,
                     super::ui::CommandSubmenu::SelectTarget(_)
                 );
                 let waiting_ui_actor = if ending || pres.is_action_busy() || in_target_select {
@@ -1193,13 +1201,16 @@ impl IUiLayerImpl for Pal4BattleDirector {
         #[cfg(not(feature = "agent"))]
         let inspection_enabled = false;
         let mut inspection = super::ui::CombatInspection::new(&ui, inspection_enabled);
+        let input = CombatFrameInput::sample(&ui);
         if self.phase.get() == BattleDirectorPhase::GameOverScreen {
-            super::ui::render_game_over(
-                &ui,
-                &self.hud.borrow(),
+            let hud = self.hud.borrow();
+            let frame = super::ui::prepare_game_over(
+                input,
+                &hud.assets,
                 self.game_over_timer.get() / GAME_OVER_SCREEN_DURATION,
-                &mut inspection,
             );
+            frame.paint(&ui);
+            frame.inspect(&mut inspection);
             self.publish_ui_inspection(inspection);
             return;
         }
@@ -1207,11 +1218,13 @@ impl IUiLayerImpl for Pal4BattleDirector {
             let choice = if let Some(prompt) = self.entry_prompt.borrow_mut().as_mut() {
                 prompt.render(&*self.input.borrow(), dt)
             } else {
-                super::ui::render_automatic_entry_prompt(
-                    &ui,
+                let (frame, choice) = super::ui::prepare_automatic_entry_prompt(
+                    input,
                     Self::entry_prompt_text(&self.sim.borrow()),
-                    &mut inspection,
-                )
+                );
+                frame.paint(&ui);
+                frame.inspect(&mut inspection);
+                choice
             };
             self.publish_ui_inspection(inspection);
             if let Some(automatic) = choice {
@@ -1224,15 +1237,21 @@ impl IUiLayerImpl for Pal4BattleDirector {
             return;
         }
         if self.entry.get() == BattleEntry::Automatic {
-            let action = super::ui::render_automatic_battle_hud(
-                &ui,
-                &self.sim.borrow(),
-                &self.hud.borrow(),
-                self.settlement.borrow().as_ref(),
-                self.phase.get(),
-                self.ending_timer.get(),
-                &mut inspection,
-            );
+            let action = {
+                let hud = self.hud.borrow();
+                let (frame, action) = super::ui::prepare_automatic_battle_hud(
+                    &ui,
+                    &self.sim.borrow(),
+                    &hud.assets,
+                    self.settlement.borrow().as_ref(),
+                    self.phase.get(),
+                    self.ending_timer.get(),
+                    input,
+                );
+                frame.paint(&ui);
+                frame.inspect(&mut inspection);
+                action
+            };
             self.publish_ui_inspection(inspection);
             match action {
                 Some(CombatUiAction::DismissDialogue) => self.sim.borrow_mut().dismiss_dialogue(),
@@ -1243,16 +1262,16 @@ impl IUiLayerImpl for Pal4BattleDirector {
             }
             return;
         }
-        let ui_action = {
-            let mut pres_guard = self.presentation.borrow_mut();
-            let Some(ref mut pres) = *pres_guard else {
+        let (commands, confirm_sound) = {
+            let pres_guard = self.presentation.borrow();
+            let Some(pres) = pres_guard.as_ref() else {
                 self.publish_ui_inspection(inspection);
                 return;
             };
             let sim = self.sim.borrow();
             let sess = self.session.borrow();
             let sett = self.settlement.borrow();
-            let mut hud = self.hud.borrow_mut();
+            let CombatHudState { input: hud, assets } = &mut *self.hud.borrow_mut();
             let prev_submenu = hud.submenu;
             let qc_rem = self.quick_combat_overlay_timer.get();
             let quick_combat_elapsed = if qc_rem > 0.0 {
@@ -1265,7 +1284,7 @@ impl IUiLayerImpl for Pal4BattleDirector {
             } else {
                 self.ending_timer.get()
             };
-            let act = render_combat_hud(
+            let (frame, commands) = prepare_combat_frame(
                 &ui,
                 &sim,
                 pres,
@@ -1274,23 +1293,34 @@ impl IUiLayerImpl for Pal4BattleDirector {
                 self.phase.get() == BattleDirectorPhase::Ending,
                 ending_elapsed,
                 quick_combat_elapsed,
-                &mut hud,
-                &mut inspection,
+                assets,
+                hud,
+                input,
             );
-            if act.is_some() {
-                pres.play_ui_confirm_sfx();
-            } else if hud.submenu != prev_submenu {
-                if hud.submenu == super::ui::CommandSubmenu::Root {
-                    pres.play_ui_cancel_sfx();
-                } else {
-                    pres.play_ui_confirm_sfx();
-                }
-            }
-            act
+            frame.paint(&ui);
+            frame.inspect(&mut inspection);
+            let confirm_sound = if commands.action.is_some() {
+                Some(true)
+            } else {
+                (hud.submenu != prev_submenu)
+                    .then_some(hud.submenu != super::ui::CommandSubmenu::Root)
+            };
+            (commands, confirm_sound)
         };
         self.publish_ui_inspection(inspection);
 
-        if let Some(action) = ui_action {
+        for sound_id in commands.widget_sounds {
+            radiance::ui::UiSurface::play_sound(&ui, sound_id);
+        }
+        if let Some(pres) = self.presentation.borrow_mut().as_mut() {
+            pres.set_highlighted_target(commands.highlighted_target);
+            match confirm_sound {
+                Some(true) => pres.play_ui_confirm_sfx(),
+                Some(false) => pres.play_ui_cancel_sfx(),
+                None => {}
+            }
+        }
+        if let Some(action) = commands.action {
             match action {
                 CombatUiAction::SubmitCommand(actor_id, cmd) => {
                     self.submit_command(actor_id, cmd);
