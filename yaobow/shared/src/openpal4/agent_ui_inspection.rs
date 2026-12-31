@@ -4,6 +4,8 @@ use serde::Serialize;
 
 use super::{menu_preview::PreparedPreview, native_ui::MenuFrameContext};
 
+pub(super) const COMBAT_TAB: i32 = -2;
+
 pub(super) fn supports_inspection(tab: i32) -> bool {
     matches!(tab, 0..=6)
 }
@@ -599,14 +601,17 @@ impl AgentUiInspection {
             return AgentResponse::Ok;
         }
         let Some(snapshot) = self.latest.as_ref().filter(|frame| {
-            (trade || supports_inspection(tab) || tab < 0 && frame.hud.is_some())
+            (trade
+                || supports_inspection(tab)
+                || tab == COMBAT_TAB
+                || tab < 0 && frame.hud.is_some())
                 && frame.tab == tab
                 && frame.portable_save == portable
                 && frame.field_save == field_save
                 && frame.trade.is_some() == trade
         }) else {
             return AgentResponse::err(AgentError::conflict(
-                "wait for a rendered PAL4 field HUD, menu, shop, or standalone save frame",
+                "wait for a rendered PAL4 field HUD, combat HUD, menu, shop, or standalone save frame",
             ));
         };
         match command {

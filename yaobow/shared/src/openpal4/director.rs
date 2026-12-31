@@ -1357,6 +1357,10 @@ impl IDirectorImpl for OpenPAL4Director {
             .with_field_entry(self.scene.clone(), Some(ui), move || {
                 vm.borrow_mut().vm_context_mut().pause_bgm();
             });
+            #[cfg(feature = "agent")]
+            if self.agent.borrow().is_some() {
+                battle.enable_ui_inspection();
+            }
             return Some(ComRc::<radiance::comdef::IDirector>::from_object(battle));
         }
 

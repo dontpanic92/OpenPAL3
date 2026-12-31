@@ -13827,7 +13827,92 @@ tabs, and the submenu return badge retain their press-time actions.
 Scroll arrows update the thumb on the press frame without replacing the
 rows already prepared for that frame. Arrow artwork follows retained
 capture: dragging from the list body onto an arrow cannot press it.
-World-space targeting and fallback rendering keep their existing rules.
+World-space targeting keeps its existing rules.
+
+Spell, stunt, and item list contents now replay through retained artwork
+nodes for separators, rows, arrows, track, thumb, and the empty label.
+Preparation resolves input and freezes the visible row range and scrollbar
+pose separately: pressing an arrow moves the thumb immediately, while the
+new rows appear on the next frame. The fallback keeps its inclusive
+mouse-down hit bounds; the authored lists still confirm hover on release.
+
+The selector frame paints the authored background and category tabs (or
+the fallback title and Return button), then the retained list, then the
+wrapped description at `EditDescription`. A native Return press paints only
+the outgoing background; fallback Return still paints its title and button.
+Tab changes preserve the outgoing tab artwork for that frame, and repainting
+does not process another selection or close.
+
+The root command console prepares the authored six-petal wheel (or the
+fallback panel) and resolves the mouse-down action before paint. Replaying
+that frame does not play sounds, change submenus, or submit commands.
+The fallback keeps its inclusive hit edges and stops painting later buttons
+on the outgoing frame when Defend, Flee, or Auto is pressed.
+
+The reserve picker prepares its panel and visible rows before applying
+Return or Swap. Return leaves the whole outgoing roster visible; selecting
+a living reserve paints through that row only. Defeated reserves remain
+visible but disabled.
+
+Projected target labels prepare their screen bounds, status art, and text
+before paint. In target selection the label reports the current target
+without picking it; outside selection overlapping enemy labels retain the
+last eligible hit in roster order. Ally labels still report HP, while
+enemy labels omit it. The off-screen enemy strip remains a separate fallback.
+Its retained cards capture portraits, status badges, HP and hover styling;
+they still pick living enemies on mouse-down only when the selector cannot
+project any living enemy and no earlier target pick has won.
+
+Floating combat popups capture their projected anchor, native bitmap
+glyphs or calligraphy, fallback text, and opacity before paint. Replay
+never resamples animation age or world position. Popup order is unchanged,
+and settlement still suppresses the entire popup layer.
+
+Quick Combat captures the current `tianhe1` animation frame before paint
+and keeps its backdrop, panel, and sequence in that order. Scripted dialogue
+uses the same retained panel in manual and automatic battles. Continue
+includes the button's lower and right edges; the automatic-entry Yes/No
+prompt keeps its half-open hit bounds and omits the No button on the
+outgoing Yes frame. Game-over artwork still paints between the black
+backing and the sampled fade.
+
+Settlement captures the backdrop, authored layout, and reward details in
+paint order. Native victory dismisses on any click; fallback settlement
+requires the inclusive Continue button, and defeat ignores pointer
+dismissal. Native score and EXP, grade, loot, and level-up styling still
+follow their separate reveal times; fallback rewards remain immediate.
+The 2D EFT fallback captures each visible particle as a halo followed by
+its core, preserving sprite order. It still runs only without depth-tested
+3D EFT quads and is suppressed when combat is ending.
+
+#### Retained combat timeline and monster count
+
+Manual and automatic battle HUDs share a prepared ATB layer. The authored
+`guai`, `X`, and `guaishuliang` count paint before `StaticActionSequence`,
+whose children paint the living actors in roster order and then the auto
+indicator. The count still includes waiting enemy reserves. Moving or
+hiding the retained rail also moves or hides its markers and auto
+indicator without affecting the count. The fallback rail uses the same
+composition. Repainting a prepared timeline does not read or advance the
+battle simulation.
+
+The manual battle HUD also prepares each party card as a retained group.
+`CombatRoleState.xml` supplies its native frame, portrait, gauges, labels,
+status slots, and substitution bounds; the fallback cards use the same
+prepare/paint split. Portrait tint and pulse, gauge values, and status
+labels are captured for replay. Ally targeting and reserve substitution
+still read the same inclusive bounds and mouse-down edge as before. An
+eligible substitution still requires an active command actor and a living
+reserve, but the outgoing card may belong to a defeated member. Repaint
+does not repeat either selection.
+
+The encounter badge and combat notices also paint from prepared retained
+nodes. The encounter badge stays below the monster count; the action
+banner, hint toast, and joint-attack splash keep their order between
+target presentation and floating combat numbers. Native chrome and its
+fallbacks share the same node bounds, and the splash's animation frame is
+sampled during preparation. These notices remain suppressed during
+settlement; repainting a prepared frame does not sample the battle timers.
 
 ### M14 transport-button controllers
 

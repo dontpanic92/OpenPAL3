@@ -9,6 +9,8 @@
 //! Composed screens can call [`UiTree::update_frame`] once and
 //! [`UiTree::paint_frame`] separately; the `render*` helpers still do both.
 
+use std::sync::Arc;
+
 mod bound_list;
 mod list_box;
 mod navigation;
@@ -150,12 +152,17 @@ pub enum UiVisual {
     /// Frame-animated sequence of sprites.
     Animated(SpriteSequence),
     /// 9-slice stretchable panel (corners fixed at logical `edges`, edges/center stretched).
-    NineSlice(UiNineSlice),
+    NineSlice(Arc<UiNineSlice>),
     /// Opaque game-specific symbol/picture ID resolved by [`UiSurface::draw_symbol`].
     Symbol(u32),
 }
 
 impl UiVisual {
+    /// Keep the nine-sprite payload out of every visual slot in a retained node.
+    pub fn nine_slice(nine: UiNineSlice) -> Self {
+        Self::NineSlice(Arc::new(nine))
+    }
+
     pub fn is_empty(&self) -> bool {
         matches!(self, Self::None)
     }

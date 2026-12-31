@@ -13,11 +13,11 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use crosscom::ComRc;
 use mini_fs::MiniFs;
+#[cfg(test)]
+use radiance::ui::{UiSprite, surface::draw_visual_scaled};
 use radiance::{
     comdef::IUiHost,
-    ui::{
-        UiEvent, UiNode, UiPointer, UiRect, UiSprite, UiTree, UiVisual, surface::draw_visual_scaled,
-    },
+    ui::{UiEvent, UiNode, UiPointer, UiRect, UiTree, UiVisual},
 };
 use radiance_scripting::{
     comdef::services::IUiLayoutHandle, services::texture_cache::ImguiTextureCache,
@@ -57,7 +57,7 @@ pub enum CeguiButtonState {
 /// textures in `ImguiTextureCache`; all runtime rendering and hit-testing go
 /// directly through `tree` and the cached `window_rects` map.
 pub struct CombatLayout {
-    tree: RefCell<UiTree>,
+    tree: RefCell<Rc<UiTree>>,
     native_size: [f32; 2],
     window_rects: HashMap<String, UiRect>,
     name_to_id: HashMap<String, u32>,
@@ -93,7 +93,7 @@ impl CombatLayout {
             .find("List")
             .map(|_| ListChrome::from_window(&art, "List"));
         Self {
-            tree: RefCell::new(tree),
+            tree: RefCell::new(Rc::new(tree)),
             native_size,
             window_rects,
             name_to_id,
@@ -106,22 +106,72 @@ impl CombatLayout {
         [vw / self.native_size[0], vh / self.native_size[1]]
     }
 
-    /// Runs `configure` against the retained `UiTree` and renders it with full
-    /// `radiance::ui` pointer hit-testing and event dispatch.
-    pub fn render_interactive(
+    pub(super) fn widget_normal_art(
+        &self,
+        name: &str,
+        scale: [f32; 2],
+    ) -> Option<(UiRect, UiVisual)> {
+        self.widget_art(name, scale, CeguiButtonState::Normal)
+    }
+
+    pub(super) fn widget_art(
+        &self,
+        name: &str,
+        scale: [f32; 2],
+        state: CeguiButtonState,
+    ) -> Option<(UiRect, UiVisual)> {
+        let id = self.name_to_id.get(&name.to_ascii_lowercase())?;
+        let tree = self.tree.borrow();
+        let node = tree.node(*id)?;
+        Some((
+            node.rect.scaled_xy([0.; 2], scale),
+            select_state_visual(node, state).clone(),
+        ))
+    }
+
+    pub(super) fn prepare_interactive(
         &self,
         ui: &ComRc<IUiHost>,
         vw: f32,
         vh: f32,
         pointer: UiPointer,
         configure: impl FnOnce(&mut UiTree),
-    ) -> Vec<UiEvent> {
-        let mut tree = self.tree.borrow_mut();
+    ) -> (PreparedCombatLayout<'_>, Vec<UiEvent>) {
+        let mut installed = self.tree.borrow_mut();
+        let tree = Rc::make_mut(&mut installed);
         for node in tree.roots_mut() {
             node.visible = true;
         }
-        configure(&mut tree);
-        tree.render_scaled(ui, [0.0, 0.0], self.scale(vw, vh), pointer)
+        configure(tree);
+        let (frame, events) = tree.update_frame(ui, [0.; 2], self.scale(vw, vh), pointer, None);
+        (
+            PreparedCombatLayout {
+                tree: installed.clone(),
+                frame,
+                _layout: self,
+            },
+            events,
+        )
+    }
+}
+
+pub(super) struct PreparedCombatLayout<'a> {
+    tree: Rc<UiTree>,
+    frame: radiance::ui::UiTreeFrame,
+    _layout: &'a CombatLayout,
+}
+
+impl PreparedCombatLayout<'_> {
+    pub(super) fn paint(&self, ui: &ComRc<IUiHost>) {
+        self.tree.paint_frame(ui, &self.frame);
+    }
+
+    pub(super) fn inspect(
+        &self,
+        inspection: &mut super::ui::CombatInspection<'_>,
+        layer: &'static str,
+    ) {
+        inspection.layer(layer, &self.tree, &self.frame);
     }
 }
 
@@ -208,6 +258,7 @@ pub fn find_window_rect(layout: &CombatLayout, name: &str, vw: f32, vh: f32) -> 
 /// horizontally to `fill_ratio` (`0.0..=1.0`, useful for HP/MP/Rage bars) and
 /// selecting normal/hover/pressed/disabled imagery.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub fn draw_named_widget(
     ui: &ComRc<IUiHost>,
     layout: &CombatLayout,
@@ -259,6 +310,7 @@ pub fn draw_named_widget(
 
 /// Draws all nodes in a combat `UiTree` except those whose window name
 /// matches `skip_predicate`.
+#[cfg(test)]
 pub fn draw_layout_filtered(
     ui: &ComRc<IUiHost>,
     layout: &CombatLayout,
@@ -266,7 +318,8 @@ pub fn draw_layout_filtered(
     vh: f32,
     mut skip_predicate: impl FnMut(&str) -> bool,
 ) {
-    let mut tree = layout.tree.borrow_mut();
+    let mut installed = layout.tree.borrow_mut();
+    let tree = Rc::make_mut(&mut installed);
     for node in tree.roots_mut() {
         node.visible = !skip_predicate(&node.name);
     }

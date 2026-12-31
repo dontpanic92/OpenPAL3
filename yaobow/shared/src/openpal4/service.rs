@@ -533,6 +533,15 @@ impl Pal4Service {
             } else if Self::is_combat_command(&env.command) {
                 let response = self.dispatch_combat_command(&scene_manager, env.command.clone());
                 env.reply(response);
+            } else if matches!(
+                env.command,
+                AgentCommand::InspectUi | AgentCommand::HighlightUi(_)
+            ) && let Some(battle) = Self::active_battle_director(&scene_manager)
+            {
+                let response = battle
+                    .inner::<super::combat::Pal4BattleDirector>()
+                    .inspect_ui(env.command.clone());
+                env.reply(response);
             } else if Self::is_mode_control_command(&env.command) {
                 // Mode-control commands (new_game / load / exit) install
                 // the next director via the `SceneManager`. Handled here

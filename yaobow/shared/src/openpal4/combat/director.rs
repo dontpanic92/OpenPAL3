@@ -154,6 +154,8 @@ pub struct Pal4BattleDirector {
     event_log: RefCell<Vec<CombatEvent>>,
     presentation: RefCell<Option<CombatPresentation>>,
     hud: RefCell<CombatHudState>,
+    #[cfg(feature = "agent")]
+    ui_inspection: RefCell<Option<crate::openpal4::agent_ui_inspection::AgentUiInspection>>,
 }
 
 ComObject_Pal4BattleDirector!(super::Pal4BattleDirector);
@@ -256,6 +258,36 @@ impl Pal4BattleDirector {
             event_log: RefCell::new(Vec::new()),
             presentation: RefCell::new(None),
             hud: RefCell::new(CombatHudState::default()),
+            #[cfg(feature = "agent")]
+            ui_inspection: RefCell::new(None),
+        }
+    }
+
+    #[cfg(feature = "agent")]
+    pub(in crate::openpal4) fn enable_ui_inspection(&self) {
+        self.ui_inspection.borrow_mut().get_or_insert_default();
+    }
+
+    #[cfg(feature = "agent")]
+    pub(in crate::openpal4) fn inspect_ui(
+        &self,
+        command: agent_server::AgentCommand,
+    ) -> agent_server::AgentResponse {
+        use crate::openpal4::agent_ui_inspection::COMBAT_TAB;
+        use agent_server::{AgentError, AgentResponse};
+
+        match self.ui_inspection.borrow_mut().as_mut() {
+            Some(agent) => agent.dispatch(command, COMBAT_TAB, false, false),
+            None => AgentResponse::err(AgentError::conflict(
+                "PAL4 combat UI inspection is unavailable",
+            )),
+        }
+    }
+
+    fn publish_ui_inspection(&self, _frame: super::ui::CombatInspection<'_>) {
+        #[cfg(feature = "agent")]
+        if let Some(agent) = self.ui_inspection.borrow_mut().as_mut() {
+            _frame.publish(agent);
         }
     }
 
@@ -1156,12 +1188,19 @@ impl IDirectorImpl for Pal4BattleDirector {
 
 impl IUiLayerImpl for Pal4BattleDirector {
     fn render(&self, ui: ComRc<IUiHost>, dt: f32) {
+        #[cfg(feature = "agent")]
+        let inspection_enabled = self.ui_inspection.borrow().is_some();
+        #[cfg(not(feature = "agent"))]
+        let inspection_enabled = false;
+        let mut inspection = super::ui::CombatInspection::new(&ui, inspection_enabled);
         if self.phase.get() == BattleDirectorPhase::GameOverScreen {
             super::ui::render_game_over(
                 &ui,
                 &self.hud.borrow(),
                 self.game_over_timer.get() / GAME_OVER_SCREEN_DURATION,
+                &mut inspection,
             );
+            self.publish_ui_inspection(inspection);
             return;
         }
         if self.phase.get() == BattleDirectorPhase::AwaitingEntryChoice {
@@ -1171,8 +1210,10 @@ impl IUiLayerImpl for Pal4BattleDirector {
                 super::ui::render_automatic_entry_prompt(
                     &ui,
                     Self::entry_prompt_text(&self.sim.borrow()),
+                    &mut inspection,
                 )
             };
+            self.publish_ui_inspection(inspection);
             if let Some(automatic) = choice {
                 self.entry.set(if automatic {
                     BattleEntry::Automatic
@@ -1190,7 +1231,9 @@ impl IUiLayerImpl for Pal4BattleDirector {
                 self.settlement.borrow().as_ref(),
                 self.phase.get(),
                 self.ending_timer.get(),
+                &mut inspection,
             );
+            self.publish_ui_inspection(inspection);
             match action {
                 Some(CombatUiAction::DismissDialogue) => self.sim.borrow_mut().dismiss_dialogue(),
                 Some(CombatUiAction::DismissEnding) if self.ending_timer.get() >= 0.75 => {
@@ -1203,6 +1246,7 @@ impl IUiLayerImpl for Pal4BattleDirector {
         let ui_action = {
             let mut pres_guard = self.presentation.borrow_mut();
             let Some(ref mut pres) = *pres_guard else {
+                self.publish_ui_inspection(inspection);
                 return;
             };
             let sim = self.sim.borrow();
@@ -1231,6 +1275,7 @@ impl IUiLayerImpl for Pal4BattleDirector {
                 ending_elapsed,
                 quick_combat_elapsed,
                 &mut hud,
+                &mut inspection,
             );
             if act.is_some() {
                 pres.play_ui_confirm_sfx();
@@ -1243,6 +1288,7 @@ impl IUiLayerImpl for Pal4BattleDirector {
             }
             act
         };
+        self.publish_ui_inspection(inspection);
 
         if let Some(action) = ui_action {
             match action {

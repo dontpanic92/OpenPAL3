@@ -9,8 +9,8 @@ use mini_fs::MiniFs;
 use radiance::{
     comdef::IUiHost,
     ui::{
-        UiEvent, UiNineSlice, UiPointer, UiRect, UiSprite, UiTree, UiVisual,
-        surface::draw_visual_scaled,
+        ControlKind, UiEvent, UiNineSlice, UiNode, UiPointer, UiRect, UiSprite, UiTree,
+        UiTreeFrame, UiVisual, surface::draw_visual_scaled,
     },
 };
 use radiance_scripting::services::texture_cache::{ImguiTextureCache, next_handle_com_id};
@@ -18,10 +18,12 @@ use radiance_scripting::services::texture_cache::{ImguiTextureCache, next_handle
 use super::{
     battle::BattleSimulation,
     cegui_layouts::{
-        CeguiButtonState, CombatCeguiLayouts, CombatLayout, ScreenRect, draw_layout_filtered,
-        draw_named_widget, find_window_rect,
+        CeguiButtonState, CombatCeguiLayouts, CombatLayout, PreparedCombatLayout, ScreenRect,
+        find_window_rect,
     },
-    presentation::{CombatPresentation, PopupKind},
+    presentation::{
+        CombatPopup, CombatPresentation, PopupKind, is_resource_number, zi0_popup_sprite,
+    },
     settlement::{BattleSettlement, CombatGrade},
     state::{
         ActiveStatus, BattleOutcome, BattlePhase, CombatCommand, CombatSide, CombatTarget,
@@ -137,31 +139,6 @@ impl CombatPortraitAtlas {
             return Some(uv);
         }
         None
-    }
-
-    fn draw_portrait(
-        &self,
-        ui: &ComRc<IUiHost>,
-        c: &Combatant,
-        x0: f32,
-        y0: f32,
-        size: f32,
-    ) -> bool {
-        let Some((u0, v0, u1, v1)) = self.uv_for(c) else {
-            return false;
-        };
-        ui.image_rect(
-            self.com_id as i32,
-            x0,
-            y0,
-            x0 + size,
-            y0 + size,
-            u0,
-            v0,
-            u1,
-            v1,
-        );
-        true
     }
 }
 
@@ -337,38 +314,6 @@ impl CombatChromeAtlas {
         true
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn draw_tinted(
-        &self,
-        ui: &ComRc<IUiHost>,
-        name: &str,
-        x0: f32,
-        y0: f32,
-        x1: f32,
-        y1: f32,
-        rgba: [f32; 4],
-    ) -> bool {
-        let Some(&(u0, v0, u1, v1)) = self.uv_rects.get(name) else {
-            return false;
-        };
-        ui.image_rect_tinted(
-            self.com_id as i32,
-            x0,
-            y0,
-            x1,
-            y1,
-            u0,
-            v0,
-            u1,
-            v1,
-            rgba[0],
-            rgba[1],
-            rgba[2],
-            rgba[3],
-        );
-        true
-    }
-
     fn sprite(&self, name: &str) -> UiSprite {
         self.uv_rects.get(name).map_or(
             UiSprite {
@@ -382,21 +327,9 @@ impl CombatChromeAtlas {
         )
     }
 
-    /// Draw a complete non-overlapping PAL4 CEGUI 9-slice panel (`{prefix}1`..`{prefix}9`:
-    /// TL, T, TR, R, BR, B, BL, L, Center) filling `(x0, y0, x1, y1)` without double-alpha seams.
-    fn draw_nine_slice(
-        &self,
-        ui: &ComRc<IUiHost>,
-        x0: f32,
-        y0: f32,
-        x1: f32,
-        y1: f32,
-        prefix: &str,
-        cw: f32,
-        ch: f32,
-    ) {
-        let cw = cw.min((x1 - x0) * 0.45);
-        let ch = ch.min((y1 - y0) * 0.45);
+    fn nine_slice_visual(&self, prefix: &str, rect: UiRect, cw: f32, ch: f32) -> UiVisual {
+        let cw = cw.min(rect.width * 0.45);
+        let ch = ch.min(rect.height * 0.45);
         let mut center = self.sprite(&format!("{prefix}9"));
         if center.texture_id == 0 {
             // Handle PAL4's native imageset typo `guaiwuxuantingkuan9` (missing trailing 'g').
@@ -404,7 +337,7 @@ impl CombatChromeAtlas {
                 center = self.sprite(&format!("{trimmed}9"));
             }
         }
-        let visual = UiVisual::NineSlice(UiNineSlice {
+        UiVisual::nine_slice(UiNineSlice {
             slices: [
                 self.sprite(&format!("{prefix}1")),
                 self.sprite(&format!("{prefix}2")),
@@ -417,18 +350,7 @@ impl CombatChromeAtlas {
                 self.sprite(&format!("{prefix}5")),
             ],
             edges: [cw, ch, cw, ch],
-        });
-        draw_visual_scaled(
-            ui,
-            &visual,
-            UiRect {
-                x: x0,
-                y: y0,
-                width: x1 - x0,
-                height: y1 - y0,
-            },
-            1.0,
-        );
+        })
     }
 
     /// Render a numeric popup string (e.g. `"-98"`, `"+120"`, `"98"`) using native 19x25
@@ -444,24 +366,27 @@ impl CombatChromeAtlas {
     ) -> bool {
         let mut cx = cell.x;
         let mut drew_any = false;
-        for ch in digits.chars() {
-            let Some(key) = bitmap_digit_glyph_key(ch) else {
-                continue;
-            };
-            if self.draw_tinted(
-                ui,
-                key,
-                cx,
-                cell.y,
-                cx + cell.w,
-                cell.y + cell.h,
-                [1.0, 1.0, 1.0, opacity],
-            ) {
-                cx += advance;
-                drew_any = true;
-            }
+        for sprite in self.bitmap_digit_sprites(digits) {
+            paint_popup_sprite(ui, sprite, UiRect::new(cx, cell.y, cell.w, cell.h), opacity);
+            cx += advance;
+            drew_any = true;
         }
         drew_any
+    }
+
+    fn bitmap_digit_sprites<'a>(&'a self, digits: &'a str) -> impl Iterator<Item = UiSprite> + 'a {
+        digits
+            .chars()
+            .filter_map(bitmap_digit_glyph_key)
+            .filter_map(|key| self.sprite_if_present(key))
+    }
+
+    fn sprite_if_present(&self, key: &str) -> Option<UiSprite> {
+        let &(u0, v0, u1, v1) = self.uv_rects.get(key)?;
+        Some(UiSprite {
+            texture_id: self.com_id as i32,
+            uv: [u0, v0, u1, v1],
+        })
     }
 }
 
@@ -581,16 +506,37 @@ enum CombatTabAction<T> {
     Select(T),
 }
 
+struct PreparedSelectorChrome<'a> {
+    base: PreparedCombatLayout<'a>,
+    tabs: Option<(UiTree, UiTreeFrame)>,
+}
+
+impl PreparedSelectorChrome<'_> {
+    fn inspect(&self, inspection: &mut CombatInspection<'_>) {
+        self.base.inspect(inspection, "selector_header");
+        if let Some((tree, frame)) = &self.tabs {
+            inspection.layer("selector_tabs", tree, frame);
+        }
+    }
+
+    fn paint(&self, ui: &ComRc<IUiHost>) {
+        self.base.paint(ui);
+        if let Some((tree, frame)) = &self.tabs {
+            tree.paint_frame(ui, frame);
+        }
+    }
+}
+
 impl CombatTabControls {
-    fn paint<T: Copy + PartialEq>(
+    fn prepare<'a, T: Copy + PartialEq>(
         &mut self,
         ui: &ComRc<IUiHost>,
-        layout: &CombatLayout,
+        layout: &'a CombatLayout,
         [w, h]: [f32; 2],
         pointer: UiPointer,
         tabs: &[(&str, T, bool)],
         active: Option<T>,
-    ) -> Option<CombatTabAction<T>> {
+    ) -> (PreparedSelectorChrome<'a>, Option<CombatTabAction<T>>) {
         let tree = &mut self.0;
         let controls = std::iter::once(("anniu-shu", true))
             .chain(tabs.iter().map(|&(name, _, enabled)| (name, enabled)))
@@ -615,23 +561,135 @@ impl CombatTabControls {
             }),
             _ => None,
         });
-        if matches!(action, Some(CombatTabAction::Close)) {
-            return action;
+        let (base, _) = layout.prepare_interactive(ui, w, h, UiPointer::default(), |tree| {
+            for node in tree.roots_mut() {
+                let name = node.name.as_str();
+                node.visible = !name.starts_with("Edit")
+                    && name != "List"
+                    && !tabs.iter().any(|&(tab, _, _)| name == tab);
+            }
+        });
+        let tabs =
+            (!matches!(action, Some(CombatTabAction::Close)) && !tabs.is_empty()).then(|| {
+                let mut artwork = UiTree::from_roots(
+                    tabs.iter()
+                        .zip(tree.roots().iter().skip(1))
+                        .filter_map(|(&(name, value, enabled), node)| {
+                            let control = frame.root_control_state(node);
+                            let art = if !enabled {
+                                CeguiButtonState::Disabled
+                            } else if active == Some(value) {
+                                CeguiButtonState::Pressed
+                            } else if control.hovered {
+                                CeguiButtonState::Hover
+                            } else {
+                                CeguiButtonState::Normal
+                            };
+                            let (rect, visual) = layout.widget_art(name, [1.; 2], art)?;
+                            let mut tab = UiNode::new(node.id, name, rect, ControlKind::Static);
+                            tab.visual = visual;
+                            Some(tab)
+                        })
+                        .collect(),
+                );
+                let (frame, _) = artwork.update_frame(
+                    ui,
+                    [0.; 2],
+                    layout.scale(w, h),
+                    UiPointer::disabled(),
+                    None,
+                );
+                (artwork, frame)
+            });
+        (PreparedSelectorChrome { base, tabs }, action)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CombatSelectorKind {
+    Magic,
+    Stunt,
+    Item,
+}
+
+impl CombatSelectorKind {
+    fn fallback_list(self, x: f32, h: f32) -> ScreenRect {
+        let height = match self {
+            Self::Magic | Self::Item => 186.,
+            Self::Stunt => 166.,
+        };
+        ScreenRect {
+            x: x + 8.,
+            y: h - 20. - height,
+            w: 234.,
+            h: height,
         }
-        for ((name, value, enabled), node) in tabs.iter().zip(tree.roots().iter().skip(1)) {
-            let control = frame.root_control_state(node);
-            let art = if !enabled {
-                CeguiButtonState::Disabled
-            } else if active == Some(*value) {
-                CeguiButtonState::Pressed
-            } else if control.hovered {
-                CeguiButtonState::Hover
+    }
+}
+
+struct PreparedFallbackSelector {
+    tree: UiTree,
+    frame: UiTreeFrame,
+    kind: CombatSelectorKind,
+}
+
+impl PreparedFallbackSelector {
+    fn prepare(kind: CombatSelectorKind, list: ScreenRect, pointer: UiPointer) -> (Self, bool) {
+        let panel = UiRect::new(list.x - 8., list.y - 28., 250., list.h + 34.);
+        let mut root = UiNode::new(0, "Combat selector panel", panel, ControlKind::Panel);
+        root.custom_paint = true;
+        let button = UiRect::new(188., 4., 54., 20.);
+        let mut back = UiNode::new(1, "Combat selector return", button, ControlKind::Static);
+        back.custom_paint = true;
+        root.children.push(back);
+        let hovered = ScreenRect {
+            x: panel.x + button.x,
+            y: panel.y + button.y,
+            w: button.width,
+            h: button.height,
+        }
+        .contains(pointer.x, pointer.y);
+        let tree = UiTree::from_roots(vec![root]);
+        let frame = tree.artwork_frame([0.; 2], 1., hovered.then_some(1), None);
+        (Self { tree, frame, kind }, hovered && pointer.clicked)
+    }
+
+    fn paint(&self, ui: &ComRc<IUiHost>) {
+        self.tree.paint_frame_with(ui, &self.frame, &|_, ctx| {
+            if ctx.id == 1 {
+                paint_flat_button(ui, ctx.bounds, "返回", true, ctx.hovered, false);
             } else {
-                CeguiButtonState::Normal
-            };
-            draw_named_widget(ui, layout, name, w, h, art, 1.0);
+                let (title, [r, g, b], [tr, tg, tb]) = match self.kind {
+                    CombatSelectorKind::Magic => ("选择仙术", [0.05, 0.08, 0.14], [0.65, 0.88, 1.]),
+                    CombatSelectorKind::Stunt => ("选择特技", [0.08, 0.07, 0.12], [1., 0.80, 0.45]),
+                    CombatSelectorKind::Item => {
+                        ("选择物品", [0.06, 0.09, 0.10], [0.65, 0.95, 0.72])
+                    }
+                };
+                let UiRect {
+                    x,
+                    y,
+                    width,
+                    height,
+                } = ctx.bounds;
+                ui.fill_rect(x, y, x + width, y + height, r, g, b, 0.86);
+                ui.text_at_small(x + 8., y + 6., tr, tg, tb, 1., title);
+            }
+        });
+    }
+}
+
+enum PreparedSelectorHeader<'a> {
+    Native(PreparedSelectorChrome<'a>),
+    Fallback(PreparedFallbackSelector),
+}
+
+impl PreparedSelectorHeader<'_> {
+    fn paint(&self, ui: &ComRc<IUiHost>) {
+        match self {
+            Self::Native(chrome) => chrome.paint(ui),
+            Self::Fallback(panel) => panel.paint(ui),
         }
-        action
     }
 }
 
@@ -768,27 +826,73 @@ impl CombatHudState {
     }
 }
 
-/// Renders the full PAL4 combat HUD onto `ui` and returns any player-triggered action.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn render_automatic_entry_prompt(ui: &ComRc<IUiHost>, text: &str) -> Option<bool> {
-    let w = ui.display_size_x().max(640) as f32;
-    let h = ui.display_size_y().max(480) as f32;
-    let x = w * 0.3;
-    let y = h * 0.3;
-    ui.fill_rect(x, y, w - x, h * 0.7, 0.08, 0.08, 0.12, 0.95);
-    ui.text_at_size(x + 24.0, y + 28.0, 20.0, 1.0, 1.0, 1.0, 1.0, text);
-    let pointer = UiPointer::sample_host(ui);
-    let by = h * 0.7 - 52.0;
-    for (automatic, label, bx) in [(true, "是", w * 0.4 - 40.0), (false, "否", w * 0.6 - 40.0)] {
-        let hovered = pointer.over(UiRect::new(bx, by, 80., 32.));
-        let shade = if hovered { 0.38 } else { 0.23 };
-        ui.fill_rect(bx, by, bx + 80.0, by + 32.0, shade, shade, shade, 1.0);
-        ui.text_at_size(bx + 31.0, by + 5.0, 18.0, 1.0, 1.0, 1.0, 1.0, label);
-        if hovered && pointer.clicked {
-            return Some(automatic);
+pub(super) struct CombatInspection<'a> {
+    #[cfg(feature = "agent")]
+    collector: Option<crate::openpal4::agent_ui_inspection::InspectionCollector<'a>>,
+    #[cfg(not(feature = "agent"))]
+    _ui: std::marker::PhantomData<&'a ComRc<IUiHost>>,
+}
+
+impl<'a> CombatInspection<'a> {
+    pub(super) fn new(_ui: &'a ComRc<IUiHost>, _enabled: bool) -> Self {
+        Self {
+            #[cfg(feature = "agent")]
+            collector: _enabled.then(|| {
+                use crate::openpal4::agent_ui_inspection::{COMBAT_TAB, InspectionCollector};
+                use crate::openpal4::native_ui::MenuFrameContext;
+                let context = MenuFrameContext {
+                    ui: _ui,
+                    origin: [0.; 2],
+                    scale: 1.,
+                    pointer: UiPointer::disabled(),
+                    clock: 0.,
+                };
+                InspectionCollector::new(context, COMBAT_TAB, false, false)
+            }),
+            #[cfg(not(feature = "agent"))]
+            _ui: std::marker::PhantomData,
         }
     }
-    None
+
+    pub(super) fn layer(&mut self, _name: &'static str, _tree: &UiTree, _frame: &UiTreeFrame) {
+        #[cfg(feature = "agent")]
+        if let Some(collector) = &mut self.collector {
+            use crate::openpal4::agent_ui_inspection::BoundsSpace;
+            collector.add_screen_layer(_name, &_tree.inspect_frame(_frame), BoundsSpace::Screen);
+        }
+    }
+
+    fn blocker(&mut self, _name: &'static str) {
+        #[cfg(feature = "agent")]
+        if let Some(collector) = &mut self.collector {
+            collector.set_blocker(_name);
+        }
+    }
+
+    #[cfg(feature = "agent")]
+    pub(super) fn publish(
+        self,
+        agent: &mut crate::openpal4::agent_ui_inspection::AgentUiInspection,
+    ) {
+        if let Some(collector) = self.collector {
+            collector.publish(agent);
+        }
+    }
+}
+
+pub(super) fn render_automatic_entry_prompt(
+    ui: &ComRc<IUiHost>,
+    text: &str,
+    inspection: &mut CombatInspection<'_>,
+) -> Option<bool> {
+    let w = ui.display_size_x().max(640) as f32;
+    let h = ui.display_size_y().max(480) as f32;
+    let pointer = UiPointer::sample_host(ui);
+    let (frame, choice) = PreparedCombatOverlay::automatic_entry([w, h], pointer, text);
+    frame.paint(ui);
+    inspection.layer("entry_prompt", &frame.tree, &frame.frame);
+    inspection.blocker("entry_prompt");
+    choice
 }
 
 pub(super) fn render_automatic_battle_hud(
@@ -798,17 +902,13 @@ pub(super) fn render_automatic_battle_hud(
     settlement: Option<&BattleSettlement>,
     phase: super::director::BattleDirectorPhase,
     ending_elapsed: f32,
+    inspection: &mut CombatInspection<'_>,
 ) -> Option<CombatUiAction> {
     use super::director::BattleDirectorPhase;
 
     let w = ui.display_size_x().max(640) as f32;
     let h = ui.display_size_y().max(480) as f32;
-    let UiPointer {
-        x: mx,
-        y: my,
-        clicked,
-        ..
-    } = UiPointer::sample_host(ui);
+    let pointer = UiPointer::sample_host(ui);
     match phase {
         BattleDirectorPhase::Fighting => {
             render_atb_bar(
@@ -820,21 +920,22 @@ pub(super) fn render_automatic_battle_hud(
                 hud.layouts.as_ref(),
                 w,
                 h,
+                inspection,
             );
-            if let Some((speaker, text)) = &sim.active_dialogue
-                && render_mid_battle_dialogue(
-                    ui,
+            if let Some((speaker, text)) = &sim.active_dialogue {
+                let (frame, dismiss) = PreparedCombatOverlay::dialogue(
                     hud.chrome.as_ref(),
                     speaker,
                     text,
-                    w,
-                    h,
-                    mx,
-                    my,
-                    clicked,
-                )
-            {
-                return Some(CombatUiAction::DismissDialogue);
+                    [w, h],
+                    pointer,
+                );
+                frame.paint(ui);
+                inspection.layer("dialogue", &frame.tree, &frame.frame);
+                inspection.blocker("dialogue");
+                if dismiss {
+                    return Some(CombatUiAction::DismissDialogue);
+                }
             }
         }
         BattleDirectorPhase::Ending => {
@@ -849,9 +950,10 @@ pub(super) fn render_automatic_battle_hud(
                     hud.layouts.as_ref(),
                     w,
                     h,
-                    mx,
-                    my,
-                    clicked,
+                    pointer.x,
+                    pointer.y,
+                    pointer.clicked,
+                    inspection,
                 )
             {
                 return Some(CombatUiAction::DismissEnding);
@@ -864,20 +966,21 @@ pub(super) fn render_automatic_battle_hud(
     None
 }
 
-pub(super) fn render_game_over(ui: &ComRc<IUiHost>, hud: &CombatHudState, alpha: f32) {
+pub(super) fn render_game_over(
+    ui: &ComRc<IUiHost>,
+    hud: &CombatHudState,
+    alpha: f32,
+    inspection: &mut CombatInspection<'_>,
+) {
     let w = ui.display_size_x().max(640) as f32;
     let h = ui.display_size_y().max(480) as f32;
-    let a = alpha.clamp(0.0, 1.0);
-    ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 1.0);
-    if let Some(co) = hud.combat_over.as_ref() {
-        co.draw(ui, "full", 0.0, 0.0, w, h);
-    }
-    if a < 0.999 {
-        ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 1.0 - a);
-    }
+    let frame = PreparedCombatOverlay::game_over(hud.combat_over.as_ref(), [w, h], alpha);
+    frame.paint(ui);
+    inspection.layer("game_over", &frame.tree, &frame.frame);
+    inspection.blocker("game_over");
 }
 
-pub fn render_combat_hud(
+pub(super) fn render_combat_hud(
     ui: &ComRc<IUiHost>,
     sim: &BattleSimulation,
     pres: &mut CombatPresentation,
@@ -887,6 +990,7 @@ pub fn render_combat_hud(
     ending_elapsed: f32,
     quick_combat_elapsed: Option<f32>,
     hud: &mut CombatHudState,
+    inspection: &mut CombatInspection<'_>,
 ) -> Option<CombatUiAction> {
     let w = (ui.display_size_x().max(640)) as f32;
     let h = (ui.display_size_y().max(480)) as f32;
@@ -917,23 +1021,26 @@ pub fn render_combat_hud(
     if !ending {
         if let Some((rgba, rem)) = pres.screen_flash {
             let a = (rgba[3] * (rem / 0.25).clamp(0.0, 1.0)).clamp(0.0, 0.5);
-            ui.fill_rect(0.0, 0.0, w, h, rgba[0], rgba[1], rgba[2], a);
+            let frame = PreparedCombatOverlay::curtain(
+                "Screen flash",
+                [w, h],
+                [rgba[0], rgba[1], rgba[2], a],
+            );
+            frame.paint(ui);
+            inspection.layer("screen_flash", &frame.tree, &frame.frame);
         }
-        render_vfx_bursts(ui, pres, w, h);
+        render_vfx_bursts(ui, pres, w, h, inspection);
     }
 
     // Battle entry fade-in curtain.
     if pres.entry_fade > 0.001 {
-        ui.fill_rect(
-            0.0,
-            0.0,
-            w,
-            h,
-            0.0,
-            0.0,
-            0.0,
-            pres.entry_fade.clamp(0.0, 1.0),
+        let frame = PreparedCombatOverlay::curtain(
+            "Entry fade",
+            [w, h],
+            [0., 0., 0., pres.entry_fade.clamp(0., 1.)],
         );
+        frame.paint(ui);
+        inspection.layer("entry_fade", &frame.tree, &frame.frame);
     }
 
     // 1. Top ATB Timeline Bar & Native Monster Counter (`CombatMainWindow.xml`: `guai`, `X`, `guaishuliang`)
@@ -947,36 +1054,17 @@ pub fn render_combat_hud(
             hud.layouts.as_ref(),
             w,
             h,
+            inspection,
         );
 
-        // 1b. Top-Left Encounter Status Badge (Chain Wave / Sneak / Ambush)
-        if sim.total_waves > 1 || sim.config.advantage != super::state::EncounterAdvantage::Normal {
-            let mut badge = String::new();
-            if sim.total_waves > 1 {
-                badge.push_str(&format!("连战 {}/{}", sim.current_wave, sim.total_waves));
-            }
-            match sim.config.advantage {
-                super::state::EncounterAdvantage::PlayerSneak => {
-                    if !badge.is_empty() {
-                        badge.push_str("  ");
-                    }
-                    badge.push_str("偷袭");
-                }
-                super::state::EncounterAdvantage::EnemyAmbush => {
-                    if !badge.is_empty() {
-                        badge.push_str("  ");
-                    }
-                    badge.push_str("被偷袭");
-                }
-                super::state::EncounterAdvantage::Normal => {}
-            }
-            // Position below `CombatMainWindow.xml`'s top-left `guai × N` monster counter
-            // so the encounter advantage / chain wave badge never overlaps it.
-            let bx = 14.0;
-            let by = (52.0 * (h / 600.0)).max(54.0);
-            ui.fill_rect(bx, by, bx + 164.0, by + 28.0, 0.06, 0.08, 0.14, 0.84);
-            ui.fill_rect(bx, by, bx + 164.0, by + 2.0, 0.88, 0.68, 0.24, 0.95);
-            ui.text_at_size(bx + 10.0, by + 6.0, 15.0, 1.0, 0.92, 0.65, 1.0, &badge);
+        if let Some(badge) = PreparedCombatNotices::encounter(
+            sim.current_wave,
+            sim.total_waves,
+            sim.config.advantage,
+            h,
+        ) {
+            badge.paint(ui);
+            inspection.layer("encounter", &badge.tree, &badge.frame);
         }
     }
 
@@ -1043,29 +1131,29 @@ pub fn render_combat_hud(
     //   for the single hovered/selected target (never simultaneously above every enemy).
     // - Allies during `SelectTarget`: `cur_hp/max_hp` in `#FFF8C0` above the hovered/selected role.
     if !ending {
-        let label_click = render_world_enemy_labels(
-            ui,
+        if pick_spec.is_some() {
+            inspection.blocker("target_selection");
+        }
+        let (labels, label_click) = PreparedTargetLabels::prepare(
             sim,
-            pres,
             hud.chrome.as_ref(),
             hud.status_icons.as_ref(),
-            w,
-            h,
-            aspect,
-            mx,
-            my,
-            clicked,
+            [w, h],
+            pointer,
             selecting_enemy,
             ally_pick_spec.is_some(),
             active_pick_target,
+            |id, height| pres.actor_screen_pos(id, height, aspect),
         );
+        labels.paint(ui);
+        inspection.layer("target_labels", &labels.tree, &labels.frame);
         if label_click.is_some() && waiting_actor.is_some() && hud.submenu == CommandSubmenu::Root {
             picked_target = label_click;
         }
     }
 
     // Original PAL4 has no top-right enemy card stack (which would overlap the command flower);
-    // only fall back to `render_enemy_strip` during target selection if no alive enemy projects
+    // only show the fallback strip during target selection if no alive enemy projects
     // on screen (never while `CA43.eft` is intentionally facing the active hero).
     if !ending
         && picked_target.is_none()
@@ -1075,19 +1163,16 @@ pub fn render_combat_hud(
             .iter()
             .all(|id| pres.actor_screen_pos(*id, 0.0, aspect).is_none())
     {
-        if let Some(target_id) = render_enemy_strip(
-            ui,
+        let (strip, target) = PreparedEnemyStrip::prepare(
             sim,
             hud.portraits.as_ref(),
             hud.status_icons.as_ref(),
-            w,
-            h,
-            mx,
-            my,
-            clicked,
-        ) {
-            picked_target = Some(target_id);
-        }
+            [w, h],
+            pointer,
+        );
+        strip.paint(ui);
+        inspection.layer("enemy_strip", &strip.tree, &strip.frame);
+        picked_target = target;
     }
 
     if pick_spec.is_some() {
@@ -1108,231 +1193,60 @@ pub fn render_combat_hud(
         }
     }
 
-    // 3. Action Banner (`Combathint2Window.xml` `skillusingblank` for skill/stunt/item cast),
-    //    Hint Toast (`CombathintWindow.xml` `zhandoukuanggold` 9-slice for sneak/flee/swap/summon),
-    //    and Joint Attack Splash (`CombatMainWindow/ImgJointAttackHint` `combathit1..2`).
-    if !ending {
-        if let Some((ref banner, _)) = pres.action_banner {
-            // Native `Combathint2Window.xml` (`StaticPanel`: 132x44 in 800x600).
-            let (base_bw, base_bh) = hud
-                .layouts
-                .as_ref()
-                .and_then(|l| l.hint2_window.as_ref())
-                .and_then(|hw| find_window_rect(hw, "StaticPanel", w, h))
-                .map(|r| (r.w, r.h))
-                .unwrap_or((132.0 * (w / 800.0), 44.0 * (h / 600.0)));
-            let text_w = estimate_banner_text_width(banner, 18.0);
-            let bw = base_bw.max(text_w + 40.0).min(w * 0.45);
-            let bh = base_bh.max(38.0);
-            let bx = (w - bw) * 0.5;
-            let by = 78.0 * (h / 600.0);
-            let drew_chrome = hud
-                .chrome
-                .as_ref()
-                .is_some_and(|ch| ch.draw(ui, "skillusingblank", bx, by, bx + bw, by + bh));
-            if !drew_chrome {
-                ui.fill_rect(bx, by, bx + bw, by + bh, 0.06, 0.08, 0.14, 0.85);
-                ui.fill_rect(bx, by, bx + bw, by + 2.0, 0.85, 0.72, 0.32, 0.95);
-            }
-            let tx = bx + ((bw - text_w.min(bw - 16.0)) * 0.5).max(8.0);
-            let ty = by + (bh - 18.0) * 0.5;
-            ui.text_at_size(tx, ty, 18.0, 0.984, 1.0, 0.847, 1.0, banner);
-        }
-        if let Some((ref toast, _)) = pres.hint_toast {
-            // Native `CombathintWindow.xml` (`ImgFrame`: `310..490, 100..156` in 800x600).
-            let sx = w / 800.0;
-            let sy = h / 600.0;
-            let frame_rect = hud
-                .layouts
-                .as_ref()
-                .and_then(|l| l.hint_window.as_ref())
-                .and_then(|hw| find_window_rect(hw, "ImgFrame", w, h));
-            let text_w = estimate_banner_text_width(toast, 18.0);
-            let tw = frame_rect
-                .map(|r| r.w)
-                .unwrap_or(180.0 * sx)
-                .max(text_w + 56.0)
-                .min(w * 0.55);
-            let th = frame_rect.map(|r| r.h).unwrap_or(56.0 * sy).max(46.0);
-            let tx0 = (w - tw) * 0.5;
-            // Native `CombathintWindow` and `Combathint2Window` are mutually exclusive and both
-            // center at `(0.5, 0.15)` (`pal4_dump.exe` `0x53f6a0..0x540328`).
-            let ty0 = frame_rect.map(|r| r.y).unwrap_or(100.0 * sy);
-            if let Some(ch) = hud.chrome.as_ref() {
-                ch.draw_nine_slice(
-                    ui,
-                    tx0,
-                    ty0,
-                    tx0 + tw,
-                    ty0 + th,
-                    "zhandoukuanggold",
-                    45.0,
-                    25.0,
-                );
-            } else {
-                ui.fill_rect(tx0, ty0, tx0 + tw, ty0 + th, 0.08, 0.07, 0.04, 0.88);
-                ui.fill_rect(tx0, ty0, tx0 + tw, ty0 + 2.0, 0.95, 0.80, 0.32, 0.95);
-            }
-            let text_x = tx0 + ((tw - text_w.min(tw - 24.0)) * 0.5).max(12.0);
-            let text_y = ty0 + (th - 18.0) * 0.5;
-            ui.text_at_size(text_x, text_y, 18.0, 0.984, 1.0, 0.847, 1.0, toast);
-        }
-        if pres.joint_attack_hint_timer > 0.0 {
-            // Native `CombatMainWindow.xml` `ImgJointAttackHint` (`355..445, 250..364`),
-            // `StaticSequence` alternating `youshang0:combathit1` and `combathit2`.
-            let frame_spr = if ((pres.joint_attack_hint_timer * 10.0) as i32) % 2 == 0 {
-                "combathit1"
-            } else {
-                "combathit2"
-            };
-            let rect = hud
-                .layouts
-                .as_ref()
-                .and_then(|l| l.main_window.as_ref())
-                .and_then(|ml| find_window_rect(ml, "ImgJointAttackHint", w, h))
-                .unwrap_or(ScreenRect {
-                    x: 355.0 * (w / 800.0),
-                    y: 250.0 * (h / 600.0),
-                    w: 90.0 * (w / 800.0),
-                    h: 114.0 * (h / 600.0),
-                });
-            let drew_joint = hud.youshang.as_ref().is_some_and(|ys| {
-                ys.draw(
-                    ui,
-                    frame_spr,
-                    rect.x,
-                    rect.y,
-                    rect.x + rect.w,
-                    rect.y + rect.h,
-                )
-            });
-            if !drew_joint {
-                ui.text_at_size(
-                    rect.x,
-                    rect.y + rect.h * 0.35,
-                    28.0,
-                    1.0,
-                    0.85,
-                    0.2,
-                    1.0,
-                    "合击!",
-                );
-            }
-        }
+    // 3. Combat notices paint above selectors and below floating combat numbers.
+    if !ending
+        && let Some(notices) = PreparedCombatNotices::actions(
+            pres.action_banner.as_ref().map(|(text, _)| text.as_str()),
+            pres.hint_toast.as_ref().map(|(text, _)| text.as_str()),
+            pres.joint_attack_hint_timer,
+            hud.layouts.as_ref(),
+            hud.chrome.as_ref(),
+            hud.youshang.as_ref(),
+            [w, h],
+        )
+    {
+        notices.paint(ui);
+        inspection.layer("notices", &notices.tree, &notices.frame);
     }
 
     // 4. Floating Damage / Heal / Status Popups (native bitmap digit fonts + 3D anchor projection;
     //    hidden once `CombatEndingWindow` takes over so stale `-32` popups don't bleed onto settlement)
-    for p in if ending { &[][..] } else { &pres.popups[..] } {
-        let alpha = popup_opacity(p.kind, p.age, p.lifetime);
-        let (r, g, b, size) = match p.kind {
-            PopupKind::Damage => (1.0, 0.35, 0.25, 22.0),
-            PopupKind::Crit => (1.0, 0.85, 0.15, 28.0),
-            PopupKind::Heal => (0.35, 1.0, 0.45, 22.0),
-            PopupKind::MpHeal => (0.35, 0.72, 1.0, 22.0),
-            PopupKind::Miss => (0.8, 0.82, 0.88, 18.0),
-            PopupKind::Immune => (0.72, 0.86, 1.0, 20.0),
-            PopupKind::Counter => (1.0, 0.76, 0.28, 20.0),
-            PopupKind::Status => (0.55, 0.82, 1.0, 17.0),
-            PopupKind::Banner => (1.0, 0.95, 0.75, 22.0),
-        };
-        let sprite = super::presentation::zi0_popup_sprite(p.kind);
-        let is_number = super::presentation::is_resource_number(p.kind);
-        let projected_rect = if is_number || sprite.is_some() {
-            let Some(center) = p.projected_screen_anchor(w, h) else {
-                continue;
-            };
-            Some(if is_number {
-                centered_number_cell(&p.text, center, (w, h), p.number_scale())
-            } else {
-                calligraphy_rect(center, (w, h))
-            })
-        } else {
-            None
-        };
-        let (px, py, size) = if let Some(rect) = projected_rect {
-            (rect.x, rect.y, if is_number { rect.h } else { size })
-        } else {
-            let (x, y) = p
-                .target_id
-                .and_then(|tid| pres.actor_screen_pos(tid, 56.0, aspect))
-                .map(|(nx, ny)| (nx * w - 28.0, ny * h - p.age * 42.0))
-                .unwrap_or_else(|| (p.norm_x * w, p.norm_y * h - p.age * 32.0));
-            (x.clamp(20.0, w - 120.0), y.clamp(60.0, h - 160.0), size)
-        };
-
-        // Native `zi_0.imageset` floating calligraphy sprites (`pal4_dump.exe` `0x53f649`
-        // `luokong`, `0x53f89f` `mianyi`, `0x53fedf` `fangji`; 86×54 at 800×600).
-        if let Some(sprite_name) = sprite
-            && let Some(zi0) = hud.defeat_banner.as_ref()
-            && let Some(rect) = projected_rect
-            && zi0.draw_tinted(
-                ui,
-                sprite_name,
-                rect.x,
-                rect.y,
-                rect.x + rect.w,
-                rect.y + rect.h,
-                [1.0, 1.0, 1.0, alpha],
-            )
-        {
-            continue;
-        }
-
-        // Select native PAL4 bitmap digit font (`MonsterHpDec`, `RoleHpDec`, `HpInc`, `MpInc`).
-        let bitmap_atlas = match p.kind {
-            PopupKind::Damage | PopupKind::Crit => {
-                if p.is_player_target {
-                    hud.role_hp_dec.as_ref()
-                } else {
-                    hud.monster_hp_dec.as_ref()
-                }
-            }
-            PopupKind::Heal => hud.hp_inc.as_ref(),
-            PopupKind::MpHeal => hud.mp_inc.as_ref(),
-            _ => None,
-        };
-        let drew_bitmap = bitmap_atlas
-            .zip(projected_rect)
-            .is_some_and(|(atlas, cell)| {
-                atlas.draw_bitmap_digits(ui, &p.text, cell, cell.w, alpha)
-            });
-        if !drew_bitmap {
-            ui.text_at_size(
-                px + 1.0,
-                py + 1.0,
-                size,
-                0.0,
-                0.0,
-                0.0,
-                alpha * 0.85,
-                &p.text,
-            );
-            ui.text_at_size(px, py, size, r, g, b, alpha, &p.text);
-        }
+    if !ending && !pres.popups.is_empty() {
+        let frame = PreparedCombatPopups::prepare(
+            &pres.popups,
+            CombatPopupAtlases {
+                calligraphy: hud.defeat_banner.as_ref(),
+                role_damage: hud.role_hp_dec.as_ref(),
+                monster_damage: hud.monster_hp_dec.as_ref(),
+                heal: hud.hp_inc.as_ref(),
+                mp_heal: hud.mp_inc.as_ref(),
+            },
+            [w, h],
+            |id| pres.actor_screen_pos(id, 56., aspect),
+        );
+        frame.paint(ui);
+        inspection.layer("popups", &frame.tree, &frame.frame);
     }
 
     // 5. Bottom Party Status Cards (driven by CombatRoleState.xml when loaded)
-    let mut swap_out_from_bar: Option<CombatantId> = None;
     if !ending {
-        if let Some(ally_id) = render_party_cards(
-            ui,
+        let (cards, picked_ally, swap_out_from_bar) = PreparedPartyCards::prepare(
             sim,
             hud.portraits.as_ref(),
             hud.bust_portraits.as_ref(),
             hud.defeat_banner.as_ref(),
             hud.status_icons.as_ref(),
-            hud.layouts.as_ref(),
+            hud.layouts.as_ref().and_then(|l| l.role_state.as_ref()),
             w,
             h,
-            mx,
-            my,
-            clicked,
+            pointer,
             waiting_actor,
             ally_pick_spec,
             pres.elapsed,
-            &mut swap_out_from_bar,
-        ) {
+        );
+        cards.paint(ui);
+        inspection.layer("party", &cards.tree, &cards.frame);
+        if let Some(ally_id) = picked_ally {
             if let (Some(actor_id), CommandSubmenu::SelectTarget(pending)) =
                 (waiting_actor, hud.submenu)
             {
@@ -1369,7 +1283,9 @@ pub fn render_combat_hud(
         && let Some(actor_id) = waiting_actor
         && action.is_none()
     {
-        action = render_command_panel(ui, sim, state, actor_id, w, h, pointer, cancel, hud);
+        action = render_command_panel(
+            ui, sim, state, actor_id, w, h, pointer, cancel, hud, inspection,
+        );
     }
     // Selector exit clears the marker before the next effect update (`0x53b5a0`).
     pres.set_highlighted_target(
@@ -1383,30 +1299,25 @@ pub fn render_combat_hud(
     // 6.4 Native Quick Combat overlay (`quickCombat.xml`: `PanelCombat` `kuang0:xiaoyouxikuang`
     //     + `tianhe1` `StaticSequence` alternating `gy0:tianhea` / `gy0:tianheb`).
     if let Some(elapsed) = quick_combat_elapsed {
-        render_quick_combat_overlay(
-            ui,
+        let frame = PreparedCombatOverlay::quick_combat(
             hud.status_icons.as_ref(),
             hud.bust_portraits.as_ref(),
             hud.layouts.as_ref(),
-            w,
-            h,
+            [w, h],
             elapsed,
         );
+        frame.paint(ui);
+        inspection.layer("quick_combat", &frame.tree, &frame.frame);
     }
 
     // 6.5 Mid-battle scripted dialogue overlay (pauses ATB until confirmed)
     if let Some((ref speaker, ref text)) = sim.active_dialogue {
-        if render_mid_battle_dialogue(
-            ui,
-            hud.chrome.as_ref(),
-            speaker,
-            text,
-            w,
-            h,
-            mx,
-            my,
-            clicked,
-        ) {
+        let (frame, dismiss) =
+            PreparedCombatOverlay::dialogue(hud.chrome.as_ref(), speaker, text, [w, h], pointer);
+        frame.paint(ui);
+        inspection.layer("dialogue", &frame.tree, &frame.frame);
+        inspection.blocker("dialogue");
+        if dismiss {
             action = Some(CombatUiAction::DismissDialogue);
         }
     }
@@ -1427,6 +1338,7 @@ pub fn render_combat_hud(
                 mx,
                 my,
                 clicked,
+                inspection,
             ) {
                 action = Some(CombatUiAction::DismissEnding);
             }
@@ -1466,52 +1378,230 @@ fn render_atb_bar(
     layouts: Option<&CombatCeguiLayouts>,
     w: f32,
     h: f32,
+    inspection: &mut CombatInspection<'_>,
 ) {
-    // Native top-left monster count badge (`CombatMainWindow.xml`: `guai`, `X`, `guaishuliang`).
-    // Verified in `pal4_dump.exe` (`0x54c440..0x54c4c3`): counts both on-field alive (`0x52df90`)
-    // and reserve waiting (`0x52df80`) monsters.
-    let remaining_enemies = remaining_enemy_count(sim);
-    if let Some(mw) = layouts.and_then(|l| l.main_window.as_ref()) {
-        draw_named_widget(ui, mw, "guai", w, h, CeguiButtonState::Normal, 1.0);
-        draw_named_widget(ui, mw, "X", w, h, CeguiButtonState::Normal, 1.0);
-        if let Some(cr) = find_window_rect(mw, "guaishuliang", w, h) {
-            let count_str = remaining_enemies.to_string();
-            let drew_digits = role_hp_dec.is_some_and(|atlas| {
-                let h = cr.h.min(28.0);
-                let w = h * (19.0 / 25.0);
-                let cell = ScreenRect {
-                    x: cr.x,
-                    y: cr.y,
-                    w,
-                    h,
-                };
-                atlas.draw_bitmap_digits(ui, &count_str, cell, w * 0.88, 1.0)
-            });
-            if !drew_digits {
-                ui.text_at_size(cr.x, cr.y + 4.0, 18.0, 0.98, 0.95, 0.80, 1.0, &count_str);
+    let frame = PreparedAtb::prepare(
+        sim,
+        portraits,
+        chrome,
+        role_hp_dec,
+        layouts.and_then(|l| l.main_window.as_ref()),
+        w,
+        h,
+    );
+    frame.paint(ui);
+    inspection.layer("atb", &frame.tree, &frame.frame);
+}
+
+const ATB_MONSTER: u32 = 0;
+const ATB_MULTIPLIER: u32 = 1;
+const ATB_COUNT: u32 = 2;
+const ATB_RAIL: u32 = 3;
+const ATB_AUTO: u32 = 4;
+const ATB_FIRST_MARKER: u32 = 5;
+
+struct PreparedAtb<'a> {
+    tree: UiTree,
+    frame: UiTreeFrame,
+    native_art: [UiVisual; 3],
+    native_scale: f32,
+    authored_rail: bool,
+    enemy_count: String,
+    marker_labels: Vec<(CombatSide, Option<char>)>,
+    chrome: Option<&'a CombatChromeAtlas>,
+    digits: Option<&'a CombatChromeAtlas>,
+    _layout: Option<&'a CombatLayout>,
+    _portraits: Option<&'a CombatPortraitAtlas>,
+}
+
+impl<'a> PreparedAtb<'a> {
+    fn prepare(
+        sim: &BattleSimulation,
+        portraits: Option<&'a CombatPortraitAtlas>,
+        chrome: Option<&'a CombatChromeAtlas>,
+        digits: Option<&'a CombatChromeAtlas>,
+        layout: Option<&'a CombatLayout>,
+        w: f32,
+        h: f32,
+    ) -> Self {
+        let scale = layout.map_or([1.; 2], |layout| layout.scale(w, h));
+        let mut native_art = std::array::from_fn(|_| UiVisual::None);
+        let mut nodes = Vec::with_capacity(sim.combatants.len() + ATB_FIRST_MARKER as usize);
+        let custom = |id, name, rect| {
+            let mut node = UiNode::new(id, name, rect, ControlKind::Static);
+            node.custom_paint = true;
+            node
+        };
+        for (index, id, name) in [(0, ATB_MONSTER, "guai"), (1, ATB_MULTIPLIER, "X")] {
+            if let Some((rect, art)) = layout.and_then(|l| l.widget_normal_art(name, scale)) {
+                native_art[index] = art;
+                nodes.push(custom(id, name, rect));
             }
+        }
+        let enemy_count =
+            if let Some(rect) = layout.and_then(|l| find_window_rect(l, "guaishuliang", w, h)) {
+                nodes.push(custom(
+                    ATB_COUNT,
+                    "guaishuliang",
+                    UiRect::new(rect.x, rect.y, rect.w, rect.h),
+                ));
+                // Both live actors and waiting reserves contribute to the native count.
+                remaining_enemy_count(sim).to_string()
+            } else {
+                String::new()
+            };
+        let rail_name = "StaticActionSequence";
+        let native_rail = layout.and_then(|l| l.widget_normal_art(rail_name, scale));
+        let authored_rail = native_rail.is_some();
+        let (rail_rect, bar) = if let Some((rect, art)) = native_rail {
+            native_art[2] = art;
+            (
+                rect,
+                UiRect::new(rect.x, rect.y - 4.0, rect.width, rect.height + 8.0),
+            )
+        } else {
+            let width = (w * 0.46).clamp(280.0, 560.0);
+            let rect = UiRect::new((w - width) * 0.5, 14.0, width, 30.0);
+            (rect, rect)
+        };
+        let mut rail = custom(ATB_RAIL, rail_name, rail_rect);
+        let icon_size = (bar.height * 1.45).clamp(32.0, 44.0);
+        let mut marker_labels = Vec::new();
+        for (index, c) in sim.combatants.iter().filter(|c| c.alive()).enumerate() {
+            let x = c.atb_progress.clamp(0.0, 1.0) * (bar.width - icon_size);
+            let y = bar.y - rail_rect.y
+                + (bar.height - icon_size) * 0.5
+                + match c.side {
+                    CombatSide::Player => -4.0,
+                    CombatSide::Enemy => 6.0,
+                };
+            let mut marker = custom(
+                ATB_FIRST_MARKER + index as u32,
+                "AtbMarker",
+                UiRect::new(x, y, icon_size, icon_size),
+            );
+            marker.set_binding_key(Some(u64::from(c.id)));
+            let portrait = portraits.and_then(|atlas| {
+                let (u0, v0, u1, v1) = atlas.uv_for(c)?;
+                Some(UiSprite {
+                    texture_id: atlas.com_id as i32,
+                    uv: [u0, v0, u1, v1],
+                })
+            });
+            if let Some(sprite) = portrait {
+                marker.visual = UiVisual::Sprite(sprite);
+                marker.custom_paint = false;
+            }
+            marker_labels.push((c.side, c.name.chars().next()));
+            rail.children.push(marker);
+        }
+        if sim.config.auto_fight {
+            rail.children.push(custom(
+                ATB_AUTO,
+                "AtbAuto",
+                UiRect::new(
+                    bar.width - 48.0,
+                    bar.y - rail_rect.y + bar.height + 4.0,
+                    48.0,
+                    16.0,
+                ),
+            ));
+        }
+        nodes.push(rail);
+        let tree = UiTree::from_roots(nodes);
+        let frame = tree.artwork_frame([0.; 2], 1., None, None);
+        Self {
+            tree,
+            frame,
+            native_art,
+            native_scale: scale[0].min(scale[1]),
+            authored_rail,
+            enemy_count,
+            marker_labels,
+            chrome,
+            digits,
+            _layout: layout,
+            _portraits: portraits,
         }
     }
 
-    let layout_rail = layouts.and_then(|l| l.main_window.as_ref()).and_then(|mw| {
-        draw_named_widget(
-            ui,
-            mw,
-            "StaticActionSequence",
-            w,
-            h,
-            CeguiButtonState::Normal,
-            1.0,
-        )
-    });
+    fn paint(&self, ui: &ComRc<IUiHost>) {
+        self.tree
+            .paint_frame_with(ui, &self.frame, &|surface, ctx| {
+                let UiRect {
+                    x,
+                    y,
+                    width: w,
+                    height: h,
+                } = ctx.bounds;
+                match ctx.id {
+                    ATB_MONSTER | ATB_MULTIPLIER => {
+                        draw_visual_scaled(
+                            surface,
+                            &self.native_art[ctx.id as usize],
+                            ctx.bounds,
+                            self.native_scale,
+                        );
+                    }
+                    ATB_COUNT => {
+                        let h = h.min(28.0);
+                        let w = h * (19.0 / 25.0);
+                        if !self.digits.is_some_and(|atlas| {
+                            atlas.draw_bitmap_digits(
+                                ui,
+                                &self.enemy_count,
+                                ScreenRect { x, y, w, h },
+                                w * 0.88,
+                                1.0,
+                            )
+                        }) {
+                            ui.text_at_size(
+                                x,
+                                y + 4.0,
+                                18.0,
+                                0.98,
+                                0.95,
+                                0.80,
+                                1.0,
+                                &self.enemy_count,
+                            );
+                        }
+                    }
+                    ATB_RAIL => {
+                        if self.authored_rail {
+                            draw_visual_scaled(
+                                surface,
+                                &self.native_art[2],
+                                ctx.bounds,
+                                self.native_scale,
+                            );
+                        } else {
+                            self.paint_fallback_rail(ui, ctx.bounds);
+                        }
+                    }
+                    ATB_AUTO => ui.text_at_small(x, y, 0.96, 0.86, 0.42, 0.95, "[自动]"),
+                    id => {
+                        let (side, initial) = self.marker_labels[(id - ATB_FIRST_MARKER) as usize];
+                        let (r, g, b) = match side {
+                            CombatSide::Player => (0.28, 0.78, 0.96),
+                            CombatSide::Enemy => (0.92, 0.32, 0.28),
+                        };
+                        ui.fill_rect(x, y, x + w, y + h, r, g, b, 0.85);
+                        let mut utf8 = [0; 4];
+                        let label = initial.map_or("", |ch| ch.encode_utf8(&mut utf8));
+                        ui.text_at_small(x + 6.0, y + 8.0, 0.05, 0.06, 0.08, 1.0, label);
+                    }
+                }
+            });
+    }
 
-    let (bar_x, bar_y, bar_w, bar_h) = if let Some(r) = layout_rail {
-        (r.x, r.y - 4.0, r.w, r.h + 8.0)
-    } else {
-        let bw = (w * 0.46).clamp(280.0, 560.0);
-        let bx = (w - bw) * 0.5;
-        let by = 14.0;
-        let bh = 30.0;
+    fn paint_fallback_rail(&self, ui: &ComRc<IUiHost>, rect: UiRect) {
+        let UiRect {
+            x: bx,
+            y: by,
+            width: bw,
+            height: bh,
+        } = rect;
         ui.fill_rect(
             bx - 8.0,
             by - 4.0,
@@ -1522,7 +1612,7 @@ fn render_atb_bar(
             0.11,
             0.80,
         );
-        let drew_track = chrome.is_some_and(|ch| {
+        let drew_track = self.chrome.is_some_and(|ch| {
             ch.draw(
                 ui,
                 "jingdutiao",
@@ -1545,51 +1635,15 @@ fn render_atb_bar(
             );
             ui.fill_rect(bx, by + 12.0, bx + bw, by + 18.0, 0.22, 0.26, 0.34, 0.9);
         }
-        (bx, by, bw, bh)
-    };
-    // Ready marker on the right end (only when using fallback rail without CEGUI track)
-    if layout_rail.is_none() {
         ui.fill_rect(
-            bar_x + bar_w - 3.0,
-            bar_y + 4.0,
-            bar_x + bar_w + 1.0,
-            bar_y + bar_h - 4.0,
+            bx + bw - 3.0,
+            by + 4.0,
+            bx + bw + 1.0,
+            by + bh - 4.0,
             1.0,
             0.82,
             0.25,
             1.0,
-        );
-    }
-
-    let icon_sz = (bar_h * 1.45).clamp(32.0, 44.0);
-    for c in sim.combatants.iter().filter(|c| c.alive()) {
-        let p = c.atb_progress.clamp(0.0, 1.0);
-        let cx = bar_x + p * (bar_w - icon_sz);
-        let cy = match c.side {
-            CombatSide::Player => bar_y + (bar_h - icon_sz) * 0.5 - 4.0,
-            CombatSide::Enemy => bar_y + (bar_h - icon_sz) * 0.5 + 6.0,
-        };
-        let drew = portraits.is_some_and(|atlas| atlas.draw_portrait(ui, c, cx, cy, icon_sz));
-        if !drew {
-            let (r, g, b) = match c.side {
-                CombatSide::Player => (0.28, 0.78, 0.96),
-                CombatSide::Enemy => (0.92, 0.32, 0.28),
-            };
-            ui.fill_rect(cx, cy, cx + icon_sz, cy + icon_sz, r, g, b, 0.85);
-            let short_name: String = c.name.chars().take(1).collect();
-            ui.text_at_small(cx + 6.0, cy + 8.0, 0.05, 0.06, 0.08, 1.0, &short_name);
-        }
-    }
-
-    if sim.config.auto_fight {
-        ui.text_at_small(
-            bar_x + bar_w - 48.0,
-            bar_y + bar_h + 4.0,
-            0.96,
-            0.86,
-            0.42,
-            0.95,
-            "[自动]",
         );
     }
 }
@@ -1634,258 +1688,726 @@ fn panel_monster_info_content(
     }
 }
 
-/// Renders world-space floating `PanelMonsterInfo` projected above hovered/targeted
-/// enemies (name + status icons, no HP) and hovered allies during ally target selection
-/// (`cur_hp/max_hp` in `#FFF8C0`). Returns the clicked enemy outside target selection.
-#[allow(clippy::too_many_arguments)]
-fn render_world_enemy_labels(
-    ui: &ComRc<IUiHost>,
-    sim: &BattleSimulation,
-    pres: &CombatPresentation,
-    chrome: Option<&CombatChromeAtlas>,
-    status_icons: Option<&CombatChromeAtlas>,
-    w: f32,
-    h: f32,
-    aspect: f32,
-    mx: f32,
-    my: f32,
-    clicked: bool,
-    target_mode: bool,
-    selecting_ally: bool,
-    ray_hovered: Option<CombatantId>,
-) -> Option<CombatantId> {
-    let mut clicked_id = None;
-    let label_w = 132.0_f32;
-
-    for c in sim.combatants.iter().filter(|c| {
-        c.side == CombatSide::Enemy
-            && if target_mode {
-                c.alive()
-            } else {
-                c.is_targetable()
-            }
-    }) {
-        let Some((nx, ny)) = pres.actor_screen_pos(c.id, 82.0, aspect) else {
-            continue;
-        };
-        let cx = nx * w;
-        let cy = ny * h;
-        // Skip if projected off-screen or into top/bottom HUD chrome.
-        if cx < 40.0 || cx > w - 250.0 || cy < 52.0 || cy > h - 145.0 {
-            continue;
-        }
-        let has_statuses = !c.statuses.is_empty();
-        let label_h = if has_statuses { 44.0_f32 } else { 28.0_f32 };
-        let x0 = cx - label_w * 0.5;
-        let y0 = cy - label_h;
-        let x1 = x0 + label_w;
-        let y1 = cy;
-        // In the native selector this panel reports the target; it does not pick it.
-        let box_hover =
-            !target_mode && !selecting_ally && mx >= x0 && mx <= x1 && my >= y0 && my <= y1;
-        let is_highlighted = box_hover || ray_hovered == Some(c.id);
-        if box_hover && clicked {
-            clicked_id = Some(c.id);
-        }
-
-        // Original PAL4 (`CombatMainWindow.xml` `PanelMonsterInfo` / `guaiwuxuantingkuang1..8`
-        // + `guaiwuxuantingkuan9`, `0x54c6b0..0x54c887`): single floating tooltip shown only
-        // above the currently hovered/selected monster (never simultaneously over all enemies),
-        // with NO monster HP bar or numeric HP.
-        if is_highlighted {
-            if let Some(ch) = chrome {
-                ch.draw_nine_slice(ui, x0, y0, x1, y1, "guaiwuxuantingkuang", 11.0, 9.0);
-            } else {
-                ui.fill_rect(x0, y0, x1, y1, 0.05, 0.06, 0.11, 0.84);
-            }
-
-            if let Some(PanelMonsterInfoContent::Monster {
-                title,
-                status_sprites,
-            }) = panel_monster_info_content(c, false)
-            {
-                // `EditMonsterInfo` NormalTextColour = #FBFFD8.
-                ui.text_at_small(x0 + 10.0, y0 + 7.0, 0.984, 1.0, 0.847, 1.0, &title);
-
-                // Inline status icons (`kuang_0.imageset`) on the second line inside `PanelMonsterInfo`.
-                if !status_sprites.is_empty() {
-                    let mut sx = x0 + 10.0;
-                    let sy = y0 + 25.0;
-                    for sprite in status_sprites {
-                        let drawn = status_icons.is_some_and(|atlas| {
-                            atlas.draw(ui, sprite, sx, sy, sx + 14.0, sy + 14.0)
-                        });
-                        if !drawn {
-                            ui.fill_rect(sx, sy, sx + 14.0, sy + 14.0, 0.45, 0.25, 0.65, 0.85);
-                        }
-                        sx += 16.0;
-                    }
-                }
-            }
-        }
-    }
-
-    // Original PAL4 (`0x54c90a..0x54c9e0`): when hovering a player role during ally
-    // target selection, display `PanelMonsterInfo` above the role with `cur_hp/max_hp`
-    // in `#FFF8C0` (`red=255 green=248 blue=192`).
-    if selecting_ally {
-        if let Some(cid) = ray_hovered {
-            if let Some(c) = sim.combatant(cid) {
-                if let Some(PanelMonsterInfoContent::AllyHp(hp_text)) =
-                    panel_monster_info_content(c, true)
-                {
-                    if let Some((nx, ny)) = pres.actor_screen_pos(c.id, 86.0, aspect) {
-                        let cx = nx * w;
-                        let cy = ny * h;
-                        if cx >= 40.0 && cx <= w - 40.0 && cy >= 52.0 && cy <= h - 145.0 {
-                            let pw = 96.0_f32;
-                            let ph = 28.0_f32;
-                            let x0 = cx - pw * 0.5;
-                            let y0 = cy - ph;
-                            let x1 = x0 + pw;
-                            let y1 = cy;
-                            if let Some(ch) = chrome {
-                                ch.draw_nine_slice(
-                                    ui,
-                                    x0,
-                                    y0,
-                                    x1,
-                                    y1,
-                                    "guaiwuxuantingkuang",
-                                    11.0,
-                                    9.0,
-                                );
-                            } else {
-                                ui.fill_rect(x0, y0, x1, y1, 0.05, 0.06, 0.11, 0.84);
-                            }
-                            ui.text_at_small(
-                                x0 + 12.0,
-                                y0 + 7.0,
-                                1.0,
-                                248.0 / 255.0,
-                                192.0 / 255.0,
-                                1.0,
-                                &hp_text,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    clicked_id
+struct TargetLabel {
+    text: String,
+    text_x: f32,
+    color: [f32; 3],
+    icons: Vec<Option<UiSprite>>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_enemy_strip(
-    ui: &ComRc<IUiHost>,
-    sim: &BattleSimulation,
-    portraits: Option<&CombatPortraitAtlas>,
-    status_icons: Option<&CombatChromeAtlas>,
-    w: f32,
-    h: f32,
-    mx: f32,
-    my: f32,
-    clicked: bool,
-) -> Option<CombatantId> {
-    let ui_scale = (h / 600.0).clamp(0.75, 1.5);
-    let card_w = (216.0 * ui_scale).min(w * 0.32);
-    let card_h = 40.0 * ui_scale;
-    let x0 = w - card_w - 14.0;
-    let mut y = 68.0 * ui_scale;
-    let mut picked = None;
+struct PreparedTargetLabels<'a> {
+    tree: UiTree,
+    frame: UiTreeFrame,
+    labels: Vec<TargetLabel>,
+    _atlases: [Option<&'a CombatChromeAtlas>; 2],
+}
 
-    for c in sim
-        .combatants
-        .iter()
-        .filter(|c| c.side == CombatSide::Enemy && c.alive())
-    {
-        let hovered = mx >= x0 && mx <= x0 + card_w && my >= y && my <= y + card_h;
-        let bg = if hovered {
-            (0.32, 0.14, 0.12, 0.92)
-        } else {
-            (0.08, 0.07, 0.11, 0.84)
+impl<'a> PreparedTargetLabels<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn prepare(
+        sim: &BattleSimulation,
+        chrome: Option<&'a CombatChromeAtlas>,
+        status_icons: Option<&'a CombatChromeAtlas>,
+        [w, h]: [f32; 2],
+        pointer: UiPointer,
+        target_mode: bool,
+        selecting_ally: bool,
+        active: Option<CombatantId>,
+        mut project: impl FnMut(CombatantId, f32) -> Option<(f32, f32)>,
+    ) -> (Self, Option<CombatantId>) {
+        let mut roots = Vec::new();
+        let mut labels = Vec::new();
+        let mut push = |rect, content| {
+            let mut node = UiNode::new(
+                roots.len() as u32,
+                "PanelMonsterInfo",
+                rect,
+                ControlKind::Static,
+            );
+            node.custom_paint = true;
+            if let Some(atlas) = chrome {
+                node.visual = atlas.nine_slice_visual("guaiwuxuantingkuang", rect, 11., 9.);
+            }
+            roots.push(node);
+            labels.push(match content {
+                PanelMonsterInfoContent::Monster {
+                    title,
+                    status_sprites,
+                } => TargetLabel {
+                    text: title,
+                    text_x: 10.,
+                    color: [0.984, 1., 0.847],
+                    icons: status_sprites
+                        .into_iter()
+                        .map(|name| {
+                            status_icons
+                                .map(|atlas| atlas.sprite(name))
+                                .filter(|sprite| sprite.texture_id != 0)
+                        })
+                        .collect(),
+                },
+                PanelMonsterInfoContent::AllyHp(text) => TargetLabel {
+                    text,
+                    text_x: 12.,
+                    color: [1., 248. / 255., 192. / 255.],
+                    icons: Vec::new(),
+                },
+            });
         };
-        ui.fill_rect(x0, y, x0 + card_w, y + card_h, bg.0, bg.1, bg.2, bg.3);
-        let border_a = if hovered { 1.0 } else { 0.55 };
-        ui.fill_rect(x0, y, x0 + card_w, y + 2.0, 1.0, 0.78, 0.25, border_a);
+        let mut clicked_id = None;
+        for c in sim.combatants.iter().filter(|c| {
+            c.side == CombatSide::Enemy
+                && if target_mode {
+                    c.alive()
+                } else {
+                    c.is_targetable()
+                }
+        }) {
+            let Some((nx, ny)) = project(c.id, 82.) else {
+                continue;
+            };
+            let (cx, cy) = (nx * w, ny * h);
+            if cx < 40. || cx > w - 250. || cy < 52. || cy > h - 145. {
+                continue;
+            }
+            let height = if c.statuses.is_empty() { 28. } else { 44. };
+            let rect = UiRect::new(cx - 66., cy - height, 132., height);
+            // Inside the selector the label reports the retained target, but does not pick it.
+            let hovered = !target_mode && !selecting_ally && inclusive_pointer_over(pointer, rect);
+            if hovered && pointer.clicked {
+                clicked_id = Some(c.id);
+            }
+            if (hovered || active == Some(c.id))
+                && let Some(content) = panel_monster_info_content(c, false)
+            {
+                push(rect, content);
+            }
+        }
+        if selecting_ally
+            && let Some(c) = active.and_then(|id| sim.combatant(id))
+            && let Some(content @ PanelMonsterInfoContent::AllyHp(_)) =
+                panel_monster_info_content(c, true)
+            && let Some((nx, ny)) = project(c.id, 86.)
+        {
+            let (cx, cy) = (nx * w, ny * h);
+            if cx >= 40. && cx <= w - 40. && cy >= 52. && cy <= h - 145. {
+                push(UiRect::new(cx - 48., cy - 28., 96., 28.), content);
+            }
+        }
+        let tree = UiTree::from_roots(roots);
+        let frame = tree.artwork_frame([0.; 2], 1., None, None);
+        (
+            Self {
+                tree,
+                frame,
+                labels,
+                _atlases: [chrome, status_icons],
+            },
+            clicked_id,
+        )
+    }
 
-        let portrait_sz = 32.0 * ui_scale;
-        let drew_portrait = portraits.is_some_and(|atlas| {
-            atlas.draw_portrait(
-                ui,
-                c,
-                x0 + 4.0,
-                y + (card_h - portrait_sz) * 0.5,
-                portrait_sz,
-            )
-        });
-        let text_x = if drew_portrait {
-            x0 + portrait_sz + 8.0
-        } else {
-            x0 + 6.0
-        };
-
-        let title = if c.is_boss {
-            format!("[BOSS] {} Lv.{}", c.name, c.stats.level)
-        } else {
-            format!("{} Lv.{}", c.name, c.stats.level)
-        };
-        ui.text_at_small(text_x, y + 3.0, 0.98, 0.88, 0.85, 1.0, &title);
-
-        if !c.statuses.is_empty() {
-            let icon_sz = 16.0 * ui_scale;
-            let mut drew_any_icon = false;
-            if let Some(atlas) = status_icons {
-                for (i, st) in c.statuses.iter().take(4).enumerate() {
-                    let Some(spr) = status_icon_sprite(st) else {
-                        continue;
-                    };
-                    let ix = x0 + card_w - 6.0 - (i as f32 + 1.0) * (icon_sz + 2.0);
-                    let iy = y + 2.0;
-                    if atlas.draw(ui, spr, ix, iy, ix + icon_sz, iy + icon_sz) {
-                        drew_any_icon = true;
+    fn paint(&self, ui: &ComRc<IUiHost>) {
+        self.tree
+            .paint_frame_with(ui, &self.frame, &|surface, ctx| {
+                let UiRect {
+                    x,
+                    y,
+                    width,
+                    height,
+                } = ctx.bounds;
+                let label = &self.labels[ctx.id as usize];
+                if self._atlases[0].is_none() {
+                    ui.fill_rect(x, y, x + width, y + height, 0.05, 0.06, 0.11, 0.84);
+                }
+                let [r, g, b] = label.color;
+                ui.text_at_small(x + label.text_x, y + 7., r, g, b, 1., &label.text);
+                for (i, sprite) in label.icons.iter().enumerate() {
+                    let ix = x + 10. + i as f32 * 16.;
+                    let iy = y + 25.;
+                    if let Some(sprite) = sprite {
+                        surface.draw_sprite(*sprite, UiRect::new(ix, iy, 14., 14.));
+                    } else {
+                        ui.fill_rect(ix, iy, ix + 14., iy + 14., 0.45, 0.25, 0.65, 0.85);
                     }
                 }
-            }
-            if !drew_any_icon {
-                let badges: String = c
-                    .statuses
-                    .iter()
-                    .take(3)
-                    .map(|s| short_status(s.kind))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                ui.text_at_small(x0 + card_w - 64.0, y + 3.0, 1.0, 0.86, 0.35, 1.0, &badges);
-            }
-        }
-
-        let hp_frac = if c.stats.max_hp > 0 {
-            (c.hp as f32 / c.stats.max_hp as f32).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let bx = text_x;
-        let by = y + card_h * 0.55;
-        let bw = (x0 + card_w - 6.0 - bx).max(60.0);
-        let bh = 11.0 * ui_scale;
-        ui.fill_rect(bx, by, bx + bw, by + bh, 0.18, 0.12, 0.12, 0.9);
-        ui.fill_rect(bx, by, bx + bw * hp_frac, by + bh, 0.86, 0.22, 0.20, 0.95);
-        let hp_txt = format!("{}/{}", c.hp, c.stats.max_hp);
-        ui.text_at_small(bx + 4.0, by - 2.0, 1.0, 1.0, 1.0, 0.95, &hp_txt);
-
-        if hovered && clicked {
-            picked = Some(c.id);
-        }
-        y += card_h + 6.0;
+            });
     }
-    picked
+}
+
+struct EnemyStripCard {
+    title: String,
+    portrait: Option<UiSprite>,
+    icons: [Option<UiSprite>; 4],
+    badges: Option<String>,
+    hp_label: String,
+    hp_fraction: f32,
+}
+
+struct PreparedEnemyStrip<'a> {
+    tree: UiTree,
+    frame: UiTreeFrame,
+    cards: Vec<EnemyStripCard>,
+    scale: f32,
+    _portraits: Option<&'a CombatPortraitAtlas>,
+    _status_icons: Option<&'a CombatChromeAtlas>,
+}
+
+impl<'a> PreparedEnemyStrip<'a> {
+    fn prepare(
+        sim: &BattleSimulation,
+        portraits: Option<&'a CombatPortraitAtlas>,
+        status_icons: Option<&'a CombatChromeAtlas>,
+        [w, h]: [f32; 2],
+        pointer: UiPointer,
+    ) -> (Self, Option<CombatantId>) {
+        let scale = (h / 600.).clamp(0.75, 1.5);
+        let card_w = (216. * scale).min(w * 0.32);
+        let card_h = 40. * scale;
+        let mut y = 68. * scale;
+        let mut hovered = None;
+        let mut picked = None;
+        let mut nodes = Vec::new();
+        let mut cards = Vec::new();
+        for c in sim
+            .combatants
+            .iter()
+            .filter(|c| c.side == CombatSide::Enemy && c.alive())
+        {
+            let rect = UiRect::new(w - card_w - 14., y, card_w, card_h);
+            let id = nodes.len() as u32;
+            let mut node = UiNode::new(id, "Off-screen enemy", rect, ControlKind::Static);
+            node.custom_paint = true;
+            nodes.push(node);
+            if inclusive_pointer_over(pointer, rect) {
+                hovered = Some(id);
+                if pointer.clicked {
+                    picked = Some(c.id);
+                }
+            }
+            let mut icons = [None; 4];
+            if let Some(atlas) = status_icons {
+                for (icon, status) in icons.iter_mut().zip(&c.statuses) {
+                    *icon = status_icon_sprite(status)
+                        .map(|name| atlas.sprite(name))
+                        .filter(|sprite| sprite.texture_id != 0);
+                }
+            }
+            cards.push(EnemyStripCard {
+                title: format!(
+                    "{}{} Lv.{}",
+                    if c.is_boss { "[BOSS] " } else { "" },
+                    c.name,
+                    c.stats.level
+                ),
+                portrait: party_portrait(portraits, c),
+                icons,
+                badges: (!c.statuses.is_empty() && icons.iter().all(Option::is_none)).then(|| {
+                    c.statuses
+                        .iter()
+                        .take(3)
+                        .map(|status| short_status(status.kind))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                }),
+                hp_label: format!("{}/{}", c.hp, c.stats.max_hp),
+                hp_fraction: if c.stats.max_hp > 0 {
+                    (c.hp as f32 / c.stats.max_hp as f32).clamp(0., 1.)
+                } else {
+                    0.
+                },
+            });
+            y += card_h + 6.;
+        }
+        let tree = UiTree::from_roots(nodes);
+        let frame = tree.artwork_frame([0.; 2], 1., hovered, None);
+        (
+            Self {
+                tree,
+                frame,
+                cards,
+                scale,
+                _portraits: portraits,
+                _status_icons: status_icons,
+            },
+            picked,
+        )
+    }
+
+    fn paint(&self, ui: &ComRc<IUiHost>) {
+        self.tree
+            .paint_frame_with(ui, &self.frame, &|surface, ctx| {
+                let UiRect {
+                    x,
+                    y,
+                    width: w,
+                    height: h,
+                } = ctx.bounds;
+                let card = &self.cards[ctx.id as usize];
+                let (bg, border_alpha) = if ctx.hovered {
+                    ([0.32, 0.14, 0.12, 0.92], 1.)
+                } else {
+                    ([0.08, 0.07, 0.11, 0.84], 0.55)
+                };
+                paint_notice_panel(ui, ctx.bounds, bg, [1., 0.78, 0.25, border_alpha]);
+                let text_x = if let Some(sprite) = card.portrait {
+                    let size = 32. * self.scale;
+                    surface.draw_sprite(
+                        sprite,
+                        UiRect::new(x + 4., y + (h - size) * 0.5, size, size),
+                    );
+                    x + size + 8.
+                } else {
+                    x + 6.
+                };
+                ui.text_at_small(text_x, y + 3., 0.98, 0.88, 0.85, 1., &card.title);
+                let size = 16. * self.scale;
+                for (i, sprite) in card.icons.iter().enumerate() {
+                    if let Some(sprite) = sprite {
+                        let ix = x + w - 6. - (i as f32 + 1.) * (size + 2.);
+                        surface.draw_sprite(*sprite, UiRect::new(ix, y + 2., size, size));
+                    }
+                }
+                if let Some(badges) = &card.badges {
+                    ui.text_at_small(x + w - 64., y + 3., 1., 0.86, 0.35, 1., badges);
+                }
+                let by = y + h * 0.55;
+                let bw = (x + w - 6. - text_x).max(60.);
+                let bottom = by + 11. * self.scale;
+                ui.fill_rect(text_x, by, text_x + bw, bottom, 0.18, 0.12, 0.12, 0.9);
+                ui.fill_rect(
+                    text_x,
+                    by,
+                    text_x + bw * card.hp_fraction,
+                    bottom,
+                    0.86,
+                    0.22,
+                    0.20,
+                    0.95,
+                );
+                ui.text_at_small(text_x + 4., by - 2., 1., 1., 1., 0.95, &card.hp_label);
+            });
+    }
+}
+
+struct CombatPopupAtlases<'a> {
+    calligraphy: Option<&'a CombatChromeAtlas>,
+    role_damage: Option<&'a CombatChromeAtlas>,
+    monster_damage: Option<&'a CombatChromeAtlas>,
+    heal: Option<&'a CombatChromeAtlas>,
+    mp_heal: Option<&'a CombatChromeAtlas>,
+}
+
+enum CombatPopupArt {
+    Calligraphy(UiSprite),
+    Digits(Vec<UiSprite>),
+    Text { text: String, color: [f32; 3] },
+}
+
+struct PreparedCombatPopups<'a> {
+    tree: UiTree,
+    frame: UiTreeFrame,
+    artwork: Vec<(CombatPopupArt, f32)>,
+    _atlases: CombatPopupAtlases<'a>,
+}
+
+impl<'a> PreparedCombatPopups<'a> {
+    fn prepare(
+        popups: &[CombatPopup],
+        atlases: CombatPopupAtlases<'a>,
+        [w, h]: [f32; 2],
+        mut project: impl FnMut(CombatantId) -> Option<(f32, f32)>,
+    ) -> Self {
+        let mut nodes = Vec::new();
+        let mut artwork = Vec::new();
+        for popup in popups {
+            let (color, size) = match popup.kind {
+                PopupKind::Damage => ([1., 0.35, 0.25], 22.),
+                PopupKind::Crit => ([1., 0.85, 0.15], 28.),
+                PopupKind::Heal => ([0.35, 1., 0.45], 22.),
+                PopupKind::MpHeal => ([0.35, 0.72, 1.], 22.),
+                PopupKind::Miss => ([0.8, 0.82, 0.88], 18.),
+                PopupKind::Immune => ([0.72, 0.86, 1.], 20.),
+                PopupKind::Counter => ([1., 0.76, 0.28], 20.),
+                PopupKind::Status => ([0.55, 0.82, 1.], 17.),
+                PopupKind::Banner => ([1., 0.95, 0.75], 22.),
+            };
+            let fallback = || CombatPopupArt::Text {
+                text: popup.text.clone(),
+                color,
+            };
+            let (rect, art) = if is_resource_number(popup.kind) {
+                let Some(center) = popup.projected_screen_anchor(w, h) else {
+                    continue;
+                };
+                let cell = centered_number_cell(&popup.text, center, (w, h), popup.number_scale());
+                let atlas = match popup.kind {
+                    PopupKind::Damage | PopupKind::Crit if popup.is_player_target => {
+                        atlases.role_damage
+                    }
+                    PopupKind::Damage | PopupKind::Crit => atlases.monster_damage,
+                    PopupKind::Heal => atlases.heal,
+                    PopupKind::MpHeal => atlases.mp_heal,
+                    _ => None,
+                };
+                let digits: Vec<_> = atlas
+                    .into_iter()
+                    .flat_map(|atlas| atlas.bitmap_digit_sprites(&popup.text))
+                    .collect();
+                let art = if digits.is_empty() {
+                    fallback()
+                } else {
+                    CombatPopupArt::Digits(digits)
+                };
+                (party_rect(cell), art)
+            } else if let Some(name) = zi0_popup_sprite(popup.kind) {
+                let Some(center) = popup.projected_screen_anchor(w, h) else {
+                    continue;
+                };
+                let mut rect = party_rect(calligraphy_rect(center, (w, h)));
+                let art = match atlases
+                    .calligraphy
+                    .and_then(|atlas| atlas.sprite_if_present(name))
+                {
+                    Some(sprite) => CombatPopupArt::Calligraphy(sprite),
+                    None => {
+                        rect.height = size;
+                        fallback()
+                    }
+                };
+                (rect, art)
+            } else {
+                let (x, y) = popup
+                    .target_id
+                    .and_then(&mut project)
+                    .map(|(nx, ny)| (nx * w - 28., ny * h - popup.age * 42.))
+                    .unwrap_or_else(|| (popup.norm_x * w, popup.norm_y * h - popup.age * 32.));
+                let rect = UiRect::new(x.clamp(20., w - 120.), y.clamp(60., h - 160.), size, size);
+                (rect, fallback())
+            };
+            let mut node = UiNode::new(
+                nodes.len() as u32,
+                "Combat popup",
+                rect,
+                ControlKind::Static,
+            );
+            node.custom_paint = true;
+            nodes.push(node);
+            artwork.push((art, popup_opacity(popup.kind, popup.age, popup.lifetime)));
+        }
+        let tree = UiTree::from_roots(nodes);
+        let frame = tree.artwork_frame([0.; 2], 1., None, None);
+        Self {
+            tree,
+            frame,
+            artwork,
+            _atlases: atlases,
+        }
+    }
+
+    fn paint(&self, ui: &ComRc<IUiHost>) {
+        self.tree.paint_frame_with(ui, &self.frame, &|_, ctx| {
+            let (art, alpha) = &self.artwork[ctx.id as usize];
+            let mut rect = ctx.bounds;
+            match art {
+                CombatPopupArt::Calligraphy(sprite) => {
+                    paint_popup_sprite(ui, *sprite, rect, *alpha)
+                }
+                CombatPopupArt::Digits(digits) => {
+                    for &sprite in digits {
+                        paint_popup_sprite(ui, sprite, rect, *alpha);
+                        rect.x += rect.width;
+                    }
+                }
+                CombatPopupArt::Text {
+                    text,
+                    color: [r, g, b],
+                } => {
+                    ui.text_at_size(
+                        rect.x + 1.,
+                        rect.y + 1.,
+                        rect.height,
+                        0.,
+                        0.,
+                        0.,
+                        alpha * 0.85,
+                        text,
+                    );
+                    ui.text_at_size(rect.x, rect.y, rect.height, *r, *g, *b, *alpha, text);
+                }
+            }
+        });
+    }
+}
+
+fn paint_popup_sprite(ui: &ComRc<IUiHost>, sprite: UiSprite, rect: UiRect, opacity: f32) {
+    let [u0, v0, u1, v1] = sprite.uv;
+    ui.image_rect_tinted(
+        sprite.texture_id,
+        rect.x,
+        rect.y,
+        rect.x + rect.width,
+        rect.y + rect.height,
+        u0,
+        v0,
+        u1,
+        v1,
+        1.,
+        1.,
+        1.,
+        opacity,
+    );
 }
 
 /// Estimates rendered width for centered CJK/ASCII combat banner text so short
 /// names (e.g. `"冰咒"`) center accurately inside `Combathint2Window` /
 /// `CombathintWindow` (`HorzCentred`) rather than shifting left.
+enum CombatNoticeContent {
+    Encounter(String),
+    Banner {
+        text: String,
+        text_width: f32,
+        framed: bool,
+    },
+    Toast {
+        text: String,
+        text_width: f32,
+        framed: bool,
+    },
+    JointAttack,
+}
+
+struct PreparedCombatNotices<'a> {
+    tree: UiTree,
+    frame: UiTreeFrame,
+    content: Vec<Option<CombatNoticeContent>>,
+    // The snapshots can reuse uploaded artwork without consulting the atlas at paint time.
+    _atlases: [Option<&'a CombatChromeAtlas>; 2],
+}
+
+impl<'a> PreparedCombatNotices<'a> {
+    fn new(
+        roots: Vec<UiNode>,
+        content: Vec<Option<CombatNoticeContent>>,
+        atlases: [Option<&'a CombatChromeAtlas>; 2],
+    ) -> Self {
+        let tree = UiTree::from_roots(roots);
+        let frame = tree.artwork_frame([0.; 2], 1., None, None);
+        Self {
+            tree,
+            frame,
+            content,
+            _atlases: atlases,
+        }
+    }
+
+    fn encounter(
+        current_wave: usize,
+        total_waves: usize,
+        advantage: super::state::EncounterAdvantage,
+        h: f32,
+    ) -> Option<Self> {
+        use super::state::EncounterAdvantage::{EnemyAmbush, Normal, PlayerSneak};
+
+        if total_waves <= 1 && advantage == Normal {
+            return None;
+        }
+        let mut text = if total_waves > 1 {
+            format!("连战 {current_wave}/{total_waves}")
+        } else {
+            String::new()
+        };
+        if advantage != Normal {
+            if !text.is_empty() {
+                text.push_str("  ");
+            }
+            text.push_str(match advantage {
+                PlayerSneak => "偷袭",
+                EnemyAmbush => "被偷袭",
+                Normal => "",
+            });
+        }
+        // Below the authored top-left monster counter.
+        let rect = UiRect::new(14., (52. * (h / 600.)).max(54.), 164., 28.);
+        let mut node = UiNode::new(0, "CombatEncounterBadge", rect, ControlKind::Static);
+        node.custom_paint = true;
+        Some(Self::new(
+            vec![node],
+            vec![Some(CombatNoticeContent::Encounter(text))],
+            [None; 2],
+        ))
+    }
+
+    fn actions(
+        banner: Option<&str>,
+        toast: Option<&str>,
+        joint_timer: f32,
+        layouts: Option<&CombatCeguiLayouts>,
+        chrome: Option<&'a CombatChromeAtlas>,
+        joint_atlas: Option<&'a CombatChromeAtlas>,
+        [w, h]: [f32; 2],
+    ) -> Option<Self> {
+        use CombatNoticeContent::{Banner, JointAttack, Toast};
+
+        let mut roots = Vec::new();
+        let mut content = Vec::new();
+        let mut push = |name, rect, visual, paint: Option<CombatNoticeContent>| {
+            let mut node = UiNode::new(roots.len() as u32, name, rect, ControlKind::Static);
+            node.visual = visual;
+            node.custom_paint = paint.is_some();
+            roots.push(node);
+            content.push(paint);
+        };
+        let sprite_art = |atlas: Option<&CombatChromeAtlas>, name: &str| {
+            atlas
+                .map(|atlas| atlas.sprite(name))
+                .filter(|sprite| sprite.texture_id != 0)
+                .map_or(UiVisual::None, UiVisual::Sprite)
+        };
+        let sx = w / 800.0;
+        let sy = h / 600.0;
+        if let Some(text) = banner {
+            let (base_w, base_h) = layouts
+                .and_then(|l| l.hint2_window.as_ref())
+                .and_then(|l| find_window_rect(l, "StaticPanel", w, h))
+                .map_or((132.0 * sx, 44.0 * sy), |r| (r.w, r.h));
+            let text_width = estimate_banner_text_width(text, 18.0);
+            let width = base_w.max(text_width + 40.0).min(w * 0.45);
+            let rect = UiRect::new((w - width) * 0.5, 78.0 * sy, width, base_h.max(38.0));
+            let art = sprite_art(chrome, "skillusingblank");
+            let framed = !art.is_empty();
+            push(
+                "CombatActionBanner",
+                rect,
+                art,
+                Some(Banner {
+                    text: text.to_owned(),
+                    text_width,
+                    framed,
+                }),
+            );
+        }
+        if let Some(text) = toast {
+            let frame = layouts
+                .and_then(|l| l.hint_window.as_ref())
+                .and_then(|l| find_window_rect(l, "ImgFrame", w, h))
+                .unwrap_or(ScreenRect {
+                    x: 310.0 * sx,
+                    y: 100.0 * sy,
+                    w: 180.0 * sx,
+                    h: 56.0 * sy,
+                });
+            let text_width = estimate_banner_text_width(text, 18.0);
+            let width = frame.w.max(text_width + 56.0).min(w * 0.55);
+            let rect = UiRect::new((w - width) * 0.5, frame.y, width, frame.h.max(46.0));
+            let art = chrome.map_or(UiVisual::None, |atlas| {
+                atlas.nine_slice_visual("zhandoukuanggold", rect, 45.0, 25.0)
+            });
+            push(
+                "CombatHintToast",
+                rect,
+                art,
+                Some(Toast {
+                    text: text.to_owned(),
+                    text_width,
+                    framed: chrome.is_some(),
+                }),
+            );
+        }
+        if joint_timer > 0.0 {
+            let sprite = if ((joint_timer * 10.0) as i32) % 2 == 0 {
+                "combathit1"
+            } else {
+                "combathit2"
+            };
+            let rect = layouts
+                .and_then(|l| l.main_window.as_ref())
+                .and_then(|l| find_window_rect(l, "ImgJointAttackHint", w, h))
+                .map_or(
+                    UiRect::new(355.0 * sx, 250.0 * sy, 90.0 * sx, 114.0 * sy),
+                    |r| UiRect::new(r.x, r.y, r.w, r.h),
+                );
+            let art = sprite_art(joint_atlas, sprite);
+            let fallback = art.is_empty().then_some(JointAttack);
+            push("ImgJointAttackHint", rect, art, fallback);
+        }
+        (!roots.is_empty()).then(|| Self::new(roots, content, [chrome, joint_atlas]))
+    }
+
+    fn paint(&self, ui: &ComRc<IUiHost>) {
+        use CombatNoticeContent::{Banner, Encounter, JointAttack, Toast};
+
+        self.tree.paint_frame_with(ui, &self.frame, &|_, ctx| {
+            let rect @ UiRect {
+                x,
+                y,
+                width: w,
+                height: h,
+            } = ctx.bounds;
+            match self.content[ctx.id as usize].as_ref() {
+                Some(Encounter(text)) => {
+                    paint_notice_panel(
+                        ui,
+                        rect,
+                        [0.06, 0.08, 0.14, 0.84],
+                        [0.88, 0.68, 0.24, 0.95],
+                    );
+                    ui.text_at_size(x + 10., y + 6., 15., 1., 0.92, 0.65, 1., text);
+                }
+                Some(Banner {
+                    text,
+                    text_width,
+                    framed,
+                }) => {
+                    if !framed {
+                        paint_notice_panel(
+                            ui,
+                            rect,
+                            [0.06, 0.08, 0.14, 0.85],
+                            [0.85, 0.72, 0.32, 0.95],
+                        );
+                    }
+                    let tx = x + ((w - text_width.min(w - 16.0)) * 0.5).max(8.0);
+                    ui.text_at_size(tx, y + (h - 18.0) * 0.5, 18., 0.984, 1., 0.847, 1., text);
+                }
+                Some(Toast {
+                    text,
+                    text_width,
+                    framed,
+                }) => {
+                    if !framed {
+                        paint_notice_panel(
+                            ui,
+                            rect,
+                            [0.08, 0.07, 0.04, 0.88],
+                            [0.95, 0.80, 0.32, 0.95],
+                        );
+                    }
+                    let tx = x + ((w - text_width.min(w - 24.0)) * 0.5).max(12.0);
+                    ui.text_at_size(tx, y + (h - 18.0) * 0.5, 18., 0.984, 1., 0.847, 1., text);
+                }
+                Some(JointAttack) => {
+                    ui.text_at_size(x, y + h * 0.35, 28., 1., 0.85, 0.2, 1., "合击!")
+                }
+                None => {}
+            }
+        });
+    }
+}
+
+fn paint_notice_panel(ui: &ComRc<IUiHost>, rect: UiRect, fill: [f32; 4], edge: [f32; 4]) {
+    let UiRect {
+        x,
+        y,
+        width: w,
+        height: h,
+    } = rect;
+    let [r, g, b, a] = fill;
+    ui.fill_rect(x, y, x + w, y + h, r, g, b, a);
+    let [r, g, b, a] = edge;
+    ui.fill_rect(x, y, x + w, y + 2.0, r, g, b, a);
+}
+
 fn estimate_banner_text_width(text: &str, font_size: f32) -> f32 {
     text.chars()
         .map(|ch| {
@@ -1932,408 +2454,971 @@ fn combat_bust_portrait_name(model: &str, role_slot: Option<usize>) -> Option<&'
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_party_cards(
-    ui: &ComRc<IUiHost>,
-    sim: &BattleSimulation,
-    portraits: Option<&CombatPortraitAtlas>,
-    bust_portraits: Option<&CombatChromeAtlas>,
-    zi_atlas: Option<&CombatChromeAtlas>,
-    status_icons: Option<&CombatChromeAtlas>,
-    layouts: Option<&CombatCeguiLayouts>,
-    w: f32,
-    h: f32,
-    mx: f32,
-    my: f32,
-    clicked: bool,
-    active_actor: Option<CombatantId>,
-    ally_pick_spec: Option<TargetPickSpec>,
-    elapsed: f32,
-    swap_out_actor: &mut Option<CombatantId>,
-) -> Option<CombatantId> {
-    let players: Vec<_> = sim
-        .combatants
-        .iter()
-        .filter(|c| c.side == CombatSide::Player)
-        .collect();
-    if players.is_empty() {
-        return None;
+enum PartyCardContent {
+    Artwork(UiVisual, f32),
+    TintedPortrait(UiSprite, [f32; 4]),
+    Fill([f32; 4]),
+    Text(String, [f32; 4], Option<f32>),
+    Gauge(f32, (f32, f32, f32), String),
+}
+
+#[derive(Default)]
+struct PartyCardTree {
+    roots: Vec<UiNode>,
+    content: Vec<Option<PartyCardContent>>,
+}
+
+impl PartyCardTree {
+    fn node(&mut self, name: &str, rect: UiRect, content: Option<PartyCardContent>) -> UiNode {
+        let mut node = UiNode::new(self.content.len() as u32, name, rect, ControlKind::Static);
+        node.custom_paint = content.is_some();
+        self.content.push(content);
+        node
     }
 
-    // Native CEGUI CombatRoleState.xml bottom party bar when loaded.
-    if let Some(role_layout) = layouts.and_then(|l| l.role_state.as_ref()) {
-        draw_named_widget(
-            ui,
-            role_layout,
-            "PanelRoleState",
-            w,
-            h,
-            CeguiButtonState::Normal,
-            1.0,
+    fn child(
+        &mut self,
+        card: &mut UiNode,
+        name: &str,
+        rect: UiRect,
+        content: Option<PartyCardContent>,
+    ) {
+        let local = UiRect::new(
+            rect.x - card.rect.x,
+            rect.y - card.rect.y,
+            rect.width,
+            rect.height,
         );
-        let has_alive_reserve = sim.reserve.iter().any(|r| r.hp > 0);
-        let mut picked = None;
-        for (idx, c) in players.iter().take(3).enumerate() {
-            let slot = idx + 1;
-            let frame_name = format!("ImageFrame{slot}");
-            // Exact CombatRoleState.xml names: slot 1 = zhangdoukuang, slot 2 = zhangdoukuang2,
-            // slot 3 = touxiangkuang3.
-            let kuang_name = match slot {
-                1 => "zhangdoukuang".to_string(),
-                2 => "zhangdoukuang2".to_string(),
-                _ => format!("touxiangkuang{slot}"),
-            };
-            let role_img_name = format!("ImageRole{slot}");
-            let name_kuang = format!("mingzikuang{slot}");
-            let hp_bar_name = format!("ImageHp{slot}");
-            let rage_bar_name = format!("ImageRage{slot}");
-            let mp_bar_name = format!("ImageMp{slot}");
-            let hp_txt_name = format!("StaticRoleHp{slot}");
-            let rage_txt_name = format!("StaticRoleRage{slot}");
-            let mp_txt_name = format!("StaticRoleMp{slot}");
-            let sub_btn_name = format!("BtnSubstitution{slot}");
+        card.children.push(self.node(name, local, content));
+    }
 
-            let portrait_rect = find_window_rect(role_layout, &kuang_name, w, h)
-                .or_else(|| find_window_rect(role_layout, &frame_name, w, h));
-            let hit_rect = find_window_rect(role_layout, &frame_name, w, h).or(portrait_rect);
-
-            // Circular jade portrait ring + HP/Rage/MP bar backdrop.
-            draw_named_widget(
-                ui,
-                role_layout,
-                &kuang_name,
-                w,
-                h,
-                CeguiButtonState::Normal,
-                1.0,
+    fn widget(
+        &mut self,
+        card: &mut UiNode,
+        layout: &CombatLayout,
+        name: &str,
+        scale: [f32; 2],
+        state: CeguiButtonState,
+        fill: f32,
+    ) -> Option<UiRect> {
+        let (rect, mut visual) = layout.widget_art(name, scale, state)?;
+        let mut bounds = rect;
+        if fill > 0.001 {
+            if fill < 0.9999
+                && let UiVisual::Sprite(sprite) = &mut visual
+            {
+                bounds.width *= fill;
+                sprite.uv[2] = sprite.uv[0] + (sprite.uv[2] - sprite.uv[0]) * fill;
+            }
+            self.child(
+                card,
+                name,
+                bounds,
+                Some(PartyCardContent::Artwork(visual, scale[0].min(scale[1]))),
             );
-            // Native 119x138 combat bust portrait from `gy_0.imageset` inside `ImageRole{slot}`,
-            // left-aligned at native aspect (`HorzFormatting = LeftAligned` in CombatRoleState.xml).
-            // Per `pal4_dump.exe` (`0x8b05c0..0x8b0620`), the `*2` variants are costume-change
-            // outfits (`102` Qionghua Tianhe, `104` second Lingsha, `107` second Mengli), not
-            // injured portraits.
-            if let Some(ir) = find_window_rect(role_layout, &role_img_name, w, h) {
-                let bust_name = combat_bust_portrait_name(c.model.as_str(), c.role_slot);
-                // Scale bust width in the same 800x600 -> (w, h) horizontal space as
-                // `zhangdoukuang` (`touxiangkuang`, width 119/198 of `ImageRole{slot}`) so
-                // the portrait centers cleanly inside the cyan ring on 16:9 as well as 4:3.
-                let bw = ir.w * (119.0 / 198.0);
-                // Native 0.5s timer (`pal4_dump.exe` `0x54ed56` + `0x5512c0..0x5515be`)
-                // toggles `[0x8f663c]` for Critical HP pulsing and tints for Dead / Poisons.
-                let pulse_phase = ((elapsed / 0.5).floor().max(0.0) as u64) % 2 == 1;
-                let tint = role_portrait_tint(c, pulse_phase);
-                let drew_bust = bust_name.zip(bust_portraits).is_some_and(|(name, atlas)| {
-                    atlas.draw_tinted(ui, name, ir.x, ir.y, ir.x + bw, ir.y + ir.h, tint)
-                });
-                if !drew_bust {
-                    if let Some(atlas) = portraits {
-                        let sz = bw.min(ir.h) * 0.72;
-                        atlas.draw_portrait(
-                            ui,
-                            c,
-                            ir.x + (bw - sz) * 0.5,
-                            ir.y + (ir.h - sz) * 0.55,
-                            sz,
+        }
+        Some(rect)
+    }
+}
+
+struct PreparedPartyCards<'a> {
+    tree: UiTree,
+    frame: UiTreeFrame,
+    content: Vec<Option<PartyCardContent>>,
+    // Keep uploaded textures alive for replay.
+    _layout: Option<&'a CombatLayout>,
+    _portraits: Option<&'a CombatPortraitAtlas>,
+    _atlases: [Option<&'a CombatChromeAtlas>; 3],
+}
+
+fn party_rect(r: ScreenRect) -> UiRect {
+    UiRect::new(r.x, r.y, r.w, r.h)
+}
+
+fn inclusive_pointer_over(pointer: UiPointer, rect: UiRect) -> bool {
+    ScreenRect {
+        x: rect.x,
+        y: rect.y,
+        w: rect.width,
+        h: rect.height,
+    }
+    .contains(pointer.x, pointer.y)
+}
+
+fn party_portrait(atlas: Option<&CombatPortraitAtlas>, actor: &Combatant) -> Option<UiSprite> {
+    let atlas = atlas?;
+    let (u0, v0, u1, v1) = atlas.uv_for(actor)?;
+    Some(UiSprite {
+        texture_id: atlas.com_id as i32,
+        uv: [u0, v0, u1, v1],
+    })
+}
+
+impl<'a> PreparedPartyCards<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn prepare(
+        sim: &BattleSimulation,
+        portraits: Option<&'a CombatPortraitAtlas>,
+        bust_portraits: Option<&'a CombatChromeAtlas>,
+        zi_atlas: Option<&'a CombatChromeAtlas>,
+        status_icons: Option<&'a CombatChromeAtlas>,
+        layout: Option<&'a CombatLayout>,
+        w: f32,
+        h: f32,
+        pointer: UiPointer,
+        active_actor: Option<CombatantId>,
+        ally_pick_spec: Option<TargetPickSpec>,
+        elapsed: f32,
+    ) -> (Self, Option<CombatantId>, Option<CombatantId>) {
+        use PartyCardContent::{Artwork, Fill, Gauge, Text, TintedPortrait};
+
+        let players = sim
+            .combatants
+            .iter()
+            .filter(|c| c.side == CombatSide::Player);
+        let player_count = players.clone().count();
+        let mut layer = PartyCardTree::default();
+        let mut picked = None;
+        let mut swap_out_actor = None;
+        if let Some(role_layout) = layout.filter(|_| player_count != 0) {
+            let scale = role_layout.scale(w, h);
+            if let Some((rect, art)) = role_layout.widget_normal_art("PanelRoleState", scale) {
+                let panel = layer.node(
+                    "PanelRoleState",
+                    rect,
+                    Some(Artwork(art, scale[0].min(scale[1]))),
+                );
+                layer.roots.push(panel);
+            }
+            let has_alive_reserve = sim.reserve.iter().any(|r| r.hp > 0);
+            let pulse_phase = ((elapsed / 0.5).floor().max(0.0) as u64) % 2 == 1;
+            let normal = CeguiButtonState::Normal;
+            let authored_rect =
+                |name: &str| find_window_rect(role_layout, name, w, h).map(party_rect);
+            for (idx, c) in players.take(3).enumerate() {
+                let slot = idx + 1;
+                let frame_name = format!("ImageFrame{slot}");
+                // Exact CombatRoleState.xml names: slot 1 = zhangdoukuang, slot 2 = zhangdoukuang2,
+                // slot 3 = touxiangkuang3.
+                let kuang_name = match slot {
+                    1 => "zhangdoukuang".to_string(),
+                    2 => "zhangdoukuang2".to_string(),
+                    _ => format!("touxiangkuang{slot}"),
+                };
+                let role_img_name = format!("ImageRole{slot}");
+                let name_kuang = format!("mingzikuang{slot}");
+                let hp_bar_name = format!("ImageHp{slot}");
+                let rage_bar_name = format!("ImageRage{slot}");
+                let mp_bar_name = format!("ImageMp{slot}");
+                let hp_txt_name = format!("StaticRoleHp{slot}");
+                let rage_txt_name = format!("StaticRoleRage{slot}");
+                let mp_txt_name = format!("StaticRoleMp{slot}");
+                let sub_btn_name = format!("BtnSubstitution{slot}");
+
+                let hit_rect = authored_rect(&frame_name).or_else(|| authored_rect(&kuang_name));
+                let mut card = layer.node(&frame_name, hit_rect.unwrap_or_default(), None);
+                card.set_binding_key(Some(u64::from(c.id)));
+
+                // Circular jade portrait ring + HP/Rage/MP bar backdrop.
+                layer.widget(&mut card, role_layout, &kuang_name, scale, normal, 1.0);
+                // Native 119x138 combat bust portrait from `gy_0.imageset` inside `ImageRole{slot}`,
+                // left-aligned at native aspect (`HorzFormatting = LeftAligned` in CombatRoleState.xml).
+                // Per `pal4_dump.exe` (`0x8b05c0..0x8b0620`), the `*2` variants are costume-change
+                // outfits (`102` Qionghua Tianhe, `104` second Lingsha, `107` second Mengli), not
+                // injured portraits.
+                if let Some(ir) = authored_rect(&role_img_name) {
+                    let bust_name = combat_bust_portrait_name(c.model.as_str(), c.role_slot);
+                    // Scale bust width in the same 800x600 -> (w, h) horizontal space as
+                    // `zhangdoukuang` (`touxiangkuang`, width 119/198 of `ImageRole{slot}`) so
+                    // the portrait centers cleanly inside the cyan ring on 16:9 as well as 4:3.
+                    let bw = ir.width * (119.0 / 198.0);
+                    // Native 0.5s timer (`pal4_dump.exe` `0x54ed56` + `0x5512c0..0x5515be`)
+                    // toggles `[0x8f663c]` for Critical HP pulsing and tints for Dead / Poisons.
+                    let bust = bust_name
+                        .zip(bust_portraits)
+                        .map(|(name, atlas)| atlas.sprite(name))
+                        .filter(|sprite| sprite.texture_id != 0);
+                    if let Some(sprite) = bust {
+                        layer.child(
+                            &mut card,
+                            &role_img_name,
+                            UiRect::new(ir.x, ir.y, bw, ir.height),
+                            Some(TintedPortrait(sprite, role_portrait_tint(c, pulse_phase))),
+                        );
+                    } else if let Some(sprite) = party_portrait(portraits, c) {
+                        let sz = bw.min(ir.height) * 0.72;
+                        layer.child(
+                            &mut card,
+                            &role_img_name,
+                            UiRect::new(
+                                ir.x + (bw - sz) * 0.5,
+                                ir.y + (ir.height - sz) * 0.55,
+                                sz,
+                                sz,
+                            ),
+                            Some(Artwork(UiVisual::Sprite(sprite), 1.)),
                         );
                     }
                 }
-            }
-            // Vertical jade name plaque (`mingzikuang1..3`) + native 17x57 vertical calligraphy
-            // name sprite (`tianhezi`/`lingshazi`/`menlizi`/`murongzi` from `zi_0.imageset`).
-            draw_named_widget(
-                ui,
-                role_layout,
-                &name_kuang,
-                w,
-                h,
-                CeguiButtonState::Normal,
-                1.0,
-            );
-            let name_img = format!("ImgName{slot}");
-            if let Some(nr) = find_window_rect(role_layout, &name_img, w, h) {
-                let zi_name = match c.role_slot {
-                    Some(0) => Some("tianhezi"),
-                    Some(1) => Some("lingshazi"),
-                    Some(2) => Some("menlizi"),
-                    Some(3) => Some("murongzi"),
-                    _ => None,
-                };
-                if let (Some(spr), Some(atlas)) = (zi_name, zi_atlas) {
-                    atlas.draw(ui, spr, nr.x, nr.y, nr.x + nr.w, nr.y + nr.h);
+                // Vertical jade name plaque (`mingzikuang1..3`) + native 17x57 vertical calligraphy
+                // name sprite (`tianhezi`/`lingshazi`/`menlizi`/`murongzi` from `zi_0.imageset`).
+                layer.widget(&mut card, role_layout, &name_kuang, scale, normal, 1.0);
+                let name_img = format!("ImgName{slot}");
+                if let Some(nr) = authored_rect(&name_img) {
+                    let zi_name = match c.role_slot {
+                        Some(0) => Some("tianhezi"),
+                        Some(1) => Some("lingshazi"),
+                        Some(2) => Some("menlizi"),
+                        Some(3) => Some("murongzi"),
+                        _ => None,
+                    };
+                    if let Some(sprite) = zi_name
+                        .zip(zi_atlas)
+                        .map(|(name, atlas)| atlas.sprite(name))
+                        .filter(|sprite| sprite.texture_id != 0)
+                    {
+                        layer.child(
+                            &mut card,
+                            &name_img,
+                            nr,
+                            Some(Artwork(UiVisual::Sprite(sprite), 1.)),
+                        );
+                    }
                 }
-            }
-            if let Some(hr) = hit_rect {
-                let hovered = hr.contains(mx, my);
-                let eligible = ally_pick_spec.is_some_and(|spec| is_valid_pick_target(c, spec));
-                if eligible && hovered {
-                    ui.fill_rect(hr.x, hr.y, hr.x + hr.w, hr.y + 3.0, 0.35, 0.95, 0.55, 1.0);
-                    if clicked {
+                if hit_rect.is_some()
+                    && inclusive_pointer_over(pointer, card.rect)
+                    && ally_pick_spec.is_some_and(|spec| is_valid_pick_target(c, spec))
+                {
+                    let hr = card.rect;
+                    layer.child(
+                        &mut card,
+                        "PartyTargetHighlight",
+                        UiRect::new(hr.x, hr.y, hr.width, 3.0),
+                        Some(Fill([0.35, 0.95, 0.55, 1.0])),
+                    );
+                    if pointer.clicked {
                         picked = Some(c.id);
                     }
                 }
-            }
 
-            // Native reserve substitution button (`BtnSubstitution1..3`).
-            // Per `pal4_dump.exe` `0x57b930`, shown on all 3 active slots (alive or dead)
-            // whenever a player is selecting an action and an alive reserve member exists.
-            if active_actor.is_some() && has_alive_reserve {
-                if let Some(sr) = find_window_rect(role_layout, &sub_btn_name, w, h) {
-                    let hov = sr.contains(mx, my);
-                    let st = if hov && clicked {
-                        CeguiButtonState::Pressed
-                    } else if hov {
-                        CeguiButtonState::Hover
-                    } else {
-                        CeguiButtonState::Normal
-                    };
-                    draw_named_widget(ui, role_layout, &sub_btn_name, w, h, st, 1.0);
-                    if hov && clicked {
-                        *swap_out_actor = Some(c.id);
+                // Native reserve substitution button (`BtnSubstitution1..3`).
+                // Per `pal4_dump.exe` `0x57b930`, shown on all 3 active slots (alive or dead)
+                // whenever a player is selecting an action and an alive reserve member exists.
+                if active_actor.is_some() && has_alive_reserve {
+                    if let Some(sr) = authored_rect(&sub_btn_name) {
+                        let hov = inclusive_pointer_over(pointer, sr);
+                        let st = if hov && pointer.clicked {
+                            CeguiButtonState::Pressed
+                        } else if hov {
+                            CeguiButtonState::Hover
+                        } else {
+                            CeguiButtonState::Normal
+                        };
+                        let mut button = layer.node(
+                            &sub_btn_name,
+                            UiRect::new(
+                                sr.x - card.rect.x,
+                                sr.y - card.rect.y,
+                                sr.width,
+                                sr.height,
+                            ),
+                            None,
+                        );
+                        // This input rectangle is authored separately from the artwork.
+                        if let Some((art_rect, art)) =
+                            role_layout.widget_art(&sub_btn_name, scale, st)
+                        {
+                            let relative = UiRect::new(
+                                art_rect.x - sr.x,
+                                art_rect.y - sr.y,
+                                art_rect.width,
+                                art_rect.height,
+                            );
+                            button.children.push(layer.node(
+                                "SubstitutionArt",
+                                relative,
+                                Some(Artwork(art, scale[0].min(scale[1]))),
+                            ));
+                        }
+                        card.children.push(button);
+                        if hov && pointer.clicked {
+                            swap_out_actor = Some(c.id);
+                        }
                     }
                 }
-            }
 
-            // Live proportional HP / Rage / MP bars using native CEGUI bar artwork.
-            let hp_frac = if c.stats.max_hp > 0 {
-                (c.hp as f32 / c.stats.max_hp as f32).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let rage_frac = (c.rage as f32 / 100.0).clamp(0.0, 1.0);
-            let mp_frac = if c.stats.max_mp > 0 {
-                (c.mp as f32 / c.stats.max_mp as f32).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let hp_rect = draw_named_widget(
-                ui,
-                role_layout,
-                &hp_bar_name,
-                w,
-                h,
-                CeguiButtonState::Normal,
-                hp_frac,
-            );
-            let rage_rect = draw_named_widget(
-                ui,
-                role_layout,
-                &rage_bar_name,
-                w,
-                h,
-                CeguiButtonState::Normal,
-                rage_frac,
-            );
-            let mp_rect = draw_named_widget(
-                ui,
-                role_layout,
-                &mp_bar_name,
-                w,
-                h,
-                CeguiButtonState::Normal,
-                mp_frac,
-            );
+                // Live proportional HP / Rage / MP bars using native CEGUI bar artwork.
+                let hp_frac = if c.stats.max_hp > 0 {
+                    (c.hp as f32 / c.stats.max_hp as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let rage_frac = (c.rage as f32 / 100.0).clamp(0.0, 1.0);
+                let mp_frac = if c.stats.max_mp > 0 {
+                    (c.mp as f32 / c.stats.max_mp as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let hp_rect =
+                    layer.widget(&mut card, role_layout, &hp_bar_name, scale, normal, hp_frac);
+                let rage_rect = layer.widget(
+                    &mut card,
+                    role_layout,
+                    &rage_bar_name,
+                    scale,
+                    normal,
+                    rage_frac,
+                );
+                let mp_rect =
+                    layer.widget(&mut card, role_layout, &mp_bar_name, scale, normal, mp_frac);
 
-            // Native 22x22 status icons from `kuang_0.imageset` rendered inside
-            // `CombatRoleState.xml`'s `ImgStatus{slot}0..9` scaled rects.
-            let mut drew_status_icons = false;
-            if let Some(atlas) = status_icons {
-                for (si, st) in c.statuses.iter().take(10).enumerate() {
-                    let Some(spr) = status_icon_sprite(st) else {
-                        continue;
-                    };
-                    let img_name = format!("ImgStatus{slot}{si}");
-                    if let Some(ir) = find_window_rect(role_layout, &img_name, w, h) {
-                        if atlas.draw(ui, spr, ir.x, ir.y, ir.x + ir.w, ir.y + ir.h) {
+                // Native 22x22 status icons from `kuang_0.imageset` rendered inside
+                // `CombatRoleState.xml`'s `ImgStatus{slot}0..9` scaled rects.
+                let mut drew_status_icons = false;
+                if let Some(atlas) = status_icons {
+                    for (si, st) in c.statuses.iter().take(10).enumerate() {
+                        let Some(spr) = status_icon_sprite(st) else {
+                            continue;
+                        };
+                        let img_name = format!("ImgStatus{slot}{si}");
+                        let sprite = atlas.sprite(spr);
+                        if sprite.texture_id != 0
+                            && let Some(ir) = authored_rect(&img_name)
+                        {
+                            layer.child(
+                                &mut card,
+                                &img_name,
+                                ir,
+                                Some(Artwork(UiVisual::Sprite(sprite), 1.)),
+                            );
                             drew_status_icons = true;
                         }
                     }
                 }
-            }
 
-            // Numeric HP / Rage / MP labels aligned cleanly to the right of the 精/气/神 orbs.
-            if let Some(r) = find_window_rect(role_layout, &hp_txt_name, w, h).or(hp_rect) {
-                ui.text_at_small(
-                    r.x + 6.0,
-                    r.y,
-                    1.0,
-                    0.95,
-                    0.90,
-                    1.0,
-                    &format!("{}/{}", c.hp, c.stats.max_hp),
+                // Numeric HP / Rage / MP labels aligned cleanly to the right of the 精/气/神 orbs.
+                if let Some(r) = authored_rect(&hp_txt_name).or(hp_rect) {
+                    layer.child(
+                        &mut card,
+                        &hp_txt_name,
+                        UiRect { x: r.x + 6.0, ..r },
+                        Some(Text(
+                            format!("{}/{}", c.hp, c.stats.max_hp),
+                            [1.0, 0.95, 0.90, 1.0],
+                            None,
+                        )),
+                    );
+                }
+                if let Some(r) = authored_rect(&rage_txt_name).or(rage_rect) {
+                    layer.child(
+                        &mut card,
+                        &rage_txt_name,
+                        UiRect { x: r.x + 6.0, ..r },
+                        Some(Text(c.rage.to_string(), [1.0, 0.88, 0.55, 1.0], None)),
+                    );
+                }
+                if let Some(r) = authored_rect(&mp_txt_name).or(mp_rect) {
+                    let mut line = format!("{}/{}", c.mp, c.stats.max_mp);
+                    if !drew_status_icons && !c.statuses.is_empty() {
+                        let badges: String = c
+                            .statuses
+                            .iter()
+                            .take(2)
+                            .map(|s| short_status(s.kind))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        line.push_str("  ");
+                        line.push_str(&badges);
+                    }
+                    layer.child(
+                        &mut card,
+                        &mp_txt_name,
+                        UiRect { x: r.x + 6.0, ..r },
+                        Some(Text(line, [0.78, 0.90, 1.0, 1.0], None)),
+                    );
+                }
+                layer.roots.push(card);
+            }
+        } else {
+            let card_w = 218.0;
+            let card_h = 104.0;
+            let gap = 10.0;
+            let total_w =
+                player_count as f32 * card_w + player_count.saturating_sub(1) as f32 * gap;
+            let start_x = (w - total_w - 16.0).max(240.0);
+            let y0 = h - card_h - 14.0;
+
+            for (idx, c) in players.enumerate() {
+                let x0 = start_x + idx as f32 * (card_w + gap);
+                let is_active = active_actor == Some(c.id);
+                let background = if !c.alive() {
+                    [0.10, 0.08, 0.09, 0.72]
+                } else if is_active {
+                    [0.12, 0.16, 0.24, 0.94]
+                } else {
+                    [0.06, 0.09, 0.14, 0.86]
+                };
+                let mut card = layer.node(
+                    "PartyCard",
+                    UiRect::new(x0, y0, card_w, card_h),
+                    Some(Fill(background)),
                 );
-            }
-            if let Some(r) = find_window_rect(role_layout, &rage_txt_name, w, h).or(rage_rect) {
-                ui.text_at_small(r.x + 6.0, r.y, 1.0, 0.88, 0.55, 1.0, &format!("{}", c.rage));
-            }
-            if let Some(r) = find_window_rect(role_layout, &mp_txt_name, w, h).or(mp_rect) {
-                let mut line = format!("{}/{}", c.mp, c.stats.max_mp);
-                if !drew_status_icons && !c.statuses.is_empty() {
+                card.set_binding_key(Some(u64::from(c.id)));
+                let hovered = inclusive_pointer_over(pointer, card.rect);
+                let eligible = ally_pick_spec.is_some_and(|spec| is_valid_pick_target(c, spec));
+                let (line_h, color) = if is_active {
+                    (3.0, [1.0, 0.84, 0.28, 1.0])
+                } else if eligible && hovered {
+                    (3.0, [0.35, 0.95, 0.55, 1.0])
+                } else {
+                    (1.5, [0.62, 0.52, 0.28, 0.75])
+                };
+                layer.child(
+                    &mut card,
+                    "PartyCardEdge",
+                    UiRect::new(x0, y0, card_w, line_h),
+                    Some(Fill(color)),
+                );
+
+                let portrait = party_portrait(portraits, c);
+                if let Some(sprite) = portrait {
+                    layer.child(
+                        &mut card,
+                        "PartyPortrait",
+                        UiRect::new(x0 + 6.0, y0 + 28.0, 52.0, 52.0),
+                        Some(Artwork(UiVisual::Sprite(sprite), 1.)),
+                    );
+                    let border = if is_active {
+                        [1.0, 0.84, 0.28, 1.0]
+                    } else {
+                        [0.55, 0.48, 0.30, 0.85]
+                    };
+                    for y in [27.0, 80.0] {
+                        layer.child(
+                            &mut card,
+                            "PartyPortraitEdge",
+                            UiRect::new(x0 + 5.0, y0 + y, 54.0, 1.0),
+                            Some(Fill(border)),
+                        );
+                    }
+                }
+
+                let name_line = format!(
+                    "{} Lv.{}{}",
+                    c.name,
+                    c.stats.level,
+                    if c.defending { " [防]" } else { "" }
+                );
+                let name_col = if c.alive() {
+                    [0.96, 0.96, 1.0, 1.0]
+                } else {
+                    [0.6, 0.45, 0.45, 1.0]
+                };
+                layer.child(
+                    &mut card,
+                    "PartyName",
+                    UiRect::new(x0 + 8.0, y0 + 6.0, card_w - 16.0, 20.0),
+                    Some(Text(name_line, name_col, Some(15.0))),
+                );
+
+                let bx = if portrait.is_some() {
+                    x0 + 64.0
+                } else {
+                    x0 + 8.0
+                };
+                let bw = (x0 + card_w - 8.0 - bx).max(80.0);
+
+                // HP bar (精)
+                let hp_frac = if c.stats.max_hp > 0 {
+                    (c.hp as f32 / c.stats.max_hp as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                layer.child(
+                    &mut card,
+                    "PartyHp",
+                    UiRect::new(bx, y0 + 30.0, bw, 13.0),
+                    Some(Gauge(
+                        hp_frac,
+                        (0.22, 0.78, 0.34),
+                        format!("精 {}/{}", c.hp, c.stats.max_hp),
+                    )),
+                );
+
+                // MP bar (神)
+                let mp_frac = if c.stats.max_mp > 0 {
+                    (c.mp as f32 / c.stats.max_mp as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                layer.child(
+                    &mut card,
+                    "PartyMp",
+                    UiRect::new(bx, y0 + 46.0, bw, 13.0),
+                    Some(Gauge(
+                        mp_frac,
+                        (0.24, 0.56, 0.92),
+                        format!("神 {}/{}", c.mp, c.stats.max_mp),
+                    )),
+                );
+
+                // Rage bar (气)
+                let rage_frac = (c.rage as f32 / 100.0).clamp(0.0, 1.0);
+                layer.child(
+                    &mut card,
+                    "PartyRage",
+                    UiRect::new(bx, y0 + 64.0, bw, 12.0),
+                    Some(Gauge(
+                        rage_frac,
+                        (0.95, 0.62, 0.16),
+                        format!("气 {}/100", c.rage),
+                    )),
+                );
+
+                // Status badges
+                if !c.statuses.is_empty() {
                     let badges: String = c
                         .statuses
                         .iter()
-                        .take(2)
+                        .take(3)
                         .map(|s| short_status(s.kind))
                         .collect::<Vec<_>>()
                         .join(" ");
-                    line.push_str("  ");
-                    line.push_str(&badges);
+                    layer.child(
+                        &mut card,
+                        "PartyStatusBadges",
+                        UiRect::new(bx, y0 + 82.0, bw, 16.0),
+                        Some(Text(badges, [0.95, 0.85, 0.45, 1.0], None)),
+                    );
                 }
-                ui.text_at_small(r.x + 6.0, r.y, 0.78, 0.90, 1.0, 1.0, &line);
+
+                if eligible && hovered && pointer.clicked {
+                    picked = Some(c.id);
+                }
+                layer.roots.push(card);
             }
         }
-        return picked;
+
+        let tree = UiTree::from_roots(layer.roots);
+        let frame = tree.artwork_frame([0.; 2], 1., None, None);
+        (
+            Self {
+                tree,
+                frame,
+                content: layer.content,
+                _layout: layout,
+                _portraits: portraits,
+                _atlases: [bust_portraits, zi_atlas, status_icons],
+            },
+            picked,
+            swap_out_actor,
+        )
     }
 
-    let card_w = 218.0;
-    let card_h = 104.0;
-    let gap = 10.0;
-    let total_w = players.len() as f32 * card_w + (players.len().saturating_sub(1)) as f32 * gap;
-    let start_x = (w - total_w - 16.0).max(240.0);
-    let y0 = h - card_h - 14.0;
-    let mut picked = None;
+    fn paint(&self, ui: &ComRc<IUiHost>) {
+        self.tree
+            .paint_frame_with(ui, &self.frame, &|surface, ctx| {
+                let UiRect {
+                    x,
+                    y,
+                    width: w,
+                    height: h,
+                } = ctx.bounds;
+                match &self.content[ctx.id as usize] {
+                    Some(PartyCardContent::Artwork(visual, scale)) => {
+                        draw_visual_scaled(surface, visual, ctx.bounds, *scale)
+                    }
+                    Some(PartyCardContent::TintedPortrait(sprite, [r, g, b, a])) => {
+                        let [u0, v0, u1, v1] = sprite.uv;
+                        ui.image_rect_tinted(
+                            sprite.texture_id,
+                            x,
+                            y,
+                            x + w,
+                            y + h,
+                            u0,
+                            v0,
+                            u1,
+                            v1,
+                            *r,
+                            *g,
+                            *b,
+                            *a,
+                        );
+                    }
+                    Some(PartyCardContent::Fill([r, g, b, a])) => {
+                        ui.fill_rect(x, y, x + w, y + h, *r, *g, *b, *a)
+                    }
+                    Some(PartyCardContent::Text(text, [r, g, b, a], size)) => {
+                        if let Some(size) = size {
+                            ui.text_at_size(x, y, *size, *r, *g, *b, *a, text);
+                        } else {
+                            ui.text_at_small(x, y, *r, *g, *b, *a, text);
+                        }
+                    }
+                    Some(PartyCardContent::Gauge(fill, color, label)) => {
+                        draw_stat_bar(ui, x, y, w, h, *fill, *color, label)
+                    }
+                    None => {}
+                }
+            });
+    }
+}
 
-    for (idx, c) in players.iter().enumerate() {
-        let x0 = start_x + idx as f32 * (card_w + gap);
-        let is_active = active_actor == Some(c.id);
-        let hovered = mx >= x0 && mx <= x0 + card_w && my >= y0 && my <= y0 + card_h;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RootCommand {
+    Attack,
+    Magic,
+    Stunt,
+    Item,
+    Defend,
+    Flee,
+    Swap,
+    Auto,
+    Quick,
+}
 
-        let (br, bg, bb, ba) = if !c.alive() {
-            (0.10, 0.08, 0.09, 0.72)
-        } else if is_active {
-            (0.12, 0.16, 0.24, 0.94)
-        } else {
-            (0.06, 0.09, 0.14, 0.86)
-        };
-        ui.fill_rect(x0, y0, x0 + card_w, y0 + card_h, br, bg, bb, ba);
-        let eligible = ally_pick_spec.is_some_and(|spec| is_valid_pick_target(c, spec));
-        if is_active {
-            ui.fill_rect(x0, y0, x0 + card_w, y0 + 3.0, 1.0, 0.84, 0.28, 1.0);
-        } else if eligible && hovered {
-            ui.fill_rect(x0, y0, x0 + card_w, y0 + 3.0, 0.35, 0.95, 0.55, 1.0);
-        } else {
-            ui.fill_rect(x0, y0, x0 + card_w, y0 + 1.5, 0.62, 0.52, 0.28, 0.75);
+impl RootCommand {
+    fn apply(self, hud: &mut CombatHudState, actor: CombatantId) -> Option<CombatUiAction> {
+        match self {
+            Self::Attack => {
+                hud.set_submenu(CommandSubmenu::SelectTarget(PendingTargetAction::Attack))
+            }
+            Self::Magic => hud.submenu = CommandSubmenu::Magic,
+            Self::Stunt => hud.submenu = CommandSubmenu::Stunt,
+            Self::Item => hud.submenu = CommandSubmenu::Item,
+            Self::Swap => hud.submenu = CommandSubmenu::Swap,
+            Self::Defend => {
+                return Some(CombatUiAction::SubmitCommand(actor, CombatCommand::Defend));
+            }
+            Self::Flee => return Some(CombatUiAction::SubmitCommand(actor, CombatCommand::Flee)),
+            Self::Auto => return Some(CombatUiAction::ToggleAuto),
+            Self::Quick => return Some(CombatUiAction::RunQuickCombat),
         }
+        None
+    }
 
-        let drew_portrait =
-            portraits.is_some_and(|atlas| atlas.draw_portrait(ui, c, x0 + 6.0, y0 + 28.0, 52.0));
-        if drew_portrait {
-            let border = if is_active {
-                (1.0, 0.84, 0.28, 1.0)
-            } else {
-                (0.55, 0.48, 0.30, 0.85)
+    fn submits(self) -> bool {
+        matches!(self, Self::Defend | Self::Flee | Self::Auto | Self::Quick)
+    }
+}
+
+const FALLBACK_COMMANDS: [(RootCommand, &str); 9] = [
+    (RootCommand::Attack, "攻击 [Space]"),
+    (RootCommand::Magic, "仙术"),
+    (RootCommand::Stunt, "特技"),
+    (RootCommand::Item, "物品"),
+    (RootCommand::Defend, "防御 [D]"),
+    (RootCommand::Flee, "逃跑 [F]"),
+    (RootCommand::Swap, "换人"),
+    (RootCommand::Auto, "自动 [A]"),
+    (RootCommand::Quick, "速战 [Q]"),
+];
+
+struct PreparedFallbackConsole<'a> {
+    tree: UiTree,
+    frame: UiTreeFrame,
+    title: String,
+    auto_fight: bool,
+    chrome: Option<UiSprite>,
+    _atlas: Option<&'a CombatChromeAtlas>,
+}
+
+impl<'a> PreparedFallbackConsole<'a> {
+    fn prepare(
+        sim: &BattleSimulation,
+        actor: &Combatant,
+        chrome: Option<&'a CombatChromeAtlas>,
+        h: f32,
+        pointer: UiPointer,
+    ) -> (Self, Option<RootCommand>) {
+        let panel = UiRect::new(16., h - 184. - 14., 212., 184.);
+        let mut root = UiNode::new(0, "CombatCommandConsole", panel, ControlKind::Panel);
+        root.custom_paint = true;
+        let mut selected = None;
+        let mut hovered = None;
+        for (i, (command, label)) in FALLBACK_COMMANDS.into_iter().enumerate() {
+            let enabled = match command {
+                RootCommand::Magic => !actor.magics.is_empty() && actor.can_use_magic(),
+                RootCommand::Stunt => !actor.stunts.is_empty() && actor.can_use_stunt(),
+                RootCommand::Item => actor.can_use_item(),
+                RootCommand::Flee => sim.config.allow_flee,
+                RootCommand::Swap => sim.reserve.iter().any(|r| r.hp > 0),
+                RootCommand::Quick => sim.can_quick_combat(),
+                RootCommand::Attack | RootCommand::Defend | RootCommand::Auto => true,
             };
-            ui.fill_rect(
-                x0 + 5.0,
-                y0 + 27.0,
-                x0 + 59.0,
-                y0 + 28.0,
-                border.0,
-                border.1,
-                border.2,
-                border.3,
+            let bounds = UiRect::new(
+                8. + (i % 2) as f32 * 102.,
+                24. + (i / 2) as f32 * 32.,
+                if command == RootCommand::Quick {
+                    196.
+                } else {
+                    94.
+                },
+                26.,
             );
-            ui.fill_rect(
-                x0 + 5.0,
-                y0 + 80.0,
-                x0 + 59.0,
-                y0 + 81.0,
-                border.0,
-                border.1,
-                border.2,
-                border.3,
-            );
+            let id = (i + 1) as u32;
+            let mut node = UiNode::new(id, label, bounds, ControlKind::Static);
+            node.enabled = enabled;
+            node.custom_paint = true;
+            root.children.push(node);
+            let hit = ScreenRect {
+                x: panel.x + bounds.x,
+                y: panel.y + bounds.y,
+                w: bounds.width,
+                h: bounds.height,
+            };
+            if enabled && hit.contains(pointer.x, pointer.y) {
+                hovered = Some(id);
+                if pointer.clicked {
+                    selected = Some(command);
+                    // Immediate commands end the outgoing fallback panel at the pressed button.
+                    if command.submits() {
+                        break;
+                    }
+                }
+            }
         }
-
-        let name_line = format!(
-            "{} Lv.{}{}",
-            c.name,
-            c.stats.level,
-            if c.defending { " [防]" } else { "" }
-        );
-        let name_col = if c.alive() {
-            (0.96, 0.96, 1.0)
-        } else {
-            (0.6, 0.45, 0.45)
-        };
-        ui.text_at_size(
-            x0 + 8.0,
-            y0 + 6.0,
-            15.0,
-            name_col.0,
-            name_col.1,
-            name_col.2,
-            1.0,
-            &name_line,
-        );
-
-        let bx = if drew_portrait { x0 + 64.0 } else { x0 + 8.0 };
-        let bw = (x0 + card_w - 8.0 - bx).max(80.0);
-
-        // HP bar (精)
-        let hp_frac = if c.stats.max_hp > 0 {
-            (c.hp as f32 / c.stats.max_hp as f32).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        draw_stat_bar(
-            ui,
-            bx,
-            y0 + 30.0,
-            bw,
-            13.0,
-            hp_frac,
-            (0.22, 0.78, 0.34),
-            &format!("精 {}/{}", c.hp, c.stats.max_hp),
-        );
-
-        // MP bar (神)
-        let mp_frac = if c.stats.max_mp > 0 {
-            (c.mp as f32 / c.stats.max_mp as f32).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        draw_stat_bar(
-            ui,
-            bx,
-            y0 + 46.0,
-            bw,
-            13.0,
-            mp_frac,
-            (0.24, 0.56, 0.92),
-            &format!("神 {}/{}", c.mp, c.stats.max_mp),
-        );
-
-        // Rage bar (气)
-        let rage_frac = (c.rage as f32 / 100.0).clamp(0.0, 1.0);
-        draw_stat_bar(
-            ui,
-            bx,
-            y0 + 64.0,
-            bw,
-            12.0,
-            rage_frac,
-            (0.95, 0.62, 0.16),
-            &format!("气 {}/100", c.rage),
-        );
-
-        // Status badges
-        if !c.statuses.is_empty() {
-            let badges: String = c
-                .statuses
-                .iter()
-                .take(3)
-                .map(|s| short_status(s.kind))
-                .collect::<Vec<_>>()
-                .join(" ");
-            ui.text_at_small(bx, y0 + 82.0, 0.95, 0.85, 0.45, 1.0, &badges);
-        }
-
-        if eligible && hovered && clicked {
-            picked = Some(c.id);
-        }
+        let tree = UiTree::from_roots(vec![root]);
+        let frame = tree.artwork_frame([0.; 2], 1., hovered, None);
+        let art = chrome
+            .map(|atlas| atlas.sprite("zhangdoukuan"))
+            .filter(|sprite| sprite.texture_id != 0);
+        (
+            Self {
+                tree,
+                frame,
+                title: format!("{} 的行动", actor.name),
+                auto_fight: sim.config.auto_fight,
+                chrome: art,
+                _atlas: chrome,
+            },
+            selected,
+        )
     }
 
-    picked
+    fn paint(&self, ui: &ComRc<IUiHost>) {
+        self.tree
+            .paint_frame_with(ui, &self.frame, &|surface, ctx| {
+                let UiRect {
+                    x,
+                    y,
+                    width: w,
+                    height: h,
+                } = ctx.bounds;
+                if ctx.id == 0 {
+                    if let Some(sprite) = self.chrome {
+                        surface.draw_sprite(sprite, UiRect::new(x - 8., y - 8., w + 16., h + 16.));
+                    }
+                    ui.fill_rect(
+                        x + 4.,
+                        y + 4.,
+                        x + w - 4.,
+                        y + h - 4.,
+                        0.05,
+                        0.08,
+                        0.14,
+                        if self.chrome.is_some() { 0.76 } else { 0.90 },
+                    );
+                    if self.chrome.is_none() {
+                        ui.fill_rect(x, y, x + w, y + 2., 0.95, 0.78, 0.28, 1.);
+                    }
+                    ui.text_at_small(x + 8., y + 5., 1., 0.92, 0.65, 1., &self.title);
+                } else {
+                    let (command, label) = FALLBACK_COMMANDS[ctx.id as usize - 1];
+                    paint_flat_button(
+                        ui,
+                        ctx.bounds,
+                        label,
+                        ctx.enabled,
+                        ctx.hovered,
+                        command == RootCommand::Auto && self.auto_fight,
+                    );
+                }
+            });
+    }
+}
+
+fn prepare_native_console<'a>(
+    ui: &ComRc<IUiHost>,
+    layout: &'a CombatLayout,
+    sim: &BattleSimulation,
+    actor: &Combatant,
+    [w, h]: [f32; 2],
+    pointer: UiPointer,
+) -> (PreparedCombatLayout<'a>, Vec<UiEvent>, Option<RootCommand>) {
+    let has_combat_magic = actor.magics.iter().any(|id| {
+        sim.gameplay
+            .magics
+            .get(id)
+            .is_some_and(|m| is_combat_selectable_ai_cmd_type(m.ai_cmd_type))
+    });
+    let has_combat_stunt = actor.stunts.iter().any(|id| {
+        sim.gameplay
+            .stunts
+            .get(id)
+            .is_some_and(|s| is_combat_selectable_ai_cmd_type(s.ai_cmd_type))
+    });
+    let buttons = [
+        ("BtnAttack", RootCommand::Attack, true),
+        (
+            "BtnMagic",
+            RootCommand::Magic,
+            has_combat_magic && actor.can_use_magic(),
+        ),
+        (
+            "BtnStunt",
+            RootCommand::Stunt,
+            has_combat_stunt && actor.can_use_stunt(),
+        ),
+        ("BtnArticle", RootCommand::Item, actor.can_use_item()),
+        ("BtnDefend", RootCommand::Defend, true),
+        ("BtnFlee", RootCommand::Flee, sim.config.allow_flee),
+    ];
+    let (frame, events) = layout.prepare_interactive(ui, w, h, press_activation(pointer), |tree| {
+        for node in tree.roots_mut() {
+            if node.name.eq_ignore_ascii_case("StaticControlPanel") {
+                node.visible = true;
+            } else if let Some(&(_, _, enabled)) = buttons
+                .iter()
+                .find(|&(name, _, _)| node.name.eq_ignore_ascii_case(name))
+            {
+                node.visible = true;
+                node.enabled = enabled;
+            } else {
+                node.visible = false;
+            }
+        }
+    });
+    let command = events.iter().find_map(|event| {
+        let UiEvent::Clicked { name, .. } = event else {
+            return None;
+        };
+        buttons
+            .iter()
+            .find(|&(button, _, _)| name.eq_ignore_ascii_case(button))
+            .map(|&(_, command, _)| command)
+    });
+    (frame, events, command)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ReservePickerAction {
+    Close,
+    Select(usize),
+}
+
+struct PreparedReservePicker<'a> {
+    tree: UiTree,
+    frame: UiTreeFrame,
+    labels: Vec<String>,
+    _chrome: Option<&'a CombatChromeAtlas>,
+}
+
+impl<'a> PreparedReservePicker<'a> {
+    fn prepare(
+        reserve: &[super::state::ReserveMember],
+        chrome: Option<&'a CombatChromeAtlas>,
+        x: f32,
+        h: f32,
+        pointer: UiPointer,
+    ) -> (Self, Option<ReservePickerAction>) {
+        let panel = UiRect::new(x, h - 184., 250., 170.);
+        let mut root = UiNode::new(0, "Combat reserve picker", panel, ControlKind::Panel);
+        root.custom_paint = true;
+        if let Some(atlas) = chrome {
+            root.visual = atlas.nine_slice_visual("zhandoukuang", panel, 45., 17.);
+        }
+        let mut action = None;
+        let mut hovered = None;
+        let mut push = |id, name, local: UiRect, enabled| {
+            let mut node = UiNode::new(id, name, local, ControlKind::Static);
+            node.enabled = enabled;
+            node.custom_paint = true;
+            root.children.push(node);
+            let screen = UiRect::new(
+                panel.x + local.x,
+                panel.y + local.y,
+                local.width,
+                local.height,
+            );
+            let over = enabled && inclusive_pointer_over(pointer, screen);
+            if over {
+                hovered = Some(id);
+            }
+            over && pointer.clicked
+        };
+        if push(1, "Reserve return", UiRect::new(188., 4., 54., 20.), true) {
+            action = Some(ReservePickerAction::Close);
+        }
+        let mut labels = Vec::new();
+        for (i, member) in reserve.iter().enumerate() {
+            labels.push(format!(
+                "{}  精:{}/{}",
+                member.name, member.hp, member.stats.max_hp
+            ));
+            let rect = UiRect::new(8., 30. + i as f32 * 30., 234., 26.);
+            if push(i as u32 + 2, "Reserve role", rect, member.hp > 0) {
+                action = Some(ReservePickerAction::Select(member.role_slot));
+                break;
+            }
+        }
+        if reserve.is_empty() {
+            push(
+                2,
+                "Empty reserve list",
+                UiRect::new(12., 30., 0., 0.),
+                false,
+            );
+        }
+        let tree = UiTree::from_roots(vec![root]);
+        let frame = tree.artwork_frame([0.; 2], 1., hovered, None);
+        (
+            Self {
+                tree,
+                frame,
+                labels,
+                _chrome: chrome,
+            },
+            action,
+        )
+    }
+
+    fn paint(&self, ui: &ComRc<IUiHost>) {
+        self.tree
+            .paint_frame_with(ui, &self.frame, &|_, ctx| match ctx.id {
+                0 => {
+                    let UiRect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    } = ctx.bounds;
+                    if self._chrome.is_none() {
+                        ui.fill_rect(x, y, x + width, y + height, 0.05, 0.08, 0.14, 0.94);
+                    }
+                    ui.text_at_small(x + 14., y + 10., 0.72, 0.92, 1., 1., "选择替补角色");
+                }
+                1 => paint_flat_button(ui, ctx.bounds, "返回", true, ctx.hovered, false),
+                2 if self.labels.is_empty() => ui.text_at_small(
+                    ctx.bounds.x,
+                    ctx.bounds.y,
+                    0.65,
+                    0.68,
+                    0.74,
+                    1.,
+                    "(无替补成员)",
+                ),
+                id => paint_flat_button(
+                    ui,
+                    ctx.bounds,
+                    &self.labels[id as usize - 2],
+                    ctx.enabled,
+                    ctx.hovered,
+                    false,
+                ),
+            });
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2347,17 +3432,12 @@ fn render_command_panel(
     pointer: UiPointer,
     cancel: bool,
     hud: &mut CombatHudState,
+    inspection: &mut CombatInspection<'_>,
 ) -> Option<CombatUiAction> {
     let actor = sim.combatant(actor_id)?;
     let x0 = 16.0;
-    let panel_w = 212.0;
-    let UiPointer {
-        x: mx,
-        y: my,
-        clicked,
-        ..
-    } = pointer;
-    let pointer_moved = hud.last_list_pointer.replace((mx, my)) != Some((mx, my));
+    let position = (pointer.x, pointer.y);
+    let pointer_moved = hud.last_list_pointer.replace(position) != Some(position);
 
     // Right-click cancels any open combat submenu back to the root action console.
     if hud.submenu != CommandSubmenu::Root && cancel {
@@ -2367,264 +3447,30 @@ fn render_command_panel(
 
     match hud.submenu {
         CommandSubmenu::Root => {
-            // Native CEGUI CombatActionConsoleWindow.xml radial 6-button console when loaded.
             if let Some(console_layout) =
                 hud.layouts.as_ref().and_then(|l| l.action_console.as_ref())
             {
-                let has_combat_magic = actor.magics.iter().any(|&mid| {
-                    sim.gameplay
-                        .magics
-                        .get(&mid)
-                        .is_some_and(|m| is_combat_selectable_ai_cmd_type(m.ai_cmd_type))
-                });
-                let has_combat_stunt = actor.stunts.iter().any(|&sid| {
-                    sim.gameplay
-                        .stunts
-                        .get(&sid)
-                        .is_some_and(|s| is_combat_selectable_ai_cmd_type(s.ai_cmd_type))
-                });
-                let btns: [(&str, bool); 6] = [
-                    ("BtnAttack", true),
-                    ("BtnMagic", has_combat_magic && actor.can_use_magic()),
-                    ("BtnStunt", has_combat_stunt && actor.can_use_stunt()),
-                    ("BtnArticle", actor.can_use_item()),
-                    ("BtnDefend", true),
-                    ("BtnFlee", sim.config.allow_flee),
-                ];
-                let events = console_layout.render_interactive(
-                    ui,
-                    w,
-                    h,
-                    press_activation(pointer),
-                    |tree| {
-                        for node in tree.roots_mut() {
-                            if node.name.eq_ignore_ascii_case("StaticControlPanel") {
-                                node.visible = true;
-                            } else if let Some(&(_, enabled)) = btns
-                                .iter()
-                                .find(|&&(n, _)| node.name.eq_ignore_ascii_case(n))
-                            {
-                                node.visible = true;
-                                node.enabled = enabled;
-                            } else {
-                                node.visible = false;
-                            }
-                        }
-                    },
-                );
-                for ev in events {
-                    let UiEvent::Clicked { name, .. } = ev else {
-                        continue;
-                    };
-                    if name.eq_ignore_ascii_case("BtnAttack") {
-                        hud.set_submenu(CommandSubmenu::SelectTarget(PendingTargetAction::Attack));
-                    } else if name.eq_ignore_ascii_case("BtnMagic") {
-                        hud.submenu = CommandSubmenu::Magic;
-                    } else if name.eq_ignore_ascii_case("BtnStunt") {
-                        hud.submenu = CommandSubmenu::Stunt;
-                    } else if name.eq_ignore_ascii_case("BtnArticle") {
-                        hud.submenu = CommandSubmenu::Item;
-                    } else if name.eq_ignore_ascii_case("BtnDefend") {
-                        return Some(CombatUiAction::SubmitCommand(
-                            actor_id,
-                            CombatCommand::Defend,
-                        ));
-                    } else if name.eq_ignore_ascii_case("BtnFlee") {
-                        return Some(CombatUiAction::SubmitCommand(actor_id, CombatCommand::Flee));
+                let (frame, events, command) =
+                    prepare_native_console(ui, console_layout, sim, actor, [w, h], pointer);
+                for event in events {
+                    if let UiEvent::SoundRequested { sound_id } = event {
+                        radiance::ui::UiSurface::play_sound(ui, sound_id);
                     }
                 }
-
-                // Native `CombatActionConsoleWindow.xml` has no text header or extra imgui
-                // buttons around the radial petal wheel (`BtnSubstitution1..3` in
-                // `CombatRoleState.xml` handles Swap; `A`/`R`/`Q` keys handle Auto/Quick).
-                return None;
+                frame.paint(ui);
+                frame.inspect(inspection, "commands");
+                drop(frame);
+                return command.and_then(|command| command.apply(hud, actor_id));
             }
 
-            let panel_h = 184.0;
-            let y0 = h - panel_h - 14.0;
-            let drew_chrome = hud.chrome.as_ref().is_some_and(|ch| {
-                ch.draw(
-                    ui,
-                    "zhangdoukuan",
-                    x0 - 8.0,
-                    y0 - 8.0,
-                    x0 + panel_w + 8.0,
-                    y0 + panel_h + 8.0,
-                )
-            });
-            ui.fill_rect(
-                x0 + 4.0,
-                y0 + 4.0,
-                x0 + panel_w - 4.0,
-                y0 + panel_h - 4.0,
-                0.05,
-                0.08,
-                0.14,
-                if drew_chrome { 0.76 } else { 0.90 },
-            );
-            if !drew_chrome {
-                ui.fill_rect(x0, y0, x0 + panel_w, y0 + 2.0, 0.95, 0.78, 0.28, 1.0);
-            }
-            ui.text_at_small(
-                x0 + 8.0,
-                y0 + 5.0,
-                1.0,
-                0.92,
-                0.65,
-                1.0,
-                &format!("{} 的行动", actor.name),
-            );
-
-            let bw = 94.0;
-            let bh = 26.0;
-            let gx = 8.0;
-            let gy = 6.0;
-            let bx0 = x0 + 8.0;
-            let bx1 = bx0 + bw + gx;
-            let by0 = y0 + 24.0;
-
-            if draw_button(
-                ui,
-                bx0,
-                by0,
-                bw,
-                bh,
-                "攻击 [Space]",
-                mx,
-                my,
-                clicked,
-                true,
-                false,
-            ) {
-                hud.set_submenu(CommandSubmenu::SelectTarget(PendingTargetAction::Attack));
-            }
-            if draw_button(
-                ui,
-                bx1,
-                by0,
-                bw,
-                bh,
-                "仙术",
-                mx,
-                my,
-                clicked,
-                !actor.magics.is_empty() && actor.can_use_magic(),
-                false,
-            ) {
-                hud.submenu = CommandSubmenu::Magic;
-            }
-            if draw_button(
-                ui,
-                bx0,
-                by0 + bh + gy,
-                bw,
-                bh,
-                "特技",
-                mx,
-                my,
-                clicked,
-                !actor.stunts.is_empty() && actor.can_use_stunt(),
-                false,
-            ) {
-                hud.submenu = CommandSubmenu::Stunt;
-            }
-            if draw_button(
-                ui,
-                bx1,
-                by0 + bh + gy,
-                bw,
-                bh,
-                "物品",
-                mx,
-                my,
-                clicked,
-                actor.can_use_item(),
-                false,
-            ) {
-                hud.submenu = CommandSubmenu::Item;
-            }
-            if draw_button(
-                ui,
-                bx0,
-                by0 + (bh + gy) * 2.0,
-                bw,
-                bh,
-                "防御 [D]",
-                mx,
-                my,
-                clicked,
-                true,
-                false,
-            ) {
-                return Some(CombatUiAction::SubmitCommand(
-                    actor_id,
-                    CombatCommand::Defend,
-                ));
-            }
-            if draw_button(
-                ui,
-                bx1,
-                by0 + (bh + gy) * 2.0,
-                bw,
-                bh,
-                "逃跑 [F]",
-                mx,
-                my,
-                clicked,
-                sim.config.allow_flee,
-                false,
-            ) {
-                return Some(CombatUiAction::SubmitCommand(actor_id, CombatCommand::Flee));
-            }
-            let has_alive_reserve = sim.reserve.iter().any(|r| r.hp > 0);
-            if draw_button(
-                ui,
-                bx0,
-                by0 + (bh + gy) * 3.0,
-                bw,
-                bh,
-                "换人",
-                mx,
-                my,
-                clicked,
-                has_alive_reserve,
-                false,
-            ) {
-                hud.submenu = CommandSubmenu::Swap;
-            }
-            if draw_button(
-                ui,
-                bx1,
-                by0 + (bh + gy) * 3.0,
-                bw,
-                bh,
-                "自动 [A]",
-                mx,
-                my,
-                clicked,
-                true,
-                sim.config.auto_fight,
-            ) {
-                return Some(CombatUiAction::ToggleAuto);
-            }
-            if draw_button(
-                ui,
-                bx0,
-                by0 + (bh + gy) * 4.0,
-                bw * 2.0 + gx,
-                bh,
-                "速战 [Q]",
-                mx,
-                my,
-                clicked,
-                sim.can_quick_combat(),
-                false,
-            ) {
-                return Some(CombatUiAction::RunQuickCombat);
-            }
-            None
+            let (frame, command) =
+                PreparedFallbackConsole::prepare(sim, actor, hud.chrome.as_ref(), h, pointer);
+            frame.paint(ui);
+            inspection.layer("commands", &frame.tree, &frame.frame);
+            command.and_then(|command| command.apply(hud, actor_id))
         }
         CommandSubmenu::Magic => {
+            inspection.blocker("magic");
             let has_magic_in_elem = |elem: usize| -> bool {
                 actor.magics.iter().any(|&mid| {
                     sim.gameplay.magics.get(&mid).is_some_and(|m| {
@@ -2646,15 +3492,9 @@ fn render_command_panel(
             }
             hud.magic_element_filter = Some(active_elem);
             let magic_layout = hud.layouts.as_ref().and_then(|l| l.magic_select.as_ref());
-            let (list_rect, desc_rect, using_cegui) = if let Some(ml) = magic_layout {
-                draw_layout_filtered(ui, ml, w, h, |n| {
-                    n.starts_with("Edit")
-                        || n == "List"
-                        || matches!(
-                            n,
-                            "BtnWater" | "BtnFire" | "BtnThunder" | "BtnAir" | "BtnEarth"
-                        )
-                });
+            let kind = CombatSelectorKind::Magic;
+            let fallback = kind.fallback_list(x0, h);
+            let (header, list_rect, desc_rect) = if let Some(ml) = magic_layout {
                 // Native 5-element filter tabs (`BtnWater`..`BtnEarth`); empty tabs are disabled
                 // (`CombatMagicSelectWindow::setTab` at `0x552520`).
                 let elem_btns = [
@@ -2665,11 +3505,13 @@ fn render_command_panel(
                     ("BtnEarth", 4),
                 ]
                 .map(|(name, elem)| (name, elem, has_magic_in_elem(elem)));
-                match hud
-                    .tabs
-                    .paint(ui, ml, [w, h], pointer, &elem_btns, Some(active_elem))
-                {
+                let (chrome, action) =
+                    hud.tabs
+                        .prepare(ui, ml, [w, h], pointer, &elem_btns, Some(active_elem));
+                match action {
                     Some(CombatTabAction::Close) => {
+                        chrome.paint(ui);
+                        chrome.inspect(inspection);
                         hud.set_submenu(CommandSubmenu::Root);
                         return None;
                     }
@@ -2682,40 +3524,18 @@ fn render_command_panel(
                 }
                 let r = find_window_rect(ml, "List", w, h)
                     .or_else(|| find_window_rect(ml, "WinSelect1", w, h))
-                    .unwrap_or(ScreenRect {
-                        x: x0 + 8.0,
-                        y: h - 206.0,
-                        w: 234.0,
-                        h: 186.0,
-                    });
+                    .unwrap_or(fallback);
                 let dr = find_window_rect(ml, "EditDescription", w, h);
-                (r, dr, true)
+                (PreparedSelectorHeader::Native(chrome), r, dr)
             } else {
-                let r = ScreenRect {
-                    x: x0 + 8.0,
-                    y: h - 206.0,
-                    w: 234.0,
-                    h: 186.0,
-                };
-                ui.fill_rect(x0, h - 234.0, x0 + 250.0, h - 14.0, 0.05, 0.08, 0.14, 0.86);
-                ui.text_at_small(x0 + 8.0, h - 228.0, 0.65, 0.88, 1.0, 1.0, "选择仙术");
-                if draw_button(
-                    ui,
-                    x0 + 188.0,
-                    h - 230.0,
-                    54.0,
-                    20.0,
-                    "返回",
-                    mx,
-                    my,
-                    clicked,
-                    true,
-                    false,
-                ) {
+                let (panel, close) = PreparedFallbackSelector::prepare(kind, fallback, pointer);
+                if close {
+                    panel.paint(ui);
+                    inspection.layer("selector_header", &panel.tree, &panel.frame);
                     hud.set_submenu(CommandSubmenu::Root);
                     return None;
                 }
-                (r, None, false)
+                (PreparedSelectorHeader::Fallback(panel), fallback, None)
             };
             let active_elem = hud.magic_element_filter.unwrap_or(active_elem);
             let sealed = actor.has_status(StatusKind::Seal);
@@ -2753,7 +3573,7 @@ fn render_command_panel(
                 .collect();
             let nav_delta = std::mem::take(&mut hud.submenu_nav_delta);
             let kb_confirm = std::mem::take(&mut hud.submenu_confirm);
-            let (picked_idx, hovered_idx) = render_scrollable_list(
+            let (list_frame, picked_idx, hovered_idx) = prepare_scrollable_list(
                 ui,
                 list_rect.x,
                 list_rect.y,
@@ -2773,39 +3593,15 @@ fn render_command_panel(
             let desc_idx = hovered_idx.or_else(|| {
                 (!entries.is_empty()).then(|| hud.submenu_selected.min(entries.len() - 1))
             });
-            if let (Some(dr), Some(hi)) = (desc_rect, desc_idx) {
-                let desc = &entries[hi].5;
-                if !desc.is_empty() {
-                    if !using_cegui {
-                        ui.fill_rect(dr.x, dr.y, dr.x + dr.w, dr.y + dr.h, 0.04, 0.07, 0.12, 0.82);
-                        draw_wrapped_description(
-                            ui,
-                            dr.x + 6.0,
-                            dr.y + 4.0,
-                            (dr.w - 12.0).max(40.0),
-                            (dr.h - 6.0).max(16.0),
-                            0.90,
-                            0.94,
-                            0.98,
-                            1.0,
-                            desc,
-                        );
-                    } else {
-                        draw_wrapped_description(
-                            ui,
-                            dr.x + 6.0,
-                            dr.y + 4.0,
-                            (dr.w - 12.0).max(40.0),
-                            (dr.h - 6.0).max(16.0),
-                            0.10,
-                            0.16,
-                            0.24,
-                            0.95,
-                            desc,
-                        );
-                    }
-                }
-            }
+            paint_combat_selector(
+                ui,
+                inspection,
+                header,
+                &list_frame,
+                desc_rect
+                    .zip(desc_idx)
+                    .map(|(r, i)| (r, entries[i].5.as_str())),
+            );
             if let Some(pi) = picked_idx {
                 let (mid, _, _, _, target_code, _) = &entries[pi];
                 if let Some(auto_target) = auto_target_for_code(*target_code) {
@@ -2826,52 +3622,32 @@ fn render_command_panel(
             None
         }
         CommandSubmenu::Stunt => {
+            inspection.blocker("stunt");
             let stunt_layout = hud.layouts.as_ref().and_then(|l| l.stunt_select.as_ref());
-            let (list_rect, desc_rect, using_cegui) = if let Some(sl) = stunt_layout {
-                draw_layout_filtered(ui, sl, w, h, |n| n.starts_with("Edit") || n == "List");
-                if matches!(
-                    hud.tabs.paint::<()>(ui, sl, [w, h], pointer, &[], None),
-                    Some(CombatTabAction::Close)
-                ) {
+            let kind = CombatSelectorKind::Stunt;
+            let fallback = kind.fallback_list(x0, h);
+            let (header, list_rect, desc_rect) = if let Some(sl) = stunt_layout {
+                let (chrome, action) = hud.tabs.prepare::<()>(ui, sl, [w, h], pointer, &[], None);
+                if matches!(action, Some(CombatTabAction::Close)) {
+                    chrome.paint(ui);
+                    chrome.inspect(inspection);
                     hud.set_submenu(CommandSubmenu::Root);
                     return None;
                 }
                 let r = find_window_rect(sl, "List", w, h)
                     .or_else(|| find_window_rect(sl, "WinSelect", w, h))
-                    .unwrap_or(ScreenRect {
-                        x: x0 + 8.0,
-                        y: h - 186.0,
-                        w: 234.0,
-                        h: 166.0,
-                    });
+                    .unwrap_or(fallback);
                 let dr = find_window_rect(sl, "EditDescription", w, h);
-                (r, dr, true)
+                (PreparedSelectorHeader::Native(chrome), r, dr)
             } else {
-                let r = ScreenRect {
-                    x: x0 + 8.0,
-                    y: h - 186.0,
-                    w: 234.0,
-                    h: 166.0,
-                };
-                ui.fill_rect(x0, h - 214.0, x0 + 250.0, h - 14.0, 0.08, 0.07, 0.12, 0.86);
-                ui.text_at_small(x0 + 8.0, h - 208.0, 1.0, 0.80, 0.45, 1.0, "选择特技");
-                if draw_button(
-                    ui,
-                    x0 + 188.0,
-                    h - 210.0,
-                    54.0,
-                    20.0,
-                    "返回",
-                    mx,
-                    my,
-                    clicked,
-                    true,
-                    false,
-                ) {
+                let (panel, close) = PreparedFallbackSelector::prepare(kind, fallback, pointer);
+                if close {
+                    panel.paint(ui);
+                    inspection.layer("selector_header", &panel.tree, &panel.frame);
                     hud.set_submenu(CommandSubmenu::Root);
                     return None;
                 }
-                (r, None, false)
+                (PreparedSelectorHeader::Fallback(panel), fallback, None)
             };
             let forbidden_status = actor.has_status(StatusKind::Forbidden);
             let live_money = state.money() + sim.stolen_money - sim.consumed_money;
@@ -2942,7 +3718,7 @@ fn render_command_panel(
             hud.submenu_tab_delta = 0;
             let nav_delta = std::mem::take(&mut hud.submenu_nav_delta);
             let kb_confirm = std::mem::take(&mut hud.submenu_confirm);
-            let (picked_idx, hovered_idx) = render_scrollable_list(
+            let (list_frame, picked_idx, hovered_idx) = prepare_scrollable_list(
                 ui,
                 list_rect.x,
                 list_rect.y,
@@ -2962,39 +3738,15 @@ fn render_command_panel(
             let desc_idx = hovered_idx.or_else(|| {
                 (!entries.is_empty()).then(|| hud.submenu_selected.min(entries.len() - 1))
             });
-            if let (Some(dr), Some(hi)) = (desc_rect, desc_idx) {
-                let desc = &entries[hi].5;
-                if !desc.is_empty() {
-                    if !using_cegui {
-                        ui.fill_rect(dr.x, dr.y, dr.x + dr.w, dr.y + dr.h, 0.06, 0.05, 0.10, 0.82);
-                        draw_wrapped_description(
-                            ui,
-                            dr.x + 6.0,
-                            dr.y + 4.0,
-                            (dr.w - 12.0).max(40.0),
-                            (dr.h - 6.0).max(16.0),
-                            0.96,
-                            0.92,
-                            0.86,
-                            1.0,
-                            desc,
-                        );
-                    } else {
-                        draw_wrapped_description(
-                            ui,
-                            dr.x + 6.0,
-                            dr.y + 4.0,
-                            (dr.w - 12.0).max(40.0),
-                            (dr.h - 6.0).max(16.0),
-                            0.10,
-                            0.16,
-                            0.24,
-                            0.95,
-                            desc,
-                        );
-                    }
-                }
-            }
+            paint_combat_selector(
+                ui,
+                inspection,
+                header,
+                &list_frame,
+                desc_rect
+                    .zip(desc_idx)
+                    .map(|(r, i)| (r, entries[i].5.as_str())),
+            );
             if let Some(pi) = picked_idx {
                 let (sid, _, _, _, target_code, _) = &entries[pi];
                 if let Some(auto_target) = auto_target_for_code(*target_code) {
@@ -3015,6 +3767,7 @@ fn render_command_panel(
             None
         }
         CommandSubmenu::Item => {
+            inspection.blocker("item");
             let prop_layout = hud
                 .layouts
                 .as_ref()
@@ -3039,22 +3792,21 @@ fn render_command_panel(
             }
             hud.item_category_filter = Some(active_cat);
 
-            let (list_rect, desc_rect, using_cegui) = if let Some(pl) = prop_layout {
-                draw_layout_filtered(ui, pl, w, h, |n| {
-                    n.starts_with("Edit")
-                        || n == "List"
-                        || matches!(n, "BtnCure" | "BtnAuxiliary" | "BtnAttackable")
-                });
+            let kind = CombatSelectorKind::Item;
+            let fallback = kind.fallback_list(x0, h);
+            let (header, list_rect, desc_rect) = if let Some(pl) = prop_layout {
                 // Native 3-category filter tabs (`CombatPropertySelectWindow::setTab` `0x553320`
                 // and `hasUsableItemsInTab` `0x553610`): tab 0 -> Cure(0), tab 1 -> Auxiliary(2),
                 // tab 2 -> Attackable(1). Tabs with zero combat-usable items are disabled.
                 let cat_btns = [("BtnCure", 0i32), ("BtnAuxiliary", 2), ("BtnAttackable", 1)]
                     .map(|(name, cat)| (name, cat, tab_has_items(cat)));
-                match hud
-                    .tabs
-                    .paint(ui, pl, [w, h], pointer, &cat_btns, Some(active_cat))
-                {
+                let (chrome, action) =
+                    hud.tabs
+                        .prepare(ui, pl, [w, h], pointer, &cat_btns, Some(active_cat));
+                match action {
                     Some(CombatTabAction::Close) => {
+                        chrome.paint(ui);
+                        chrome.inspect(inspection);
                         hud.set_submenu(CommandSubmenu::Root);
                         return None;
                     }
@@ -3067,40 +3819,18 @@ fn render_command_panel(
                 }
                 let r = find_window_rect(pl, "List", w, h)
                     .or_else(|| find_window_rect(pl, "WinSelect2", w, h))
-                    .unwrap_or(ScreenRect {
-                        x: x0 + 8.0,
-                        y: h - 206.0,
-                        w: 234.0,
-                        h: 186.0,
-                    });
+                    .unwrap_or(fallback);
                 let dr = find_window_rect(pl, "EditDescription", w, h);
-                (r, dr, true)
+                (PreparedSelectorHeader::Native(chrome), r, dr)
             } else {
-                let r = ScreenRect {
-                    x: x0 + 8.0,
-                    y: h - 206.0,
-                    w: 234.0,
-                    h: 186.0,
-                };
-                ui.fill_rect(x0, h - 234.0, x0 + 250.0, h - 14.0, 0.06, 0.09, 0.10, 0.86);
-                ui.text_at_small(x0 + 8.0, h - 228.0, 0.65, 0.95, 0.72, 1.0, "选择物品");
-                if draw_button(
-                    ui,
-                    x0 + 188.0,
-                    h - 230.0,
-                    54.0,
-                    20.0,
-                    "返回",
-                    mx,
-                    my,
-                    clicked,
-                    true,
-                    false,
-                ) {
+                let (panel, close) = PreparedFallbackSelector::prepare(kind, fallback, pointer);
+                if close {
+                    panel.paint(ui);
+                    inspection.layer("selector_header", &panel.tree, &panel.frame);
                     hud.set_submenu(CommandSubmenu::Root);
                     return None;
                 }
-                (r, None, false)
+                (PreparedSelectorHeader::Fallback(panel), fallback, None)
             };
             let role_slot = actor.role_slot.unwrap_or(0);
             let entries = combat_item_entries_for_tab(sim, state, role_slot, active_cat);
@@ -3116,7 +3846,7 @@ fn render_command_panel(
                 .collect();
             let nav_delta = std::mem::take(&mut hud.submenu_nav_delta);
             let kb_confirm = std::mem::take(&mut hud.submenu_confirm);
-            let (picked_idx, hovered_idx) = render_scrollable_list(
+            let (list_frame, picked_idx, hovered_idx) = prepare_scrollable_list(
                 ui,
                 list_rect.x,
                 list_rect.y,
@@ -3136,39 +3866,15 @@ fn render_command_panel(
             let desc_idx = hovered_idx.or_else(|| {
                 (!entries.is_empty()).then(|| hud.submenu_selected.min(entries.len() - 1))
             });
-            if let (Some(dr), Some(hi)) = (desc_rect, desc_idx) {
-                let desc = &entries[hi].4;
-                if !desc.is_empty() {
-                    if !using_cegui {
-                        ui.fill_rect(dr.x, dr.y, dr.x + dr.w, dr.y + dr.h, 0.04, 0.08, 0.09, 0.82);
-                        draw_wrapped_description(
-                            ui,
-                            dr.x + 6.0,
-                            dr.y + 4.0,
-                            (dr.w - 12.0).max(40.0),
-                            (dr.h - 6.0).max(16.0),
-                            0.88,
-                            0.96,
-                            0.90,
-                            1.0,
-                            desc,
-                        );
-                    } else {
-                        draw_wrapped_description(
-                            ui,
-                            dr.x + 6.0,
-                            dr.y + 4.0,
-                            (dr.w - 12.0).max(40.0),
-                            (dr.h - 6.0).max(16.0),
-                            0.10,
-                            0.16,
-                            0.24,
-                            0.95,
-                            desc,
-                        );
-                    }
-                }
-            }
+            paint_combat_selector(
+                ui,
+                inspection,
+                header,
+                &list_frame,
+                desc_rect
+                    .zip(desc_idx)
+                    .map(|(r, i)| (r, entries[i].4.as_str())),
+            );
             if let Some(pi) = picked_idx {
                 let (pid, _, _, target_code, _) = &entries[pi];
                 if let Some(auto_target) = auto_target_for_code(*target_code) {
@@ -3189,70 +3895,26 @@ fn render_command_panel(
             None
         }
         CommandSubmenu::Swap => {
-            let panel_h = 170.0;
-            let y0 = h - panel_h - 14.0;
-            if let Some(ch) = hud.chrome.as_ref() {
-                ch.draw_nine_slice(
-                    ui,
-                    x0,
-                    y0,
-                    x0 + 250.0,
-                    y0 + panel_h,
-                    "zhandoukuang",
-                    45.0,
-                    17.0,
-                );
-            } else {
-                ui.fill_rect(x0, y0, x0 + 250.0, y0 + panel_h, 0.05, 0.08, 0.14, 0.94);
-            }
-            ui.text_at_small(x0 + 14.0, y0 + 10.0, 0.72, 0.92, 1.0, 1.0, "选择替补角色");
-            if draw_button(
-                ui,
-                x0 + 188.0,
-                y0 + 4.0,
-                54.0,
-                20.0,
-                "返回",
-                mx,
-                my,
-                clicked,
-                true,
-                false,
-            ) {
+            let (frame, action) =
+                PreparedReservePicker::prepare(&sim.reserve, hud.chrome.as_ref(), x0, h, pointer);
+            frame.paint(ui);
+            inspection.layer("reserve", &frame.tree, &frame.frame);
+            inspection.blocker("reserve");
+            if action.is_some() {
                 hud.submenu = CommandSubmenu::Root;
             }
-            let mut ry = y0 + 30.0;
-            if sim.reserve.is_empty() {
-                ui.text_at_small(x0 + 12.0, ry, 0.65, 0.68, 0.74, 1.0, "(无替补成员)");
-            } else {
-                for r in &sim.reserve {
-                    let label = format!("{}  精:{}/{}", r.name, r.hp, r.stats.max_hp);
-                    if draw_button(
-                        ui,
-                        x0 + 8.0,
-                        ry,
-                        234.0,
-                        26.0,
-                        &label,
-                        mx,
-                        my,
-                        clicked,
-                        r.hp > 0,
-                        false,
-                    ) {
-                        hud.submenu = CommandSubmenu::Root;
-                        return Some(CombatUiAction::SubmitCommand(
-                            actor_id,
-                            CombatCommand::Swap {
-                                reserve_role_slot: r.role_slot,
-                                out_actor: None,
-                            },
-                        ));
-                    }
-                    ry += 30.0;
+            match action {
+                Some(ReservePickerAction::Select(reserve_role_slot)) => {
+                    Some(CombatUiAction::SubmitCommand(
+                        actor_id,
+                        CombatCommand::Swap {
+                            reserve_role_slot,
+                            out_actor: None,
+                        },
+                    ))
                 }
+                Some(ReservePickerAction::Close) | None => None,
             }
-            None
         }
         CommandSubmenu::SelectTarget(_) => {
             // Original PAL4 (`CombatMainWindow.xml`) has no prompt/cancel popup window during
@@ -3264,157 +3926,311 @@ fn render_command_panel(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-/// Native `quickCombat.xml` overlay (`PanelCombat` `299..531, 172..312` using
-/// `kuang0:xiaoyouxikuang` `232×140`, with child `tianhe1` `22..207, 24..122`
-/// alternating `gy0:tianhea` and `gy0:tianheb` `184×98`).
-fn render_quick_combat_overlay(
-    ui: &ComRc<IUiHost>,
-    status_icons: Option<&CombatChromeAtlas>,
-    bust_portraits: Option<&CombatChromeAtlas>,
-    layouts: Option<&CombatCeguiLayouts>,
-    w: f32,
-    h: f32,
-    elapsed: f32,
-) {
-    let sx = w / 800.0;
-    let sy = h / 600.0;
-    let (panel_rect, tianhe_rect) = if let Some(ql) = layouts.and_then(|l| l.quick_combat.as_ref())
-    {
-        let p = find_window_rect(ql, "PanelCombat", w, h).unwrap_or(ScreenRect {
-            x: 299.0 * sx,
-            y: 172.0 * sy,
-            w: 232.0 * sx,
-            h: 140.0 * sy,
-        });
-        let t = find_window_rect(ql, "tianhe1", w, h).unwrap_or(ScreenRect {
-            x: p.x + 22.0 * sx,
-            y: p.y + 24.0 * sy,
-            w: 185.0 * sx,
-            h: 98.0 * sy,
-        });
-        (p, t)
-    } else {
-        let p = ScreenRect {
-            x: 299.0 * sx,
-            y: 172.0 * sy,
-            w: 232.0 * sx,
-            h: 140.0 * sy,
-        };
-        let t = ScreenRect {
-            x: p.x + 22.0 * sx,
-            y: p.y + 24.0 * sy,
-            w: 185.0 * sx,
-            h: 98.0 * sy,
-        };
-        (p, t)
-    };
+enum CombatOverlayPaint {
+    Fill([f32; 4]),
+    Text(String, f32, [f32; 4]),
+    SmallText(String, [f32; 4]),
+    TintedSprite(UiSprite, f32),
+    Choice(&'static str),
+    Continue {
+        label: &'static str,
+        highlighted: bool,
+    },
+}
 
-    ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 0.35);
-    let drew_frame = status_icons.is_some_and(|a| {
-        a.draw(
-            ui,
-            "xiaoyouxikuang",
-            panel_rect.x,
-            panel_rect.y,
-            panel_rect.x + panel_rect.w,
-            panel_rect.y + panel_rect.h,
-        )
-    });
-    if !drew_frame {
-        ui.fill_rect(
-            panel_rect.x,
-            panel_rect.y,
-            panel_rect.x + panel_rect.w,
-            panel_rect.y + panel_rect.h,
-            0.06,
-            0.08,
-            0.14,
-            0.92,
-        );
+#[derive(Default)]
+struct CombatOverlayNodes(Vec<Option<CombatOverlayPaint>>);
+
+impl CombatOverlayNodes {
+    fn node(&mut self, name: &str, rect: UiRect, paint: Option<CombatOverlayPaint>) -> UiNode {
+        let mut node = UiNode::new(self.0.len() as u32, name, rect, ControlKind::Static);
+        node.custom_paint = paint.is_some();
+        self.0.push(paint);
+        node
     }
-    let frame_name = if ((elapsed / 0.15) as u32) % 2 == 0 {
-        "tianhea"
-    } else {
-        "tianheb"
-    };
-    let drew_seq = bust_portraits.is_some_and(|a| {
-        a.draw(
-            ui,
-            frame_name,
-            tianhe_rect.x,
-            tianhe_rect.y,
-            tianhe_rect.x + tianhe_rect.w,
-            tianhe_rect.y + tianhe_rect.h,
+
+    fn sprite(&mut self, name: &str, rect: UiRect, sprite: UiSprite) -> UiNode {
+        let mut node = self.node(name, rect, None);
+        node.visual = UiVisual::Sprite(sprite);
+        node
+    }
+
+    fn text(
+        &mut self,
+        name: &str,
+        [x, y]: [f32; 2],
+        text: &str,
+        size: f32,
+        color: [f32; 4],
+    ) -> UiNode {
+        self.node(
+            name,
+            UiRect::new(x, y, 0., 0.),
+            Some(CombatOverlayPaint::Text(text.into(), size, color)),
         )
-    });
-    if !drew_seq {
-        ui.text_at_size(
-            panel_rect.x + panel_rect.w * 0.32,
-            panel_rect.y + panel_rect.h * 0.44,
-            22.0,
-            0.984,
-            1.0,
-            0.847,
-            1.0,
-            "速战中...",
-        );
+    }
+
+    fn fill(&mut self, name: &str, rect: UiRect, color: [f32; 4]) -> UiNode {
+        self.node(name, rect, Some(CombatOverlayPaint::Fill(color)))
+    }
+
+    fn small_text(
+        &mut self,
+        name: &str,
+        [x, y]: [f32; 2],
+        text: String,
+        color: [f32; 4],
+    ) -> UiNode {
+        self.node(
+            name,
+            UiRect::new(x, y, 0., 0.),
+            Some(CombatOverlayPaint::SmallText(text, color)),
+        )
+    }
+
+    fn finish<'a>(
+        self,
+        roots: Vec<UiNode>,
+        hovered: Option<u32>,
+        atlases: [Option<&'a CombatChromeAtlas>; 2],
+    ) -> PreparedCombatOverlay<'a> {
+        let tree = UiTree::from_roots(roots);
+        let frame = tree.artwork_frame([0.; 2], 1., hovered, None);
+        PreparedCombatOverlay {
+            tree,
+            frame,
+            paints: self.0,
+            _atlases: atlases,
+        }
     }
 }
 
-fn render_mid_battle_dialogue(
-    ui: &ComRc<IUiHost>,
-    chrome: Option<&CombatChromeAtlas>,
-    speaker: &str,
-    text: &str,
-    w: f32,
-    h: f32,
-    mx: f32,
-    my: f32,
-    clicked: bool,
-) -> bool {
-    let pw = 540.0_f32.min(w - 60.0);
-    let ph = 112.0;
-    let x0 = (w - pw) * 0.5;
-    let y0 = h - ph - 140.0;
-    let drew_chrome = chrome.is_some_and(|ch| {
-        ch.draw(
-            ui,
-            "zhangdoukuan",
-            x0 - 12.0,
-            y0 - 10.0,
-            x0 + pw + 12.0,
-            y0 + ph + 10.0,
-        )
-    });
-    ui.fill_rect(
-        x0 + 10.0,
-        y0 + 10.0,
-        x0 + pw - 10.0,
-        y0 + ph - 10.0,
-        0.04,
-        0.07,
-        0.13,
-        if drew_chrome { 0.82 } else { 0.92 },
-    );
-    let tx = x0 + 28.0;
-    if !speaker.is_empty() {
-        ui.text_at_size(tx, y0 + 18.0, 17.0, 1.0, 0.88, 0.48, 1.0, speaker);
+struct PreparedCombatOverlay<'a> {
+    tree: UiTree,
+    frame: UiTreeFrame,
+    paints: Vec<Option<CombatOverlayPaint>>,
+    _atlases: [Option<&'a CombatChromeAtlas>; 2],
+}
+
+impl<'a> PreparedCombatOverlay<'a> {
+    fn curtain(name: &str, [w, h]: [f32; 2], color: [f32; 4]) -> Self {
+        let mut nodes = CombatOverlayNodes::default();
+        let fill = nodes.fill(name, UiRect::new(0., 0., w, h), color);
+        nodes.finish(vec![fill], None, [None; 2])
     }
-    ui.text_at_size(tx, y0 + 44.0, 15.0, 0.95, 0.96, 0.98, 1.0, text);
-    draw_button(
-        ui,
-        x0 + pw - 118.0,
-        y0 + ph - 36.0,
-        96.0,
-        24.0,
-        "继续 [Space]",
-        mx,
-        my,
-        clicked,
-        true,
-        false,
-    )
+
+    fn automatic_entry([w, h]: [f32; 2], pointer: UiPointer, text: &str) -> (Self, Option<bool>) {
+        let mut nodes = CombatOverlayNodes::default();
+        let (x, y) = (w * 0.3, h * 0.3);
+        let mut panel = nodes.node(
+            "Automatic battle prompt",
+            UiRect::new(x, y, w - x - x, h * 0.7 - y),
+            Some(CombatOverlayPaint::Fill([0.08, 0.08, 0.12, 0.95])),
+        );
+        panel
+            .children
+            .push(nodes.text("Prompt", [24., 28.], text, 20., [1.; 4]));
+        let by = h * 0.7 - 52.;
+        let mut hovered = None;
+        let mut choice = None;
+        for (automatic, label, bx) in [(true, "是", w * 0.4 - 40.), (false, "否", w * 0.6 - 40.)]
+        {
+            let button = nodes.node(
+                "Automatic battle choice",
+                UiRect::new(bx - x, by - y, 80., 32.),
+                Some(CombatOverlayPaint::Choice(label)),
+            );
+            let id = button.id;
+            panel.children.push(button);
+            if pointer.over(UiRect::new(bx, by, 80., 32.)) {
+                hovered = Some(id);
+                if pointer.clicked {
+                    choice = Some(automatic);
+                    break;
+                }
+            }
+        }
+        (nodes.finish(vec![panel], hovered, [None; 2]), choice)
+    }
+
+    /// Sample `quickCombat.xml`'s `PanelCombat` and `tianhe1` sequence before paint.
+    fn quick_combat(
+        status_icons: Option<&'a CombatChromeAtlas>,
+        bust_portraits: Option<&'a CombatChromeAtlas>,
+        layouts: Option<&CombatCeguiLayouts>,
+        [w, h]: [f32; 2],
+        elapsed: f32,
+    ) -> Self {
+        let layout = layouts.and_then(|layouts| layouts.quick_combat.as_ref());
+        let (sx, sy) = (w / 800., h / 600.);
+        let rect = layout
+            .and_then(|layout| find_window_rect(layout, "PanelCombat", w, h))
+            .map(party_rect)
+            .unwrap_or(UiRect::new(299. * sx, 172. * sy, 232. * sx, 140. * sy));
+        let mut nodes = CombatOverlayNodes::default();
+        let dim = nodes.node(
+            "Quick Combat backdrop",
+            UiRect::new(0., 0., w, h),
+            Some(CombatOverlayPaint::Fill([0., 0., 0., 0.35])),
+        );
+        let mut panel = if let Some(sprite) =
+            status_icons.and_then(|atlas| atlas.sprite_if_present("xiaoyouxikuang"))
+        {
+            nodes.sprite("PanelCombat", rect, sprite)
+        } else {
+            nodes.node(
+                "PanelCombat",
+                rect,
+                Some(CombatOverlayPaint::Fill([0.06, 0.08, 0.14, 0.92])),
+            )
+        };
+        let frame = if ((elapsed / 0.15) as u32) % 2 == 0 {
+            "tianhea"
+        } else {
+            "tianheb"
+        };
+        let child =
+            if let Some(sprite) = bust_portraits.and_then(|atlas| atlas.sprite_if_present(frame)) {
+                let bounds = layout
+                    .and_then(|layout| find_window_rect(layout, "tianhe1", w, h))
+                    .map_or(UiRect::new(22. * sx, 24. * sy, 185. * sx, 98. * sy), |r| {
+                        UiRect::new(r.x - rect.x, r.y - rect.y, r.w, r.h)
+                    });
+                nodes.sprite("tianhe1", bounds, sprite)
+            } else {
+                nodes.text(
+                    "Quick Combat caption",
+                    [rect.width * 0.32, rect.height * 0.44],
+                    "速战中...",
+                    22.,
+                    [0.984, 1., 0.847, 1.],
+                )
+            };
+        panel.children.push(child);
+        nodes.finish(vec![dim, panel], None, [status_icons, bust_portraits])
+    }
+
+    fn dialogue(
+        chrome: Option<&'a CombatChromeAtlas>,
+        speaker: &str,
+        text: &str,
+        [w, h]: [f32; 2],
+        pointer: UiPointer,
+    ) -> (Self, bool) {
+        let mut nodes = CombatOverlayNodes::default();
+        let (pw, ph) = (540.0_f32.min(w - 60.), 112.);
+        let (x, y) = ((w - pw) * 0.5, h - ph - 140.);
+        let mut panel = nodes.node("Scripted dialogue", UiRect::new(x, y, pw, ph), None);
+        let chrome_sprite = chrome.and_then(|atlas| atlas.sprite_if_present("zhangdoukuan"));
+        if let Some(sprite) = chrome_sprite {
+            panel.children.push(nodes.sprite(
+                "Dialogue frame",
+                UiRect::new(-12., -10., pw + 24., ph + 20.),
+                sprite,
+            ));
+        }
+        panel.children.push(nodes.node(
+            "Dialogue backing",
+            UiRect::new(10., 10., pw - 20., ph - 20.),
+            Some(CombatOverlayPaint::Fill([
+                0.04,
+                0.07,
+                0.13,
+                if chrome_sprite.is_some() { 0.82 } else { 0.92 },
+            ])),
+        ));
+        if !speaker.is_empty() {
+            panel.children.push(nodes.text(
+                "Speaker",
+                [28., 18.],
+                speaker,
+                17.,
+                [1., 0.88, 0.48, 1.],
+            ));
+        }
+        panel.children.push(nodes.text(
+            "Dialogue text",
+            [28., 44.],
+            text,
+            15.,
+            [0.95, 0.96, 0.98, 1.],
+        ));
+        let button = nodes.node(
+            "Continue dialogue",
+            UiRect::new(pw - 118., ph - 36., 96., 24.),
+            Some(CombatOverlayPaint::Continue {
+                label: "继续 [Space]",
+                highlighted: false,
+            }),
+        );
+        let hovered = inclusive_pointer_over(
+            pointer,
+            UiRect::new(x + button.rect.x, y + button.rect.y, 96., 24.),
+        );
+        let id = button.id;
+        panel.children.push(button);
+        (
+            nodes.finish(vec![panel], hovered.then_some(id), [chrome, None]),
+            hovered && pointer.clicked,
+        )
+    }
+
+    fn game_over(atlas: Option<&'a CombatChromeAtlas>, [w, h]: [f32; 2], alpha: f32) -> Self {
+        let mut nodes = CombatOverlayNodes::default();
+        let rect = UiRect::new(0., 0., w, h);
+        let mut root = nodes.node(
+            "Game over backing",
+            rect,
+            Some(CombatOverlayPaint::Fill([0., 0., 0., 1.])),
+        );
+        if let Some(sprite) = atlas.and_then(|atlas| atlas.sprite_if_present("full")) {
+            root.children
+                .push(nodes.sprite("Game over artwork", rect, sprite));
+        }
+        let alpha = alpha.clamp(0., 1.);
+        if alpha < 0.999 {
+            root.children.push(nodes.node(
+                "Game over fade",
+                rect,
+                Some(CombatOverlayPaint::Fill([0., 0., 0., 1. - alpha])),
+            ));
+        }
+        nodes.finish(vec![root], None, [atlas, None])
+    }
+
+    fn paint(&self, ui: &ComRc<IUiHost>) {
+        self.tree.paint_frame_with(ui, &self.frame, &|_, ctx| {
+            let UiRect {
+                x,
+                y,
+                width,
+                height,
+            } = ctx.bounds;
+            match self.paints[ctx.id as usize].as_ref() {
+                Some(CombatOverlayPaint::Fill([r, g, b, a])) => {
+                    ui.fill_rect(x, y, x + width, y + height, *r, *g, *b, *a);
+                }
+                Some(CombatOverlayPaint::Text(text, size, [r, g, b, a])) => {
+                    ui.text_at_size(x, y, *size, *r, *g, *b, *a, text);
+                }
+                Some(CombatOverlayPaint::SmallText(text, [r, g, b, a])) => {
+                    ui.text_at_small(x, y, *r, *g, *b, *a, text);
+                }
+                Some(CombatOverlayPaint::TintedSprite(sprite, alpha)) => {
+                    paint_popup_sprite(ui, *sprite, ctx.bounds, *alpha);
+                }
+                Some(CombatOverlayPaint::Choice(label)) => {
+                    let shade = if ctx.hovered { 0.38 } else { 0.23 };
+                    ui.fill_rect(x, y, x + width, y + height, shade, shade, shade, 1.);
+                    ui.text_at_size(x + 31., y + 5., 18., 1., 1., 1., 1., label);
+                }
+                Some(CombatOverlayPaint::Continue { label, highlighted }) => {
+                    paint_flat_button(ui, ctx.bounds, label, true, ctx.hovered, *highlighted);
+                }
+                None => {}
+            }
+        });
+    }
 }
 
 /// Computes `(display_level, need_exp)` for a role during the `CombatEndingWindow` EXP rollout,
@@ -3451,43 +4267,78 @@ pub fn ending_exp_display(
     (cur_level, need_exp)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_defeat_banner(
-    ui: &ComRc<IUiHost>,
+fn prepare_defeat_banner(
     atlas: Option<&CombatChromeAtlas>,
     age: f32,
-    w: f32,
-    h: f32,
-) {
+    [w, h]: [f32; 2],
+) -> PreparedCombatOverlay<'_> {
     // The native sprite draw centers the atlas image at (400, 280) in the reference viewport.
     let sx = w / 800.0;
     let sy = h / 600.0;
     let alpha = (2.0 - age).clamp(0.0, 1.0);
-    ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 0.65);
-    if !atlas.is_some_and(|atlas| {
-        atlas.draw_tinted(
-            ui,
-            "zhangdoushibai",
-            324.5 * sx,
-            47.5 * sy,
-            475.5 * sx,
-            512.5 * sy,
-            [1.0, 1.0, 1.0, alpha],
-        )
-    }) {
-        ui.text_at_size(
-            w * 0.5 - 56.0,
-            280.0 * sy - 16.0,
-            28.0,
-            0.95,
-            0.35,
-            0.30,
-            alpha,
-            "战斗失败",
+    let mut nodes = CombatOverlayNodes::default();
+    let dim = nodes.fill(
+        "Defeat backdrop",
+        UiRect::new(0., 0., w, h),
+        [0., 0., 0., 0.65],
+    );
+    let banner =
+        if let Some(sprite) = atlas.and_then(|atlas| atlas.sprite_if_present("zhangdoushibai")) {
+            nodes.node(
+                "Defeat artwork",
+                UiRect::new(
+                    324.5 * sx,
+                    47.5 * sy,
+                    475.5 * sx - 324.5 * sx,
+                    512.5 * sy - 47.5 * sy,
+                ),
+                Some(CombatOverlayPaint::TintedSprite(sprite, alpha)),
+            )
+        } else {
+            nodes.text(
+                "Defeat caption",
+                [w * 0.5 - 56., 280. * sy - 16.],
+                "战斗失败",
+                28.,
+                [0.95, 0.35, 0.30, alpha],
+            )
+        };
+    nodes.finish(vec![dim, banner], None, [atlas, None])
+}
+
+struct PreparedSettlement<'a> {
+    backdrop: PreparedCombatOverlay<'a>,
+    base: Option<PreparedCombatLayout<'a>>,
+    details: PreparedCombatOverlay<'a>,
+}
+
+impl PreparedSettlement<'_> {
+    fn paint(&self, ui: &ComRc<IUiHost>) {
+        self.backdrop.paint(ui);
+        if let Some(base) = &self.base {
+            base.paint(ui);
+        }
+        self.details.paint(ui);
+    }
+
+    fn inspect(&self, inspection: &mut CombatInspection<'_>) {
+        inspection.layer(
+            "settlement_backdrop",
+            &self.backdrop.tree,
+            &self.backdrop.frame,
+        );
+        if let Some(base) = &self.base {
+            base.inspect(inspection, "settlement_layout");
+        }
+        inspection.layer(
+            "settlement_details",
+            &self.details.tree,
+            &self.details.frame,
         );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_settlement_overlay(
     ui: &ComRc<IUiHost>,
     sim: &BattleSimulation,
@@ -3501,19 +4352,58 @@ fn render_settlement_overlay(
     mx: f32,
     my: f32,
     clicked: bool,
+    inspection: &mut CombatInspection<'_>,
 ) -> bool {
+    inspection.blocker("settlement");
     if sett.outcome == BattleOutcome::Defeat {
-        render_defeat_banner(ui, defeat_banner, ending_elapsed, w, h);
+        let frame = prepare_defeat_banner(defeat_banner, ending_elapsed, [w, h]);
+        frame.paint(ui);
+        inspection.layer("defeat", &frame.tree, &frame.frame);
         return false;
     }
+    let pointer = UiPointer::new([mx, my], clicked, clicked);
+    let (frame, dismiss) = prepare_settlement(
+        ui,
+        sim,
+        sett,
+        ending_elapsed,
+        chrome,
+        defeat_banner,
+        layouts.and_then(|l| l.ending_window.as_ref()),
+        [w, h],
+        pointer,
+    );
+    frame.paint(ui);
+    frame.inspect(inspection);
+    dismiss
+}
 
+#[allow(clippy::too_many_arguments)]
+fn prepare_settlement<'a>(
+    ui: &ComRc<IUiHost>,
+    sim: &BattleSimulation,
+    sett: &BattleSettlement,
+    ending_elapsed: f32,
+    chrome: Option<&'a CombatChromeAtlas>,
+    defeat_banner: Option<&'a CombatChromeAtlas>,
+    ending_layout: Option<&'a CombatLayout>,
+    [w, h]: [f32; 2],
+    pointer: UiPointer,
+) -> (PreparedSettlement<'a>, bool) {
     let pw = 420.0_f32.min(w - 40.0);
     let ph = 300.0_f32.min(h - 40.0);
     let x0 = (w - pw) * 0.5;
     let y0 = (h - ph) * 0.5;
 
-    ui.fill_rect(0.0, 0.0, w, h, 0.0, 0.0, 0.0, 0.45);
-    let ending_layout = layouts.and_then(|l| l.ending_window.as_ref());
+    let mut background = CombatOverlayNodes::default();
+    let dim = background.fill(
+        "Settlement backdrop",
+        UiRect::new(0., 0., w, h),
+        [0., 0., 0., 0.45],
+    );
+    let backdrop = background.finish(vec![dim], None, [None; 2]);
+    let mut nodes = CombatOverlayNodes::default();
+    let mut roots = Vec::new();
     // In `CombatEndingWindow.xml`, PanelRole0..3 map to:
     //   0 -> role 0 (云天河), 1 -> role 3 (慕容紫英), 2 -> role 1 (韩菱纱), 3 -> role 2 (柳梦璃).
     let role_for_panel = |panel_idx: usize| -> usize {
@@ -3559,36 +4449,43 @@ fn render_settlement_overlay(
     let has_bonus_prize = show_loot && !sett.grade_bonus_items.is_empty();
     let has_items = show_loot && !sett.items_gained.is_empty();
     let has_money = show_loot && sett.money_gained > 0;
-    let drew_cegui = ending_layout.is_some_and(|ew| {
-        draw_layout_filtered(ui, ew, w, h, |name| {
-            if name.starts_with("Static") || name.starts_with("Edit") || name == "ImgScoreLv" {
-                return true;
-            }
-            if name == "PanelPrize" && (!has_bonus_prize || chrome.is_some()) {
-                return true;
-            }
-            if name == "PanelProp" && (!has_items || chrome.is_some()) {
-                return true;
-            }
-            if (name == "PanelMoney" || name == "zuo") && (!has_money || chrome.is_some()) {
-                return true;
-            }
-            // Hide role cards (and their child widgets) for heroes not in the current party.
-            let panel_idx = match name {
-                "PanelRole0" | "ImgRole0" | "ImgName0" | "ImgHp0" | "ImgRage0" | "ImgMp0"
-                | "ZI" | "zi2" => Some(0),
-                "PanelRole1" | "ImgRole1" | "ImgName1" | "ImgHp1" | "ImgRage1" | "ImgMp1"
-                | "ZI1" | "zi21" => Some(1),
-                "PanelRole2" | "ImgRole2" | "ImgName2" | "ImgHp2" | "ImgRage2" | "ImgMp2"
-                | "ZI2" | "zi25" => Some(2),
-                "PanelRole3" | "ImgRole3" | "ImgName3" | "ImgHp3" | "ImgRage3" | "ImgMp3"
-                | "ZI3" | "zi26" => Some(3),
-                _ => None,
-            };
-            panel_idx.is_some_and(|idx| !panel_active(idx))
-        });
-        true
+    let hide = |name: &str| {
+        if name.starts_with("Static") || name.starts_with("Edit") || name == "ImgScoreLv" {
+            return true;
+        }
+        if name == "PanelPrize" && (!has_bonus_prize || chrome.is_some()) {
+            return true;
+        }
+        if name == "PanelProp" && (!has_items || chrome.is_some()) {
+            return true;
+        }
+        if (name == "PanelMoney" || name == "zuo") && (!has_money || chrome.is_some()) {
+            return true;
+        }
+        // Hide role cards (and their child widgets) for heroes not in the current party.
+        let panel_idx = match name {
+            "PanelRole0" | "ImgRole0" | "ImgName0" | "ImgHp0" | "ImgRage0" | "ImgMp0" | "ZI"
+            | "zi2" => Some(0),
+            "PanelRole1" | "ImgRole1" | "ImgName1" | "ImgHp1" | "ImgRage1" | "ImgMp1" | "ZI1"
+            | "zi21" => Some(1),
+            "PanelRole2" | "ImgRole2" | "ImgName2" | "ImgHp2" | "ImgRage2" | "ImgMp2" | "ZI2"
+            | "zi25" => Some(2),
+            "PanelRole3" | "ImgRole3" | "ImgName3" | "ImgHp3" | "ImgRage3" | "ImgMp3" | "ZI3"
+            | "zi26" => Some(3),
+            _ => None,
+        };
+        panel_idx.is_some_and(|idx| !panel_active(idx))
+    };
+    let base = ending_layout.map(|layout| {
+        layout
+            .prepare_interactive(ui, w, h, UiPointer::default(), |tree| {
+                for node in tree.roots_mut() {
+                    node.visible = !hide(&node.name);
+                }
+            })
+            .0
     });
+    let drew_cegui = base.is_some();
 
     // Native Victory grade stamp (`tedeng`/`yideng`/`erdeng`/`sandeng`/`sideng`) from
     // `zi_0.imageset` rendered inside `CombatEndingWindow.xml`'s `ImgScoreLv` rect.
@@ -3599,88 +4496,60 @@ fn render_settlement_overlay(
                 if let Some(gr) = find_window_rect(ew, "ImgScoreLv", w, h)
                     .or_else(|| find_window_rect(ew, "PanelScoreLv", w, h))
                 {
-                    if let Some(atlas) = defeat_banner {
+                    if let Some(sprite) = defeat_banner.and_then(|atlas| {
+                        atlas
+                            .sprite_if_present(primary)
+                            .or_else(|| atlas.sprite_if_present(fallback))
+                    }) {
                         let gw = gr.w * grade_slam;
                         let gh = gr.h * grade_slam;
                         let gx = gr.x + (gr.w - gw) * 0.5;
                         let gy = gr.y + (gr.h - gh) * 0.5;
-                        if !atlas.draw(ui, primary, gx, gy, gx + gw, gy + gh) {
-                            atlas.draw(ui, fallback, gx, gy, gx + gw, gy + gh);
-                        }
+                        roots.push(nodes.sprite("ImgScoreLv", UiRect::new(gx, gy, gw, gh), sprite));
                     }
                 }
             }
             if let Some(ch) = chrome {
-                if has_money {
-                    if let Some(fr) = find_window_rect(ew, "PanelMoney", w, h) {
-                        ch.draw_nine_slice(
-                            ui,
-                            fr.x,
-                            fr.y,
-                            fr.x + fr.w,
-                            fr.y + fr.h,
-                            "zhandoukuang",
-                            45.0,
-                            17.0,
-                        );
-                    }
-                }
-                if has_items {
-                    if let Some(fr) = find_window_rect(ew, "PanelProp", w, h) {
-                        ch.draw_nine_slice(
-                            ui,
-                            fr.x,
-                            fr.y,
-                            fr.x + fr.w,
-                            fr.y + fr.h,
-                            "zhandoukuang",
-                            45.0,
-                            17.0,
-                        );
-                    }
-                }
-                if has_bonus_prize {
-                    if let Some(fr) = find_window_rect(ew, "PanelPrize", w, h) {
-                        ch.draw_nine_slice(
-                            ui,
-                            fr.x,
-                            fr.y,
-                            fr.x + fr.w,
-                            fr.y + fr.h,
-                            "zhandoukuanggolden",
-                            44.0,
-                            22.0,
-                        );
+                for (visible, name, prefix, cw, chh) in [
+                    (has_money, "PanelMoney", "zhandoukuang", 45., 17.),
+                    (has_items, "PanelProp", "zhandoukuang", 45., 17.),
+                    (
+                        has_bonus_prize,
+                        "PanelPrize",
+                        "zhandoukuanggolden",
+                        44.,
+                        22.,
+                    ),
+                ] {
+                    if visible && let Some(rect) = find_window_rect(ew, name, w, h).map(party_rect)
+                    {
+                        let mut node = nodes.node(name, rect, None);
+                        node.visual = ch.nine_slice_visual(prefix, rect, cw, chh);
+                        roots.push(node);
                     }
                 }
             }
             if show_score {
                 if let Some(sr) = find_window_rect(ew, "StaticScoreMark", w, h) {
                     let sy = sr.y + ((sr.h - 18.0).max(0.0)) * 0.5;
-                    ui.text_at_size(
-                        sr.x,
-                        sy,
-                        18.0,
-                        1.0,
-                        0.92,
-                        0.62,
-                        1.0,
+                    roots.push(nodes.text(
+                        "StaticScoreMark",
+                        [sr.x, sy],
                         &format!("评分 {}", sett.score),
-                    );
+                        18.,
+                        [1., 0.92, 0.62, 1.],
+                    ));
                 }
             }
             if has_money {
                 if let Some(mr) = find_window_rect(ew, "StaticMoney", w, h) {
-                    ui.text_at_size(
-                        mr.x,
-                        mr.y,
-                        16.0,
-                        1.0,
-                        0.88,
-                        0.48,
-                        1.0,
+                    roots.push(nodes.text(
+                        "StaticMoney",
+                        [mr.x, mr.y],
                         &format!("获得金钱  +{} 文", sett.money_gained),
-                    );
+                        16.,
+                        [1., 0.88, 0.48, 1.],
+                    ));
                 }
             }
         }
@@ -3688,59 +4557,59 @@ fn render_settlement_overlay(
 
     let drew_chrome = drew_cegui
         || chrome.is_some_and(|ch| {
-            let ok = ch.draw(
-                ui,
-                "zhangdoukuan",
-                x0 - 10.0,
-                y0 - 10.0,
-                x0 + pw + 10.0,
-                y0 + ph + 10.0,
-            );
             let ow = 124.0;
             let oh = 26.0;
-            ch.draw(
-                ui,
-                "dihuawens",
-                x0 + (pw - ow) * 0.5,
-                y0 - 20.0,
-                x0 + (pw + ow) * 0.5,
-                y0 + oh - 20.0,
-            );
-            ch.draw(
-                ui,
-                "dihuawenx",
-                x0 + (pw - ow) * 0.5,
-                y0 + ph - 6.0,
-                x0 + (pw + ow) * 0.5,
-                y0 + ph + oh - 6.0,
-            );
-            ok
+            let frame = ch.sprite_if_present("zhangdoukuan");
+            if let Some(sprite) = frame {
+                roots.push(nodes.sprite(
+                    "Settlement frame",
+                    UiRect::new(x0 - 10., y0 - 10., pw + 20., ph + 20.),
+                    sprite,
+                ));
+            }
+            for (name, y) in [("dihuawens", y0 - 20.), ("dihuawenx", y0 + ph - 6.)] {
+                if let Some(sprite) = ch.sprite_if_present(name) {
+                    roots.push(nodes.sprite(
+                        name,
+                        UiRect::new(x0 + (pw - ow) * 0.5, y, ow, oh),
+                        sprite,
+                    ));
+                }
+            }
+            frame.is_some()
         });
     if !drew_chrome {
-        ui.fill_rect(x0, y0, x0 + pw, y0 + ph, 0.06, 0.08, 0.13, 0.94);
-        ui.fill_rect(x0, y0, x0 + pw, y0 + 3.0, 1.0, 0.82, 0.28, 1.0);
+        roots.push(nodes.fill(
+            "Settlement panel",
+            UiRect::new(x0, y0, pw, ph),
+            [0.06, 0.08, 0.13, 0.94],
+        ));
+        roots.push(nodes.fill(
+            "Settlement edge",
+            UiRect::new(x0, y0, pw, 3.),
+            [1., 0.82, 0.28, 1.],
+        ));
     } else if !drew_cegui {
-        // Semi-transparent dark backing inside the ornate jade frame for crisp text contrast.
-        ui.fill_rect(
-            x0 + 18.0,
-            y0 + 18.0,
-            x0 + pw - 18.0,
-            y0 + ph - 18.0,
-            0.04,
-            0.07,
-            0.13,
-            0.80,
-        );
+        roots.push(nodes.fill(
+            "Settlement panel",
+            UiRect::new(x0 + 18., y0 + 18., pw - 36., ph - 36.),
+            [0.04, 0.07, 0.13, 0.80],
+        ));
     }
     // If CEGUI `CombatEndingWindow` isn't present, still stamp the native grade sprite in the
     // top-right corner of the victory panel.
     if !drew_cegui && sett.outcome == BattleOutcome::Victory {
         if let Some(atlas) = defeat_banner {
             let (primary, fallback) = grade_sprite_name(sett.grade);
-            let gx0 = x0 + pw - 96.0;
-            let gy0 = y0 + 14.0;
-            if !atlas.draw(ui, primary, gx0, gy0, gx0 + 78.0, gy0 + 74.0) {
-                atlas.draw(ui, fallback, gx0, gy0, gx0 + 78.0, gy0 + 74.0);
+            if let Some(sprite) = atlas
+                .sprite_if_present(primary)
+                .or_else(|| atlas.sprite_if_present(fallback))
+            {
+                roots.push(nodes.sprite(
+                    "Settlement grade",
+                    UiRect::new(x0 + pw - 96., y0 + 14., 78., 74.),
+                    sprite,
+                ));
             }
         }
     }
@@ -3795,11 +4664,12 @@ fn render_settlement_overlay(
                 let exp_w = format!("StaticExp{panel_idx}");
                 let need_w = format!("StaticNeedExp{panel_idx}");
                 if let Some(nr) = find_window_rect(ew, &name_w, w, h) {
-                    if lvl_up.is_some() && show_levelup {
-                        ui.text_at_small(nr.x, nr.y, 0.92, 0.65, 0.08, 1.0, &lvl_text);
+                    let color = if lvl_up.is_some() && show_levelup {
+                        [0.92, 0.65, 0.08, 1.]
                     } else {
-                        ui.text_at_small(nr.x, nr.y, 0.10, 0.14, 0.22, 1.0, &lvl_text);
-                    }
+                        [0.10, 0.14, 0.22, 1.]
+                    };
+                    roots.push(nodes.small_text(&name_w, [nr.x, nr.y], lvl_text, color));
                 }
                 let vitals = combatant
                     .map(|c| (c.hp, c.stats.max_hp, c.rage, c.mp, c.stats.max_mp))
@@ -3807,37 +4677,36 @@ fn render_settlement_overlay(
                         reserve.map(|r| (r.hp, r.stats.max_hp, r.rage, r.mp, r.stats.max_mp))
                     });
                 if let Some((hp, max_hp, rage, mp, max_mp)) = vitals {
-                    if let Some(hr) = find_window_rect(ew, &hp_w, w, h) {
-                        ui.text_at_small(
-                            hr.x,
-                            hr.y,
-                            0.12,
-                            0.16,
-                            0.24,
-                            1.0,
-                            &format!("{hp}/{max_hp}"),
-                        );
-                    }
-                    if let Some(rr) = find_window_rect(ew, &rage_w, w, h) {
-                        ui.text_at_small(rr.x, rr.y, 0.12, 0.16, 0.24, 1.0, &format!("{rage}"));
-                    }
-                    if let Some(mr) = find_window_rect(ew, &mp_w, w, h) {
-                        ui.text_at_small(
-                            mr.x,
-                            mr.y,
-                            0.12,
-                            0.16,
-                            0.24,
-                            1.0,
-                            &format!("{mp}/{max_mp}"),
-                        );
+                    for (name, value) in [
+                        (&hp_w, format!("{hp}/{max_hp}")),
+                        (&rage_w, rage.to_string()),
+                        (&mp_w, format!("{mp}/{max_mp}")),
+                    ] {
+                        if let Some(rect) = find_window_rect(ew, name, w, h) {
+                            roots.push(nodes.small_text(
+                                name,
+                                [rect.x, rect.y],
+                                value,
+                                [0.12, 0.16, 0.24, 1.],
+                            ));
+                        }
                     }
                 }
                 if let Some(er) = find_window_rect(ew, &exp_w, w, h) {
-                    ui.text_at_small(er.x, er.y, 0.08, 0.22, 0.42, 1.0, &format!("+{shown_exp}"));
+                    roots.push(nodes.small_text(
+                        &exp_w,
+                        [er.x, er.y],
+                        format!("+{shown_exp}"),
+                        [0.08, 0.22, 0.42, 1.],
+                    ));
                 }
                 if let Some(ndr) = find_window_rect(ew, &need_w, w, h) {
-                    ui.text_at_small(ndr.x, ndr.y, 0.12, 0.20, 0.34, 1.0, &format!("{need_exp}"));
+                    roots.push(nodes.small_text(
+                        &need_w,
+                        [ndr.x, ndr.y],
+                        need_exp.to_string(),
+                        [0.12, 0.20, 0.34, 1.],
+                    ));
                 }
                 // Level-up & newly learned skill hint (`CombatEndingLevelUpHint`,
                 // `pal4_dump.exe` `0x542553..0x5426cf`).
@@ -3853,7 +4722,12 @@ fn render_settlement_overlay(
                     if !learned_names.is_empty() {
                         if let Some(nr) = find_window_rect(ew, &name_w, w, h) {
                             let hint = format!("领悟特技: {}", learned_names.join("、"));
-                            ui.text_at_small(nr.x, nr.y - 18.0, 1.0, 0.90, 0.38, 1.0, &hint);
+                            roots.push(nodes.small_text(
+                                "Learned skill",
+                                [nr.x, nr.y - 18.],
+                                hint,
+                                [1., 0.90, 0.38, 1.],
+                            ));
                         }
                     }
                 }
@@ -3872,15 +4746,12 @@ fn render_settlement_overlay(
                     let target_rect = if idx < 3 { left_rect } else { right_rect };
                     if let Some(pr) = target_rect {
                         let row = (idx % 3) as f32;
-                        ui.text_at_small(
-                            pr.x + 4.0,
-                            pr.y + 4.0 + row * 18.0,
-                            1.0,
-                            0.92,
-                            0.55,
-                            1.0,
-                            &format!("{bonus_name} x{count}"),
-                        );
+                        roots.push(nodes.small_text(
+                            "Grade prize",
+                            [pr.x + 4., pr.y + 4. + row * 18.],
+                            format!("{bonus_name} x{count}"),
+                            [1., 0.92, 0.55, 1.],
+                        ));
                     }
                 }
             }
@@ -3898,21 +4769,25 @@ fn render_settlement_overlay(
                     let target_rect = if idx < 4 { left_rect } else { right_rect };
                     if let Some(ir) = target_rect {
                         let row = (idx % 4) as f32;
-                        ui.text_at_small(
-                            ir.x + 4.0,
-                            ir.y + 4.0 + row * 18.0,
-                            0.92,
-                            0.94,
-                            0.98,
-                            1.0,
-                            &format!("{item_name} x{count}"),
-                        );
+                        roots.push(nodes.small_text(
+                            "Item drop",
+                            [ir.x + 4., ir.y + 4. + row * 18.],
+                            format!("{item_name} x{count}"),
+                            [0.92, 0.94, 0.98, 1.],
+                        ));
                     }
                 }
             }
             // Original `CombatEndingWindow.xml` has no "Continue" button; clicking anywhere
             // (or pressing Enter/Space) dismisses the settlement overlay.
-            return clicked;
+            return (
+                PreparedSettlement {
+                    backdrop,
+                    base,
+                    details: nodes.finish(roots, None, [chrome, defeat_banner]),
+                },
+                pointer.clicked,
+            );
         }
     }
 
@@ -3926,22 +4801,25 @@ fn render_settlement_overlay(
         BattleOutcome::Fled => "撤退成功".to_string(),
         BattleOutcome::Ongoing => "战斗结算".to_string(),
     };
-    ui.text_at_size(tx, y0 + 24.0, 20.0, 1.0, 0.92, 0.62, 1.0, &title);
+    roots.push(nodes.text(
+        "Settlement title",
+        [tx, y0 + 24.],
+        &title,
+        20.,
+        [1., 0.92, 0.62, 1.],
+    ));
 
     let mut y = y0 + 58.0;
-    ui.text_at_size(
-        tx,
-        y,
-        16.0,
-        0.92,
-        0.95,
-        0.98,
-        1.0,
+    roots.push(nodes.text(
+        "Settlement rewards",
+        [tx, y],
         &format!(
             "评价分数: {}   获得金钱: +{} 文",
             sett.score, sett.money_gained
         ),
-    );
+        16.,
+        [0.92, 0.95, 0.98, 1.],
+    ));
     y += 28.0;
 
     for (&role_slot, &exp) in &sett.exp_per_role {
@@ -3971,21 +4849,23 @@ fn render_settlement_overlay(
         } else {
             format!("  领悟特技: {}", learned.join("、"))
         };
-        ui.text_at_small(
-            x0 + 24.0,
-            y,
-            0.85,
-            0.96,
-            0.82,
-            1.0,
-            &format!("{}: +{} EXP{}{}", name, exp, lvl_up, learned_suffix),
-        );
+        roots.push(nodes.small_text(
+            "Role EXP",
+            [x0 + 24., y],
+            format!("{}: +{} EXP{}{}", name, exp, lvl_up, learned_suffix),
+            [0.85, 0.96, 0.82, 1.],
+        ));
         y += 20.0;
     }
 
     if !sett.items_gained.is_empty() {
         y += 6.0;
-        ui.text_at_small(x0 + 20.0, y, 0.78, 0.88, 1.0, 1.0, "获得物品:");
+        roots.push(nodes.small_text(
+            "Item drops title",
+            [x0 + 20., y],
+            "获得物品:".into(),
+            [0.78, 0.88, 1., 1.],
+        ));
         y += 18.0;
         for &(item_id, count) in sett.items_gained.iter().take(4) {
             let item_name = sim
@@ -3994,73 +4874,96 @@ fn render_settlement_overlay(
                 .get(&item_id)
                 .map(|p| p.name.as_str())
                 .unwrap_or("物品");
-            ui.text_at_small(
-                x0 + 28.0,
-                y,
-                0.92,
-                0.94,
-                0.98,
-                1.0,
-                &format!("{} x{}", item_name, count),
-            );
+            roots.push(nodes.small_text(
+                "Item drop",
+                [x0 + 28., y],
+                format!("{} x{}", item_name, count),
+                [0.92, 0.94, 0.98, 1.],
+            ));
             y += 18.0;
         }
     }
 
-    draw_button(
-        ui,
-        x0 + (pw - 140.0) * 0.5,
-        y0 + ph - 42.0,
-        140.0,
-        30.0,
-        "继续 [Enter]",
-        mx,
-        my,
-        clicked,
-        true,
-        true,
+    let button = nodes.node(
+        "Settlement Continue",
+        UiRect::new(x0 + (pw - 140.) * 0.5, y0 + ph - 42., 140., 30.),
+        Some(CombatOverlayPaint::Continue {
+            label: "继续 [Enter]",
+            highlighted: true,
+        }),
+    );
+    let hovered = inclusive_pointer_over(pointer, button.rect).then_some(button.id);
+    roots.push(button);
+    (
+        PreparedSettlement {
+            backdrop,
+            base,
+            details: nodes.finish(roots, hovered, [chrome, defeat_banner]),
+        },
+        hovered.is_some() && pointer.clicked,
     )
 }
 
-fn render_vfx_bursts(ui: &ComRc<IUiHost>, pres: &CombatPresentation, w: f32, h: f32) {
+fn render_vfx_bursts(
+    ui: &ComRc<IUiHost>,
+    pres: &CombatPresentation,
+    w: f32,
+    h: f32,
+    inspection: &mut CombatInspection<'_>,
+) {
     // 2D fallback only when 3D depth-tested textured EFT quads are unavailable (e.g. Vita).
     if !pres.eft_player.renders_3d_quads() {
-        for s in pres.collect_effect_overlay_sprites() {
-            let alpha = s.rgba[3].clamp(0.0, 0.92);
-            if alpha <= 0.02 {
-                continue;
-            }
-            let Some((nx, ny)) = pres.project_world_to_norm(s.world_pos) else {
-                continue;
-            };
-            let cx = nx * w;
-            let cy = ny * h;
-            let half = s.size.map(|size| (size * 0.45).clamp(2.5, 42.0));
-            let (r, g, b) = (s.rgba[0], s.rgba[1], s.rgba[2]);
-            // Outer soft halo + inner bright core for particle glow.
-            ui.fill_rect(
-                cx - half[0],
-                cy - half[1],
-                cx + half[0],
-                cy + half[1],
-                r,
-                g,
-                b,
-                alpha * 0.45,
-            );
-            let core = half.map(|half| (half * 0.48).max(1.5));
-            ui.fill_rect(
-                cx - core[0],
-                cy - core[1],
-                cx + core[0],
-                cy + core[1],
-                (r + 0.25).min(1.0),
-                (g + 0.25).min(1.0),
-                (b + 0.25).min(1.0),
-                alpha * if s.additive { 0.90 } else { 0.72 },
-            );
+        if let Some(frame) =
+            prepare_vfx_bursts(pres.collect_effect_overlay_sprites(), [w, h], |pos| {
+                pres.project_world_to_norm(pos)
+            })
+        {
+            frame.paint(ui);
+            inspection.layer("eft_fallback", &frame.tree, &frame.frame);
         }
     }
+}
+
+fn prepare_vfx_bursts(
+    sprites: impl IntoIterator<Item = super::eft_player::EftParticleSprite>,
+    [w, h]: [f32; 2],
+    mut project: impl FnMut(radiance::math::Vec3) -> Option<(f32, f32)>,
+) -> Option<PreparedCombatOverlay<'static>> {
+    let mut nodes = CombatOverlayNodes::default();
+    let mut roots = Vec::new();
+    for s in sprites {
+        let [r, g, b, alpha] = s.rgba;
+        let alpha = alpha.clamp(0., 0.92);
+        if alpha <= 0.02 {
+            continue;
+        }
+        let Some((nx, ny)) = project(s.world_pos) else {
+            continue;
+        };
+        let (cx, cy) = (nx * w, ny * h);
+        let bounds = |[hx, hy]: [f32; 2]| {
+            UiRect::new(
+                cx - hx,
+                cy - hy,
+                (cx + hx) - (cx - hx),
+                (cy + hy) - (cy - hy),
+            )
+        };
+        let half = s.size.map(|size| (size * 0.45).clamp(2.5, 42.));
+        roots.push(nodes.fill("EFT halo", bounds(half), [r, g, b, alpha * 0.45]));
+        let core = half.map(|half| (half * 0.48).max(1.5));
+        roots.push(nodes.fill(
+            "EFT core",
+            bounds(core),
+            [
+                (r + 0.25).min(1.),
+                (g + 0.25).min(1.),
+                (b + 0.25).min(1.),
+                alpha * if s.additive { 0.90 } else { 0.72 },
+            ],
+        ));
+    }
+    (!roots.is_empty()).then(|| nodes.finish(roots, None, [None; 2]))
 }
 
 fn draw_stat_bar(
@@ -4078,21 +4981,19 @@ fn draw_stat_bar(
     ui.text_at_small(x + 4.0, y - 1.0, 1.0, 1.0, 1.0, 0.96, label);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_button(
+fn paint_flat_button(
     ui: &ComRc<IUiHost>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+    UiRect {
+        x,
+        y,
+        width: w,
+        height: h,
+    }: UiRect,
     label: &str,
-    mx: f32,
-    my: f32,
-    clicked: bool,
     enabled: bool,
+    hovered: bool,
     highlighted: bool,
-) -> bool {
-    let hovered = enabled && mx >= x && mx <= x + w && my >= y && my <= y + h;
+) {
     let (r, g, b, a) = if !enabled {
         (0.14, 0.15, 0.18, 0.65)
     } else if hovered {
@@ -4105,7 +5006,6 @@ fn draw_button(
     ui.fill_rect(x, y, x + w, y + h, r, g, b, a);
     let tc = if enabled { 0.96 } else { 0.50 };
     ui.text_at_small(x + 7.0, y + 5.0, tc, tc, tc, 1.0, label);
-    hovered && clicked
 }
 
 /// Target side and alive/dead filter derived from original PAL4 `cbSelectPickActorIt`
@@ -4621,83 +5521,265 @@ fn grade_sprite_name(grade: CombatGrade) -> (&'static str, &'static str) {
     }
 }
 
-/// Scrollable submenu list with mouse-wheel support, keyboard Up/Down/Enter selection,
-/// scrollbar thumb, and ▲/▼ buttons. Returns `(clicked_or_confirmed_index, hovered_index)`.
-/// Wraps CJK/ASCII description text cleanly inside `EditDescription`'s width so
-/// long lines never clip past the right edge of `zhangdoukuan`.
-#[allow(clippy::too_many_arguments)]
-fn draw_wrapped_description(
+fn paint_combat_selector(
     ui: &ComRc<IUiHost>,
-    x: f32,
-    y: f32,
-    max_w: f32,
-    max_h: f32,
-    r: f32,
-    g: f32,
-    b: f32,
-    a: f32,
-    text: &str,
+    inspection: &mut CombatInspection<'_>,
+    header: PreparedSelectorHeader<'_>,
+    list: &PreparedCombatList<'_>,
+    description: Option<(ScreenRect, &str)>,
 ) {
-    let line_h = 16.0_f32;
-    let max_lines = ((max_h / line_h).floor() as usize).max(1);
-    let mut lines: Vec<String> = Vec::new();
-    for raw_line in text.split('\n') {
-        let mut cur = String::new();
-        let mut cur_w = 0.0_f32;
-        for ch in raw_line.chars() {
-            let cw = if ch.is_ascii() { 7.2 } else { 13.5 };
-            if !cur.is_empty() && cur_w + cw > max_w {
-                lines.push(std::mem::take(&mut cur));
-                cur_w = 0.0;
-                if lines.len() >= max_lines {
-                    break;
+    let description =
+        description.and_then(|(rect, text)| PreparedCombatDescription::prepare(rect, text));
+    header.paint(ui);
+    match &header {
+        PreparedSelectorHeader::Native(chrome) => chrome.inspect(inspection),
+        PreparedSelectorHeader::Fallback(panel) => {
+            inspection.layer("selector_header", &panel.tree, &panel.frame);
+        }
+    }
+    list.paint(ui);
+    inspection.layer("selector_list", &list.tree, &list.frame);
+    if let Some(description) = description {
+        description.paint(ui);
+        inspection.layer(
+            "selector_description",
+            &description.tree,
+            &description.frame,
+        );
+    }
+}
+
+struct PreparedCombatDescription {
+    tree: UiTree,
+    frame: UiTreeFrame,
+    lines: Vec<String>,
+}
+
+impl PreparedCombatDescription {
+    const LINE_HEIGHT: f32 = 16.;
+
+    fn prepare(rect: ScreenRect, text: &str) -> Option<Self> {
+        let max_w = (rect.w - 12.).max(40.);
+        let max_h = (rect.h - 6.).max(Self::LINE_HEIGHT);
+        let max_lines = (max_h / Self::LINE_HEIGHT).floor() as usize;
+        let mut lines = Vec::new();
+        for raw_line in text.split('\n') {
+            let mut line = String::new();
+            let mut width = 0.;
+            for ch in raw_line.chars() {
+                let advance = small_text_advance(ch);
+                if !line.is_empty() && width + advance > max_w {
+                    lines.push(std::mem::take(&mut line));
+                    width = 0.;
+                    if lines.len() >= max_lines {
+                        break;
+                    }
                 }
+                line.push(ch);
+                width += advance;
             }
-            cur.push(ch);
-            cur_w += cw;
+            if !line.is_empty() && lines.len() < max_lines {
+                lines.push(line);
+            }
+            if lines.len() >= max_lines {
+                break;
+            }
         }
-        if !cur.is_empty() && lines.len() < max_lines {
-            lines.push(cur);
+        if lines.is_empty() {
+            return None;
         }
-        if lines.len() >= max_lines {
-            break;
-        }
+        let mut node = UiNode::new(
+            0,
+            "EditDescription",
+            UiRect::new(rect.x, rect.y, rect.w, rect.h),
+            ControlKind::Static,
+        );
+        node.custom_paint = true;
+        let tree = UiTree::from_roots(vec![node]);
+        let frame = tree.artwork_frame([0.; 2], 1., None, None);
+        Some(Self { tree, frame, lines })
     }
-    for (i, line) in lines.iter().enumerate() {
-        ui.text_at_small(x, y + i as f32 * line_h, r, g, b, a, line);
+
+    fn paint(&self, ui: &ComRc<IUiHost>) {
+        self.tree.paint_frame_with(ui, &self.frame, &|_, ctx| {
+            for (i, line) in self.lines.iter().enumerate() {
+                ui.text_at_small(
+                    ctx.bounds.x + 6.,
+                    ctx.bounds.y + 4. + i as f32 * Self::LINE_HEIGHT,
+                    0.10,
+                    0.16,
+                    0.24,
+                    0.95,
+                    line,
+                );
+            }
+        });
     }
+}
+
+fn small_text_advance(ch: char) -> f32 {
+    if ch.is_ascii() { 7.2 } else { 13.5 }
 }
 
 fn estimate_small_text_width(text: &str) -> f32 {
-    text.chars()
-        .map(|ch| if ch.is_ascii() { 7.2 } else { 13.5 })
-        .sum()
+    text.chars().map(small_text_advance).sum()
+}
+
+enum CombatListPaint<'a> {
+    Empty(&'a str),
+    Separator,
+    NativeRow {
+        left: &'a str,
+        right: &'a str,
+        right_width: f32,
+        selected: bool,
+        hovered: bool,
+        enabled: bool,
+    },
+    FlatButton {
+        label: std::borrow::Cow<'a, str>,
+        enabled: bool,
+        hovered: bool,
+        selected: bool,
+    },
+    NativeTrack,
+    NativeArrow {
+        down: bool,
+        state: usize,
+    },
+    NativeThumb {
+        hovered: bool,
+    },
+    Fill([f32; 4]),
+}
+
+struct PreparedCombatList<'a> {
+    tree: UiTree,
+    frame: UiTreeFrame,
+    paints: Vec<CombatListPaint<'a>>,
+    chrome: Option<&'a ListChrome>,
+}
+
+impl PreparedCombatList<'_> {
+    fn paint(&self, ui: &ComRc<IUiHost>) {
+        let painter = NativePainter::new(ui, [0.; 2], 1.);
+        self.tree.paint_frame_with(ui, &self.frame, &|_, ctx| {
+            let UiRect {
+                x,
+                y,
+                width: w,
+                height: h,
+            } = ctx.bounds;
+            let rect = Rect { x, y, w, h };
+            match &self.paints[ctx.id as usize] {
+                CombatListPaint::Empty(label) => {
+                    ui.text_at_small(x + 6., y + 14., 0.12, 0.18, 0.26, 0.95, label);
+                }
+                CombatListPaint::Separator => painter.sprite(&self.chrome.unwrap().row_sep, rect),
+                CombatListPaint::NativeRow {
+                    left,
+                    right,
+                    right_width,
+                    selected,
+                    hovered,
+                    enabled,
+                } => {
+                    self.chrome
+                        .unwrap()
+                        .paint_brushes(painter, rect, *selected, *hovered, false);
+                    let [r, g, b, a] = if *enabled {
+                        [0.06, 0.11, 0.18, 1.]
+                    } else {
+                        [0.42, 0.48, 0.55, 0.88]
+                    };
+                    ui.text_at_small(x + 8., y + 4., r, g, b, a, left);
+                    if !right.is_empty() {
+                        let rx = (x + w - right_width - 10.).max(x + w * 0.56);
+                        ui.text_at_small(rx, y + 4., r, g, b, a, right);
+                    }
+                }
+                CombatListPaint::FlatButton {
+                    label,
+                    enabled,
+                    hovered,
+                    selected,
+                } => {
+                    paint_flat_button(ui, ctx.bounds, label, *enabled, *hovered, *selected);
+                }
+                CombatListPaint::NativeTrack => {
+                    self.chrome.unwrap().track.draw(ui, rect, 0., 0., 1.)
+                }
+                CombatListPaint::NativeArrow { down, state } => {
+                    let chrome = self.chrome.unwrap();
+                    let art = if *down { &chrome.down } else { &chrome.up };
+                    art[*state].draw(ui, rect, 0., 0., 1.);
+                }
+                CombatListPaint::NativeThumb { hovered } => {
+                    self.chrome
+                        .unwrap()
+                        .draw_thumb(ui, rect, 4., *hovered, 0., 0., 1.);
+                }
+                CombatListPaint::Fill([r, g, b, a]) => {
+                    ui.fill_rect(x, y, x + w, y + h, *r, *g, *b, *a);
+                }
+            }
+        });
+    }
+}
+
+fn build_combat_list<'a>(
+    chrome: Option<&'a ListChrome>,
+    compose: impl FnOnce(&mut dyn FnMut(Rect, CombatListPaint<'a>)),
+) -> PreparedCombatList<'a> {
+    let mut nodes = Vec::new();
+    let mut paints = Vec::new();
+    compose(&mut |rect, paint| {
+        let mut node = UiNode::new(
+            nodes.len() as u32,
+            "Combat list artwork",
+            UiRect::new(rect.x, rect.y, rect.w, rect.h),
+            ControlKind::Static,
+        );
+        node.custom_paint = true;
+        nodes.push(node);
+        paints.push(paint);
+    });
+    let tree = UiTree::from_roots(nodes);
+    let frame = tree.artwork_frame([0.; 2], 1., None, None);
+    PreparedCombatList {
+        tree,
+        frame,
+        paints,
+        chrome,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_scrollable_list(
+fn prepare_scrollable_list<'a>(
     ui: &ComRc<IUiHost>,
     x: f32,
     y: f32,
     w: f32,
     h: f32,
-    items: &[(&str, &str, bool)],
+    items: &[(&'a str, &'a str, bool)],
     scroll: &mut usize,
     selected: &mut usize,
     nav_delta: i32,
     kb_confirm: bool,
     pointer: UiPointer,
-    chrome: Option<&ListChrome>,
+    chrome: Option<&'a ListChrome>,
     cursor: &mut CombatListCursor,
     pointer_moved: bool,
-    empty_label: &str,
-) -> (Option<usize>, Option<usize>) {
+    empty_label: &'a str,
+) -> (PreparedCombatList<'a>, Option<usize>, Option<usize>) {
     if items.is_empty() {
         *scroll = 0;
         *selected = 0;
         *cursor = CombatListCursor::default();
-        ui.text_at_small(x + 6.0, y + 14.0, 0.12, 0.18, 0.26, 0.95, empty_label);
-        return (None, None);
+        let frame = build_combat_list(chrome, |push| {
+            push(Rect { x, y, w, h }, CombatListPaint::Empty(empty_label));
+        });
+        return (frame, None, None);
     }
     let row_h = 22.0;
     let row_step = 24.0;
@@ -4756,9 +5838,8 @@ fn render_scrollable_list(
         y: y + h - up.h,
         ..up
     };
-    let list_painter = NativePainter::new(ui, [0.; 2], 1.);
     let mut arrow_states = [0; 2];
-    if let Some(chrome) = chrome {
+    if chrome.is_some() {
         let body = Rect { x, y, w: item_w, h };
         let hit = body
             .contains(mx, my)
@@ -4801,164 +5882,147 @@ fn render_scrollable_list(
         if (kb_confirm || released) && items[cursor.hover].2 {
             picked = hovered;
         }
-        for vis_idx in 0..end - first {
-            let ry = y + vis_idx as f32 * row_step;
-            list_painter.sprite(
-                &chrome.row_sep,
-                Rect {
-                    x,
-                    y: ry + row_h,
-                    w: item_w,
-                    h: row_step - row_h,
-                },
-            );
-        }
     }
-    for (vis_idx, idx) in (first..end).enumerate() {
-        let (left_col, right_col, enabled) = items[idx];
-        let ry = y + vis_idx as f32 * row_step;
-        let is_hov = mx >= x && mx <= x + item_w && my >= ry && my <= ry + row_h;
-        if chrome.is_none() && is_hov {
-            hovered = Some(idx);
-            *selected = idx;
-        }
-        let is_selected = *selected == idx;
-        if let Some(chrome) = chrome {
-            let row = Rect {
-                x,
-                y: ry,
-                w: item_w,
-                h: row_h,
-            };
-            chrome.paint_brushes(
-                list_painter,
-                row,
-                cursor.selected == Some(idx),
-                cursor.hover == idx,
-                false,
-            );
-            let (tr, tg, tb, ta) = if !enabled {
-                (0.42, 0.48, 0.55, 0.88)
-            } else {
-                (0.06, 0.11, 0.18, 1.0)
-            };
-            ui.text_at_small(x + 8.0, ry + 4.0, tr, tg, tb, ta, left_col);
-            if !right_col.is_empty() {
-                let rw = estimate_small_text_width(right_col);
-                let rx = (x + item_w - rw - 10.0).max(x + item_w * 0.56);
-                ui.text_at_small(rx, ry + 4.0, tr, tg, tb, ta, right_col);
-            }
-        } else {
-            let combined = if right_col.is_empty() {
-                left_col.to_string()
-            } else {
-                format!("{left_col} ({right_col})")
-            };
-            if draw_button(
-                ui,
-                x,
-                ry,
-                item_w,
-                row_h,
-                &combined,
-                mx,
-                my,
-                clicked,
-                enabled,
-                is_selected,
-            ) {
-                picked = Some(idx);
+    let row_rect = |idx| Rect {
+        x,
+        y: y + (idx - first) as f32 * row_step,
+        w: item_w,
+        h: row_h,
+    };
+    let fallback_hit = |Rect { x, y, w, h }| ScreenRect { x, y, w, h }.contains(mx, my);
+    let frame = build_combat_list(chrome, |push| {
+        if chrome.is_some() {
+            for idx in first..end {
+                let row = row_rect(idx);
+                push(
+                    Rect {
+                        y: row.y + row_h,
+                        h: row_step - row_h,
+                        ..row
+                    },
+                    CombatListPaint::Separator,
+                );
             }
         }
-    }
-    if chrome.is_none()
-        && picked.is_none()
-        && kb_confirm
-        && items.get(*selected).is_some_and(|&(_, _, ok)| ok)
-    {
-        picked = Some(*selected);
-    }
-
-    if need_bar && let Some(chrome) = chrome {
-        let track = Rect {
-            y: y + up.h,
-            h: h - 2.0 * up.h,
-            ..up
-        };
-        chrome.track.draw(ui, track, 0.0, 0.0, 1.0);
-        for ((rect, art), state) in [(up, &chrome.up), (down_button, &chrome.down)]
-            .into_iter()
-            .zip(arrow_states)
+        for idx in first..end {
+            let (left, right, enabled) = items[idx];
+            let row = row_rect(idx);
+            let paint = if chrome.is_some() {
+                CombatListPaint::NativeRow {
+                    left,
+                    right,
+                    right_width: estimate_small_text_width(right),
+                    selected: cursor.selected == Some(idx),
+                    hovered: cursor.hover == idx,
+                    enabled,
+                }
+            } else {
+                let over = fallback_hit(row);
+                if over {
+                    hovered = Some(idx);
+                    *selected = idx;
+                    if clicked && enabled {
+                        picked = Some(idx);
+                    }
+                }
+                CombatListPaint::FlatButton {
+                    label: if right.is_empty() {
+                        left.into()
+                    } else {
+                        format!("{left} ({right})").into()
+                    },
+                    enabled,
+                    hovered: over && enabled,
+                    selected: *selected == idx,
+                }
+            };
+            push(row, paint);
+        }
+        if chrome.is_none()
+            && picked.is_none()
+            && kb_confirm
+            && items.get(*selected).is_some_and(|row| row.2)
         {
-            art[state].draw(ui, rect, 0.0, 0.0, 1.0);
+            picked = Some(*selected);
         }
-        let thumb_h = (track.h * (visible as f32 / items.len() as f32)).clamp(12.0, track.h);
-        let thumb = Rect {
-            y: track.y + (track.h - thumb_h) * (*scroll as f32 / max_scroll as f32),
-            h: thumb_h,
-            ..track
-        };
-        chrome.draw_thumb(ui, thumb, 4.0, thumb.contains(mx, my), 0.0, 0.0, 1.0);
-    } else if need_bar {
-        let bx = x + w - bar_w;
-        let btn_h = 18.0;
-        if draw_button(
-            ui,
-            bx,
-            y,
-            bar_w,
-            btn_h,
-            "▲",
-            mx,
-            my,
-            clicked,
-            *scroll > 0,
-            false,
-        ) {
-            *scroll = scroll.saturating_sub(1);
+        if need_bar {
+            let native = chrome.is_some();
+            let track = if native {
+                Rect {
+                    y: y + up.h,
+                    h: h - 2. * up.h,
+                    ..up
+                }
+            } else {
+                Rect {
+                    x: up.x + 3.,
+                    y: y + up.h + 2.,
+                    w: bar_w - 6.,
+                    h: (h - 2. * up.h - 4.).max(12.),
+                }
+            };
+            if native {
+                push(track, CombatListPaint::NativeTrack);
+            }
+            for (i, rect) in [up, down_button].into_iter().enumerate() {
+                let down = i == 1;
+                let paint = if native {
+                    CombatListPaint::NativeArrow {
+                        down,
+                        state: arrow_states[i],
+                    }
+                } else {
+                    let enabled = if down {
+                        *scroll < max_scroll
+                    } else {
+                        *scroll > 0
+                    };
+                    let hovered = enabled && fallback_hit(rect);
+                    if clicked && hovered {
+                        *scroll = if down {
+                            (*scroll + 1).min(max_scroll)
+                        } else {
+                            scroll.saturating_sub(1)
+                        };
+                    }
+                    CombatListPaint::FlatButton {
+                        label: if down { "▼" } else { "▲" }.into(),
+                        enabled,
+                        hovered,
+                        selected: false,
+                    }
+                };
+                push(rect, paint);
+            }
+            if !native {
+                push(track, CombatListPaint::Fill([0.12, 0.15, 0.22, 0.85]));
+            }
+            let thumb_h = (track.h * (visible as f32 / items.len() as f32)).clamp(12., track.h);
+            let thumb = Rect {
+                y: track.y + (track.h - thumb_h) * (*scroll as f32 / max_scroll as f32),
+                h: thumb_h,
+                ..track
+            };
+            if native {
+                push(
+                    thumb,
+                    CombatListPaint::NativeThumb {
+                        hovered: thumb.contains(mx, my),
+                    },
+                );
+            } else {
+                push(
+                    Rect {
+                        x: up.x + 2.,
+                        w: bar_w - 4.,
+                        ..thumb
+                    },
+                    CombatListPaint::Fill([0.56, 0.72, 0.88, 0.92]),
+                );
+            }
         }
-        if draw_button(
-            ui,
-            bx,
-            y + h - btn_h,
-            bar_w,
-            btn_h,
-            "▼",
-            mx,
-            my,
-            clicked,
-            *scroll < max_scroll,
-            false,
-        ) {
-            *scroll = (*scroll + 1).min(max_scroll);
-        }
-        let track_y = y + btn_h + 2.0;
-        let track_h = (h - 2.0 * btn_h - 4.0).max(12.0);
-        ui.fill_rect(
-            bx + 3.0,
-            track_y,
-            bx + bar_w - 3.0,
-            track_y + track_h,
-            0.12,
-            0.15,
-            0.22,
-            0.85,
-        );
-        let thumb_h = (track_h * (visible as f32 / items.len() as f32)).clamp(12.0, track_h);
-        let thumb_y = track_y + (track_h - thumb_h) * (*scroll as f32 / max_scroll as f32);
-        ui.fill_rect(
-            bx + 2.0,
-            thumb_y,
-            bx + bar_w - 2.0,
-            thumb_y + thumb_h,
-            0.56,
-            0.72,
-            0.88,
-            0.92,
-        );
-    }
-
-    (picked, hovered)
+    });
+    (frame, picked, hovered)
 }
 
 fn short_status(kind: StatusKind) -> &'static str {
@@ -4986,6 +6050,827 @@ fn short_status(kind: StatusKind) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use super::super::cegui_layouts::{draw_layout_filtered, draw_named_widget};
+
+    #[cfg(feature = "agent")]
+    #[test]
+    fn combat_inspection_publishes_painted_layers_and_drops_stale_highlights() {
+        use crate::openpal4::agent_ui_inspection::{AgentUiInspection, COMBAT_TAB};
+        use crate::openpal4::combat::BattleDirectorPhase;
+        use agent_server::{AgentCommand, AgentResponse, protocol::UiHighlightParams};
+        use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+
+        let (_, ui) = RecordingUiHost::create();
+        let mut sim = atb_test_sim();
+        sim.active_dialogue = Some(("Speaker".into(), "Sample".into()));
+        let hud = CombatHudState::default();
+        let mut agent = AgentUiInspection::default();
+        let render = |phase, settlement, agent: &mut AgentUiInspection| {
+            let mut inspection = CombatInspection::new(&ui, true);
+            render_automatic_battle_hud(&ui, &sim, &hud, settlement, phase, 1., &mut inspection);
+            inspection.publish(agent);
+            agent.dispatch(AgentCommand::InspectUi, COMBAT_TAB, false, false)
+        };
+        let AgentResponse::UiInspection(frame) =
+            render(BattleDirectorPhase::Fighting, None, &mut agent)
+        else {
+            panic!("expected the automatic combat HUD");
+        };
+        assert_eq!(frame["tab"], COMBAT_TAB);
+        assert_eq!(frame["active_modal"], "dialogue");
+        let nodes = frame["nodes"].as_array().unwrap();
+        let dialogue = nodes
+            .iter()
+            .position(|node| node["layer"] == "dialogue")
+            .unwrap();
+        assert!(dialogue > 0);
+        assert!(nodes[..dialogue].iter().all(|node| node["layer"] == "atb"));
+        let node = &nodes[dialogue];
+        let highlight = || {
+            AgentCommand::HighlightUi(UiHighlightParams::Set {
+                layer: "dialogue".into(),
+                id: node["id"].as_u64().unwrap() as u32,
+                tree_index: Some(node["tree_index"].as_u64().unwrap() as usize),
+            })
+        };
+        assert!(matches!(
+            agent.dispatch(highlight(), COMBAT_TAB, false, false),
+            AgentResponse::Ok
+        ));
+
+        let settlement = settlement_fixture();
+        let AgentResponse::UiInspection(frame) =
+            render(BattleDirectorPhase::Ending, Some(&settlement), &mut agent)
+        else {
+            panic!("expected the settlement snapshot");
+        };
+        assert_eq!(frame["active_modal"], "settlement");
+        let nodes = frame["nodes"].as_array().unwrap();
+        assert_eq!(nodes[0]["layer"], "settlement_backdrop");
+        assert!(
+            nodes[1..]
+                .iter()
+                .all(|node| node["layer"] == "settlement_details")
+        );
+        assert!(matches!(
+            agent.dispatch(highlight(), COMBAT_TAB, false, false),
+            AgentResponse::Error(_)
+        ));
+        assert!(matches!(
+            render(BattleDirectorPhase::Done, None, &mut agent),
+            AgentResponse::Error(_)
+        ));
+    }
+
+    #[test]
+    fn prepared_combat_notices_replay_in_order_and_follow_retained_bounds() {
+        use super::super::state::EncounterAdvantage;
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let (recording, ui) = RecordingUiHost::create();
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        assert!(PreparedCombatNotices::encounter(1, 1, EncounterAdvantage::Normal, 600.).is_none());
+        let badge =
+            PreparedCombatNotices::encounter(2, 3, EncounterAdvantage::EnemyAmbush, 600.).unwrap();
+        badge.paint(&ui);
+        assert!(
+            matches!(take().last(), Some(UiCall::TextAt { x: 24., y: 60., s, .. }) if s == "连战 2/3  被偷袭")
+        );
+
+        let mut banner = String::from("Cast");
+        let mut layer = PreparedCombatNotices::actions(
+            Some(&banner),
+            Some("Swap"),
+            0.21,
+            None,
+            None,
+            None,
+            [800., 600.],
+        )
+        .unwrap();
+        layer.paint(&ui);
+        let original = take();
+        let labels = |calls: &[UiCall]| {
+            calls
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::TextAt { x, y, s, .. } => Some((*x, *y, s.clone())),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = labels(&original);
+        assert_eq!(
+            before,
+            vec![
+                (380.2, 91., "Cast".into()),
+                (380.2, 119., "Swap".into()),
+                (355., 250. + 114. * 0.35, "合击!".into()),
+            ]
+        );
+        assert!(matches!(
+            original.as_slice(),
+            [
+                UiCall::FillRect { .. },
+                UiCall::FillRect { .. },
+                UiCall::TextAt { .. },
+                UiCall::FillRect { .. },
+                UiCall::FillRect { .. },
+                UiCall::TextAt { .. },
+                UiCall::TextAt { .. },
+            ]
+        ));
+        banner.clear();
+        assert!(
+            PreparedCombatNotices::actions(None, None, 0., None, None, None, [1024., 768.])
+                .is_none()
+        );
+        layer.paint(&ui);
+        assert_eq!(take(), original);
+
+        layer.tree.roots_mut()[0].rect.y += 32.;
+        layer.tree.roots_mut()[1].visible = false;
+        layer.frame = layer.tree.artwork_frame([0.; 2], 1., None, None);
+        layer.paint(&ui);
+        assert_eq!(
+            labels(&take()),
+            vec![
+                (before[0].0, before[0].1 + 32., before[0].2.clone()),
+                before[2].clone(),
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the owned retail PAL4 combat layouts"]
+    fn stock_combat_notice_art_replays_the_sampled_joint_attack_frame() {
+        use crate::openpal4::platforms::tests::UnrenderedFactory;
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
+            UnrenderedFactory(false),
+        ))));
+        let layouts = CombatCeguiLayouts::load(&vfs, cache);
+        let chrome = CombatChromeAtlas {
+            com_id: 17,
+            uv_rects: HashMap::from([
+                ("skillusingblank".into(), (0., 0., 1., 1.)),
+                ("combathit1".into(), (0., 0., 0.5, 1.)),
+                ("combathit2".into(), (0.5, 0., 1., 1.)),
+            ]),
+            pending_forgets: Rc::default(),
+        };
+        let [w, h] = [1440., 900.];
+        let (recording, ui) = RecordingUiHost::create();
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        let prepare = |timer| {
+            PreparedCombatNotices::actions(
+                Some("Cast"),
+                None,
+                timer,
+                Some(&layouts),
+                Some(&chrome),
+                Some(&chrome),
+                [w, h],
+            )
+            .unwrap()
+        };
+        let authored = find_window_rect(
+            layouts.main_window.as_ref().unwrap(),
+            "ImgJointAttackHint",
+            w,
+            h,
+        )
+        .unwrap();
+        let old = prepare(0.21);
+        old.paint(&ui);
+        let original = take();
+        assert!(matches!(original.as_slice(), [
+            UiCall::ImageRect { texture_com_id: 17, .. },
+            UiCall::TextAt { s, .. },
+            UiCall::ImageRect { texture_com_id: 17, x0, y0, x1, y1, u0: 0., u1: 0.5, .. },
+        ] if s == "Cast" && (*x0, *y0, *x1, *y1) == (authored.x, authored.y, authored.x + authored.w, authored.y + authored.h)));
+        prepare(0.31).paint(&ui);
+        assert!(matches!(
+            take().last(),
+            Some(UiCall::ImageRect {
+                u0: 0.5,
+                u1: 1.,
+                ..
+            })
+        ));
+        old.paint(&ui);
+        assert_eq!(take(), original);
+    }
+
+    fn party_test_sim() -> BattleSimulation {
+        let mut sim = atb_test_sim();
+        let actor = &mut sim.combatants[0];
+        actor.side = CombatSide::Player;
+        actor.role_slot = Some(0);
+        actor.stats.max_hp = 100;
+        actor.hp = 15;
+        actor.statuses.push(ActiveStatus {
+            kind: StatusKind::Bound,
+            ..Default::default()
+        });
+        sim
+    }
+
+    fn reserve_test_member() -> super::super::state::ReserveMember {
+        super::super::state::ReserveMember {
+            id: 1,
+            last_active_slot: None,
+            action_count: 0,
+            acted_count: 0,
+            took_damage: false,
+            role_slot: 1,
+            name: "Reserve".into(),
+            model: String::new(),
+            stats: Default::default(),
+            hp: 100,
+            mp: 0,
+            rage: 0,
+            magics: vec![],
+            stunts: vec![],
+            equip_skills: vec![],
+            equipped_weapon: None,
+            physical_atk_target: 0,
+            physical_atk_range: 0,
+        }
+    }
+
+    #[test]
+    fn reserve_picker_keeps_the_outgoing_rows_for_select_and_return() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let mut reserve = vec![
+            reserve_test_member(),
+            reserve_test_member(),
+            reserve_test_member(),
+        ];
+        reserve[0].hp = 0;
+        reserve[0].name = "Downed".into();
+        reserve[1].role_slot = 3;
+        reserve[2].name = "Later".into();
+        let (recording, ui) = RecordingUiHost::create();
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        let prepare = |reserve: &[_], xy, h| {
+            PreparedReservePicker::prepare(reserve, None, 16., h, UiPointer::new(xy, true, true))
+        };
+        assert_eq!(prepare(&reserve, [258., 472.], 600.).1, None);
+        let (selected, action) = prepare(&reserve, [258., 502.], 600.);
+        assert_eq!(action, Some(ReservePickerAction::Select(3)));
+        assert!(take().is_empty());
+        selected.paint(&ui);
+        let expected = take();
+        let has_later = |calls: &[UiCall]| {
+            calls
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s.starts_with("Later")))
+        };
+        assert!(!has_later(&expected));
+        reserve[1].name = "Changed".into();
+        let (closed, action) = prepare(&reserve, [258., 608.], 768.);
+        assert_eq!(action, Some(ReservePickerAction::Close));
+        closed.paint(&ui);
+        assert!(has_later(&take()));
+        selected.paint(&ui);
+        assert_eq!(take(), expected);
+    }
+
+    #[test]
+    fn target_labels_replay_projection_and_keep_overlap_pick_precedence() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let mut sim = atb_test_sim();
+        sim.combatants[0].statuses.push(ActiveStatus {
+            kind: StatusKind::Bound,
+            ..Default::default()
+        });
+        let mut other = atb_test_sim().combatants.remove(0);
+        other.id = 1;
+        other.name = "Other".into();
+        sim.combatants.push(other);
+        let (recording, ui) = RecordingUiHost::create();
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        let press = UiPointer::new([386., 300.], true, true);
+        let (before, picked) = PreparedTargetLabels::prepare(
+            &sim,
+            None,
+            None,
+            [800., 600.],
+            press,
+            false,
+            false,
+            None,
+            |_, _| Some((0.4, 0.5)),
+        );
+        assert_eq!(picked, Some(1));
+        assert!(take().is_empty());
+        before.paint(&ui);
+        let expected = take();
+        let text = |calls: &[UiCall]| {
+            calls
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::TextAt { s, .. } => Some(s.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(text(&expected), ["Raven", "Other"]);
+        let (target, picked) = PreparedTargetLabels::prepare(
+            &sim,
+            None,
+            None,
+            [800., 600.],
+            press,
+            true,
+            false,
+            Some(0),
+            |_, _| Some((0.4, 0.5)),
+        );
+        assert_eq!(picked, None);
+        target.paint(&ui);
+        assert_eq!(text(&take()), ["Raven"]);
+
+        sim.combatants[0].side = CombatSide::Player;
+        sim.combatants[0].hp = 15;
+        sim.combatants[0].stats.max_hp = 100;
+        let (ally, picked) = PreparedTargetLabels::prepare(
+            &sim,
+            None,
+            None,
+            [1440., 900.],
+            press,
+            false,
+            true,
+            Some(0),
+            |id, height| (id == 0 && height == 86.).then_some((0.5, 0.5)),
+        );
+        assert_eq!(picked, None);
+        ally.paint(&ui);
+        assert_eq!(text(&take()), ["15/100"]);
+        before.paint(&ui);
+        assert_eq!(take(), expected);
+    }
+
+    #[test]
+    fn fallback_console_replays_the_outgoing_press_frame() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let mut sim = party_test_sim();
+        let (recording, ui) = RecordingUiHost::create();
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        let edge = [118., 516.];
+        let (before, command) = PreparedFallbackConsole::prepare(
+            &sim,
+            &sim.combatants[0],
+            None,
+            600.,
+            UiPointer::new(edge, true, true),
+        );
+        assert_eq!(command, Some(RootCommand::Defend));
+        assert!(take().is_empty());
+        before.paint(&ui);
+        let expected = take();
+        let labels = |calls: &[UiCall]| {
+            calls
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::TextAt { s, .. } => Some(s.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(&expected),
+            [
+                "Raven 的行动",
+                "攻击 [Space]",
+                "仙术",
+                "特技",
+                "物品",
+                "防御 [D]",
+            ]
+        );
+        let release = UiPointer {
+            x: edge[0],
+            y: edge[1] + 168.,
+            released: true,
+            ..UiPointer::default()
+        };
+        sim.combatants[0].name = "Changed".into();
+        let (after, command) =
+            PreparedFallbackConsole::prepare(&sim, &sim.combatants[0], None, 768., release);
+        assert_eq!(command, None);
+        after.paint(&ui);
+        let next = labels(&take());
+        assert_eq!(next.first().unwrap(), "Changed 的行动");
+        assert_eq!(next.last().unwrap(), "速战 [Q]");
+        before.paint(&ui);
+        assert_eq!(take(), expected);
+    }
+
+    #[test]
+    #[ignore = "requires the owned retail PAL4 combat layouts and atlases"]
+    fn stock_console_replays_an_enabled_press_after_disabling_and_resizing() {
+        use crate::loaders::cegui::ui_layout_handle::UiLayoutHandle;
+        use crate::openpal4::platforms::tests::UnrenderedFactory;
+        use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
+            UnrenderedFactory(false),
+        ))));
+        let layout = CombatLayout::from_handle(
+            UiLayoutHandle::try_create(
+                &vfs,
+                "/gamedata/ui/layouts/CombatActionConsoleWindow.xml",
+                cache,
+            )
+            .unwrap(),
+        );
+        let (recording, ui) = RecordingUiHost::create();
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        let mut sim = party_test_sim();
+        sim.config.allow_flee = true;
+        let center = |[w, h]: [f32; 2]| {
+            let rect = find_window_rect(&layout, "BtnFlee", w, h).unwrap();
+            [rect.x + rect.w / 2., rect.y + rect.h / 2.]
+        };
+        let prepare = |sim: &BattleSimulation, size, pointer| {
+            prepare_native_console(&ui, &layout, sim, &sim.combatants[0], size, pointer)
+        };
+        let size = [800., 600.];
+        let press = UiPointer::new(center(size), true, true);
+        let (before, _, command) = prepare(&sim, size, press);
+        assert_eq!(command, Some(RootCommand::Flee));
+        assert!(take().is_empty());
+        before.paint(&ui);
+        let expected = take();
+        assert!(!expected.is_empty());
+        assert_eq!(
+            prepare(
+                &sim,
+                size,
+                UiPointer {
+                    clicked: false,
+                    down: false,
+                    released: true,
+                    ..press
+                }
+            )
+            .2,
+            None
+        );
+
+        sim.config.allow_flee = false;
+        let larger = [1440., 900.];
+        let (after, _, command) = prepare(&sim, larger, UiPointer::new(center(larger), true, true));
+        assert_eq!(command, None);
+        after.paint(&ui);
+        assert_ne!(take(), expected);
+        before.paint(&ui);
+        assert_eq!(take(), expected);
+    }
+
+    #[test]
+    fn prepared_party_fallback_replays_and_keeps_ally_mouse_down_policy() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let mut sim = party_test_sim();
+        let (recording, ui) = RecordingUiHost::create();
+        let spec = TargetPickSpec {
+            side: CombatSide::Player,
+            alive_only: true,
+        };
+        let prepare = |sim: &BattleSimulation, (w, h), pointer| {
+            PreparedPartyCards::prepare(
+                sim,
+                None,
+                None,
+                None,
+                None,
+                None,
+                w,
+                h,
+                pointer,
+                Some(0),
+                Some(spec),
+                0.,
+            )
+        };
+        // The lower right edge is included by native hit geometry.
+        let edge = [784., 586.];
+        let (before, picked, swap) = prepare(&sim, (800., 600.), UiPointer::new(edge, true, true));
+        assert_eq!((picked, swap), (Some(0), None));
+        before.paint(&ui);
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        let expected = take();
+        assert!(
+            expected
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "精 15/100"))
+        );
+        assert!(
+            expected
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "[定]"))
+        );
+
+        let release = UiPointer {
+            x: edge[0],
+            y: edge[1],
+            released: true,
+            ..UiPointer::default()
+        };
+        assert_eq!(prepare(&sim, (800., 600.), release).1, None);
+        sim.combatants[0].hp = 0;
+        sim.combatants[0].statuses.clear();
+        assert_eq!(
+            prepare(&sim, (800., 600.), UiPointer::new(edge, true, true)).1,
+            None
+        );
+        prepare(&sim, (1024., 768.), UiPointer::disabled())
+            .0
+            .paint(&ui);
+        let next = take();
+        assert!(
+            next.iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "精 0/100"))
+        );
+        assert!(
+            !next
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "[定]"))
+        );
+        before.paint(&ui);
+        assert_eq!(take(), expected);
+    }
+
+    #[test]
+    #[ignore = "requires the owned retail PAL4 combat layouts and atlases"]
+    fn stock_party_card_moves_its_art_and_preserves_reserve_mouse_down() {
+        use crate::loaders::cegui::ui_layout_handle::UiLayoutHandle;
+        use crate::openpal4::platforms::tests::UnrenderedFactory;
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
+            UnrenderedFactory(false),
+        ))));
+        let layout = CombatLayout::from_handle(
+            UiLayoutHandle::try_create(&vfs, "/gamedata/ui/layouts/CombatRoleState.xml", cache)
+                .unwrap(),
+        );
+        let bust = CombatChromeAtlas {
+            com_id: 17,
+            uv_rects: HashMap::from([("zhandoutianhe".into(), (0., 0., 1., 1.))]),
+            pending_forgets: Rc::default(),
+        };
+        let mut sim = party_test_sim();
+        sim.combatants[0].statuses.clear();
+        sim.reserve.push(reserve_test_member());
+        let (w, h) = (1440., 900.);
+        let button = find_window_rect(&layout, "BtnSubstitution1", w, h).unwrap();
+        let edge = [button.x + button.w, button.y + button.h];
+        let press = UiPointer::new(edge, true, true);
+        let prepare = |sim: &BattleSimulation, pointer, elapsed| {
+            PreparedPartyCards::prepare(
+                sim,
+                None,
+                Some(&bust),
+                None,
+                None,
+                Some(&layout),
+                w,
+                h,
+                pointer,
+                Some(0),
+                None,
+                elapsed,
+            )
+        };
+        let (mut cards, target, swap) = prepare(&sim, press, 0.5);
+        assert_eq!((target, swap), (None, Some(0)));
+        assert!(
+            cards
+                .tree
+                .inspect_frame(&cards.frame)
+                .iter()
+                .any(|node| node.name == "BtnSubstitution1")
+        );
+        assert_eq!(
+            prepare(
+                &sim,
+                UiPointer {
+                    clicked: false,
+                    released: true,
+                    ..press
+                },
+                0.5
+            )
+            .2,
+            None
+        );
+
+        let (recording, ui) = RecordingUiHost::create();
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        cards.paint(&ui);
+        let original = take();
+        let portrait = |calls: &[UiCall]| {
+            calls
+                .iter()
+                .find_map(|call| match call {
+                    UiCall::TintedImageRect {
+                        texture_com_id: 17,
+                        rect,
+                        color,
+                        ..
+                    } => Some((*rect, *color)),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let label = |calls: &[UiCall]| {
+            calls
+                .iter()
+                .find_map(|call| match call {
+                    UiCall::TextAt { x, y, s, .. } if s == "15/100" => Some((*x, *y)),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let ([px, py, _, _], tint) = portrait(&original);
+        let source = find_window_rect(&layout, "ImageRole1", w, h).unwrap();
+        assert!((px - source.x).abs() < 0.001 && (py - source.y).abs() < 0.001);
+        assert_eq!(tint, [209.0 / 255.0, 206.0 / 255.0, 233.0 / 255.0, 1.0]);
+        let (lx, ly) = label(&original);
+        let card = cards
+            .tree
+            .roots_mut()
+            .iter_mut()
+            .find(|r| r.name == "ImageFrame1")
+            .unwrap();
+        card.rect.x += 64.0;
+        card.rect.y += 32.0;
+        cards.frame = cards.tree.artwork_frame([0.; 2], 1., None, None);
+        cards.paint(&ui);
+        let moved = take();
+        let ([x, y, _, _], moved_tint) = portrait(&moved);
+        let (tlx, tly) = label(&moved);
+        assert!((x - px - 64.0).abs() < 0.001 && (y - py - 32.0).abs() < 0.001);
+        assert!((tlx - lx - 64.0).abs() < 0.001 && (tly - ly - 32.0).abs() < 0.001);
+        assert_eq!(moved_tint, tint);
+
+        sim.reserve[0].hp = 0;
+        let (next, _, swap) = prepare(&sim, press, 0.);
+        assert_eq!(swap, None);
+        assert!(
+            !next
+                .tree
+                .inspect_frame(&next.frame)
+                .iter()
+                .any(|node| node.name == "BtnSubstitution1")
+        );
+        next.paint(&ui);
+        assert_eq!(
+            portrait(&take()).1,
+            [147.0 / 255.0, 145.0 / 255.0, 202.0 / 255.0, 1.0]
+        );
+    }
+
+    fn atb_test_sim() -> super::BattleSimulation {
+        use super::super::{
+            catalog::{CombatCatalog, MonsterDefinition},
+            state::BattleConfig,
+        };
+
+        let monster = MonsterDefinition {
+            name: "Raven".into(),
+            ..Default::default()
+        };
+        let mut enemy = Combatant::from_monster(0, 0, &monster, 0.25);
+        enemy.hp = 100;
+        let mut sim = BattleSimulation::from_combatants(
+            Rc::new(Default::default()),
+            Rc::new(CombatCatalog::default()),
+            vec![enemy],
+            BattleConfig::default(),
+        );
+        sim.combatants[0].atb_progress = 0.25;
+        sim.config.auto_fight = true;
+        sim
+    }
+
+    #[test]
+    fn prepared_atb_replays_after_progress_roster_auto_and_viewport_change() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let mut sim = atb_test_sim();
+        let (recording, ui) = RecordingUiHost::create();
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        let before = PreparedAtb::prepare(&sim, None, None, None, None, 800., 600.);
+        before.paint(&ui);
+        let expected = take();
+        assert!(matches!(expected.first(), Some(UiCall::FillRect { .. })));
+        assert!(matches!(expected.last(), Some(UiCall::TextAt { s, .. }) if s == "[自动]"));
+        let marker = |calls: &[UiCall]| {
+            calls
+                .iter()
+                .find_map(|call| match call {
+                    UiCall::TextAt { x, y, s, .. } if s == "R" => Some((*x, *y)),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(marker(&expected), (303.125, 21.25));
+
+        sim.combatants[0].atb_progress = 0.75;
+        sim.config.auto_fight = false;
+        let moving = PreparedAtb::prepare(&sim, None, None, None, None, 800., 600.);
+        moving.paint(&ui);
+        assert_eq!(marker(&take()), (465.375, 21.25));
+        sim.combatants[0].hp = 0;
+        let next = PreparedAtb::prepare(&sim, None, None, None, None, 1024., 768.);
+        next.paint(&ui);
+        assert!(!take().iter().any(|call| matches!(
+            call, UiCall::TextAt { s, .. } if s == "R" || s == "[自动]"
+        )));
+        before.paint(&ui);
+        assert_eq!(take(), expected);
+    }
+
+    #[test]
+    #[ignore = "requires the owned retail PAL4 combat layouts and atlases"]
+    fn stock_atb_keeps_authored_count_and_moves_markers_with_the_retained_rail() {
+        use crate::loaders::cegui::ui_layout_handle::UiLayoutHandle;
+        use crate::openpal4::platforms::tests::UnrenderedFactory;
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
+            UnrenderedFactory(false),
+        ))));
+        let layout = CombatLayout::from_handle(
+            UiLayoutHandle::try_create(&vfs, "/gamedata/ui/layouts/CombatMainWindow.xml", cache)
+                .unwrap(),
+        );
+        let sim = atb_test_sim();
+        let (recording, ui) = RecordingUiHost::create();
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        let [w, h] = [1440., 900.];
+        for name in ["guai", "X"] {
+            draw_named_widget(&ui, &layout, name, w, h, CeguiButtonState::Normal, 1.0).unwrap();
+        }
+        let count = find_window_rect(&layout, "guaishuliang", w, h).unwrap();
+        ui.text_at_size(count.x, count.y + 4.0, 18.0, 0.98, 0.95, 0.80, 1.0, "1");
+        let count_calls = recording.calls.borrow().len();
+        let rail = draw_named_widget(
+            &ui,
+            &layout,
+            "StaticActionSequence",
+            w,
+            h,
+            CeguiButtonState::Normal,
+            1.0,
+        )
+        .unwrap();
+        let authored = take();
+        let mut prepared = PreparedAtb::prepare(&sim, None, None, None, Some(&layout), w, h);
+        prepared.paint(&ui);
+        let original = take();
+        assert_eq!(&original[..authored.len()], authored.as_slice());
+        let marker = |calls: &[UiCall]| {
+            calls
+                .iter()
+                .find_map(|call| match call {
+                    UiCall::TextAt { x, y, s, .. } if s == "R" => Some((*x, *y)),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let (x, y) = marker(&original);
+        let bar_height = rail.h + 8.0;
+        let size = (bar_height * 1.45).clamp(32.0, 44.0);
+        assert!((x - (rail.x + 0.25 * (rail.w - size) + 6.0)).abs() < 0.001);
+        assert!((y - (rail.y - 4.0 + (bar_height - size) * 0.5 + 6.0 + 8.0)).abs() < 0.001);
+        let rail_node = prepared.tree.node_mut(ATB_RAIL).unwrap();
+        rail_node.rect.x += 64.0;
+        rail_node.rect.y += 32.0;
+        prepared.frame = prepared.tree.artwork_frame([0.; 2], 1., None, None);
+        prepared.paint(&ui);
+        assert_eq!(marker(&take()), (x + 64.0, y + 32.0));
+
+        prepared.tree.node_mut(ATB_RAIL).unwrap().visible = false;
+        prepared.frame = prepared.tree.artwork_frame([0.; 2], 1., None, None);
+        prepared.paint(&ui);
+        assert_eq!(take(), authored[..count_calls]);
+    }
+
     #[test]
     #[ignore = "requires the owned retail PAL4 combat layouts and atlases"]
     fn stock_combat_lists_keep_hover_separate_and_paint_rows_before_scrollbar() {
@@ -5037,24 +6922,48 @@ mod tests {
                 };
                 if let Some([first, second]) = names {
                     let choices = [(first, 0, true), (second, 1, false)];
-                    assert!(
-                        tabs.paint(&ui, &layout, positions, click(second), &choices, Some(0))
-                            .is_none()
-                    );
+                    let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+                    take();
+                    draw_layout_filtered(&ui, &layout, width, height, |n| {
+                        n.starts_with("Edit") || n == "List" || n == first || n == second
+                    });
+                    for (tab, art) in [
+                        (first, CeguiButtonState::Pressed),
+                        (second, CeguiButtonState::Disabled),
+                    ] {
+                        draw_named_widget(&ui, &layout, tab, width, height, art, 1.).unwrap();
+                    }
+                    let expected = take();
+                    let (old, action) =
+                        tabs.prepare(&ui, &layout, positions, click(second), &choices, Some(0));
+                    assert!(action.is_none());
+                    assert!(take().is_empty());
+                    old.paint(&ui);
+                    assert_eq!(take(), expected);
                     let choices = [(first, 0, true), (second, 1, true)];
-                    assert!(matches!(
-                        tabs.paint(&ui, &layout, positions, click(second), &choices, Some(0)),
-                        Some(CombatTabAction::Select(1))
-                    ));
-                    assert!(
-                        tabs.paint(&ui, &layout, positions, click(second), &choices, Some(1))
-                            .is_none()
+                    let (_, action) =
+                        tabs.prepare(&ui, &layout, positions, click(second), &choices, Some(0));
+                    assert!(matches!(action, Some(CombatTabAction::Select(1))));
+                    let (_, action) =
+                        tabs.prepare(&ui, &layout, positions, click(second), &choices, Some(1));
+                    assert!(action.is_none());
+                    let (closing, action) = tabs.prepare(
+                        &ui,
+                        &layout,
+                        positions,
+                        click("anniu-shu"),
+                        &choices,
+                        Some(1),
                     );
+                    assert!(matches!(action, Some(CombatTabAction::Close)));
+                    assert!(closing.tabs.is_none());
+                    old.paint(&ui);
+                    assert_eq!(take(), expected);
+                } else {
+                    let (_, action) =
+                        tabs.prepare::<()>(&ui, &layout, positions, click("anniu-shu"), &[], None);
+                    assert!(matches!(action, Some(CombatTabAction::Close)));
                 }
-                assert!(matches!(
-                    tabs.paint::<()>(&ui, &layout, positions, click("anniu-shu"), &[], None),
-                    Some(CombatTabAction::Close)
-                ));
 
                 let list = find_window_rect(&layout, "List", width, height).unwrap();
                 let mut cursor = CombatListCursor::default();
@@ -5066,7 +6975,7 @@ mod tests {
                     ("disabled", "", false),
                 ]);
                 let mut frame = |nav, confirm, moved, pressed, held| {
-                    render_scrollable_list(
+                    let (frame, picked, hovered) = prepare_scrollable_list(
                         &ui,
                         list.x,
                         list.y,
@@ -5082,7 +6991,9 @@ mod tests {
                         &mut cursor,
                         moved,
                         "",
-                    )
+                    );
+                    frame.paint(&ui);
+                    (picked, hovered)
                 };
                 assert_eq!(frame(-1, false, true, false, false), (None, Some(0)));
                 assert_eq!(frame(1, false, false, false, false), (None, Some(1)));
@@ -5116,7 +7027,7 @@ mod tests {
                 assert_eq!(frame(1, false, true, false, false), (None, Some(0)));
 
                 let mut frame = |pointer| {
-                    render_scrollable_list(
+                    prepare_scrollable_list(
                         &ui,
                         list.x,
                         list.y,
@@ -5148,23 +7059,28 @@ mod tests {
                                 && down_arrow[1] > *y0 && down_arrow[1] < *y1
                     ))
                 };
-                assert_eq!(frame(UiPointer::new(body, true, true)).0, None);
+                assert_eq!(frame(UiPointer::new(body, true, true)).1, None);
                 recording.calls.borrow_mut().clear();
-                assert_eq!(frame(UiPointer::new(down_arrow, true, false)).0, None);
+                let (held, picked, _) = frame(UiPointer::new(down_arrow, true, false));
+                assert_eq!(picked, None);
+                held.paint(&ui);
                 assert!(arrow_painted(0) && !arrow_painted(2));
-                assert_eq!(frame(UiPointer::new(down_arrow, false, false)).0, None);
+                assert_eq!(frame(UiPointer::new(down_arrow, false, false)).1, None);
                 recording.calls.borrow_mut().clear();
-                assert_eq!(frame(UiPointer::new(down_arrow, true, true)).0, None);
+                let (outgoing, picked, _) = frame(UiPointer::new(down_arrow, true, true));
+                assert_eq!(picked, None);
+                assert!(recording.calls.borrow().is_empty());
+                outgoing.paint(&ui);
                 assert!(arrow_painted(2));
+                let expected = std::mem::take(&mut *recording.calls.borrow_mut());
                 assert!(
-                    recording
-                        .calls
-                        .borrow()
+                    expected
                         .iter()
                         .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "first"))
                 );
-                recording.calls.borrow_mut().clear();
-                assert_eq!(frame(UiPointer::new(body, false, false)), (None, Some(1)));
+                let (next, picked, hovered) = frame(UiPointer::new(body, false, false));
+                assert_eq!((picked, hovered), (None, Some(1)));
+                next.paint(&ui);
                 assert!(
                     !recording
                         .calls
@@ -5172,9 +7088,132 @@ mod tests {
                         .iter()
                         .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "first"))
                 );
+                recording.calls.borrow_mut().clear();
+                outgoing.paint(&ui);
+                assert_eq!(*recording.calls.borrow(), expected);
                 assert_eq!(scroll, 1);
             }
         }
+    }
+
+    #[test]
+    fn prepared_combat_selector_replays_return_art_and_wrapped_description() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let (recording, ui) = RecordingUiHost::create();
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        let kind = CombatSelectorKind::Stunt;
+        let list = kind.fallback_list(16., 600.);
+        let edge = [258., 410.];
+        let (header, close) =
+            PreparedFallbackSelector::prepare(kind, list, UiPointer::new(edge, true, true));
+        assert!(close);
+        assert!(take().is_empty());
+        header.paint(&ui);
+        let old_header = take();
+        let release = UiPointer {
+            x: edge[0],
+            y: edge[1],
+            released: true,
+            ..UiPointer::default()
+        };
+        assert!(!PreparedFallbackSelector::prepare(kind, list, release).1);
+        header.paint(&ui);
+        assert_eq!(take(), old_header);
+
+        let rect = ScreenRect {
+            x: 90.,
+            y: 120.,
+            w: 52.,
+            h: 38.,
+        };
+        let mut description =
+            PreparedCombatDescription::prepare(rect, "ABCDE FX\nthird line").unwrap();
+        description.paint(&ui);
+        let labels = |calls: &[UiCall]| {
+            calls
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::TextAt { s, x, y, .. } => Some((s.clone(), *x, *y)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(&take()),
+            [("ABCDE".into(), 96., 124.), (" FX".into(), 96., 140.)]
+        );
+        description.tree.roots_mut()[0].rect.x += 40.;
+        description.frame = description.tree.artwork_frame([0.; 2], 1., None, None);
+        description.paint(&ui);
+        assert_eq!(
+            labels(&take()),
+            [("ABCDE".into(), 136., 124.), (" FX".into(), 136., 140.)]
+        );
+    }
+
+    #[test]
+    fn fallback_combat_list_replays_after_rows_and_scroll_change() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let (recording, ui) = RecordingUiHost::create();
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        let mut cursor = CombatListCursor::default();
+        let (mut scroll, mut selected) = (0, 0);
+        let mut prepare = |rows: &[(&'static str, &'static str, bool)], pointer| {
+            prepare_scrollable_list(
+                &ui,
+                24.,
+                100.,
+                160.,
+                72.,
+                rows,
+                &mut scroll,
+                &mut selected,
+                0,
+                false,
+                pointer,
+                None,
+                &mut cursor,
+                true,
+                "Empty",
+            )
+        };
+        let rows = [
+            ("One", "1", true),
+            ("Two", "", false),
+            ("Three", "", true),
+            ("Four", "", true),
+        ];
+        let (before, picked, hovered) = prepare(&rows, UiPointer::new([162., 122.], true, true));
+        assert_eq!((picked, hovered), (Some(0), Some(0)));
+        assert!(take().is_empty());
+        before.paint(&ui);
+        let expected = take();
+        assert!(
+            expected
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "One (1)"))
+        );
+        let (scrolled, picked, _) = prepare(&rows, UiPointer::new([175., 165.], true, true));
+        assert_eq!(picked, None);
+        scrolled.paint(&ui);
+        let pressed = take();
+        assert!(
+            pressed
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "One (1)"))
+        );
+        let (after, picked, hovered) = prepare(&[], UiPointer::disabled());
+        assert_eq!((picked, hovered), (None, None));
+        after.paint(&ui);
+        assert!(
+            take()
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Empty"))
+        );
+        before.paint(&ui);
+        assert_eq!(take(), expected);
     }
 
     use super::*;
@@ -5194,6 +7233,224 @@ mod tests {
             (long.x, long.y, long.w, long.h),
             (686.0, 421.875, 57.0, 56.25)
         );
+    }
+
+    #[test]
+    fn prepared_quick_combat_replays_the_sampled_sequence_frame() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let frame = CombatChromeAtlas {
+            com_id: 17,
+            uv_rects: HashMap::from([("xiaoyouxikuang".into(), (0., 0., 1., 1.))]),
+            pending_forgets: Default::default(),
+        };
+        let sequence = CombatChromeAtlas {
+            com_id: 18,
+            uv_rects: HashMap::from([
+                ("tianhea".into(), (0., 0., 0.5, 1.)),
+                ("tianheb".into(), (0.5, 0., 1., 1.)),
+            ]),
+            pending_forgets: Default::default(),
+        };
+        let (recording, ui) = RecordingUiHost::create();
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        let old = PreparedCombatOverlay::quick_combat(
+            Some(&frame),
+            Some(&sequence),
+            None,
+            [800., 600.],
+            0.,
+        );
+        assert!(take().is_empty());
+        old.paint(&ui);
+        let expected = take();
+        assert!(matches!(expected.as_slice(), [
+            UiCall::FillRect { .. },
+            UiCall::ImageRect { texture_com_id: 17, x0, y0, .. },
+            UiCall::ImageRect { texture_com_id: 18, x0: tx, y0: ty, u0, .. },
+        ] if (*x0, *y0, *tx, *ty, *u0) == (299., 172., 321., 196., 0.)));
+
+        PreparedCombatOverlay::quick_combat(
+            Some(&frame),
+            Some(&sequence),
+            None,
+            [1440., 900.],
+            0.16,
+        )
+        .paint(&ui);
+        assert!(take().iter().any(
+            |call| matches!(call, UiCall::ImageRect { texture_com_id: 18, u0, .. } if *u0 == 0.5)
+        ));
+        old.paint(&ui);
+        assert_eq!(take(), expected);
+    }
+
+    #[test]
+    fn prepared_combat_prompts_preserve_press_edges_and_the_outgoing_draws() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let (recording, ui) = RecordingUiHost::create();
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        let labels = |calls: &[UiCall]| {
+            calls
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::TextAt { s, .. } => Some(s.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let size = [800., 600.];
+        let yes = UiPointer::new([280., 368.], true, true);
+        let (prompt, choice) = PreparedCombatOverlay::automatic_entry(size, yes, "Enter?");
+        assert_eq!(choice, Some(true));
+        prompt.paint(&ui);
+        let pressed_yes = take();
+        assert_eq!(labels(&pressed_yes), ["Enter?", "是"]);
+        let no = UiPointer::new([480., 380.], true, true);
+        let (prompt_no, choice) = PreparedCombatOverlay::automatic_entry(size, no, "New prompt");
+        assert_eq!(choice, Some(false));
+        prompt_no.paint(&ui);
+        assert_eq!(labels(&take()), ["New prompt", "是", "否"]);
+        let right_edge = UiPointer::new([360., 368.], true, true);
+        assert_eq!(
+            PreparedCombatOverlay::automatic_entry(size, right_edge, "Enter?").1,
+            None
+        );
+        prompt.paint(&ui);
+        assert_eq!(take(), pressed_yes);
+
+        let edge = UiPointer::new([648., 448.], true, true);
+        let (dialogue, dismiss) =
+            PreparedCombatOverlay::dialogue(None, "Speaker", "First line", size, edge);
+        assert!(dismiss);
+        dialogue.paint(&ui);
+        let old = take();
+        assert_eq!(labels(&old), ["Speaker", "First line", "继续 [Space]"]);
+        let release = UiPointer {
+            x: edge.x,
+            y: edge.y,
+            released: true,
+            ..UiPointer::default()
+        };
+        let (after, dismiss) =
+            PreparedCombatOverlay::dialogue(None, "", "Next line", size, release);
+        assert!(!dismiss);
+        after.paint(&ui);
+        assert_eq!(labels(&take()), ["Next line", "继续 [Space]"]);
+        dialogue.paint(&ui);
+        assert_eq!(take(), old);
+    }
+
+    #[test]
+    fn prepared_popups_replay_projected_art_and_skip_unprojectable_numbers() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let digits = CombatChromeAtlas {
+            com_id: 17,
+            uv_rects: HashMap::from([
+                ("-".into(), (0., 0., 0.5, 1.)),
+                ("7".into(), (0.5, 0., 1., 1.)),
+            ]),
+            pending_forgets: Default::default(),
+        };
+        let calligraphy = CombatChromeAtlas {
+            com_id: 18,
+            uv_rects: HashMap::from([("luokong".into(), (0., 0., 1., 1.))]),
+            pending_forgets: Default::default(),
+        };
+        let atlases = || CombatPopupAtlases {
+            calligraphy: Some(&calligraphy),
+            role_damage: None,
+            monster_damage: Some(&digits),
+            heal: None,
+            mp_heal: None,
+        };
+        let mut popups = [
+            CombatPopup::for_ui_test(PopupKind::Damage, "-27", Some((0.5, 0.5))),
+            CombatPopup::for_ui_test(PopupKind::Miss, "Miss", Some((0.5, 0.5))),
+            CombatPopup::for_ui_test(PopupKind::Heal, "Unprojectable", None),
+            CombatPopup::for_ui_test(PopupKind::Status, "Status", None),
+        ];
+        popups[0].age = 0.75;
+        popups[1].age = 1.5;
+        popups[1].lifetime = 2.;
+        let (recording, ui) = RecordingUiHost::create();
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        let old = PreparedCombatPopups::prepare(&popups, atlases(), [800., 600.], |_| None);
+        assert!(take().is_empty());
+        old.paint(&ui);
+        let expected = take();
+        assert!(
+            matches!(expected.as_slice(), [
+            UiCall::TintedImageRect { texture_com_id: 17, rect: first, color: fade, .. },
+            UiCall::TintedImageRect { texture_com_id: 17, rect: second, .. },
+            UiCall::TintedImageRect { texture_com_id: 18, color: miss, .. },
+            UiCall::TextAt { s: shadow, .. }, UiCall::TextAt { s: label, .. },
+        ] if first.iter().zip([371.5, 227.5, 390.5, 252.5]).all(|(got, want)| (got - want).abs() < 0.001)
+            && second[0] == first[2] && fade[3] == 0.75 && miss[3] == 0.5
+            && shadow == "Status" && label == "Status"),
+            "{expected:?}"
+        );
+        popups[0].age = 1.;
+        popups[3].text = "Changed".into();
+        PreparedCombatPopups::prepare(&popups, atlases(), [1440., 900.], |_| None).paint(&ui);
+        assert_ne!(take(), expected);
+        old.paint(&ui);
+        assert_eq!(take(), expected);
+    }
+
+    #[test]
+    fn prepared_offscreen_enemy_strip_replays_the_pressed_card() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let mut sim = atb_test_sim();
+        sim.combatants[0].hp = 25;
+        sim.combatants[0].stats.max_hp = 100;
+        sim.combatants[0].statuses.push(ActiveStatus {
+            kind: StatusKind::Bound,
+            ..Default::default()
+        });
+        let edge = [786., 108.];
+        let (old, picked) = PreparedEnemyStrip::prepare(
+            &sim,
+            None,
+            None,
+            [800., 600.],
+            UiPointer::new(edge, true, true),
+        );
+        assert_eq!(picked, Some(0));
+        let (recording, ui) = RecordingUiHost::create();
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        old.paint(&ui);
+        let expected = take();
+        assert!(
+            expected
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "25/100"))
+        );
+        assert!(
+            expected
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "[定]"))
+        );
+        let release = UiPointer {
+            x: edge[0],
+            y: edge[1],
+            released: true,
+            ..UiPointer::default()
+        };
+        assert_eq!(
+            PreparedEnemyStrip::prepare(&sim, None, None, [800., 600.], release).1,
+            None
+        );
+        sim.combatants[0].hp = 0;
+        let (empty, picked) = PreparedEnemyStrip::prepare(&sim, None, None, [1440., 900.], release);
+        assert_eq!(picked, None);
+        empty.paint(&ui);
+        assert!(take().is_empty());
+        old.paint(&ui);
+        assert_eq!(take(), expected);
     }
 
     #[test]
@@ -5221,7 +7478,7 @@ mod tests {
             (1600.0, 900.0, 1.5, [649.0, 71.25, 951.0, 768.75], 0.5),
         ] {
             let (recorder, ui) = RecordingUiHost::create();
-            render_defeat_banner(&ui, Some(&atlas), age, w, h);
+            prepare_defeat_banner(Some(&atlas), age, [w, h]).paint(&ui);
             assert!(recorder.calls.borrow().iter().any(|call| matches!(
                 call,
                 UiCall::TintedImageRect { texture_com_id: 17, rect, color, .. }
@@ -5230,6 +7487,201 @@ mod tests {
         }
     }
 
+    fn settlement_fixture() -> BattleSettlement {
+        BattleSettlement {
+            outcome: BattleOutcome::Victory,
+            score: 235,
+            grade: CombatGrade::Special,
+            total_base_exp: 100,
+            exp_per_role: [(0, 100)].into(),
+            pre_exp_per_role: [(0, 0)].into(),
+            level_ups: vec![(0, 1, 2)],
+            learned_skills: vec![],
+            money_gained: 42,
+            items_gained: vec![(1, 2)],
+            grade_bonus_items: vec![(2, 3)],
+            grade_bonus_item: Some(2),
+            defeated_monster_ids: vec![],
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the owned retail PAL4 combat ending layout"]
+    fn stock_settlement_replays_previous_rewards_and_respects_reveal_boundaries() {
+        use crate::loaders::cegui::ui_layout_handle::UiLayoutHandle;
+        use crate::openpal4::platforms::tests::UnrenderedFactory;
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
+            UnrenderedFactory(false),
+        ))));
+        let layout = CombatLayout::from_handle(
+            UiLayoutHandle::try_create(&vfs, "/gamedata/ui/layouts/CombatEndingWindow.xml", cache)
+                .unwrap(),
+        );
+        let stamp = CombatChromeAtlas {
+            com_id: 987,
+            uv_rects: HashMap::from([("tedeng2".into(), (0., 0., 1., 1.))]),
+            pending_forgets: Default::default(),
+        };
+        let sim = party_test_sim();
+        let mut settlement = settlement_fixture();
+        let (recorder, ui) = RecordingUiHost::create();
+        let take = || std::mem::take(&mut *recorder.calls.borrow_mut());
+        let prepare = |settlement: &BattleSettlement, age, size, pointer| {
+            prepare_settlement(
+                &ui,
+                &sim,
+                settlement,
+                age,
+                None,
+                Some(&stamp),
+                Some(&layout),
+                size,
+                pointer,
+            )
+        };
+        for (age, score, grade, loot, level_up) in [
+            (0.149, false, false, false, false),
+            (0.15, true, false, false, false),
+            (0.449, true, false, false, false),
+            (0.45, true, true, false, false),
+            (0.749, true, true, false, false),
+            (0.75, true, true, true, false),
+            (1.049, true, true, true, false),
+            (1.05, true, true, true, true),
+        ] {
+            let (frame, dismiss) = prepare(&settlement, age, [800., 600.], UiPointer::disabled());
+            assert!(!dismiss);
+            frame.paint(&ui);
+            let calls = take();
+            let text = |value: &str| {
+                calls
+                    .iter()
+                    .position(|call| matches!(call, UiCall::TextAt { s, .. } if s == value))
+            };
+            let stamp = calls.iter().position(|call| {
+                matches!(
+                    call,
+                    UiCall::ImageRect {
+                        texture_com_id: 987,
+                        ..
+                    }
+                )
+            });
+            assert!(matches!(
+                calls.first(),
+                Some(UiCall::FillRect { a: 0.45, .. })
+            ));
+            assert_eq!(text("评分 235").is_some(), score);
+            assert_eq!(stamp.is_some(), grade);
+            assert_eq!(text("获得金钱  +42 文").is_some(), loot);
+            assert_eq!(text("评价奖励 x3").is_some(), loot);
+            assert_eq!(text("物品 x2").is_some(), loot);
+            assert_eq!(
+                calls.iter().any(|call| matches!(call,
+                    UiCall::TextAt { s, r: 0.92, g: 0.65, .. } if s.contains("升级!"))),
+                level_up
+            );
+            if loot {
+                assert!(stamp.unwrap() < text("评分 235").unwrap());
+                assert!(text("评价奖励 x3").unwrap() < text("物品 x2").unwrap());
+            }
+        }
+        let (old, dismiss) = prepare(
+            &settlement,
+            0.45,
+            [800., 600.],
+            UiPointer::new([1., 1.], true, true),
+        );
+        assert!(dismiss);
+        old.paint(&ui);
+        let expected = take();
+        settlement.score = 7;
+        settlement.money_gained = 0;
+        settlement.items_gained.clear();
+        let (next, _) = prepare(&settlement, 1.05, [1440., 900.], UiPointer::disabled());
+        next.paint(&ui);
+        assert_ne!(take(), expected);
+        old.paint(&ui);
+        assert_eq!(take(), expected);
+    }
+
+    #[test]
+    fn fallback_settlement_requires_continue_but_does_not_delay_rewards() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let (recorder, ui) = RecordingUiHost::create();
+        let sim = party_test_sim();
+        let settlement = settlement_fixture();
+        let prepare = |pos| {
+            prepare_settlement(
+                &ui,
+                &sim,
+                &settlement,
+                0.,
+                None,
+                None,
+                None,
+                [800., 600.],
+                UiPointer::new(pos, true, true),
+            )
+        };
+        assert!(!prepare([1., 1.]).1);
+        assert!(!prepare([470.01, 438.]).1);
+        let (frame, dismiss) = prepare([470., 438.]);
+        assert!(dismiss);
+        frame.paint(&ui);
+        let calls = recorder.calls.borrow();
+        assert!(
+            calls
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "物品 x2"))
+        );
+        assert!(matches!(calls.last(), Some(UiCall::TextAt { s, .. }) if s == "继续 [Enter]"));
+    }
+
+    #[test]
+    fn eft_fallback_filters_before_paint_and_replays_halo_then_core() {
+        use super::super::eft_player::EftParticleSprite;
+        use radiance::math::Vec3;
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let sprite = |x, alpha, additive| EftParticleSprite {
+            world_pos: Vec3::new(x, 0., 0.),
+            size: [1., 1000.],
+            rgba: [0.9, 0.2, 0.3, alpha],
+            additive,
+        };
+        let frame = prepare_vfx_bursts(
+            [
+                sprite(0.25, 1., true),
+                sprite(0., 0.02, false),
+                sprite(-1., 1., true),
+                sprite(0.75, 0.5, false),
+            ],
+            [800., 600.],
+            |pos| {
+                assert_ne!(pos.x, 0., "transparent particles must not be projected");
+                (pos.x > 0.).then_some((pos.x, 0.5))
+            },
+        )
+        .unwrap();
+        let (recorder, ui) = RecordingUiHost::create();
+        let take = || std::mem::take(&mut *recorder.calls.borrow_mut());
+        frame.paint(&ui);
+        let expected = take();
+        assert!(matches!(expected.as_slice(), [
+                UiCall::FillRect { x0: 197.5, x1: 202.5, y0: 258., y1: 342., r: 0.9, a: first, .. },
+                UiCall::FillRect { x0: 198.5, x1: 201.5, r: 1., a: second, .. },
+                UiCall::FillRect { x0: 597.5, x1: 602.5, r: 0.9, a: third, .. },
+                UiCall::FillRect { x0: 598.5, x1: 601.5, r: 1., a: fourth, .. },
+            ] if [*first, *second, *third, *fourth] == [0.92 * 0.45, 0.92 * 0.90, 0.5 * 0.45, 0.5 * 0.72]));
+        assert!(prepare_vfx_bursts([sprite(0.5, 1., true)], [1440., 900.], |_| None).is_none());
+        frame.paint(&ui);
+        assert_eq!(take(), expected);
+    }
     #[test]
     fn numeric_popups_hold_then_fade_like_the_native_update() {
         for kind in [

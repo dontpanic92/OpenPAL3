@@ -147,7 +147,7 @@ pub fn nine_slice_visual(
     if !any {
         return UiVisual::None;
     }
-    UiVisual::NineSlice(UiNineSlice {
+    UiVisual::nine_slice(UiNineSlice {
         slices,
         edges: [edge, edge, edge, edge],
     })

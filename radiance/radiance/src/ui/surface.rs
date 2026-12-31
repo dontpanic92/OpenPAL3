@@ -378,7 +378,7 @@ mod tests {
             texture_id: (i + 1) as i32,
             uv: [0.0, 0.0, 1.0, 1.0],
         });
-        let visual = UiVisual::NineSlice(UiNineSlice {
+        let visual = UiVisual::nine_slice(UiNineSlice {
             slices,
             edges: [10.0, 10.0, 10.0, 10.0],
         });

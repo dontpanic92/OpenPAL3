@@ -150,8 +150,8 @@ mid-opening and resumes without repeating earlier grants after load.
 
 ### PAL4 UI inspection
 
-Start PAL4 with the agent server, then enter the field, open a main-menu tab,
-open a standalone save browser, or enter a merchant's Trade selector. The API
+Start PAL4 with the agent server, then enter the field or a battle, open a
+main-menu tab or standalone save browser, or enter a merchant's Trade selector. The API
 does not require `YAOBOW_UI_INSPECT=1`; that flag only shows the full local
 debug overlay. Use the same bearer and instance headers as for other agent
 requests.
@@ -170,6 +170,12 @@ requests.
    even if the projection region itself is visible. Hiding the projection
    leaves the compass and caption independently inspectable. `hud.hint` is
    the painted label or `null`. Use `tab >= 0` when waiting for a menu tab.
+   The battle director uses `tab: -2`. Combat `nodes` are grouped in layer
+   submission order, with `paint_order` local to each layer. It reports retained
+   layers from the frame actually submitted, including outgoing selectors and
+   overlays, not a reconstruction from the current battle state. `active_modal`
+   identifies the top painted modal when present. The separate scripted entry
+   prompt and 3D world rendering are not part of this snapshot.
    Use `binding_key_text` (a decimal string or `null`) to compare bindings
    losslessly. The legacy numeric `binding_key` remains available, but
    JavaScript numbers can round large keys.
@@ -9194,7 +9200,7 @@ in both Story and Battle modes:
 | Method | Path | Body / Response |
 | ------ | ---- | --------------- |
 | `GET`  | `/v1/combat/state` | Returns `{"type":"combat_state","data":{...}}` with `active`, `director_phase`, `sim_phase`, `waiting_actor`, `outcome`, `bout_count`, `scene`, `auto_fight`, `combatants`, and `settlement` (or `active: false`, `combat_generation`, `last_outcome`, `last_settlement` outside battle). |
-| `POST` | `/v1/combat/start` | `{"scene":"m01","monsters":[401,401],"bgm":"PI01","allow_flee":true,"auto_fight":false,"seed":12345}` — queues a battle transition from Story mode. |
+| `POST` | `/v1/combat/start` | `{"scene":"m01","monsters":[2501,2501],"bgm":"PI01","allow_flee":true,"auto_fight":false,"seed":12345}` — queues a battle transition from Story mode. `monsters` takes `Monster.MONSTER_ID` values, not model IDs. |
 | `POST` | `/v1/combat/command` | `{"action":"attack"|"magic"|"stunt"|"item"|"defend"|"flee"|"auto"|"quick"|"dismiss","actor_id":1,"target_id":4,"id":1001}` — submits a command or toggles auto/quick/dismiss on the active `Pal4BattleDirector`. `dismiss` returns a conflict during timed defeat and Game Over screens or when no dismissible ending is active. |
 
 ### PAL4 developer combat skip feasibility

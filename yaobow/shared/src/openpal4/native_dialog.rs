@@ -217,7 +217,7 @@ fn build_widget_visual(
             .filter_map(|r| r.as_ref().and_then(lookup))
             .collect();
         if corners.len() == 8 {
-            return UiVisual::NineSlice(UiNineSlice {
+            return UiVisual::nine_slice(UiNineSlice {
                 slices: [
                     corners[0].sprite,
                     corners[1].sprite,

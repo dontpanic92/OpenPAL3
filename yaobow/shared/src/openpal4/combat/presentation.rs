@@ -246,6 +246,23 @@ pub struct CombatPopup {
 }
 
 impl CombatPopup {
+    #[cfg(test)]
+    pub(super) fn for_ui_test(kind: PopupKind, text: &str, anchor: Option<(f32, f32)>) -> Self {
+        Self {
+            text: text.into(),
+            kind,
+            target_id: None,
+            is_player_target: false,
+            norm_x: 0.5,
+            norm_y: 0.5,
+            age: 0.,
+            lifetime: 1.5,
+            motion_delay: 0.,
+            projected_anchor: anchor,
+            number_pulse: NumberPulse::default(),
+        }
+    }
+
     pub(super) fn projected_screen_anchor(&self, width: f32, height: f32) -> Option<(f32, f32)> {
         let (x, y) = self.projected_anchor?;
         let rise = if is_resource_number(self.kind) {
