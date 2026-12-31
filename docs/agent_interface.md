@@ -92,7 +92,7 @@ appropriate HTTP status:
 | `GET`  | `/v1/state`                         | Full snapshot: scene/block, leader pos, party HP/MP, money, dialog (text + open + avatar + `choices[]`), `inventory[]`, fps, pause flag, `script_running`, `movie_playing`, current script function, `debug_camera` flag, and `camera_eye` / `camera_target` (world-space camera pose). In PAL4, if a saved camera transform has no explicit aim point, `camera_target` is one unit forward on the live view axis. |
 | `GET`  | `/v1/log/tail?after_seq=N&n=M`      | Ring-buffered log records since `after_seq`. The `dropped` flag warns when records were evicted before the caller polled. |
 | `GET`  | `/v1/screenshot`                    | **Binary `image/png`** of the most recently presented swapchain frame (includes UI). Response carries `X-Screenshot-Width` / `X-Screenshot-Height` headers. Returns **501** when no frame has been presented yet, when the swapchain format is unsupported, or in headless builds without a presentable surface. |
-| `GET`  | `/v1/ui/inspect`                    | **PAL4**: latest rendered main-menu or standalone save inspector snapshot. |
+| `GET`  | `/v1/ui/inspect`                    | **PAL4**: latest rendered field HUD, menu, Trade, or standalone save snapshot. |
 | `POST` | `/v1/ui/highlight`                  | **PAL4**: set or clear a visual outline by inspector layer and node ID. |
 | `GET`  | `/v1/scene/triggers`                | EVF event records for the currently loaded block: `{name, function, center, half_size, shape}`. `shape` is `"box"` (8 vertices), `"plane"` (4 vertices), or `"other"`; this describes the vertex list, not whether the engine registers the record's collision mesh. |
 | `GET`  | `/v1/scene/objects`                 | GOB objects + NPCs for the current block. Each object carries `{name, kind, position, visible, active, research_function}`; each NPC carries `{name, position, visible}`. `position` reflects live world-space (post script teleports), not load-time values. `active` is native activation (what `giGetVisibleObject` reads), independent of rendering visibility; a hidden flag can be active. |
@@ -148,10 +148,10 @@ null. Wait for it to become false
 before issuing another gameplay interaction. Stored chest progress can be saved
 mid-opening and resumes without repeating earlier grants after load.
 
-### PAL4 menu inspection
+### PAL4 UI inspection
 
-Start PAL4 with the agent server, then open a main-menu tab, a standalone save browser,
-or a merchant's Trade selector. The API
+Start PAL4 with the agent server, then enter the field, open a main-menu tab,
+open a standalone save browser, or enter a merchant's Trade selector. The API
 does not require `YAOBOW_UI_INSPECT=1`; that flag only shows the full local
 debug overlay. Use the same bearer and instance headers as for other agent
 requests.
@@ -162,6 +162,14 @@ requests.
    state, hover, capture, focus, selection, and paint order within each tree.
    `custom_paint` identifies retained nodes whose content is supplied by a
    paint callback rather than an authored visual alone.
+   The field HUD uses `tab: -1` and reports `hud_portrait`, `hud_minimap`,
+   and, while painted, `hud_minimap_hint` layers. `hud.portrait` gives the
+   leader, gauge steps, locomotion mode, and displayed timer. `hud.minimap`
+   gives the surface gate, drawn texture bounds, scene caption, and marker
+   counts. `projection_bounds` is `null` whenever no map texture was painted,
+   even if the projection region itself is visible. Hiding the projection
+   leaves the compass and caption independently inspectable. `hud.hint` is
+   the painted label or `null`. Use `tab >= 0` when waiting for a menu tab.
    Use `binding_key_text` (a decimal string or `null`) to compare bindings
    losslessly. The legacy numeric `binding_key` remains available, but
    JavaScript numbers can round large keys.

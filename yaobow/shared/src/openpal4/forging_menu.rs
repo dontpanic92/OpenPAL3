@@ -112,7 +112,7 @@ struct ForgingPage {
 
 struct ForgingDialog {
     buttons: DialogButtons,
-    controls: Option<PreparedDialogControls>,
+    controls: PreparedDialogControls,
     message: String,
 }
 
@@ -128,8 +128,6 @@ pub(super) struct PreparedForging {
     page: ForgingPage,
     preview: Option<PreparedPreview>,
     dialog: Option<ForgingDialog>,
-    origin: [f32; 2],
-    scale: f32,
 }
 
 impl PreparedForging {
@@ -163,10 +161,7 @@ impl PreparedForging {
                 DialogButtons::YesNo => "Smith confirmation",
                 DialogButtons::Ok => "Smith feedback",
             };
-            let nodes = dialog
-                .controls
-                .as_ref()
-                .map_or_else(Vec::new, PreparedDialogControls::inspect);
+            let nodes = dialog.controls.inspect();
             collector.add_modal("shop_smith_dialog", name, &nodes);
         }
     }
@@ -196,18 +191,7 @@ impl PreparedForging {
                 };
                 &mut frame.modal.insert((name, Vec::new())).1
             });
-            if let Some(controls) = &dialog.controls {
-                controls.paint_message(ui, &dialog.message, nodes);
-            } else {
-                let [dx, dy] = DIALOG_ORIGIN;
-                NativePainter::new(ui, self.origin, self.scale).font_label(
-                    [dx + 22., dy + 18.],
-                    232.,
-                    0,
-                    [1.; 4],
-                    &dialog.message,
-                );
-            }
+            dialog.controls.paint_message(ui, &dialog.message, nodes);
         }
     }
 }
@@ -363,7 +347,7 @@ pub(crate) struct Pal4ForgingMenu {
     layout: RefCell<Option<ComRc<IUiLayoutHandle>>>,
     tree: RefCell<Option<Rc<UiTree>>>,
     recipes: RefCell<UiBoundList>,
-    dialogs: RefCell<Option<MenuDialogs>>,
+    dialogs: RefCell<MenuDialogs>,
     artwork: RefCell<Rc<ForgingArt>>,
     state: RefCell<State>,
 }
@@ -381,7 +365,7 @@ impl Pal4ForgingMenu {
             layout: RefCell::new(None),
             tree: RefCell::new(None),
             recipes: RefCell::new(UiBoundList::new([])),
-            dialogs: RefCell::new(None),
+            dialogs: RefCell::new(MenuDialogs::fallback().with_message(45.)),
             artwork: RefCell::new(Rc::default()),
             state: RefCell::new(State::default()),
         })
@@ -493,9 +477,7 @@ impl Pal4ForgingMenu {
         if let Some(tree) = self.tree.borrow_mut().as_mut() {
             Rc::make_mut(tree).reset_pointer();
         }
-        if let Some(dialogs) = self.dialogs.borrow_mut().as_mut() {
-            dialogs.reset();
-        }
+        self.dialogs.borrow_mut().reset();
     }
 
     fn cancel_state(&self, state: &mut State) -> bool {
@@ -764,22 +746,13 @@ impl Pal4ForgingMenu {
         } else {
             DialogButtons::Ok
         };
-        let (controls, result) =
-            self.dialogs
-                .borrow_mut()
-                .as_mut()
-                .map_or((None, None), |dialogs| {
-                    let origin = std::array::from_fn(|i| {
-                        context.origin[i] + DIALOG_ORIGIN[i] * context.scale
-                    });
-                    let (controls, result) = dialogs.get_mut(buttons).prepare_pointer(
-                        context.ui,
-                        origin,
-                        context.scale,
-                        context.screen_pointer(),
-                    );
-                    (Some(controls), result)
-                });
+        let origin = std::array::from_fn(|i| context.origin[i] + DIALOG_ORIGIN[i] * context.scale);
+        let (controls, result) = self.dialogs.borrow_mut().get_mut(buttons).prepare_pointer(
+            context.ui,
+            origin,
+            context.scale,
+            context.screen_pointer(),
+        );
         let message = match state.pending {
             None => state.feedback.as_str(),
             Some(pending)
@@ -1307,8 +1280,6 @@ impl Pal4ForgingMenu {
                 page,
                 preview,
                 dialog,
-                origin: context.origin,
-                scale: context.scale,
             },
             result,
             command,
@@ -1462,8 +1433,12 @@ impl IPal4ForgingMenuImpl for Pal4ForgingMenu {
             }
             Rc::new(UiTree::from_roots(nodes))
         });
-        *self.dialogs.borrow_mut() =
-            MenuDialogs::install(dialog, "forging").map(|dialogs| dialogs.with_message(45.));
+        *self.dialogs.borrow_mut() = MenuDialogs::install(dialog, "forging")
+            .unwrap_or_else(|| {
+                log::warn!("PAL4 Forging: using retained fallback dialog controls");
+                MenuDialogs::fallback()
+            })
+            .with_message(45.);
         *self.layout.borrow_mut() = layout;
     }
     fn preview_product_id(&self) -> i32 {
@@ -2078,8 +2053,6 @@ mod tests {
             let rect = panel
                 .dialogs
                 .borrow()
-                .as_ref()
-                .unwrap()
                 .button_rect(name, [263.5, 230.], 1.)
                 .unwrap();
             [rect.x + rect.width / 2., rect.y + rect.height / 2.]
@@ -2125,6 +2098,34 @@ mod tests {
         assert!(panel.state.borrow().pending.is_some());
         panel.commit(0, cancel.expect("keyboard dialog cancellation"));
         outgoing.paint(&ui);
+        assert!(!menu.captures_input());
+    }
+    #[test]
+    fn missing_dialog_layout_preserves_a_clickable_confirmation() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let menu = setup();
+        menu.install(None, None);
+        let panel = menu.inner::<Pal4ForgingMenu>();
+        {
+            let mut state = panel.state.borrow_mut();
+            state.mode = 1;
+            state.pending = Some(PENDING);
+        }
+        let (recording, ui) = RecordingUiHost::create();
+        let no = panel
+            .dialogs
+            .borrow()
+            .button_rect("BtNo", DIALOG_ORIGIN, 1.)
+            .unwrap();
+        let x = no.x + no.width / 2.;
+        let y = no.y + no.height / 2.;
+        menu.paint(ui.clone(), 0., 0., 1., x, y, true, true, false, 0);
+        assert!(menu.captures_input());
+        assert!(recording.calls.borrow().iter().any(|call| matches!(
+            call, UiCall::TextAt { s, .. } if s == "取消" || s.contains("锻造")
+        )));
+        menu.paint(ui, 0., 0., 1., x, y, false, false, true, 0);
         assert!(!menu.captures_input());
     }
 }

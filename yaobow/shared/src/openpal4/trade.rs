@@ -553,9 +553,8 @@ impl ShopSmith {
     ) -> (Option<ShopSmithFrame>, TradeIntent) {
         let escape = self.input.key_pressed(Key::Escape as i32);
         let captured = self.menu.captures_input();
-        if escape && !captured {
-            return (None, TradeIntent::Back);
-        }
+        let back = escape && !captured;
+        let pointer = if back { UiPointer::disabled() } else { pointer };
         let pointer_in_menu = UiPointer {
             x: (pointer.x - screen.x) / scale,
             y: (pointer.y - screen.y) / scale,
@@ -571,7 +570,7 @@ impl ShopSmith {
                 clock: ui.elapsed_time(),
             },
             self.role,
-            escape,
+            escape && captured,
             &|frame, id, area| shell.prepare_preview_with(frame, id, area, &request_texture),
         );
         if result.preview.is_none() {
@@ -597,11 +596,15 @@ impl ShopSmith {
                     _ => None,
                 },
             }),
-            TradeIntent::Smith(SmithCommand {
-                forging,
-                close,
-                role_delta: result.role_delta(),
-            }),
+            if back {
+                TradeIntent::Back
+            } else {
+                TradeIntent::Smith(SmithCommand {
+                    forging,
+                    close,
+                    role_delta: result.role_delta(),
+                })
+            },
         )
     }
 
@@ -3237,12 +3240,70 @@ mod tests {
             2
         );
 
+        trade.smith.as_ref().unwrap().menu.cancel();
+        let prepare_exit = |trade: &mut TradeWindow, pointer| {
+            trade.prepare_input(&ui, &session, &[], pointer, None, 0., |_, _, _, _| TEXTURE)
+        };
+        keys.borrow().tap(Key::Escape);
+        let (escape_frame, escape) = prepare_exit(&mut trade, UiPointer::disabled());
+        keys.borrow().end_frame();
+        assert!(matches!(escape, Some(TradeIntent::Back)));
+        let escape_draws = record_frame(&escape_frame.unwrap(), &ui, &recording);
+        assert!(escape_draws.iter().any(|call| matches!(
+            call,
+            UiCall::ImageRect {
+                texture_com_id: TEXTURE,
+                ..
+            }
+        )));
+        assert!(trade.smith_active());
+        trade.commit(TradeCommand(escape.unwrap()), &session, &[]);
+        assert!(!trade.smith_active());
+
+        assert!(trade.selector_click("BtnSmith").is_none());
+        let (screen, scale) = Rect::viewport(&ui).fit(800., 600.);
+        let toolbar = &trade.smith.as_ref().unwrap().frame;
+        let close = toolbar
+            .screen_rect(
+                toolbar.find_id("btnClose").unwrap(),
+                [screen.x, screen.y],
+                scale,
+            )
+            .unwrap();
+        let x = close.x + close.width / 2.;
+        let y = close.y + close.height / 2.;
+        prepare_exit(&mut trade, UiPointer::new([x, y], true, true));
+        let (close_frame, close) = prepare_exit(
+            &mut trade,
+            UiPointer {
+                x,
+                y,
+                released: true,
+                ..Default::default()
+            },
+        );
+        assert!(matches!(
+            close,
+            Some(TradeIntent::Smith(SmithCommand { close: true, .. }))
+        ));
+        assert!(
+            record_frame(&close_frame.unwrap(), &ui, &recording)
+                .iter()
+                .any(|call| matches!(
+                    call,
+                    UiCall::ImageRect {
+                        texture_com_id: TEXTURE,
+                        ..
+                    }
+                ))
+        );
+        assert!(trade.smith_active());
+        trade.commit(TradeCommand(close.unwrap()), &session, &[]);
         let mut trade = Some(trade);
         assert!(matches!(
             TradeWindow::poll(&mut trade),
             ContinuationState::Loop
         ));
-        trade.as_mut().unwrap().close_child();
         assert!(!trade.as_ref().unwrap().smith_active());
         assert!(trade.as_ref().unwrap().flow.list.is_none());
         assert!(matches!(

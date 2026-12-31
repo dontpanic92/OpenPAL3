@@ -12,6 +12,13 @@ use radiance_scripting::comdef::services::{ISprite, IUiLayoutHandle};
 
 use crate::loaders::cegui::ui_tree::{build_ui_tree, nine_slice_visual, set_node_sprite};
 
+#[cfg(feature = "agent")]
+use super::{
+    agent_ui_inspection::{
+        BoundsSpace, HudDetails, HudMinimapDetails, HudPortraitDetails, InspectionCollector,
+    },
+    native_ui::MenuFrameContext,
+};
 use super::{
     comdef::{IPal4GameHud, IPal4GameHudImpl, IPal4MenuState},
     menu_state::{MinimapHover, Pal4MenuState},
@@ -126,8 +133,6 @@ struct MapHintArt {
 struct MinimapArt {
     layout: ComRc<IUiLayoutHandle>,
     root_height: f32,
-    image: Rect,
-    scene_label: Rect,
     scene_color: [f32; 4],
     frames: [Sprite; 8],
     image_id: u32,
@@ -217,7 +222,6 @@ impl MapProjection {
 
 struct SceneCaption {
     label: String,
-    clip: UiRect,
     position: [f32; 2],
 }
 
@@ -225,7 +229,6 @@ struct PreparedMinimap {
     art: Rc<MinimapArt>,
     tree: Rc<UiTree>,
     frame: UiTreeFrame,
-    origin: [f32; 2],
     projection: Option<MapProjection>,
     caption: Option<SceneCaption>,
 }
@@ -238,14 +241,26 @@ impl PreparedMinimap {
                 && let Some(projection) = &self.projection
             {
                 projection.paint(ui);
-                let [ox, oy] = self.origin;
-                paint_map_frame(ui, &self.art.frames, self.art.image, ox, oy, scale);
+                let bounds = ctx.logical_bounds;
+                paint_map_frame(
+                    ui,
+                    &self.art.frames,
+                    Rect {
+                        x: 0.,
+                        y: 0.,
+                        w: bounds.width,
+                        h: bounds.height,
+                    },
+                    ctx.bounds.x,
+                    ctx.bounds.y,
+                    scale,
+                );
             } else if ctx.id == self.art.label_id
                 && let Some(caption) = &self.caption
             {
                 let [x, y] = caption.position;
                 let [r, g, b, a] = self.art.scene_color;
-                radiance::ui::UiSurface::clip_rect(ui, caption.clip, &mut || {
+                radiance::ui::UiSurface::clip_rect(ui, ctx.bounds, &mut || {
                     ui.text_at_native(0, x, y, 12. * scale, 0., 0., r, g, b, a, &caption.label);
                 });
             }
@@ -257,6 +272,109 @@ struct PreparedMapHint {
     art: Rc<MapHintArt>,
     frame: UiTreeFrame,
     label: Rc<str>,
+}
+
+struct PreparedHud {
+    portrait: Option<PreparedPortrait>,
+    minimap: Option<PreparedMinimap>,
+    hint: Option<PreparedMapHint>,
+}
+
+impl PreparedHud {
+    fn paint(&self, ui: &ComRc<IUiHost>) {
+        if let Some(portrait) = &self.portrait {
+            portrait.paint(ui);
+        }
+        if let Some(minimap) = &self.minimap {
+            minimap.paint(ui);
+        }
+        if let Some(hint) = &self.hint {
+            hint.paint(ui);
+        }
+    }
+
+    #[cfg(feature = "agent")]
+    fn inspect(&self, collector: &mut InspectionCollector<'_>) {
+        let portrait = self.portrait.as_ref().map(|portrait| {
+            collector.add_screen_layer(
+                "hud_portrait",
+                &portrait.tree.inspect_frame(&portrait.frame),
+                BoundsSpace::Screen,
+            );
+            portrait.details
+        });
+        let minimap = self.minimap.as_ref().map(|minimap| {
+            collector.add_screen_layer(
+                "hud_minimap",
+                &minimap.tree.inspect_frame(&minimap.frame),
+                BoundsSpace::Screen,
+            );
+            let projection = minimap.projection.as_ref();
+            HudMinimapDetails {
+                surface_visible: projection.is_some(),
+                projection_bounds: projection.and_then(|projection| {
+                    projection
+                        .image
+                        .as_ref()
+                        .map(|(_, rect)| [rect.x, rect.y, rect.w, rect.h])
+                }),
+                caption: minimap
+                    .caption
+                    .as_ref()
+                    .map(|caption| caption.label.clone()),
+                authored_icons: projection.map_or(0, |projection| projection.icons.len()),
+                reveal_icons: projection.map_or(0, |projection| {
+                    projection
+                        .reveals
+                        .iter()
+                        .flatten()
+                        .map(|(_, rects)| rects.len())
+                        .sum()
+                }),
+            }
+        });
+        let hint = self.hint.as_ref().map(|hint| {
+            collector.add_screen_layer(
+                "hud_minimap_hint",
+                &hint.art.tree.inspect_frame(&hint.frame),
+                BoundsSpace::Screen,
+            );
+            hint.label.to_string()
+        });
+        collector.set_hud_details(HudDetails {
+            portrait,
+            minimap,
+            hint,
+        });
+    }
+}
+
+enum HudAction {
+    Sound(u32),
+    CycleLocomotion,
+    OpenSystem,
+    OpenHelp,
+    ToggleMinimap,
+    UseFieldSkill,
+    ShowSignpost,
+}
+
+impl HudAction {
+    fn from_event(event: UiEvent, release: bool) -> Option<Self> {
+        match event {
+            UiEvent::SoundRequested { sound_id } => Some(Self::Sound(sound_id)),
+            UiEvent::Clicked { name, .. } => match name.as_str() {
+                "BtnRun" => Some(Self::CycleLocomotion),
+                "BtnSystem" => Some(Self::OpenSystem),
+                "BtnHelp" if release => Some(Self::OpenHelp),
+                "BtnMinimap" => Some(Self::ToggleMinimap),
+                "BtnSkill" => Some(Self::UseFieldSkill),
+                "BtnMarker" => Some(Self::ShowSignpost),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 impl PreparedMapHint {
@@ -293,6 +411,8 @@ struct PreparedPortrait {
     frame: UiTreeFrame,
     origin: [f32; 2],
     timer_caption: Option<Rc<str>>,
+    #[cfg(feature = "agent")]
+    details: HudPortraitDetails,
 }
 
 impl PreparedPortrait {
@@ -543,6 +663,14 @@ impl Pal4GameHud {
                 frame,
                 origin,
                 timer_caption: state.timer_caption.as_ref().map(|(_, text)| text.clone()),
+                #[cfg(feature = "agent")]
+                details: HudPortraitDetails {
+                    leader: state.role,
+                    hp_step: state.hp,
+                    rage_step: state.rage,
+                    locomotion: state.locomotion,
+                    timer,
+                },
             },
             events,
         ))
@@ -590,6 +718,18 @@ impl Pal4GameHud {
         }
     }
 
+    #[cfg(feature = "agent")]
+    pub(super) fn clear_inspection(&self) {
+        if let Some(agent) = self
+            .game
+            .inner::<Pal4MenuState>()
+            .ui_inspection
+            .borrow_mut()
+            .as_mut()
+        {
+            agent.clear_frame();
+        }
+    }
     fn prepare_minimap(
         &self,
         ui: &ComRc<IUiHost>,
@@ -597,6 +737,7 @@ impl Pal4GameHud {
         viewport: Rect,
         pointer: UiPointer,
         minimap_visible: bool,
+        hover: impl FnOnce([f32; 2]) -> MinimapHover,
     ) -> Option<(PreparedMinimap, Vec<UiEvent>)> {
         let art = self.minimap_art.borrow().clone()?;
         let scale = viewport.w / 800.;
@@ -604,26 +745,6 @@ impl Pal4GameHud {
             viewport.x,
             viewport.y + viewport.h - (600. - Self::minimap_offset_y(art.root_height)) * scale,
         ];
-        let menu = self.game.inner::<Pal4MenuState>();
-        let visible = menu.minimap_surface_visible(minimap_visible);
-        let r = art.image;
-        let receiver = if visible {
-            Rect {
-                x: ox + r.x * scale,
-                y: oy + r.y * scale,
-                w: r.w * scale,
-                h: r.h * scale,
-            }
-        } else {
-            Rect::default()
-        };
-        let crop = Self::minimap_crop_rect(viewport);
-        let projection = (receiver.w > 0. && receiver.h > 0. && crop.w > 0.)
-            .then(|| self.prepare_minimap_projection(crop, receiver));
-        self.map_hint
-            .borrow_mut()
-            .motion([pointer.x, pointer.y], receiver, |p| menu.minimap_hover(p));
-
         let mut installed = self.minimap_tree.borrow_mut();
         let retained = installed.as_mut()?;
         let tree = Rc::make_mut(retained);
@@ -631,39 +752,71 @@ impl Pal4GameHud {
         let field_action_nodes = self.field_action_nodes.borrow();
         let hide_field_actions = !self.field_actions_visible.get();
         for node in tree.roots_mut() {
-            node.visible = !(hide_field_actions && field_action_nodes.contains(&node.id))
-                && !["SceneTimer", "StaticTimer", "ImgMinimap"].contains(&node.name.as_str());
+            if node.id != art.image_id && node.id != art.label_id {
+                node.visible = !(hide_field_actions && field_action_nodes.contains(&node.id))
+                    && !["SceneTimer", "StaticTimer", "ImgMinimap"].contains(&node.name.as_str());
+            }
         }
-        let (frame, events) = tree.update_frame(ui, [ox, oy], [scale; 2], pointer, None);
-        let scene = art.scene_label;
-        let caption = if scene.w > 0. && scene.h > 0. {
-            let label = self.game.scene_display_name().to_owned();
-            (!label.is_empty()).then(|| {
+        let menu = self.game.inner::<Pal4MenuState>();
+        let mut receiver = Rect::default();
+        let projection = menu
+            .minimap_surface_visible(minimap_visible)
+            .then(|| {
+                let logical = tree.screen_rect(art.image_id, [0.; 2], 1.)?;
+                let bounds = tree.screen_rect(art.image_id, [ox, oy], scale)?;
+                let crop = Self::minimap_crop_rect(viewport, bounds, logical, scale);
+                if crop.w <= 0. {
+                    return None;
+                }
+                receiver = Rect {
+                    x: bounds.x,
+                    y: bounds.y,
+                    w: bounds.width,
+                    h: bounds.height,
+                };
+                Some(self.prepare_minimap_projection(crop, receiver))
+            })
+            .flatten();
+        self.map_hint
+            .borrow_mut()
+            .motion([pointer.x, pointer.y], receiver, hover);
+        let caption = tree
+            .screen_rect(art.label_id, [ox, oy], scale)
+            .filter(|bounds| bounds.width > 0. && bounds.height > 0.)
+            .and_then(|bounds| {
+                let label = self.game.scene_display_name().to_owned();
+                if label.is_empty() {
+                    return None;
+                }
                 let size = 12. * scale;
-                let left = ox + scene.x * scale;
-                let top = oy + scene.y * scale;
-                let width = scene.w * scale;
-                let height = scene.h * scale;
+                let UiRect {
+                    x: left,
+                    y: top,
+                    width,
+                    height,
+                } = bounds;
                 let x = ui.pixel_aligned_native(
                     (left + (left + width) - ui.text_width_native(0, size, &label)) / 2.,
                 );
                 let y = top
                     + ui.pixel_aligned_native((height - ui.text_line_height_native(0, size)) / 2.);
-                SceneCaption {
+                Some(SceneCaption {
                     label,
-                    clip: UiRect::new(left, top, width, height),
                     position: [x, y],
-                }
-            })
-        } else {
-            None
-        };
+                })
+            });
+        if let Some(node) = tree.node_mut(art.image_id) {
+            node.visible = projection.is_some();
+        }
+        if let Some(node) = tree.node_mut(art.label_id) {
+            node.visible = caption.is_some();
+        }
+        let (frame, events) = tree.update_frame(ui, [ox, oy], [scale; 2], pointer, None);
         Some((
             PreparedMinimap {
                 art,
                 tree: retained.clone(),
                 frame,
-                origin: [ox, oy],
                 projection,
                 caption,
             },
@@ -678,12 +831,12 @@ impl Pal4GameHud {
         (600. - h).max(0.)
     }
 
-    fn minimap_crop_rect(viewport: Rect) -> Rect {
-        let scale = viewport.w / 800.;
-        let side = 173. * scale;
+    fn minimap_crop_rect(viewport: Rect, bounds: UiRect, logical: UiRect, scale: f32) -> Rect {
+        // The native 173px crop is inset into the authored 176px square.
+        let side = (logical.width.min(logical.height) - 3.) * scale;
         Rect {
-            x: viewport.x + (2. * scale).trunc(),
-            y: viewport.y + (viewport.h - side - 28. * scale).trunc(),
+            x: viewport.x + (bounds.x - viewport.x + 2. * scale).trunc(),
+            y: viewport.y + (bounds.y - viewport.y + 2. * scale).trunc(),
             w: side.trunc(),
             h: side.trunc(),
         }
@@ -723,6 +876,64 @@ impl Pal4GameHud {
             }
         }
         projection
+    }
+
+    fn prepare_frame(
+        &self,
+        ui: &ComRc<IUiHost>,
+        viewport: Rect,
+        fitted: Rect,
+        scale: f32,
+        pointer: UiPointer,
+        minimap_visible: bool,
+    ) -> (PreparedHud, Vec<HudAction>) {
+        let mut state = self.state.borrow_mut();
+        let (portrait, portrait_events) = self
+            .prepare_portrait(ui, &mut state, fitted, scale, pointer)
+            .map_or_else(Default::default, |(frame, events)| (Some(frame), events));
+        let (minimap, minimap_events) = self
+            .prepare_minimap(
+                ui,
+                &mut state,
+                viewport,
+                pointer,
+                minimap_visible,
+                |point| self.game.inner::<Pal4MenuState>().minimap_hover(point),
+            )
+            .map_or_else(Default::default, |(frame, events)| (Some(frame), events));
+        let hint = minimap
+            .as_ref()
+            .and_then(|_| self.prepare_minimap_hint(ui, viewport.w / 800.));
+        let actions = portrait_events
+            .into_iter()
+            .chain(minimap_events)
+            .filter_map(|event| HudAction::from_event(event, pointer.released))
+            .collect();
+        (
+            PreparedHud {
+                portrait,
+                minimap,
+                hint,
+            },
+            actions,
+        )
+    }
+
+    fn commit(&self, actions: Vec<HudAction>, mut play_sound: impl FnMut(u32)) -> i32 {
+        let menu = self.game.inner::<Pal4MenuState>();
+        let mut event = 0;
+        for action in actions {
+            match action {
+                HudAction::Sound(id) => play_sound(id),
+                HudAction::CycleLocomotion => self.game.cycle_field_locomotion(),
+                HudAction::OpenSystem => event = 1,
+                HudAction::OpenHelp => event = 2,
+                HudAction::ToggleMinimap => event = 3,
+                HudAction::UseFieldSkill => menu.request_field_skill(),
+                HudAction::ShowSignpost => menu.request_field_signpost(),
+            }
+        }
+        event
     }
 }
 
@@ -863,8 +1074,6 @@ impl IPal4GameHudImpl for Pal4GameHud {
             Rc::new(MinimapArt {
                 layout: layout.clone(),
                 root_height: art.rect("Root").h,
-                image: art.rect("ImgMinimap"),
-                scene_label: art.rect("StaticScene"),
                 scene_color: std::array::from_fn(|i| art.color("StaticScene", i as i32)),
                 frames: std::array::from_fn(|i| {
                     art.sprite("zhujiemian0", &format!("zyixiakuang{}", i + 1))
@@ -873,14 +1082,22 @@ impl IPal4GameHudImpl for Pal4GameHud {
                 label_id: layout.window_count() as u32 + 1,
             })
         });
-        *self.minimap_tree.borrow_mut() = self.minimap_art.borrow().as_ref().map(|art| {
-            let mut tree = build_ui_tree(&art.layout);
-            let mut image = paint_region(art.image_id, "MinimapProjection", art.image);
+        *self.minimap_tree.borrow_mut() = self.minimap_art.borrow().as_ref().map(|installed| {
+            let mut tree = build_ui_tree(&installed.layout);
+            let mut image = paint_region(
+                installed.image_id,
+                "MinimapProjection",
+                art.rect("ImgMinimap"),
+            );
             // Authored icons can straddle the crop; only reveal icons use a hard clip.
             image.clip_custom_paint = false;
             tree.push_root(image);
             tree.roots_mut().rotate_right(1);
-            let mut label = paint_region(art.label_id, "MinimapSceneCaption", art.scene_label);
+            let mut label = paint_region(
+                installed.label_id,
+                "MinimapSceneCaption",
+                art.rect("StaticScene"),
+            );
             label.clip_custom_paint = false;
             tree.push_root(label);
             Rc::new(tree)
@@ -920,12 +1137,16 @@ impl IPal4GameHudImpl for Pal4GameHud {
     ) -> i32 {
         if !self.game.available() {
             self.reset_pointer();
+            #[cfg(feature = "agent")]
+            self.clear_inspection();
             return 0;
         }
         let viewport = Rect::viewport(&ui);
         let (fitted, scale) = viewport.fit(800., 600.);
         if scale <= 0. {
             self.reset_pointer();
+            #[cfg(feature = "agent")]
+            self.clear_inspection();
             return 0;
         }
         let pointer = UiPointer {
@@ -936,59 +1157,30 @@ impl IPal4GameHudImpl for Pal4GameHud {
             released: release,
             ..UiPointer::default()
         };
-        let mut state = self.state.borrow_mut();
-        let mut event = 0;
-        if let Some((frame, events)) =
-            self.prepare_portrait(&ui, &mut state, fitted, scale, pointer)
+        let (frame, actions) =
+            self.prepare_frame(&ui, viewport, fitted, scale, pointer, minimap_visible);
+        frame.paint(&ui);
+        #[cfg(feature = "agent")]
+        if let Some(agent) = self
+            .game
+            .inner::<Pal4MenuState>()
+            .ui_inspection
+            .borrow_mut()
+            .as_mut()
         {
-            for ev in &events {
-                if let UiEvent::SoundRequested { sound_id } = ev {
-                    radiance::ui::UiSurface::play_sound(&ui, *sound_id);
-                }
-            }
-            frame.paint(&ui);
-            for ev in events {
-                if let UiEvent::Clicked { name, .. } = ev {
-                    match name.as_str() {
-                        "BtnRun" => self.game.cycle_field_locomotion(),
-                        "BtnSystem" => event = 1,
-                        "BtnHelp" if release => event = 2,
-                        _ => {}
-                    }
-                }
-            }
+            let context = MenuFrameContext {
+                ui: &ui,
+                origin: [fitted.x, fitted.y],
+                scale,
+                pointer,
+                clock: 0.,
+            };
+            let mut collector =
+                InspectionCollector::new(context, self.game.active_tab(), false, false);
+            frame.inspect(&mut collector);
+            collector.publish(agent);
         }
-        if let Some((frame, events)) =
-            self.prepare_minimap(&ui, &mut state, viewport, pointer, minimap_visible)
-        {
-            let hint = self.prepare_minimap_hint(&ui, viewport.w / 800.);
-            for ev in &events {
-                if let UiEvent::SoundRequested { sound_id } = ev {
-                    radiance::ui::UiSurface::play_sound(&ui, *sound_id);
-                }
-            }
-            frame.paint(&ui);
-            for ev in events {
-                if let UiEvent::Clicked { name, .. } = ev {
-                    match name.as_str() {
-                        "BtnMinimap" => event = 3,
-                        "BtnSkill" => self
-                            .game
-                            .inner::<super::menu_state::Pal4MenuState>()
-                            .request_field_skill(),
-                        "BtnMarker" => self
-                            .game
-                            .inner::<super::menu_state::Pal4MenuState>()
-                            .request_field_signpost(),
-                        _ => {}
-                    }
-                }
-            }
-            if let Some(hint) = hint {
-                hint.paint(&ui);
-            }
-        }
-        event
+        self.commit(actions, |id| radiance::ui::UiSurface::play_sound(&ui, id))
     }
 }
 
@@ -1050,21 +1242,22 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 UI assets; set PAL4_ASSET_ROOT"]
-    fn prepared_portrait_replays_the_old_timer_and_does_not_apply_input() {
+    fn prepared_hud_replays_after_state_changes_without_committing_input() {
         use crate::loaders::cegui::ui_layout_handle::UiLayoutHandle;
         use crate::openpal4::{
             gameplay::GameplayCatalog, platforms::tests::UnrenderedFactory, session::Pal4Session,
         };
         use radiance_scripting::services::{
-            texture_cache::ImguiTextureCache, ui_host_recording::RecordingUiHost,
+            texture_cache::ImguiTextureCache,
+            ui_host_recording::{RecordingUiHost, UiCall},
         };
 
         let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
         let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
             UnrenderedFactory(false),
         ))));
-        let layout =
-            UiLayoutHandle::try_create(&vfs, "/gamedata/ui/layouts/portrait.xml", cache).unwrap();
+        let load = |name| UiLayoutHandle::try_create(&vfs, name, cache.clone()).unwrap();
+        let layout = load("/gamedata/ui/layouts/portrait.xml");
         let art = NativeLayout(Some(layout.clone()));
         let button = art.rect("BtnRun");
         let timer = art.rect("StaticTimer");
@@ -1079,8 +1272,25 @@ mod tests {
         game.inner::<Pal4MenuState>().set_available(true);
         let hud = Pal4GameHud::create(game.clone());
         hud.install(Some(layout));
+        hud.install_minimap(Some(load("/gamedata/ui/layouts/minimap.xml")));
         let hud = hud.inner::<Pal4GameHud>();
+        hud.install_minimap_hint(Some(load("/gamedata/ui/layouts/minimaphintWindow.xml")));
+        let mut tree = hud.portrait_tree.borrow_mut();
+        let run = Rc::make_mut(tree.as_mut().unwrap())
+            .find_mut("BtnRun")
+            .unwrap();
+        let ControlKind::Button { click_sound, .. } = &mut run.kind else {
+            panic!("BtnRun must be a button")
+        };
+        *click_sound = Some(42);
+        drop(tree);
+        session
+            .borrow_mut()
+            .state_mut()
+            .set_scene("Q09".into(), "Q09".into());
+        hud.map_hint.borrow_mut().shown = Some(("Old hint".into(), [200., 400.], 4.));
         let (recording, ui) = RecordingUiHost::create();
+        recording.set_char_size(12., 13.);
         recording.set_display_size(1280, 891);
         let (fitted, scale) = Rect::viewport(&ui).fit(800., 600.);
         let [x, y] = [
@@ -1088,10 +1298,11 @@ mod tests {
             fitted.y + (button.y + button.h * 0.5) * scale,
         ];
         let prepare = |pointer| {
-            hud.prepare_portrait(&ui, &mut hud.state.borrow_mut(), fitted, scale, pointer)
-                .unwrap()
+            let viewport = Rect::viewport(&ui);
+            let (fitted, scale) = viewport.fit(800., 600.);
+            hud.prepare_frame(&ui, viewport, fitted, scale, pointer, true)
         };
-        let record = |frame: &PreparedPortrait| {
+        let record = |frame: &PreparedHud| {
             recording.calls.borrow_mut().clear();
             frame.paint(&ui);
             std::mem::take(&mut *recording.calls.borrow_mut())
@@ -1104,19 +1315,25 @@ mod tests {
             down: true,
             ..Default::default()
         });
-        let (old_frame, release) = prepare(UiPointer {
+        let (old_frame, actions) = prepare(UiPointer {
             x,
             y,
             released: true,
             ..Default::default()
         });
-        assert!(
-            release
-                .iter()
-                .any(|ev| matches!(ev, UiEvent::Clicked { name, .. } if name == "BtnRun"))
-        );
+        assert!(matches!(
+            actions.as_slice(),
+            [HudAction::Sound(42), HudAction::CycleLocomotion]
+        ));
         let initial_mode = game.field_locomotion_mode();
         let old_calls = record(&old_frame);
+        assert!(matches!(old_calls.last(), Some(UiCall::TextAt { s, .. }) if s == "Old hint"));
+        let old_scene = game.scene_display_name().to_owned();
+        assert!(
+            old_calls
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == &old_scene))
+        );
         assert_eq!(game.field_locomotion_mode(), initial_mode);
         assert_eq!(session.borrow().ui_timer_displayed(), Some(120));
 
@@ -1139,20 +1356,136 @@ mod tests {
         }
         let glyph_calls = std::mem::take(&mut *recording.calls.borrow_mut());
         assert_eq!(glyph_calls.len(), 3);
-        assert!(old_calls.ends_with(&glyph_calls));
-
-        session.borrow().cycle_field_locomotion();
-        session.borrow().ui_timer().clear();
-        let (new_frame, _) = prepare(UiPointer::default());
-        assert_ne!(record(&new_frame), old_calls);
+        old_frame.portrait.as_ref().unwrap().paint(&ui);
+        let portrait_calls = std::mem::take(&mut *recording.calls.borrow_mut());
+        assert!(portrait_calls.ends_with(&glyph_calls));
+        assert!(old_calls.starts_with(&portrait_calls));
         assert_eq!(record(&old_frame), old_calls);
-        assert_ne!(game.field_locomotion_mode(), initial_mode);
+        assert_eq!(game.field_locomotion_mode(), initial_mode);
+        let mut sounds = Vec::new();
+        hud.commit(actions, |id| sounds.push(id));
+        let committed_mode = game.field_locomotion_mode();
+        assert_ne!(committed_mode, initial_mode);
+        session.borrow().ui_timer().clear();
+        session.borrow_mut().state_mut().set_leader(1);
+        session
+            .borrow_mut()
+            .state_mut()
+            .set_scene("Q01".into(), "Q01".into());
+        hud.advance_minimap_hint(4.);
+        recording.set_display_size(1440, 900);
+        let (new_frame, _) = prepare(UiPointer::default());
+        let leader_art = |frame: &PreparedHud| {
+            frame
+                .portrait
+                .as_ref()
+                .unwrap()
+                .tree
+                .find("BtnSystem")
+                .unwrap()
+                .state_visuals
+                .as_ref()
+                .unwrap()
+                .normal
+                .clone()
+        };
+        assert_ne!(leader_art(&old_frame), leader_art(&new_frame));
+        assert!(new_frame.portrait.as_ref().unwrap().timer_caption.is_none());
+        let new_calls = record(&new_frame);
+        let new_scene = game.scene_display_name().to_owned();
+        assert_ne!(old_scene, new_scene);
+        assert!(
+            new_calls
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == &new_scene))
+        );
+        assert!(new_frame.hint.is_none());
+        assert_eq!(record(&old_frame), old_calls);
+        assert_eq!(sounds, [42]);
+        assert_eq!(game.leader(), 1);
+        assert_eq!(game.field_locomotion_mode(), committed_mode);
+        assert!(!session.borrow().take_pending_field_skill());
+        assert!(!session.borrow().take_pending_field_signpost());
         assert_eq!(session.borrow().ui_timer_displayed(), None);
+
+        #[cfg(feature = "agent")]
+        {
+            use agent_server::{AgentCommand, AgentResponse, protocol::UiHighlightParams};
+
+            let inspection = &game.inner::<Pal4MenuState>().ui_inspection;
+            inspection.borrow_mut().get_or_insert_default();
+            session.borrow().ui_timer().start(90, "expiry".into());
+            hud.map_hint.borrow_mut().shown = Some(("New hint".into(), [200., 400.], 4.));
+            let inspect = |visible| {
+                hud.paint(ui.clone(), -1., -1., false, false, false, visible);
+                let mut inspection = inspection.borrow_mut();
+                let agent = inspection.as_mut().unwrap();
+                let AgentResponse::UiInspection(snapshot) =
+                    agent.dispatch(AgentCommand::InspectUi, -1, false, false)
+                else {
+                    panic!("expected the painted field HUD");
+                };
+                snapshot
+            };
+            let snapshot = inspect(true);
+            assert_eq!(snapshot["tab"], -1);
+            assert_eq!(snapshot["hud"]["portrait"]["leader"], 1);
+            assert_eq!(snapshot["hud"]["portrait"]["timer"], 90);
+            assert_eq!(snapshot["hud"]["minimap"]["caption"], new_scene);
+            assert_eq!(snapshot["hud"]["minimap"]["surface_visible"], true);
+            assert_eq!(snapshot["hud"]["hint"], "New hint");
+            let visible_nodes = |snapshot: &serde_json::Value, layer, name| {
+                snapshot["nodes"].as_array().unwrap().iter().any(|node| {
+                    node["layer"] == layer && node["name"] == name && node["visible"] == true
+                })
+            };
+            assert!(visible_nodes(&snapshot, "hud_minimap_hint", "ImgFrame"));
+            let projection = snapshot["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["layer"] == "hud_minimap" && node["name"] == "MinimapProjection")
+                .unwrap();
+            let highlight_projection = || {
+                inspection.borrow_mut().as_mut().unwrap().dispatch(
+                    AgentCommand::HighlightUi(UiHighlightParams::Set {
+                        layer: "hud_minimap".into(),
+                        id: serde_json::from_value(projection["id"].clone()).unwrap(),
+                        tree_index: Some(
+                            serde_json::from_value(projection["tree_index"].clone()).unwrap(),
+                        ),
+                    }),
+                    -1,
+                    false,
+                    false,
+                )
+            };
+            assert!(matches!(highlight_projection(), AgentResponse::Ok));
+            hud.advance_minimap_hint(4.);
+            let hidden = inspect(false);
+            assert_eq!(hidden["hud"]["minimap"]["surface_visible"], false);
+            assert!(hidden["hud"]["hint"].is_null());
+            assert!(!visible_nodes(&hidden, "hud_minimap", "MinimapProjection"));
+            assert!(visible_nodes(&hidden, "hud_minimap", "BtnMinimap"));
+            assert!(visible_nodes(&hidden, "hud_minimap", "MinimapSceneCaption"));
+            assert!(matches!(highlight_projection(), AgentResponse::Error(_)));
+            game.inner::<Pal4MenuState>().set_available(false);
+            hud.paint(ui.clone(), -1., -1., false, false, false, true);
+            assert!(!matches!(
+                inspection.borrow_mut().as_mut().unwrap().dispatch(
+                    AgentCommand::InspectUi,
+                    -1,
+                    false,
+                    false
+                ),
+                AgentResponse::UiInspection(_)
+            ));
+        }
     }
 
     #[test]
     #[ignore = "requires original PAL4 UI assets; set PAL4_ASSET_ROOT"]
-    fn prepared_minimap_preserves_projection_and_caption_across_scene_changes() {
+    fn prepared_minimap_geometry_visibility_and_replay_follow_retained_nodes() {
         use crate::loaders::cegui::ui_layout_handle::UiLayoutHandle;
         use crate::openpal4::{
             gameplay::GameplayCatalog, platforms::tests::UnrenderedFactory, session::Pal4Session,
@@ -1206,10 +1539,16 @@ mod tests {
                     Rect::viewport(&ui),
                     UiPointer::default(),
                     visible,
+                    |_| unreachable!("stationary pointer must not request a minimap hint"),
                 )
                 .unwrap();
             assert!(events.is_empty());
             assert_eq!(frame.projection.is_some(), visible);
+            assert_eq!(
+                frame.tree.node(frame.art.image_id).unwrap().visible,
+                visible
+            );
+            assert!(frame.tree.node(frame.art.label_id).unwrap().visible);
             if let Some(projection) = frame.projection.as_mut() {
                 // Stand-ins for resources that normally come from the loaded field.
                 projection.image = Some((sprite.clone(), projection.crop));
@@ -1263,6 +1602,142 @@ mod tests {
         recording.calls.borrow_mut().clear();
         frames[0].0.paint(&ui);
         assert_eq!(*recording.calls.borrow(), frames[0].1);
+
+        recording.set_display_size(800, 600);
+        let prepare = |pointer, visible, hover: &mut dyn FnMut([f32; 2]) -> MinimapHover| {
+            inner
+                .prepare_minimap(
+                    &ui,
+                    &mut inner.state.borrow_mut(),
+                    Rect::viewport(&ui),
+                    pointer,
+                    visible,
+                    hover,
+                )
+                .unwrap()
+        };
+        let mut no_hover = |_| panic!("hidden or vacated minimap region must not query a hint");
+        let (unmoved, _) = prepare(UiPointer::default(), true, &mut no_hover);
+        recording.calls.borrow_mut().clear();
+        unmoved.paint(&ui);
+        let before_move = std::mem::take(&mut *recording.calls.borrow_mut());
+        {
+            let mut installed = inner.minimap_tree.borrow_mut();
+            let tree = Rc::make_mut(installed.as_mut().unwrap());
+            tree.find_mut("MinimapProjection").unwrap().rect.x += 240.;
+            tree.find_mut("MinimapSceneCaption").unwrap().rect.y -= 20.;
+        }
+        prepare(
+            UiPointer::new([10., 410.], false, false),
+            true,
+            &mut no_hover,
+        );
+        let (mut moved, _) = prepare(
+            UiPointer::new([250., 410.], false, false),
+            true,
+            &mut |point| {
+                assert_eq!(point, [8., 13.]);
+                MinimapHover::Label("Moved marker".into())
+            },
+        );
+        assert_eq!(
+            inner
+                .map_hint
+                .borrow()
+                .shown
+                .as_ref()
+                .map(|(label, anchor, _)| (&**label, *anchor)),
+            Some(("Moved marker", [250., 390.])),
+        );
+        let projection = moved.projection.as_mut().unwrap();
+        assert_eq!(
+            projection.crop,
+            Rect {
+                x: 242.,
+                y: 399.,
+                w: 173.,
+                h: 173.
+            }
+        );
+        projection.image = Some((sprite.clone(), projection.crop));
+        recording.calls.borrow_mut().clear();
+        moved.paint(&ui);
+        let calls = recording.calls.borrow();
+        assert!(
+            matches!(calls[0], UiCall::ImageRect { texture_com_id, x0: 242., y0: 399., .. }
+            if texture_com_id == sprite.com_id())
+        );
+        assert!(matches!(
+            calls[1],
+            UiCall::ImageRect {
+                x0: 240.,
+                y0: 397.,
+                x1: 253.,
+                y1: 408.,
+                ..
+            }
+        ));
+        let caption_tail = |calls: &[UiCall]| match &calls[calls.len() - 5..] {
+            [
+                UiCall::ClipRect { x0, y0, x1, y1 },
+                UiCall::BodyEnter("clip_rect"),
+                UiCall::NativeTextStyle { .. },
+                UiCall::TextAt { x, y, s, .. },
+                UiCall::BodyExit("clip_rect"),
+            ] => ([*x0, *y0, *x1, *y1], [*x, *y], s.clone()),
+            tail => panic!("expected clipped scene caption, got {tail:?}"),
+        };
+        let ([left, top, right, bottom], [text_x, text_y], label) = caption_tail(&before_move);
+        let (clip, text, moved_label) = caption_tail(&calls);
+        assert_eq!(clip, [left, top - 20., right, bottom - 20.]);
+        assert_eq!(text, [text_x, text_y - 20.]);
+        assert_eq!(moved_label, label);
+        drop(calls);
+
+        prepare(
+            UiPointer::new([251., 410.], false, false),
+            false,
+            &mut no_hover,
+        );
+        let compass = art.rect("BtnMinimap");
+        let x = compass.x + compass.w / 2.;
+        let y = 397. + compass.y + compass.h / 2.;
+        prepare(UiPointer::new([x, y], true, true), false, &mut no_hover);
+        let (hidden, events) = prepare(
+            UiPointer {
+                x,
+                y,
+                released: true,
+                ..Default::default()
+            },
+            false,
+            &mut no_hover,
+        );
+        assert!(events.into_iter().any(|event| matches!(
+            HudAction::from_event(event, true),
+            Some(HudAction::ToggleMinimap)
+        )));
+        assert!(!hidden.tree.node(hidden.art.image_id).unwrap().visible);
+        recording.calls.borrow_mut().clear();
+        hidden.paint(&ui);
+        let calls = recording.calls.borrow();
+        assert!(calls.iter().any(|call| matches!(
+            call,
+            UiCall::ImageRect { .. } | UiCall::TintedImageRect { .. }
+        )));
+        assert!(
+            calls
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == &labels[1]))
+        );
+        assert!(!calls.iter().any(|call| matches!(
+            call,
+            UiCall::ImageRect {
+                x0: 240.,
+                y0: 397.,
+                ..
+            }
+        )));
     }
 
     #[test]
@@ -1286,7 +1761,17 @@ mod tests {
                 ..Rect::default()
             };
             assert_eq!(
-                Pal4GameHud::minimap_crop_rect(viewport),
+                Pal4GameHud::minimap_crop_rect(
+                    viewport,
+                    UiRect::new(
+                        0.,
+                        h - 203. * (w / 800.),
+                        176. * (w / 800.),
+                        176. * (w / 800.)
+                    ),
+                    UiRect::new(0., 0., 176., 176.),
+                    w / 800.,
+                ),
                 Rect {
                     x,
                     y,

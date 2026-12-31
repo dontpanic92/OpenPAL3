@@ -1058,6 +1058,8 @@ impl IPal4GameMenuImpl for Pal4GameMenu {
             self.leap_hud.reset();
         }
         if tab < 0 && !self.game.available() && !help {
+            #[cfg(feature = "agent")]
+            hud.clear_inspection();
             return;
         }
         {
@@ -1092,6 +1094,8 @@ impl IPal4GameMenuImpl for Pal4GameMenu {
                 }
                 if event == 2 {
                     self.help.open(0);
+                    #[cfg(feature = "agent")]
+                    hud.clear_inspection();
                 }
                 if event == 3 {
                     state.minimap = !state.minimap;

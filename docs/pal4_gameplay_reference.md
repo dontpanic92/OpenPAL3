@@ -15541,9 +15541,11 @@ The Rust field HUD prepares the projection texture and icons, centered
 scene caption, and hover hint before painting. The minimap tree draws the
 projection and eight-piece border below its controls and the caption above
 them; the hint is a separate retained layer. The surface gate hides the
-projection and border without hiding the caption or disabling the controls.
-Repainting these layers does not recalculate visibility, look up icons, or
-advance the hint timeout.
+retained projection node without hiding the caption or disabling the
+controls. The crop and hover receiver follow the resolved projection
+region, and the caption's text and clip follow its own region. The complete
+HUD paints before its button actions are committed. Repainting does not
+recalculate visibility, look up icons, or advance the hint timeout.
 
 Validation: `minimap_hud_m_key_toggles_visibility_only_when_hud_available`,
 `role_state_window_tracks_active_leader_and_hover_highlights`,

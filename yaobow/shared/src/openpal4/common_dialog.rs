@@ -4,13 +4,14 @@ use anyhow::{Context, Result, ensure};
 use crosscom::ComRc;
 use radiance::comdef::IUiHost;
 use radiance::ui::{
-    UiEvent, UiFocusEntry, UiInputFrame, UiNavigationKeys, UiNodeInspection, UiOrderedNavigation,
-    UiPaintContext, UiPointer, UiRect, UiSurface, UiTree, UiTreeFrame, UiVisual,
+    ControlKind, UiEvent, UiFocusEntry, UiInputFrame, UiNavigationKeys, UiNode, UiNodeInspection,
+    UiOrderedNavigation, UiPaintContext, UiPointer, UiRect, UiSurface, UiTree, UiTreeFrame,
+    UiVisual,
 };
 use radiance_scripting::comdef::services::IUiLayoutHandle;
 
 use super::native_ui::{
-    NativePainter, Rect, build_title_tree, confirmation_text, group_nodes, paint_region,
+    NativePainter, Rect, build_title_tree, confirmation_text, group_nodes, hit_button, paint_region,
 };
 use crate::{
     loaders::cegui::ui_tree::{build_pal4_dialog_tree, nine_slice_visual},
@@ -86,7 +87,7 @@ pub(super) enum DialogResult {
 }
 
 pub(super) struct CommonDialog {
-    _layout: ComRc<IUiLayoutHandle>,
+    _layout: Option<ComRc<IUiLayoutHandle>>,
     tree: Rc<UiTree>,
     navigation: UiOrderedNavigation,
     bounds: UiRect,
@@ -172,7 +173,7 @@ impl MenuDialogs {
                 node.visible = node.name.starts_with("__panel_");
             }
             let mut dialog = CommonDialog::new(
-                layout.clone(),
+                Some(layout.clone()),
                 tree,
                 mode,
                 ["__panel_top", "__panel_bottom"],
@@ -193,6 +194,62 @@ impl MenuDialogs {
             confirm: make(tree.clone(), DialogButtons::YesNo)?,
             notice: make(tree, DialogButtons::Ok)?,
         })
+    }
+
+    pub(super) fn fallback() -> Self {
+        let make = |mode| {
+            let outline = UiVisual::Outline {
+                color: [1., 0.9, 0.55, 1.],
+                thickness: 1.,
+            };
+            let mut panel = UiNode::new(
+                MENU_DIALOG,
+                "MenuDialog",
+                UiRect::default(),
+                ControlKind::Panel,
+            );
+            panel.children = [
+                (0, "MessageFrame", UiRect::new(0., 0., 273., 73.)),
+                (1, "ButtonFrame", UiRect::new(0., 73., 273., 34.)),
+            ]
+            .map(|(id, name, rect)| {
+                let mut node = UiNode::new(id, name, rect, ControlKind::Panel);
+                node.visual = outline.clone();
+                node
+            })
+            .to_vec();
+            for (id, name, caption, x) in [
+                (2, "BtOk", "确定", 101.),
+                (3, "BtNo", "取消", 52.),
+                (4, "BtYes", "确定", 153.),
+            ] {
+                let mut button = hit_button(
+                    id,
+                    name,
+                    Rect {
+                        x,
+                        y: 78.,
+                        w: 70.,
+                        h: 24.,
+                    },
+                );
+                button.caption = Some(caption.into());
+                button.visual = outline.clone();
+                panel.children.push(button);
+            }
+            CommonDialog::new(
+                None,
+                UiTree::from_roots(vec![panel]),
+                mode,
+                ["MessageFrame", "ButtonFrame"],
+                true,
+            )
+            .expect("fallback dialog defines valid frame bounds and all three buttons")
+        };
+        Self {
+            confirm: make(DialogButtons::YesNo),
+            notice: make(DialogButtons::Ok),
+        }
     }
 
     pub(super) fn get_mut(&mut self, mode: DialogButtons) -> &mut CommonDialog {
@@ -264,7 +321,7 @@ impl CommonDialog {
             "missing CommonDialog Message"
         );
         Self::new(
-            layout,
+            Some(layout),
             tree,
             buttons,
             ["FrameMessage", "FrameButton"],
@@ -273,7 +330,7 @@ impl CommonDialog {
     }
 
     fn new(
-        layout: ComRc<IUiLayoutHandle>,
+        layout: Option<ComRc<IUiLayoutHandle>>,
         mut tree: UiTree,
         mode: DialogButtons,
         frames: [&str; 2],
@@ -507,7 +564,7 @@ impl CommonDialog {
             )
         };
         let mut dialog = Self::new(
-            layout,
+            Some(layout),
             UiTree::from_roots(vec![
                 UiNode::new(
                     1,

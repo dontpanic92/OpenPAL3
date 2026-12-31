@@ -22,6 +22,8 @@ struct Snapshot {
     system: Option<SystemDetails>,
     #[serde(skip_serializing_if = "Option::is_none")]
     trade: Option<TradeDetails>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hud: Option<HudDetails>,
 }
 
 #[derive(Clone, Copy)]
@@ -53,6 +55,7 @@ pub(super) struct InspectionCollector<'a> {
     inventory: Option<InventoryDetails>,
     system: Option<SystemDetails>,
     trade: Option<TradeDetails>,
+    hud: Option<HudDetails>,
     has_screen: bool,
 }
 
@@ -73,6 +76,7 @@ impl<'a> InspectionCollector<'a> {
             inventory: None,
             system: None,
             trade: None,
+            hud: None,
             has_screen: false,
         }
     }
@@ -152,6 +156,10 @@ impl<'a> InspectionCollector<'a> {
         self.trade = Some(details);
     }
 
+    pub(super) fn set_hud_details(&mut self, details: HudDetails) {
+        self.hud = Some(details);
+    }
+
     pub(super) fn publish(self, agent: &mut AgentUiInspection) {
         if !self.has_screen && self.inventory.is_none() {
             agent.clear_frame();
@@ -168,10 +176,36 @@ impl<'a> InspectionCollector<'a> {
                 inventory: self.inventory,
                 system: self.system,
                 trade: self.trade,
+                hud: self.hud,
             },
             self.frame.ui,
         );
     }
+}
+
+#[derive(Serialize)]
+pub(super) struct HudDetails {
+    pub portrait: Option<HudPortraitDetails>,
+    pub minimap: Option<HudMinimapDetails>,
+    pub hint: Option<String>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub(super) struct HudPortraitDetails {
+    pub leader: i32,
+    pub hp_step: i32,
+    pub rage_step: i32,
+    pub locomotion: i32,
+    pub timer: Option<i32>,
+}
+
+#[derive(Serialize)]
+pub(super) struct HudMinimapDetails {
+    pub surface_visible: bool,
+    pub projection_bounds: Option<[f32; 4]>,
+    pub caption: Option<String>,
+    pub authored_icons: usize,
+    pub reveal_icons: usize,
 }
 
 #[derive(Serialize)]
@@ -565,14 +599,14 @@ impl AgentUiInspection {
             return AgentResponse::Ok;
         }
         let Some(snapshot) = self.latest.as_ref().filter(|frame| {
-            (trade || supports_inspection(tab))
+            (trade || supports_inspection(tab) || tab < 0 && frame.hud.is_some())
                 && frame.tab == tab
                 && frame.portable_save == portable
                 && frame.field_save == field_save
                 && frame.trade.is_some() == trade
         }) else {
             return AgentResponse::err(AgentError::conflict(
-                "open a PAL4 menu, shop, or standalone save and wait for a rendered UI frame",
+                "wait for a rendered PAL4 field HUD, menu, shop, or standalone save frame",
             ));
         };
         match command {
