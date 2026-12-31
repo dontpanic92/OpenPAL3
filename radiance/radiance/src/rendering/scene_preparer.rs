@@ -34,6 +34,8 @@ pub struct FrameClocks {
 }
 
 /// Read-only summary of one visible render-object candidate in a scene.
+/// `candidate_index` is local to this view and addresses the same subdraw
+/// in both `ScenePrepareContext::candidates` and the backend's draw payload.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderCandidate {
     pub candidate_index: usize,
@@ -142,6 +144,72 @@ impl PreparedView {
         }
         self.plan.validate(capabilities, list_len)
     }
+}
+
+pub(super) struct ValidatedPreparedView {
+    view: PreparedView,
+    candidate_count: usize,
+}
+
+impl ValidatedPreparedView {
+    pub(super) fn plan(&self) -> &FramePlan {
+        &self.view.plan
+    }
+
+    pub(super) fn first_main_draw_at_or_after(&self, candidate_index: usize) -> Option<usize> {
+        match &self.view.custom_draws {
+            Some(draws) => draws
+                .iter()
+                .position(|draw| draw.candidate_index >= candidate_index),
+            None => (candidate_index < self.candidate_count).then_some(candidate_index),
+        }
+    }
+
+    /// Resolve the selected sequence without reordering it. The default
+    /// producer must follow candidate order and can stream native buckets.
+    pub(super) fn resolve_main_draws<T>(
+        &self,
+        append_default: impl FnOnce(&mut Vec<T>),
+        mut lookup: impl FnMut(usize) -> T,
+    ) -> Vec<T> {
+        match &self.view.custom_draws {
+            Some(draws) => draws
+                .iter()
+                .map(|draw| lookup(draw.candidate_index))
+                .collect(),
+            None => {
+                let mut draws = Vec::with_capacity(self.candidate_count);
+                append_default(&mut draws);
+                draws
+            }
+        }
+    }
+}
+
+pub(super) fn prepare_main_view(
+    preparer: &dyn ScenePreparer,
+    ctx: &ScenePrepareContext<'_>,
+) -> Result<ValidatedPreparedView, super::FramePlanError> {
+    let view = preparer.prepare_view(ctx);
+    let candidate_count = ctx.candidates.len();
+    view.validate(&ctx.capabilities, candidate_count, |list| match list {
+        DrawListKind::Main => view.custom_draws.as_ref().map_or(candidate_count, Vec::len),
+        DrawListKind::ShadowCascade(index) => ctx
+            .shadow_cascade_counts
+            .get(usize::from(index))
+            .copied()
+            .unwrap_or(0),
+        DrawListKind::ReflectionSky => ctx.reflection_sky_count,
+        DrawListKind::Reflection => ctx.reflection_opaque_count,
+        DrawListKind::ReflectionCutout => ctx.reflection_cutout_count,
+        DrawListKind::ReflectionSun => ctx.reflection_sun_count,
+        DrawListKind::ReflectionOnly => ctx.reflection_only_count,
+        DrawListKind::ReflectionDeferredSkin => ctx.reflection_deferred_skin_count,
+    })?;
+    Ok(ValidatedPreparedView {
+        view,
+        candidate_count,
+    })
 }
 
 /// Per-entity deferred-draw decision returned by
@@ -951,8 +1019,119 @@ mod tests {
     }
 
     #[test]
+    fn shared_main_selection_preserves_subdraw_order_and_validates_selected_ranges() {
+        struct Selection<'a>(&'a [usize], usize);
+
+        impl ScenePreparer for Selection<'_> {
+            fn prepare_view(&self, _ctx: &ScenePrepareContext<'_>) -> PreparedView {
+                let mut plan = FramePlan::new();
+                plan.push(FramePass::DrawRange {
+                    label: "ordered",
+                    target: RenderTargetId::PrimaryColor,
+                    reads: vec![],
+                    load_op: LoadOp::Clear,
+                    depth: DepthPolicy::Clear,
+                    list: DrawListKind::Main,
+                    range: 0..self.1,
+                });
+                PreparedView {
+                    custom_draws: Some(
+                        self.0
+                            .iter()
+                            .map(|&candidate_index| PreparedDraw { candidate_index })
+                            .collect(),
+                    ),
+                    secondary_views: vec![],
+                    plan,
+                }
+            }
+        }
+
+        let lighting = SceneLighting::default();
+        let candidates = [
+            sample_candidate(0, BlendMode::Opaque, 0.0),
+            RenderCandidate {
+                entity_index: 0,
+                object_index: 1,
+                depth: DepthMode::TestOnly,
+                ..sample_candidate(1, BlendMode::AlphaBlend, 0.0)
+            },
+            RenderCandidate {
+                entity_index: 0,
+                object_index: 2,
+                ..sample_candidate(2, BlendMode::AlphaTest, 0.0)
+            },
+        ];
+        let ctx = ScenePrepareContext {
+            view_purpose: ViewPurpose::Capture,
+            camera: None,
+            viewport_extent: (32, 32),
+            clocks: FrameClocks::default(),
+            capabilities: BackendCapabilities::BASIC_OFFSCREEN,
+            candidates: &candidates,
+            lighting: &lighting,
+            opaque_count: 1,
+            cutout_count: 1,
+            transparent_count: 1,
+            shadow_cascade_counts: &[],
+            reflection_sky_count: 0,
+            reflection_opaque_count: 0,
+            reflection_cutout_count: 0,
+            reflection_sun_count: 0,
+            reflection_only_count: 0,
+            reflection_deferred_skin_count: 0,
+            primary_water: None,
+            has_water_refraction: false,
+            custom_fullscreen_effect: None,
+            color_visibility_probe: None,
+            shadow_tile_size: None,
+        };
+        let selected = prepare_main_view(&Selection(&[2, 1, 2], 3), &ctx).unwrap();
+        let draws = selected.resolve_main_draws(
+            |_| panic!("explicit selection must not append the default bucket order"),
+            |index| &candidates[index],
+        );
+        let trace: Vec<_> = draws
+            .iter()
+            .map(|draw| (draw.entity_index, draw.object_index, draw.blend, draw.depth))
+            .collect();
+        assert_eq!(
+            trace,
+            [
+                (0, 2, BlendMode::AlphaTest, DepthMode::TestWriteLessEqual),
+                (0, 1, BlendMode::AlphaBlend, DepthMode::TestOnly),
+                (0, 2, BlendMode::AlphaTest, DepthMode::TestWriteLessEqual),
+            ],
+        );
+        assert_eq!(selected.first_main_draw_at_or_after(2), Some(0));
+        assert!(matches!(
+            prepare_main_view(&Selection(&[1], 2), &ctx),
+            Err(crate::rendering::FramePlanError::OutOfBoundsDrawRange { available: 1, .. })
+        ));
+        assert!(matches!(
+            prepare_main_view(&Selection(&[3], 1), &ctx),
+            Err(crate::rendering::FramePlanError::InvalidCandidateIndex { .. })
+        ));
+
+        let empty = prepare_main_view(&Selection(&[], 0), &ctx).unwrap();
+        assert!(
+            empty
+                .resolve_main_draws::<()>(
+                    |_| panic!("an explicit empty selection must still override defaults"),
+                    |_| panic!("there are no selected draws"),
+                )
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn default_preparer_produces_valid_plans_for_main_offscreen_and_capture() {
         let lighting = SceneLighting::default();
+        let candidates = [
+            sample_candidate(0, BlendMode::Opaque, 0.0),
+            sample_candidate(1, BlendMode::AlphaTest, 0.0),
+            sample_candidate(2, BlendMode::AlphaBlend, 0.0),
+        ];
         let full_caps = BackendCapabilities {
             supports_shadows: true,
             supports_water_reflection: true,
@@ -975,11 +1154,11 @@ mod tests {
                 viewport_extent: (800, 600),
                 clocks: FrameClocks::default(),
                 capabilities: caps,
-                candidates: &[],
+                candidates: &candidates,
                 lighting: &lighting,
-                opaque_count: 5,
-                cutout_count: 2,
-                transparent_count: 3,
+                opaque_count: 1,
+                cutout_count: 1,
+                transparent_count: 1,
                 shadow_cascade_counts: &[4, 2, 1],
                 reflection_sky_count: 0,
                 reflection_opaque_count: 0,
@@ -993,17 +1172,21 @@ mod tests {
                 color_visibility_probe: None,
                 shadow_tile_size: Some(2048),
             };
-            let prepared = DefaultScenePreparer.prepare_view(&ctx);
-            let validation = prepared.plan.validate(&caps, |list| match list {
-                DrawListKind::Main => 10,
-                DrawListKind::ShadowCascade(0) => 4,
-                DrawListKind::ShadowCascade(1) => 2,
-                DrawListKind::ShadowCascade(2) => 1,
-                _ => 0,
-            });
-            assert_eq!(validation, Ok(()), "purpose {purpose:?} should validate");
+            let prepared = prepare_main_view(&DefaultScenePreparer, &ctx).unwrap();
+            let draws = prepared.resolve_main_draws(
+                |draws| draws.extend(candidates.iter().map(|candidate| candidate.blend)),
+                |_| panic!("default selection must stream the backend's buckets"),
+            );
             assert_eq!(
-                prepared.plan.has_shadow_pass(),
+                draws,
+                [
+                    BlendMode::Opaque,
+                    BlendMode::AlphaTest,
+                    BlendMode::AlphaBlend
+                ]
+            );
+            assert_eq!(
+                prepared.plan().has_shadow_pass(),
                 purpose == ViewPurpose::Main,
                 "only Main view should include shadow pass"
             );

@@ -2776,7 +2776,7 @@ impl FrameScratch {
         custom_fullscreen_effect: Option<crate::rendering::CustomFullscreenEffect>,
         color_visibility_probe: Option<[f32; 2]>,
     ) -> Result<PreparedViewExecution, crate::rendering::FramePlanError> {
-        use crate::rendering::{DrawListKind, ScenePrepareContext};
+        use crate::rendering::{ScenePrepareContext, scene_preparer::prepare_main_view};
 
         let default_lighting = crate::scene::SceneLighting::default();
         let lighting_ref = scene.map(|s| s.lighting());
@@ -2856,62 +2856,7 @@ impl FrameScratch {
             shadow_tile_size,
         };
 
-        let prepared = plan_preparer.prepare_view(&ctx);
-
-        let main_len = prepared
-            .custom_draws
-            .as_ref()
-            .map_or(candidates.len(), Vec::len);
-        let validate_list_len = |list: DrawListKind| match list {
-            DrawListKind::Main => main_len,
-            DrawListKind::ShadowCascade(c) => {
-                shadow_cascade_counts.get(c as usize).copied().unwrap_or(0)
-            }
-            DrawListKind::ReflectionSky => {
-                if capabilities.supports_water_reflection {
-                    self.reflection_sky.len()
-                } else {
-                    0
-                }
-            }
-            DrawListKind::Reflection => {
-                if capabilities.supports_water_reflection {
-                    self.reflection_opaque.len()
-                } else {
-                    0
-                }
-            }
-            DrawListKind::ReflectionCutout => {
-                if capabilities.supports_water_reflection {
-                    self.reflection_cutout.len()
-                } else {
-                    0
-                }
-            }
-            DrawListKind::ReflectionSun => {
-                if refl_sun_enabled {
-                    self.reflection_sun.len()
-                } else {
-                    0
-                }
-            }
-            DrawListKind::ReflectionOnly => {
-                if harbor_water_enabled {
-                    self.reflection_only.len()
-                } else {
-                    0
-                }
-            }
-            DrawListKind::ReflectionDeferredSkin => {
-                if refl_policy.is_some() {
-                    self.reflection_deferred_skin.len()
-                } else {
-                    0
-                }
-            }
-        };
-
-        prepared.validate(&capabilities, candidates.len(), validate_list_len)?;
+        let prepared = prepare_main_view(plan_preparer, &ctx)?;
         let compile_ctx = super::frame_plan_compiler::CompileContext {
             shadow_cascade_count: if capabilities.supports_shadows && shadow_tile_size.is_some() {
                 capabilities
@@ -2936,7 +2881,7 @@ impl FrameScratch {
                 && lighting.light_scatter.is_some(),
         };
         let mut compiled =
-            super::frame_plan_compiler::CompiledFramePlan::compile(&prepared.plan, compile_ctx)?;
+            super::frame_plan_compiler::CompiledFramePlan::compile(prepared.plan(), compile_ctx)?;
 
         if let Some(first_pass) = scene
             .and_then(|scene| scene.user_data::<crate::rendering::Pal4WorldShadowSource>())
@@ -2945,12 +2890,8 @@ impl FrameScratch {
             let mut effect_candidates = self.opaque.len() + self.cutout.len();
             for (key, draw) in &self.transparent {
                 if key.order.is_some_and(|(pass, _)| pass >= first_pass) {
-                    compiled.pal4_shadow_before = match &prepared.custom_draws {
-                        None => Some(effect_candidates),
-                        Some(draws) => draws
-                            .iter()
-                            .position(|draw| draw.candidate_index >= effect_candidates),
-                    };
+                    compiled.pal4_shadow_before =
+                        prepared.first_main_draw_at_or_after(effect_candidates);
                     break;
                 }
                 effect_candidates += match draw {
@@ -2960,32 +2901,19 @@ impl FrameScratch {
             }
         }
 
-        let main_draws = self.resolve_main_draws(prepared.custom_draws.as_deref());
+        let main_draws = prepared.resolve_main_draws(
+            |draws| {
+                draws.extend(self.opaque.iter().cloned());
+                draws.extend(self.cutout.iter().cloned());
+                draws.extend(self.transparent_ordered.iter().cloned());
+            },
+            |index| self.candidate_object(index).clone(),
+        );
         Ok(PreparedViewExecution {
             compiled,
             main_draws,
             water_reflection_policy: refl_policy,
         })
-    }
-
-    fn resolve_main_draws(
-        &self,
-        custom_draws: Option<&[crate::rendering::PreparedDraw]>,
-    ) -> Vec<Rc<VulkanRenderObject>> {
-        if let Some(custom) = custom_draws {
-            custom
-                .iter()
-                .map(|draw| self.candidate_object(draw.candidate_index).clone())
-                .collect()
-        } else {
-            let mut draws = Vec::with_capacity(
-                self.opaque.len() + self.cutout.len() + self.transparent_ordered.len(),
-            );
-            draws.extend(self.opaque.iter().cloned());
-            draws.extend(self.cutout.iter().cloned());
-            draws.extend(self.transparent_ordered.iter().cloned());
-            draws
-        }
     }
 
     /// Build the per-cascade shadow-caster draw lists by culling the candidate
