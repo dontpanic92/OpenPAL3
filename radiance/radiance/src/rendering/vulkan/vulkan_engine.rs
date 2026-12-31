@@ -636,7 +636,7 @@ impl VulkanRenderingEngine {
         };
         #[cfg(not(ios))]
         let entry = unsafe { Rc::new(Entry::load().unwrap()) };
-        let instance = Rc::new(Instance::new(entry.clone()));
+        let instance = Rc::new(Instance::new_for_window(entry.clone(), window)?);
         let physical_device = creation_helpers::get_physical_device(&instance.vk_instance())?;
 
         let surface_entry =

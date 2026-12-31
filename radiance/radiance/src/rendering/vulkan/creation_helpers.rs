@@ -16,11 +16,14 @@ use std::ffi::CString;
 use std::os::raw::c_char;
 use std::rc::Rc;
 
-pub fn create_instance(entry: &Entry) -> VkResult<Instance> {
+pub fn create_instance(entry: &Entry, _surface_extensions: &[*const c_char]) -> VkResult<Instance> {
     let name = CString::new(constants::STR_ENGINE_NAME).unwrap();
     let app_info = vk::ApplicationInfo::default()
         .api_version(make_api_version(0, 1, 0, 0))
         .engine_name(&name);
+    #[cfg(target_os = "linux")]
+    let extension_names = helpers::instance_extension_names(_surface_extensions);
+    #[cfg(not(target_os = "linux"))]
     let extension_names = helpers::instance_extension_names();
     let layer_names = enabled_layer_names();
     let flags = if cfg!(target_os = "macos") {
