@@ -329,6 +329,34 @@ pub trait ScenePreparer {
         false
     }
 
+    /// World-space point for ordinary main-view transparent distance sorting.
+    /// `None` keeps the render object's centroid; this does not change culling or raster phases.
+    fn main_transparent_sort_point(&self, _entity: &ComRc<IEntity>) -> Option<[f32; 3]> {
+        None
+    }
+
+    /// Opt in if frame planning does not read transparent candidate bounds or distances.
+    /// In ordinary main views, preordered draws with a supplied sort point may
+    /// omit their exact bounds and report the sort distance instead of centroid distance.
+    fn allows_deferred_transparent_bounds(&self) -> bool {
+        false
+    }
+
+    /// Optional per-entity gate for the main color view, independent of caster and mirror lists.
+    fn main_entity_gate(&self) -> Option<fn(&ComRc<IEntity>, &Frustum) -> bool> {
+        None
+    }
+
+    /// Optional authoritative main-frustum decision for a draw with deferred
+    /// weighted bounds. `None` for an entity retains per-draw bounds culling.
+    fn deferred_skin_main_admission(
+        &self,
+        _entity: &ComRc<IEntity>,
+        _frustum: &Frustum,
+    ) -> Option<bool> {
+        None
+    }
+
     /// Project the complete live main-view queue onto surviving draw groups.
     /// Indices refer to the supplied fallback order. Return `None` if the
     /// producer stream is incomplete. Culled producers must already have been
@@ -405,6 +433,29 @@ pub trait ScenePreparer {
     /// Whether this program discards fragments below the reflection clip plane.
     fn reflection_clips_program(&self, _program: ProgramKey) -> bool {
         false
+    }
+
+    /// Optional camera-independent gate for ordinary planar reflection sources.
+    /// Rejected sources do not participate in reflection staging or reuse.
+    fn planar_reflection_source_gate(&self) -> Option<fn(&crate::scene::CoreEntity) -> bool> {
+        None
+    }
+
+    /// Optional per-entity gate for the full planar world reflection.
+    /// It receives the reflected frustum, independently of main-view admission.
+    fn reflection_entity_gate(&self) -> Option<fn(&ComRc<IEntity>, &Frustum) -> bool> {
+        None
+    }
+
+    /// Optional authoritative reflected-frustum decision for deferred skin.
+    /// Only used when the reflection program applies the world clip itself.
+    fn deferred_skin_reflection_admission(
+        &self,
+        _harbor: bool,
+        _entity: &ComRc<IEntity>,
+        _frustum: &Frustum,
+    ) -> Option<bool> {
+        None
     }
 
     /// Use a half-scene-resolution target for the simple planar reflection.

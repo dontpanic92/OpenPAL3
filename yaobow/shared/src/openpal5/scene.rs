@@ -541,6 +541,25 @@ impl Pal5Scene {
         }
 
         let nod = asset_loader.load_map_nod(scene_name)?;
+        let mut prop_tree = if matches!(
+            (asset_loader.game, scene_name),
+            (crate::GameType::PAL5, "shenjiangmijing4")
+                | (
+                    crate::GameType::PAL5Q,
+                    "shenjiangmijing3" | "shenjiangmijingxin"
+                )
+        ) {
+            match asset_loader.load_single_prop_tree(scene_name) {
+                Ok(tree) => Some(tree),
+                Err(error) => {
+                    log::warn!("Pal5Scene '{scene_name}': placed-prop tree unavailable: {error:#}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let prop_content = std::rc::Rc::new(std::cell::OnceCell::new());
         let server_map = match asset_loader.load_map_server_map(scene_name) {
             Ok(map) => map,
             Err(error) => {
@@ -671,6 +690,19 @@ impl Pal5Scene {
                 }
             };
 
+            super::presentation::register_placed_prop_reflection(&model, node.reflection_veto);
+            let prop_partition = match prop_tree.as_mut().map(|tree| tree.register(node, &clumps)) {
+                Some(Ok(partition)) => partition,
+                Some(Err(error)) => {
+                    log::warn!(
+                        "Pal5Scene '{scene_name}': placed-prop tree disabled at node {}: {error:#}",
+                        node.id,
+                    );
+                    prop_tree = None;
+                    None
+                }
+                None => None,
+            };
             model
                 .transform()
                 .borrow_mut()
@@ -683,6 +715,37 @@ impl Pal5Scene {
                     node.position[1],
                     node.position[2],
                 ));
+            if node.asset_id == 3650
+                && node.reflection_veto != 0
+                && file_path
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("zs_sjmj_hehua04.dff"))
+                && matches!(
+                    (asset_loader.game, scene_name),
+                    (crate::GameType::PAL5, "shenjiangmijing4")
+                        | (
+                            crate::GameType::PAL5Q,
+                            "shenjiangmijing3" | "shenjiangmijingxin"
+                        )
+                )
+            {
+                let inputs = match clumps.as_slice() {
+                    [clump] => super::placed_prop::PlacedPropInputs::from_cold_clump(clump, node),
+                    _ => Err(anyhow::anyhow!("expected one placed clump")),
+                };
+                match inputs {
+                    Ok(inputs) => super::presentation::register_placed_prop_inputs(
+                        &model,
+                        inputs,
+                        prop_partition.map(|index| (prop_content.clone(), index)),
+                    ),
+                    Err(error) => log::debug!(
+                        "Pal5Scene '{scene_name}': no native inputs for placed node {}: {error:#}",
+                        node.id,
+                    ),
+                }
+            }
             if let Err(error) = setup_socketed_map_prop(asset_loader, asset, &model) {
                 log::warn!(
                     "Pal5Scene '{scene_name}': could not initialize prop '{:?}' (role {}): {error:#}",
@@ -770,6 +833,11 @@ impl Pal5Scene {
                 }
             }
             loaded += 1;
+        }
+        if let Some(tree) = prop_tree {
+            prop_content
+                .set(tree.finish())
+                .expect("placed content tree is finalized once");
         }
 
         super::presentation::Pal5ScenePreparer::install(

@@ -450,9 +450,13 @@ fn check_quad_gpu_with_weighted(
                 let coarse = ([-1.2; 3], [1.2; 3]);
                 object.set_weighted_skin(&vertices, &ids, &weights, &palette, 3, coarse);
                 if split {
-                    assert_eq!(object.local_aabb(), cpu_bounds);
+                    assert!(object.weighted_bounds_pending());
                     assert_eq!(object.local_centroid(), cpu_centroid);
-                    check_weighted_color_bounds_shadow_admission(&object, coarse);
+                    assert!(!object.weighted_bounds_pending());
+                    assert_eq!(object.local_aabb(), cpu_bounds);
+                    check_weighted_color_bounds_shadow_admission(&object, coarse, || {
+                        object.set_weighted_skin(&vertices, &ids, &weights, &palette, 3, coarse);
+                    });
                 }
                 prep(&mut frame);
                 assert!(frame.color_draw_buffers(&object).2);
@@ -463,7 +467,18 @@ fn check_quad_gpu_with_weighted(
                         "{blend:?}: {actual:?} != {pixels:?}"
                     );
                 }
+                if split {
+                    let mut moved = identity;
+                    moved[0][3] = 2.0;
+                    let moved = Rc::new(vec![SkinMatrix::new(moved); 2]);
+                    object.set_weighted_skin(&vertices, &ids, &weights, &moved, 3, coarse);
+                    assert!(object.local_aabb().unwrap().0[0] > 1.0);
+                    object.set_weighted_skin(&vertices, &ids, &weights, &palette, 3, coarse);
+                    assert!(object.weighted_bounds_pending());
+                }
                 object.update_vertices(&pose);
+                assert!(!object.weighted_bounds_pending());
+                assert_eq!(object.local_aabb(), cpu_bounds);
                 prep(&mut frame);
                 assert!(!frame.color_draw_buffers(&object).2);
                 assert_eq!(draw(&mut target, &frame, sets[0]), cpu[0]);
@@ -568,6 +583,7 @@ fn check_quad_gpu_with_weighted(
 fn check_weighted_color_bounds_shadow_admission(
     object: &Rc<VulkanRenderObject>,
     coarse: ([f32; 3], [f32; 3]),
+    publish_pose: impl Fn(),
 ) {
     use super::super::{
         culling::{CullSource, FrameScratch},
@@ -616,6 +632,95 @@ fn check_weighted_color_bounds_shadow_admission(
         assert!(Rc::ptr_eq(&scratch.shadow_casters[0][0], object));
         assert!(scratch.shadow_casters[1].is_empty());
     }
+
+    use crate::rendering::{
+        DefaultScenePreparer, PreparedView, ScenePrepareContext, ScenePreparer,
+    };
+
+    struct PacketSortPoint;
+    impl ScenePreparer for PacketSortPoint {
+        fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
+            DefaultScenePreparer.prepare_view(ctx)
+        }
+
+        fn main_transparent_sort_point(
+            &self,
+            entity: &crosscom::ComRc<crate::comdef::IEntity>,
+        ) -> Option<[f32; 3]> {
+            (entity.name() == "packet point").then_some([0., 0., -40.])
+        }
+
+        fn allows_deferred_transparent_bounds(&self) -> bool {
+            true
+        }
+    }
+
+    let packet = CoreEntity::create("packet point".into(), true);
+    packet.set_rendering_component(entity.get_rendering_component());
+    for (entity, z) in [(&packet, -20.), (&entity, -30.)] {
+        entity
+            .transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 0., z));
+        entity.update_world_transform(&crate::math::Transform::new());
+    }
+    let entities = [packet, entity];
+    let camera = crate::scene::Camera::new();
+    let scope = crate::scene::WaterReflectionScope::Full;
+    let order = |scratch: &FrameScratch| {
+        scratch
+            .transparent_meta
+            .iter()
+            .map(|meta| meta.entity_index)
+            .collect::<Vec<_>>()
+    };
+    scratch.bucketize_visible(&entities, &camera, false, None, None, 1., scope);
+    assert_eq!(order(&scratch), [1, 0]);
+    scratch.bucketize_visible(
+        &entities,
+        &camera,
+        false,
+        None,
+        Some(&PacketSortPoint),
+        1.,
+        scope,
+    );
+    assert_eq!(order(&scratch), [0, 1]);
+    scratch.bucketize_auxiliary_view(&entities, &camera, false, &PacketSortPoint, 1., scope);
+    assert_eq!(order(&scratch), [1, 0]);
+
+    publish_pose();
+    let packet = &entities[..1];
+    scratch.bucketize_visible(
+        packet,
+        &camera,
+        false,
+        None,
+        Some(&PacketSortPoint),
+        1.,
+        scope,
+    );
+    assert_eq!(order(&scratch), [0]);
+    assert!(object.weighted_bounds_pending());
+    let candidate = scratch.build_render_candidates()[0];
+    assert!(candidate.world_bounds.is_none());
+    assert_eq!(candidate.camera_distance_sq, 1600.);
+
+    scratch.capture_reflection_inputs = true;
+    scratch.bucketize_visible(
+        packet,
+        &camera,
+        false,
+        None,
+        Some(&PacketSortPoint),
+        1.,
+        scope,
+    );
+    assert_eq!(order(&scratch), [0]);
+    assert!(!object.weighted_bounds_pending());
+    let captured = scratch.transparent_meta[0];
+    assert!(captured.world_bounds().is_some());
+    assert!(captured.camera_distance_sq < 500.);
 }
 
 #[test]

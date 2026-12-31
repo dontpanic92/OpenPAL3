@@ -987,10 +987,13 @@ impl SwapChain {
                                         dub_manager,
                                     );
                                 }
-                                if harbor_reflection_active
-                                    && draw.list == ReflectionListKind::ReflectionDeferredSkin
-                                {
-                                    crate::perf::count("vulkan.harbor_reflection_blended_skin", 1);
+                                if draw.list == ReflectionListKind::ReflectionDeferredSkin {
+                                    let metric = if harbor_reflection_active {
+                                        "vulkan.harbor_reflection_blended_skin"
+                                    } else {
+                                        "vulkan.planar_reflection_blended_skin"
+                                    };
+                                    crate::perf::count(metric, 1);
                                 }
                             }
                             self.device.cmd_end_render_pass(command_buffer);

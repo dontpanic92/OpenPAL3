@@ -3,11 +3,11 @@ use super::material::VulkanMaterial;
 use super::uniform_buffers::DynamicUniformBufferManager;
 use crate::components::mesh::skinned_mesh::{SkinMatrix, accumulate};
 use crate::math::{Mat44, Vec3};
+use crate::rendering::ScenePreparer;
 use crate::rendering::render_object::{
     CameraClipSample, SharedColorCameraClip, SharedColorClipDepth, SharedColorClipPolicy,
     camera_clip_sample,
 };
-use crate::rendering::ScenePreparer;
 use crate::rendering::vulkan::adhoc_command_runner::AdhocCommandRunner;
 use crate::rendering::vulkan::descriptor_managers::DescriptorManager;
 use crate::rendering::{BlendMode, RenderObject, TEXTURED_NO_LIGHT_PROGRAM, VertexBuffer};
@@ -16,6 +16,33 @@ use std::cell::{Cell, OnceCell, Ref, RefCell, RefMut};
 use std::error::Error;
 use std::rc::Rc;
 use std::sync::Arc;
+
+#[derive(Clone, Copy)]
+pub(super) enum SkinBoundsRead {
+    Control,
+    Unsupported,
+    MainFrustum,
+    MainMetadata,
+    MissingSortPoint,
+    Mirror,
+    Shadow,
+    Other,
+}
+
+impl SkinBoundsRead {
+    fn scan_metric(self) -> &'static str {
+        match self {
+            Self::Control => "mesh.skin_alpha_scan.control",
+            Self::Unsupported => "mesh.skin_alpha_scan.unsupported",
+            Self::MainFrustum => "mesh.skin_alpha_scan.main_frustum",
+            Self::MainMetadata => "mesh.skin_alpha_scan.main_metadata",
+            Self::MissingSortPoint => "mesh.skin_alpha_scan.missing_sort_point",
+            Self::Mirror => "mesh.skin_alpha_scan.mirror",
+            Self::Shadow => "mesh.skin_alpha_scan.shadow",
+            Self::Other => "mesh.skin_alpha_scan.other",
+        }
+    }
+}
 
 pub struct VulkanRenderObject {
     vertices: RefCell<VertexBuffer>,
@@ -28,6 +55,7 @@ pub struct VulkanRenderObject {
     weighted_bound_indices: OnceCell<Option<Box<[u32]>>>,
     weighted_skin_buffer: OnceCell<Buffer>,
     weighted_pose: RefCell<Option<(Rc<Vec<SkinMatrix>>, u32)>>,
+    weighted_bounds_pending: Cell<bool>,
 
     dub_manager: Arc<DynamicUniformBufferManager>,
     descriptor_manager: Rc<DescriptorManager>,
@@ -493,6 +521,7 @@ impl RenderObject for VulkanRenderObject {
     fn update_vertices(&self, updater: &dyn Fn(RefMut<VertexBuffer>)) {
         self.invalidate_rigid_group();
         self.weighted_pose.borrow_mut().take();
+        self.weighted_bounds_pending.set(false);
         updater(self.vertices.borrow_mut());
         self.vertex_revision
             .set(self.vertex_revision.get().wrapping_add(1));
@@ -517,11 +546,11 @@ impl RenderObject for VulkanRenderObject {
     }
 
     fn local_centroid(&self) -> [f32; 3] {
-        self.local_centroid.get()
+        self.local_centroid_for(SkinBoundsRead::Other)
     }
 
     fn local_aabb(&self) -> Option<([f32; 3], [f32; 3])> {
-        self.local_aabb.get()
+        self.local_aabb_for(SkinBoundsRead::Other)
     }
 
     fn set_uv_xform(&self, scale: [f32; 2], offset: [f32; 2]) {
@@ -669,6 +698,7 @@ impl VulkanRenderObject {
             weighted_bound_indices: OnceCell::new(),
             weighted_skin_buffer: OnceCell::new(),
             weighted_pose: RefCell::new(None),
+            weighted_bounds_pending: Cell::new(false),
             dub_manager: dub_manager.clone(),
             vertex_buffer,
             active_index_count: Cell::new(index_buffer.element_count()),
@@ -839,7 +869,7 @@ impl VulkanRenderObject {
         bounds: ([f32; 3], [f32; 3]),
     ) {
         self.invalidate_rigid_group();
-        let vertices = self.weighted_skin.get_or_init(|| {
+        self.weighted_skin.get_or_init(|| {
             (0..bind.count())
                 .map(|i| {
                     let p = bind.position(i).expect("weighted bind position");
@@ -856,8 +886,31 @@ impl VulkanRenderObject {
                 .collect()
         });
         *self.weighted_pose.borrow_mut() = Some((palette.clone(), influence_count));
-        let exact = self.weighted_skin_needs_exact_bounds();
-        let (min, max) = if exact {
+        let pending = self.weighted_skin_needs_exact_bounds();
+        self.weighted_bounds_pending.set(pending);
+        self.local_aabb.set(Some(bounds));
+        if !pending {
+            let (min, max) = bounds;
+            self.local_centroid
+                .set(std::array::from_fn(|i| min[i] * 0.5 + max[i] * 0.5));
+        }
+    }
+
+    pub(super) fn local_centroid_for(&self, reason: SkinBoundsRead) -> [f32; 3] {
+        self.resolve_weighted_bounds(reason);
+        self.local_centroid.get()
+    }
+
+    pub(super) fn local_aabb_for(&self, reason: SkinBoundsRead) -> Option<([f32; 3], [f32; 3])> {
+        self.resolve_weighted_bounds(reason);
+        self.local_aabb.get()
+    }
+
+    fn resolve_weighted_bounds(&self, reason: SkinBoundsRead) {
+        if self.weighted_bounds_pending.get() {
+            let vertices = self.weighted_skin.get().expect("weighted bind vertices");
+            let pose = self.weighted_pose.borrow();
+            let (palette, _) = pose.as_ref().expect("pending weighted bounds pose");
             let _timer = crate::perf::timer("mesh.skin_alpha_sort_bounds_ns");
             let indices = if !dedup_alpha_bounds_enabled() {
                 None
@@ -887,34 +940,46 @@ impl VulkanRenderObject {
             } else {
                 None
             };
-            if let Some(indices) = indices {
+            let (min, max) = if let Some(indices) = indices {
+                crate::perf::count(
+                    "mesh.skin_alpha_bounds_scanned_vertices",
+                    indices.len() as u64,
+                );
                 crate::perf::count(
                     "mesh.skin_alpha_duplicate_vertices",
                     (vertices.len() - indices.len()) as u64,
                 );
                 scan_alpha_bounds(indices.iter().map(|&i| &vertices[i as usize]), palette)
             } else {
+                crate::perf::count(
+                    "mesh.skin_alpha_bounds_scanned_vertices",
+                    vertices.len() as u64,
+                );
                 exact_weighted_bounds(vertices, palette)
-            }
-        } else {
-            bounds
-        };
-        self.local_aabb.set(Some((min, max)));
-        self.local_centroid.set(std::array::from_fn(|i| {
-            if exact {
-                0.5 * (min[i] + max[i])
-            } else {
-                min[i] * 0.5 + max[i] * 0.5
-            }
-        }));
+            };
+            self.local_aabb.set(Some((min, max)));
+            self.local_centroid
+                .set(std::array::from_fn(|i| 0.5 * (min[i] + max[i])));
+            self.weighted_bounds_pending.set(false);
+            crate::perf::count(reason.scan_metric(), 1);
+        }
     }
 
     pub(super) fn weighted_skin_palette(&self) -> Option<(Rc<Vec<SkinMatrix>>, u32)> {
         self.weighted_pose.borrow().clone()
     }
 
-    pub(super) fn weighted_skin_vertex_count(&self) -> Option<usize> {
-        self.weighted_skin.get().map(Vec::len)
+    pub(super) fn pending_weighted_envelope(&self) -> Option<([f32; 3], [f32; 3])> {
+        if self.weighted_bounds_pending.get() {
+            self.local_aabb.get()
+        } else {
+            None
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn weighted_bounds_pending(&self) -> bool {
+        self.weighted_bounds_pending.get()
     }
 
     pub(super) fn weighted_skin_buffer(&self, allocator: &Rc<vk_mem::Allocator>) -> vk::Buffer {

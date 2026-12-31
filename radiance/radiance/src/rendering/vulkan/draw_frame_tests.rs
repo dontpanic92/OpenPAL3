@@ -83,77 +83,57 @@ fn first_joint_shadow_matches_cpu_depth_for_opaque_and_cutout_casters() {
     });
     let identity = Mat44::new_identity();
     let mut per_frame = PerFrameUniformBuffer::new(&identity, &identity);
-    per_frame.set_shadow(Some(([identity; 3], [10., 20., 30.], [1., 0., 0., 1.])));
-    let uniforms =
-        [
-            Buffer::new_dynamic_buffer_with_data(&allocator, BufferType::Uniform, &[per_frame])
-                .unwrap(),
-        ];
+    let mut matrices = [identity; 3];
+    matrices[0][0][3] = 0.125;
+    matrices[2][1][3] = -0.5;
+    per_frame.set_shadow(Some((matrices, [10., 20., 30.], [1., 0., 0., 1.])));
+    let uniforms = [Buffer::new_dynamic_buffer_with_data(
+        &allocator,
+        BufferType::Uniform,
+        std::slice::from_ref(&per_frame),
+    )
+    .unwrap()];
     let sets = descriptors
         .allocate_per_frame_descriptor_sets(&uniforms)
         .unwrap();
     const TILE: u32 = 32;
-    let size = (TILE * TILE * 4) as usize;
-    let mut staging = Buffer::new_staging_dst(&allocator, size).unwrap();
-    let mut read_depth = |frame: &DrawFrame, object: &Rc<VulkanRenderObject>| {
+    let capture = |layers: &[u32]| {
+        super::super::readback::capture_shadow_depth(
+            &allocator,
+            &runner,
+            shadow.depth_image(),
+            TILE,
+            layers,
+        )
+    };
+    for layers in [&[][..], &[0, 0], &[2, 0], &[3]] {
+        assert!(capture(layers).is_err());
+    }
+    let read_depth = |frame: &DrawFrame, object: &Rc<VulkanRenderObject>| {
         runner
             .run_commands_one_shot(|device, cb| {
-                SwapChain::record_directional_shadow(
-                    device,
-                    &shadow,
-                    &descriptors,
-                    *cb,
-                    sets[0],
-                    0,
-                    std::slice::from_ref(object),
-                    frame,
-                    TILE,
-                );
-                let layers = vk::ImageSubresourceLayers::default()
-                    .aspect_mask(vk::ImageAspectFlags::DEPTH)
-                    .layer_count(1);
-                let range = vk::ImageSubresourceRange::default()
-                    .aspect_mask(vk::ImageAspectFlags::DEPTH)
-                    .level_count(1)
-                    .layer_count(1);
-                let transition = vk::ImageMemoryBarrier::default()
-                    .image(shadow.depth_image().vk_image())
-                    .subresource_range(range)
-                    .old_layout(vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL)
-                    .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .src_access_mask(vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE)
-                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ);
-                let copy = vk::BufferImageCopy::default()
-                    .image_subresource(layers)
-                    .image_extent(vk::Extent3D {
-                        width: TILE,
-                        height: TILE,
-                        depth: 1,
-                    });
-                unsafe {
-                    device.vk_device().cmd_pipeline_barrier(
+                for (cascade, casters) in [(0, std::slice::from_ref(object)), (2, &[][..])] {
+                    SwapChain::record_directional_shadow(
+                        device,
+                        &shadow,
+                        &descriptors,
                         *cb,
-                        vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
-                            | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
-                        vk::PipelineStageFlags::TRANSFER,
-                        vk::DependencyFlags::empty(),
-                        &[],
-                        &[],
-                        &[transition],
-                    );
-                    device.vk_device().cmd_copy_image_to_buffer(
-                        *cb,
-                        shadow.depth_image().vk_image(),
-                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                        staging.vk_buffer(),
-                        &[copy],
+                        sets[0],
+                        cascade,
+                        casters,
+                        frame,
+                        TILE,
                     );
                 }
             })
             .unwrap();
-        staging.read_into_vec(size)
+        let depth = capture(&[0, 2]).unwrap();
+        let (drawn, clear) = depth.split_at((TILE * TILE * 4) as usize);
+        assert_eq!(drawn.len(), clear.len());
+        assert!(clear.chunks_exact(4).all(|px| px == 1.0f32.to_ne_bytes()));
+        let reread = capture(&[0]).unwrap();
+        assert_eq!(reread, drawn);
+        reread
     };
     let mut covered = Vec::new();
     for blend in [BlendMode::Opaque, BlendMode::AlphaTest] {
@@ -758,14 +738,25 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
         assert!(!clipped.camera_clipped());
         assert_eq!(sibling.material().params(), base_params);
 
+        use crate::comdef::IEntity;
         use crate::rendering::{
             DefaultScenePreparer, PreparedView, ScenePrepareContext, ScenePreparer,
         };
         use crate::{
             rendering::vulkan::culling::{CullSource, FrameScratch},
-            scene::{CoreEntity, CoreScene},
+            scene::{CoreEntity, CoreScene, Frustum},
         };
+        use crosscom::ComRc;
         struct DeferredVisits(std::cell::Cell<usize>);
+        struct RejectInMirror;
+        struct ReflectionSourceVeto;
+        struct RejectInMain;
+        fn main_gate(entity: &ComRc<IEntity>, _: &Frustum) -> bool {
+            entity
+                .inner::<CoreEntity>()
+                .user_data::<RejectInMain>()
+                .is_none()
+        }
         struct StaticPropPreparer;
         impl ScenePreparer for StaticPropPreparer {
             fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
@@ -778,6 +769,23 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
 
             fn rigid_producer_filter(&self) -> Option<fn(&CoreEntity) -> bool> {
                 Some(|entity| entity.user_data::<DeferredVisits>().is_none())
+            }
+
+            fn main_entity_gate(&self) -> Option<fn(&ComRc<IEntity>, &Frustum) -> bool> {
+                Some(main_gate)
+            }
+
+            fn reflection_entity_gate(&self) -> Option<fn(&ComRc<IEntity>, &Frustum) -> bool> {
+                Some(|entity, _| {
+                    entity
+                        .inner::<CoreEntity>()
+                        .user_data::<RejectInMirror>()
+                        .is_none()
+                })
+            }
+
+            fn planar_reflection_source_gate(&self) -> Option<fn(&CoreEntity) -> bool> {
+                Some(|entity| entity.user_data::<ReflectionSourceVeto>().is_none())
             }
 
             fn evaluate_deferred_entity(
@@ -1045,6 +1053,96 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
             }
         }
         scratch.producer_admission = false;
+        for (height, main_visible) in [(-1.25, false), (0., true)] {
+            prop.transform()
+                .borrow_mut()
+                .set_position(&crate::math::Vec3::new(0., height, -2.));
+            prop.update_world_transform(&Transform::new());
+            for (reject, veto) in [(false, false), (true, false), (false, true)] {
+                prop.inner::<CoreEntity>()
+                    .set_user_data(reject.then(|| Rc::new(RejectInMirror)));
+                prop.inner::<CoreEntity>()
+                    .set_user_data(veto.then(|| Rc::new(ReflectionSourceVeto)));
+                scratch.bucketize_with_skin_culling(
+                    CullSource::Roster(&roster),
+                    &camera,
+                    false,
+                    Some(crate::math::Vec3::new(0., -1., -1.)),
+                    Some(&StaticPropPreparer),
+                    1.,
+                    crate::scene::WaterReflectionScope::Full,
+                    Some(std::slice::from_ref(&volume)),
+                );
+                scratch.cull_shadow_casters(std::slice::from_ref(&volume));
+                assert_eq!(scratch.cutout.len(), usize::from(main_visible));
+                assert_eq!(
+                    scratch.reflection_cutout.len(),
+                    usize::from(!reject && !veto)
+                );
+                assert_eq!(scratch.shadow_casters[0].len(), 1);
+            }
+        }
+        prop.inner::<CoreEntity>()
+            .set_user_data::<RejectInMirror>(None);
+        prop.inner::<CoreEntity>()
+            .set_user_data::<ReflectionSourceVeto>(None);
+        prop.inner::<CoreEntity>()
+            .set_user_data(Some(Rc::new(RejectInMain)));
+        scratch.bucketize_with_skin_culling(
+            CullSource::Roster(&roster),
+            &camera,
+            false,
+            Some(crate::math::Vec3::new(0., -1., -1.)),
+            Some(&StaticPropPreparer),
+            1.,
+            crate::scene::WaterReflectionScope::Full,
+            Some(std::slice::from_ref(&volume)),
+        );
+        scratch.cull_shadow_casters(std::slice::from_ref(&volume));
+        assert!(scratch.cutout.is_empty());
+        assert_eq!(scratch.reflection_cutout.len(), 1);
+        assert_eq!(scratch.shadow_casters[0].len(), 1);
+
+        struct MainReusePreparer;
+        impl ScenePreparer for MainReusePreparer {
+            fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
+                DefaultScenePreparer.prepare_view(ctx)
+            }
+
+            fn main_entity_gate(&self) -> Option<fn(&ComRc<IEntity>, &Frustum) -> bool> {
+                Some(main_gate)
+            }
+        }
+        scratch.bucketize_visible(
+            &[water.clone(), prop.clone()],
+            &camera,
+            false,
+            None,
+            Some(&MainReusePreparer),
+            1.,
+            crate::scene::WaterReflectionScope::Full,
+        );
+        assert_eq!(scratch.cutout.len(), 1);
+        assert_eq!(scratch.reflection_cutout.len(), 1);
+        let previous_early_shadow_admission = scratch.early_shadow_admission;
+        for early in [false, true] {
+            scratch.early_shadow_admission = early;
+            scratch.bucketize_with_skin_culling(
+                CullSource::Visible(std::slice::from_ref(&prop)),
+                &camera,
+                false,
+                Some(crate::math::Vec3::new(0., -1., -1.)),
+                Some(&MainReusePreparer),
+                1.,
+                crate::scene::WaterReflectionScope::Full,
+                Some(std::slice::from_ref(&volume)),
+            );
+            scratch.cull_shadow_casters(std::slice::from_ref(&volume));
+            assert_eq!(scratch.shadow_casters[0].len(), 1);
+        }
+        scratch.early_shadow_admission = previous_early_shadow_admission;
+        prop.inner::<CoreEntity>()
+            .set_user_data::<RejectInMain>(None);
         let mirror_source = |entities: &[crosscom::ComRc<crate::comdef::IEntity>]| {
             CullSource::Visible(entities).capture_draw_sources(std::iter::once(&rigid))
         };

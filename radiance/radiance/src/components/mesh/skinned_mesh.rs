@@ -180,8 +180,7 @@ impl SkinnedMeshComponent {
         shadow: bool,
         has_shadow_pass: bool,
         gpu_bounds: Option<([f32; 3], [f32; 3])>,
-    ) -> bool {
-        let mut wrote_weighted_pose = false;
+    ) {
         let mut pending = self.pending_pose.borrow_mut();
         if let Some((revision, matrices)) = pending.as_ref() {
             let color = color || (shadow && !self.has_separate_shadow_pose());
@@ -211,17 +210,9 @@ impl SkinnedMeshComponent {
                         influences,
                         bounds,
                     );
-                    if skin_bounds_census_enabled()
-                        && object.weighted_skin_needs_exact_bounds()
-                        && let Some(exact_bounds) =
-                            crate::rendering::RenderObject::local_aabb(object.as_ref())
-                    {
-                        record_skin_bounds_census(bounds, exact_bounds, self.model_sphere());
-                    }
                 }
                 self.applied_palette_revision.set(*revision);
                 self.skinned_once.set(true);
-                wrote_weighted_pose = true;
             }
             static GPU_SHADOWS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             if shadow
@@ -270,7 +261,6 @@ impl SkinnedMeshComponent {
                 *pending = None;
             }
         }
-        wrote_weighted_pose
     }
 
     #[cfg(vulkan)]
@@ -657,58 +647,7 @@ fn normalize_or(vector: Vec3, fallback: Vec3) -> Vec3 {
     }
 }
 
-#[cfg(vulkan)]
-pub(crate) fn skin_bounds_census_enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("RADIANCE_POSE_WORK_CENSUS").is_some_and(|v| v == "1"))
-}
-
-#[cfg(vulkan)]
-fn record_skin_bounds_census(
-    (lo, hi): ([f32; 3], [f32; 3]),
-    exact: ([f32; 3], [f32; 3]),
-    sphere: Option<BoundingSphere>,
-) {
-    let (exact_lo, exact_hi) = exact;
-    if (0..3).all(|axis| {
-        lo[axis].is_finite()
-            && hi[axis].is_finite()
-            && exact_lo[axis].is_finite()
-            && exact_hi[axis].is_finite()
-            && lo[axis] <= hi[axis]
-            && exact_lo[axis] <= exact_hi[axis]
-    }) {
-        let slack = (0..3).flat_map(|axis| {
-            [
-                f64::from(exact_lo[axis]) - f64::from(lo[axis]),
-                f64::from(hi[axis]) - f64::from(exact_hi[axis]),
-            ]
-        });
-        crate::perf::count("mesh.skin_coarse_bounds_samples", 1);
-        if slack.clone().any(|value| value < 0.) {
-            crate::perf::count("mesh.skin_coarse_bounds_escapes", 1);
-        }
-        crate::perf::gauge(
-            "mesh.skin_coarse_bounds_slack_milli",
-            (slack.fold(0., f64::max) * 1000.).ceil() as u64,
-        );
-    } else {
-        crate::perf::count("mesh.skin_coarse_bounds_invalid", 1);
-    }
-
-    if let Some(escape) = sphere.and_then(|sphere| authored_skin_bounds_escape(sphere, exact)) {
-        crate::perf::count("mesh.skin_authored_bounds_samples", 1);
-        if escape > 0. {
-            crate::perf::count("mesh.skin_authored_bounds_escapes", 1);
-        }
-        crate::perf::gauge(
-            "mesh.skin_authored_bounds_escape_milli",
-            (escape * 1000.).ceil() as u64,
-        );
-    }
-}
-
-#[cfg(vulkan)]
+#[cfg(all(vulkan, test))]
 fn authored_skin_bounds_escape(
     sphere: BoundingSphere,
     (min, max): ([f32; 3], [f32; 3]),

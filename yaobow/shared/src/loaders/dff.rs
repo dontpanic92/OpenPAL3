@@ -773,17 +773,18 @@ pub struct Pal5ClumpPlacementSource {
 }
 
 impl Pal5ClumpPlacementSource {
-    /// Read placement for the qualified identity-root path. The current
-    /// render world must be exactly the container modelling matrix: mounted
-    /// transforms or local edits that change that relation need their own
-    /// packet-placement implementation.
-    fn live_identity_root_point(&self, draw: &ComRc<IEntity>) -> Option<[f32; 3]> {
+    fn live_packet_point(&self, draw: &ComRc<IEntity>, translated_root: bool) -> Option<[f32; 3]> {
         if !self.skin_in_modelling_space {
             return None;
         }
         let root = self.root.as_ref()?;
         let identity = Mat44::new_identity();
-        if root.authored_local.floats() != identity.floats()
+        let authored = root.authored_local.floats();
+        let has_root_offset = authored != identity.floats();
+        if (has_root_offset
+            && (!translated_root
+                || authored[3] != identity[3]
+                || (0..3).any(|axis| authored[axis][..3] != identity[axis][..3])))
             || root
                 .current_local
                 .upgrade()?
@@ -791,7 +792,7 @@ impl Pal5ClumpPlacementSource {
                 .ok()?
                 .matrix()
                 .floats()
-                != identity.floats()
+                != authored
             || draw.transform().try_borrow().ok()?.matrix().floats() != identity.floats()
         {
             return None;
@@ -800,9 +801,21 @@ impl Pal5ClumpPlacementSource {
         let container = container.try_borrow().ok()?;
         let modelling = container.matrix();
         let world = draw.world_transform();
-        (world.matrix().floats() == modelling.floats()
+        // The authored root offset is still in the draw matrix, but retail's
+        // field-position setter writes the requested position to the packet.
+        let expected = if has_root_offset {
+            Mat44::multiplied(modelling, &root.authored_local)
+        } else {
+            *modelling
+        };
+        (world.matrix().floats() == expected.floats()
             && modelling[3] == identity[3]
-            && modelling.floats().iter().flatten().all(|v| v.is_finite()))
+            && world
+                .matrix()
+                .floats()
+                .iter()
+                .flatten()
+                .all(|v| v.is_finite()))
         .then(|| std::array::from_fn(|i| modelling[i][3]))
     }
 }
@@ -832,12 +845,20 @@ pub struct Pal5SkinAtomicSource {
 
 impl Pal5SkinAtomicSource {
     pub fn live_packet_point(draw: &ComRc<IEntity>) -> Option<[f32; 3]> {
+        Self::packet_point(draw, false)
+    }
+
+    pub(crate) fn live_field_player_point(draw: &ComRc<IEntity>) -> Option<[f32; 3]> {
+        Self::packet_point(draw, true)
+    }
+
+    fn packet_point(draw: &ComRc<IEntity>, translated_root: bool) -> Option<[f32; 3]> {
         draw.inner::<CoreEntity>()
             .user_data::<Self>()?
             .clump
             .placement
             .as_ref()?
-            .live_identity_root_point(draw)
+            .live_packet_point(draw, translated_root)
     }
 }
 
@@ -2311,7 +2332,7 @@ fn dff_prt_flags(material: &Material) -> &str {
     prt_flags(material.prt.as_deref())
 }
 
-fn pal5_authored_atomic_flags(frame: &Frame, materials: &[Material]) -> (u32, u32) {
+pub(crate) fn pal5_authored_atomic_flags(frame: &Frame, materials: &[Material]) -> (u32, u32) {
     userdata_entry_first_strings(frame.extensions())
         .flatten()
         .chain(
@@ -3473,6 +3494,60 @@ pub fn frame_transform(frame: &Frame) -> Mat44 {
     mat.floats_mut()[2][3] = frame.pos.z;
 
     mat
+}
+
+/// Cached on the actor's model root, not on its individual render meshes.
+#[cfg(feature = "pal5-runtime")]
+pub struct Pal5ActorAdmissionSphere(pub radiance::math::BoundingSphere);
+
+#[cfg(feature = "pal5-runtime")]
+pub(crate) fn pal5_actor_admission_sphere(chunk: &Clump) -> Option<Pal5ActorAdmissionSphere> {
+    let mut min = [65535.0_f32; 3];
+    let mut max = [-65535.0_f32; 3];
+    for atomic in &chunk.atomics {
+        let geometry = chunk.geometries.get(atomic.geometry as usize)?;
+        let vertices = geometry.morph_targets.first()?.vertices.as_deref()?;
+        if vertices.len() > u16::MAX as usize {
+            return None;
+        }
+
+        let mut frame_index = atomic.frame as usize;
+        let mut ltm = Mat44::new_identity();
+        for depth in 0.. {
+            if depth == chunk.frames.len() {
+                return None;
+            }
+            let frame = chunk.frames.get(frame_index)?;
+            ltm = Mat44::multiplied(&frame_transform(frame), &ltm);
+            match frame_attachment(frame.parent, frame_index) {
+                FrameAttachment::ClumpRoot => break,
+                FrameAttachment::Child(parent) => frame_index = parent,
+                FrameAttachment::SelfParented => return None,
+            }
+        }
+
+        // The retail clump callback starts at source vertex 1, before material splitting.
+        for vertex in vertices.iter().skip(1) {
+            for axis in 0..3 {
+                let [x, y, z, offset] = ltm[axis];
+                let value = x * vertex.x + y * vertex.y + z * vertex.z + offset;
+                if !value.is_finite() {
+                    return None;
+                }
+                min[axis] = min[axis].min(value);
+                max[axis] = max[axis].max(value);
+            }
+        }
+    }
+    if (0..3).any(|axis| min[axis] > max[axis]) {
+        return None;
+    }
+    let half = std::array::from_fn(|axis| (max[axis] - min[axis]) * 0.5);
+    let center = std::array::from_fn(|axis| min[axis] + half[axis]);
+    let radius = crate::openpal5::alpha_queue::rw_vector_length(half);
+    (center.into_iter().all(f32::is_finite) && radius.is_finite()).then_some(
+        Pal5ActorAdmissionSphere(radiance::math::BoundingSphere { center, radius }),
+    )
 }
 
 /// Convert a RenderWare `RwMatrix` (as stored in `SkinPlugin.matrix`) into
@@ -5584,7 +5659,7 @@ mod lightmap_cache_key_tests {
         let (model, root, draw, mut placement) = make_instance(Vec3::new(1., 2., 3.));
         let (other_model, _, other_draw, other) = make_instance(Vec3::new(7., 8., 9.));
         assert_eq!(
-            placement.live_identity_root_point(&draw),
+            placement.live_packet_point(&draw, false),
             Some([1., 2., 3.])
         );
         assert_eq!(Pal5SkinAtomicSource::live_packet_point(&other_draw), None);
@@ -5604,7 +5679,7 @@ mod lightmap_cache_key_tests {
             Pal5SkinAtomicSource::live_packet_point(&other_draw),
             Some([7., 8., 9.])
         );
-        assert_eq!(placement.live_identity_root_point(&other_draw), None);
+        assert_eq!(placement.live_packet_point(&other_draw, false), None);
 
         model
             .transform()
@@ -5612,18 +5687,28 @@ mod lightmap_cache_key_tests {
             .set_position(&Vec3::new(4., 5., 6.));
         model.update_world_transform(&radiance::math::Transform::new());
         assert_eq!(
-            placement.live_identity_root_point(&draw),
+            placement.live_packet_point(&draw, false),
             Some([4., 5., 6.])
         );
 
         placement.skin_in_modelling_space = false;
-        assert_eq!(placement.live_identity_root_point(&draw), None);
+        assert_eq!(placement.live_packet_point(&draw, false), None);
         placement.skin_in_modelling_space = true;
         root.transform()
             .borrow_mut()
             .set_position(&Vec3::new(0., 1., 0.));
         model.update_world_transform(&radiance::math::Transform::new());
-        assert_eq!(placement.live_identity_root_point(&draw), None);
+        assert_eq!(placement.live_packet_point(&draw, false), None);
+
+        placement.root.as_mut().unwrap().authored_local = *root.transform().borrow().matrix();
+        assert_eq!(placement.live_packet_point(&draw, false), None);
+        assert_eq!(placement.live_packet_point(&draw, true), Some([4., 5., 6.]));
+        assert_eq!(placement.live_packet_point(&other_draw, true), None);
+        root.transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(0., 2., 0.));
+        model.update_world_transform(&radiance::math::Transform::new());
+        assert_eq!(placement.live_packet_point(&draw, true), None);
 
         let mut ancestor = radiance::math::Transform::new();
         ancestor.set_position(&Vec3::new(0., 1., 0.));
@@ -6526,6 +6611,66 @@ mod hierarchy_tests {
             matrix_flags,
             extensions: vec![],
         }
+    }
+
+    #[cfg(feature = "pal5-runtime")]
+    #[test]
+    fn pal5_actor_sphere_uses_all_atomic_frames_and_skips_source_vertex_zero() {
+        use fileformats::rwbs::{
+            ChunkHeader, ChunkType, FormatFlag, geometry::GeometryMorphTarget,
+        };
+
+        let point = |x, y| Vec3f { x, y, z: 0. };
+        let mut root = make_test_frame(-1, 0);
+        root.pos.x = 50.;
+        root.right.x = 2.;
+        let mut child = make_test_frame(0, 0);
+        child.pos.x = 4.;
+        let mut clump = Clump {
+            header: ChunkHeader {
+                ty: ChunkType::CLUMP,
+                length: 0,
+                build_number: 0,
+                version: 0,
+            },
+            light_count: 0,
+            camera_count: 0,
+            camera_frames: vec![],
+            frames: vec![root, child],
+            geometries: vec![fileformats::rwbs::geometry::Geometry {
+                flags: FormatFlag(0),
+                vertices_count: 3,
+                prelit: None,
+                texcoord_sets: vec![],
+                triangles: vec![],
+                materials: vec![],
+                morph_targets: vec![GeometryMorphTarget {
+                    bounding_sphere_x: 0.,
+                    bounding_sphere_y: 0.,
+                    bounding_sphere_z: 0.,
+                    radius: 1.,
+                    vertices: Some(vec![point(900., 900.), point(0., 0.), point(2., 16.)]),
+                    normals: None,
+                }],
+                extensions: vec![],
+            }],
+            atomics: (0..2)
+                .map(|frame| fileformats::rwbs::atomic::Atomic {
+                    frame,
+                    geometry: 0,
+                    unknown: 0,
+                    unknown2: 0,
+                    extensions: vec![],
+                })
+                .collect(),
+            extensions: vec![],
+        };
+        let sphere = pal5_actor_admission_sphere(&clump).unwrap().0;
+        assert_eq!(sphere.center, [56., 8., 0.]);
+        assert_eq!(sphere.radius, 10.);
+
+        clump.frames[0].parent = 1;
+        assert!(pal5_actor_admission_sphere(&clump).is_none());
     }
 
     #[test]

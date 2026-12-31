@@ -1416,6 +1416,13 @@ impl Pal5ScriptContext {
 
     pub(super) fn finish_world_frame(&mut self, delta_sec: f32, mode: WorldFrameMode) {
         let world_dt = delta_sec * self.motion_speed;
+        if let Some(scene) = &self.scene {
+            shared::openpal5::presentation::Pal5ScenePreparer::set_ordinary_field_npc_view(
+                scene.scene.inner::<radiance::scene::CoreScene>(),
+                matches!(mode, WorldFrameMode::Interactive)
+                    && matches!(self.script_game_state, ScriptGameState::Field),
+            );
+        }
         self.update_npcs(world_dt);
         self.update_player_carrier();
         match mode {
@@ -1453,6 +1460,16 @@ impl Pal5ScriptContext {
             scene.update_atmosphere(world_dt, self.player_pos, self.cam_eye, self.cam_look);
         }
         self.update_camera_effects(world_dt);
+        if let Some(scene) = &self.scene {
+            let eye = match &self.cam_mode {
+                CameraMode::DebugFree(saved, _) => saved.eye,
+                _ => self.cam_eye,
+            };
+            shared::openpal5::presentation::Pal5ScenePreparer::set_field_player_controller_eye(
+                scene.scene.inner::<radiance::scene::CoreScene>(),
+                [eye.x, eye.y, eye.z],
+            );
+        }
         self.submit_screen_filter();
         if self.scene_loaded
             && std::mem::take(&mut self.autosave_requested)

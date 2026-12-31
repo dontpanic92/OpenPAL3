@@ -1103,7 +1103,7 @@ impl VulkanRenderingEngine {
             .as_ref()
             .map_or(&[][..], |(_, _, volumes, count)| &volumes[..*count]);
 
-        // Resolve skinning and exact draw bounds before preparing frame UBOs.
+        // Resolve skinning and view admission before preparing frame UBOs.
         let water_reflection_far_scale = scene
             .map(|s| s.lighting().water_reflection_far_scale)
             .unwrap_or(1.0);
@@ -1200,7 +1200,7 @@ impl VulkanRenderingEngine {
                 crate::scene::MainDrawCapture {
                     entity: entity.clone(),
                     object_index: meta.object_index,
-                    world_bounds: meta.world_bounds,
+                    world_bounds: meta.world_bounds(),
                     camera_distance_sq: meta.camera_distance_sq,
                     index_count: object.active_index_count(),
                     material: *object.material().key(),
@@ -1516,7 +1516,7 @@ impl VulkanRenderingEngine {
             .unwrap();
         drop(record_timer);
 
-        swapchain!().update_ubo(image_index as usize, &[ubo]);
+        swapchain!().update_ubo(image_index as usize, std::slice::from_ref(&ubo));
 
         // Submit commands
         {

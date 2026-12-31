@@ -1,5 +1,6 @@
 use std::{
-    collections::{HashMap, HashSet},
+    cell::{LazyCell, OnceCell},
+    collections::HashMap,
     ops::{Range, RangeInclusive},
     rc::Rc,
 };
@@ -9,7 +10,7 @@ use crosscom::ComRc;
 use super::{
     pipeline::SkinAlphaPass,
     producer_index::ProducerIndex,
-    render_object::VulkanRenderObject,
+    render_object::{SkinBoundsRead, VulkanRenderObject},
     rigid_group::BoundsSample,
     shadow_map::{
         CASCADE_BLEND_FRACTION, CASCADE_COUNT, CASCADE_SPLIT_LAMBDA, CascadeVolume, SHADOW_FAR_CAP,
@@ -21,7 +22,7 @@ use super::{
 use crate::{
     comdef::{IBillboardComponent, IEntity, IEntityExt, ISkinnedMeshComponent},
     components::billboard::{BillboardComponent, TreeWind},
-    components::mesh::skinned_mesh::{SkinnedMeshComponent, skin_bounds_census_enabled},
+    components::mesh::skinned_mesh::SkinnedMeshComponent,
     math::{Mat44, Vec3},
     rendering::{
         BillboardMode, BlendMode, DepthMode, ReflectionSectionRaster, RenderObject,
@@ -70,13 +71,13 @@ enum ShadowBounds {
 impl ShadowBounds {
     fn select(
         separate_local: Option<Option<WorldAabb>>,
-        color_world: Option<WorldAabb>,
+        color_world: impl FnOnce() -> Option<WorldAabb>,
         transform: impl FnOnce(WorldAabb) -> WorldAabb,
     ) -> Self {
         match separate_local {
             Some(Some(bounds)) => Self::Separate(transform(bounds)),
             Some(None) => Self::Unknown,
-            None => color_world.map_or(Self::Unknown, Self::Color),
+            None => color_world().map_or(Self::Unknown, Self::Color),
         }
     }
 
@@ -106,6 +107,7 @@ struct ReflectionCandidate {
     cull_entity: usize,
     object: usize,
     bounds: WorldAabb,
+    bounds_are_envelope: bool,
     world: Mat44,
     static_slot: Option<usize>,
 }
@@ -210,9 +212,30 @@ impl<'a> CullSource<'a> {
 fn reflection_bounds_visible(
     frustum: &Frustum,
     world_clip_y: Option<f32>,
-    (min, max): WorldAabb,
+    bounds: WorldAabb,
 ) -> bool {
-    reflection_height_visible(world_clip_y, max[1]) && crate::math::aabb_visible(min, max, frustum)
+    exact_reflection_admitted(frustum, world_clip_y, false, bounds)
+}
+
+fn exact_reflection_admitted(
+    frustum: &Frustum,
+    clip_y: Option<f32>,
+    scans_pending_bounds: bool,
+    bounds: WorldAabb,
+) -> bool {
+    let passes_clip = reflection_height_visible(clip_y, bounds.1[1]);
+    let admitted = passes_clip && crate::math::aabb_visible(bounds.0, bounds.1, frustum);
+    if scans_pending_bounds {
+        let metric = if !passes_clip {
+            "mesh.skin_alpha_mirror_scan.clip_rejected"
+        } else if !admitted {
+            "mesh.skin_alpha_mirror_scan.frustum_rejected"
+        } else {
+            "mesh.skin_alpha_mirror_scan.admitted"
+        };
+        crate::perf::count(metric, 1);
+    }
+    admitted
 }
 
 fn reflection_height_visible(world_clip_y: Option<f32>, upper: f32) -> bool {
@@ -252,7 +275,11 @@ fn bounds_verdict(outside: bool, inside: bool) -> Option<bool> {
     }
 }
 
-fn view_bounds_verdict(frustum: &Frustum, clip_y: Option<f32>, bounds: WorldAabb) -> Option<bool> {
+fn view_bounds_sides(
+    frustum: &Frustum,
+    clip_y: Option<f32>,
+    bounds: WorldAabb,
+) -> Option<(bool, bool)> {
     if !valid_proof_bounds(bounds) {
         return None;
     }
@@ -271,9 +298,26 @@ fn view_bounds_verdict(frustum: &Frustum, clip_y: Option<f32>, bounds: WorldAabb
         outside |= high < 0.;
         inside &= low >= 0.;
     }
+    Some((outside, inside))
+}
+
+fn view_bounds_verdict(frustum: &Frustum, clip_y: Option<f32>, bounds: WorldAabb) -> Option<bool> {
+    let (outside, inside) = view_bounds_sides(frustum, clip_y, bounds)?;
     bounds_verdict(outside, inside)
 }
 
+fn view_bounds_admitted(
+    frustum: &Frustum,
+    clip_y: Option<f32>,
+    envelope: Option<WorldAabb>,
+    exact: impl FnOnce() -> bool,
+) -> bool {
+    envelope
+        .and_then(|bounds| view_bounds_verdict(frustum, clip_y, bounds))
+        .unwrap_or_else(exact)
+}
+
+#[cfg(test)]
 fn bounds_enclose((lo, hi): WorldAabb, (min, max): WorldAabb) -> bool {
     (0..3).all(|axis| {
         lo[axis].is_finite()
@@ -284,6 +328,7 @@ fn bounds_enclose((lo, hi): WorldAabb, (min, max): WorldAabb) -> bool {
     })
 }
 
+#[cfg(test)]
 fn shadow_bounds_verdict(volume: &CascadeVolume, bounds: WorldAabb) -> Option<bool> {
     if !valid_proof_bounds(bounds)
         || !volume.radius.is_finite()
@@ -306,131 +351,6 @@ fn shadow_bounds_verdict(volume: &CascadeVolume, bounds: WorldAabb) -> Option<bo
         && ymax <= radius
         && zmin >= -volume.far;
     bounds_verdict(outside, inside)
-}
-
-struct BoundsAdmissionSample {
-    object: Rc<VulkanRenderObject>,
-    coarse: WorldAabb,
-    exact: WorldAabb,
-    vertices: u64,
-    shadow_bounds: Option<ShadowBounds>,
-}
-
-fn record_bounds_admission_census(
-    samples: &[BoundsAdmissionSample],
-    frustum: &Frustum,
-    shadow_volumes: Option<&[CascadeVolume]>,
-    mirror: Option<(&Frustum, Option<f32>, bool)>,
-    preparer: &dyn ScenePreparer,
-    scope: crate::scene::WaterReflectionScope,
-) {
-    let mut invalid = 0;
-    let mut decisive = 0;
-    let mut disagreements = 0;
-    let mut ambiguous_main = 0;
-    let mut ambiguous_mirror = 0;
-    let mut ambiguous_shadow = 0;
-    let mut mirror_tests = 0;
-    let mut shadow_tests = 0;
-    let mut shadow_color = 0;
-    let mut shadow_separate = 0;
-    let mut shadow_unknown = 0;
-    let mut shadow_no_candidate = 0;
-    let mut total_vertices = 0;
-    let mut decisive_vertices = 0;
-    for sample in samples {
-        match sample.shadow_bounds {
-            Some(ShadowBounds::Color(_)) => shadow_color += 1,
-            Some(ShadowBounds::Separate(_)) => shadow_separate += 1,
-            Some(ShadowBounds::Unknown) => shadow_unknown += 1,
-            None => shadow_no_candidate += 1,
-        }
-        total_vertices += sample.vertices;
-        let (min, max) = sample.exact;
-        if !bounds_enclose(sample.coarse, sample.exact) {
-            invalid += 1;
-            continue;
-        }
-        let mut disagrees = false;
-        let mut agrees = |proof: Option<bool>, exact: bool| match proof {
-            Some(predicted) => {
-                disagrees |= predicted != exact;
-                true
-            }
-            None => false,
-        };
-        let main_visible = crate::math::aabb_visible(min, max, frustum);
-        let main_decided = agrees(
-            view_bounds_verdict(frustum, None, sample.coarse),
-            main_visible,
-        );
-        let material = sample.object.material();
-        let mirror_decided = mirror.is_none_or(|(frustum, clip_y, harbor)| {
-            use crate::rendering::ReflectionRole;
-            let role = preparer.classify_reflection_object(
-                material.program_spec().surface_role(),
-                material.key().blend,
-                material.key().depth,
-                harbor,
-                scope,
-            );
-            if role != ReflectionRole::DeferredAfterSun
-                && (role != ReflectionRole::World || main_visible)
-            {
-                return true;
-            }
-            mirror_tests += 1;
-            let clip = reflection_clip_for_object(preparer, &sample.object, clip_y);
-            agrees(
-                view_bounds_verdict(frustum, clip, sample.coarse),
-                reflection_bounds_visible(frustum, clip, sample.exact),
-            )
-        });
-        let shadow_decided = match sample.shadow_bounds {
-            Some(ShadowBounds::Color(exact)) => shadow_volumes.is_some_and(|volumes| {
-                shadow_tests += 1;
-                let mut all = true;
-                for volume in volumes.iter().take(CASCADE_COUNT) {
-                    all &= agrees(
-                        shadow_bounds_verdict(volume, sample.coarse),
-                        shadow_intersects(Some(exact), volume),
-                    );
-                }
-                all
-            }),
-            _ => true,
-        };
-        ambiguous_main += u64::from(!main_decided);
-        ambiguous_mirror += u64::from(!mirror_decided);
-        ambiguous_shadow += u64::from(!shadow_decided);
-        disagreements += u64::from(disagrees);
-        if main_decided && mirror_decided && shadow_decided && !disagrees {
-            decisive += 1;
-            decisive_vertices += sample.vertices;
-        }
-    }
-    for (name, n) in [
-        ("mesh.skin_bound_proof_samples", samples.len() as u64),
-        ("mesh.skin_bound_proof_invalid", invalid),
-        ("mesh.skin_bound_proof_decisive", decisive),
-        ("mesh.skin_bound_proof_vertices", total_vertices),
-        ("mesh.skin_bound_proof_decisive_vertices", decisive_vertices),
-        ("mesh.skin_bound_proof_disagreements", disagreements),
-        ("mesh.skin_bound_proof_ambiguous_main", ambiguous_main),
-        ("mesh.skin_bound_proof_mirror_tests", mirror_tests),
-        ("mesh.skin_bound_proof_ambiguous_mirror", ambiguous_mirror),
-        ("mesh.skin_bound_proof_shadow_tests", shadow_tests),
-        ("mesh.skin_bound_proof_shadow_color", shadow_color),
-        ("mesh.skin_bound_proof_shadow_separate", shadow_separate),
-        ("mesh.skin_bound_proof_shadow_unknown", shadow_unknown),
-        (
-            "mesh.skin_bound_proof_shadow_no_candidate",
-            shadow_no_candidate,
-        ),
-        ("mesh.skin_bound_proof_ambiguous_shadow", ambiguous_shadow),
-    ] {
-        crate::perf::count(name, n);
-    }
 }
 
 fn reflection_clip_for_object(
@@ -476,6 +396,12 @@ fn reflection_precheck_enabled() -> bool {
         .get_or_init(|| std::env::var_os("RADIANCE_REFLECTION_PRECHECK").is_none_or(|v| v != "0"))
 }
 
+#[derive(Default)]
+struct PossibleReflections {
+    culled_views: Vec<(Frustum, bool, Option<f32>)>,
+    reuses_main_draws: bool,
+}
+
 // The nearest visible water draw is selected later. Reject only planes whose
 // static bounds cannot pass the main camera test.
 fn possible_reflections(
@@ -485,9 +411,9 @@ fn possible_reflections(
     preparer: &dyn ScenePreparer,
     far_scale: f32,
     scope: crate::scene::WaterReflectionScope,
-) -> Option<Vec<(Frustum, bool)>> {
+) -> Option<PossibleReflections> {
     let _timer = crate::perf::timer("vulkan.render.possible_reflections_ns");
-    let mut views = Vec::new();
+    let mut views = PossibleReflections::default();
     let mut planes = Vec::new();
     for CullEntity {
         entity, rendering, ..
@@ -530,7 +456,13 @@ fn possible_reflections(
             let (y, harbor) = plane;
             let policy = preparer.water_reflection_camera_policy(y, harbor, far_scale, scope);
             if policy.cull_reflection_only {
-                views.push((mirrored_frustum(camera, y, policy.far_scale), harbor));
+                views.culled_views.push((
+                    mirrored_frustum(camera, y, policy.far_scale),
+                    harbor,
+                    policy.world_clip_y,
+                ));
+            } else {
+                views.reuses_main_draws = true;
             }
         }
     }
@@ -539,18 +471,21 @@ fn possible_reflections(
 
 fn skin_passes(
     (min, max): WorldAabb,
-    main: &Frustum,
-    shadows: &[CascadeVolume],
+    main: Option<&Frustum>,
+    shadows: Option<&[CascadeVolume]>,
     any_reflection: impl FnOnce(WorldAabb) -> bool,
 ) -> (bool, bool) {
     if !min.into_iter().chain(max).all(f32::is_finite) {
         return (true, true);
     }
     (
-        crate::math::aabb_visible(min, max, main) || any_reflection((min, max)),
-        shadows
-            .iter()
-            .any(|volume| volume.intersects_world_aabb(min, max)),
+        main.is_some_and(|view| crate::math::aabb_visible(min, max, view))
+            || any_reflection((min, max)),
+        shadows.is_none_or(|volumes| {
+            volumes
+                .iter()
+                .any(|volume| volume.intersects_world_aabb(min, max))
+        }),
     )
 }
 
@@ -597,11 +532,33 @@ struct TransparentDrawKey {
 }
 
 #[derive(Clone, Copy)]
+enum CandidateBounds {
+    Missing,
+    Exact(WorldAabb),
+    DeferredSkin,
+}
+
+impl From<Option<WorldAabb>> for CandidateBounds {
+    fn from(bounds: Option<WorldAabb>) -> Self {
+        bounds.map_or(Self::Missing, Self::Exact)
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct CandidateMeta {
     pub entity_index: usize,
     pub object_index: usize,
-    pub world_bounds: Option<([f32; 3], [f32; 3])>,
+    bounds: CandidateBounds,
     pub camera_distance_sq: f32,
+}
+
+impl CandidateMeta {
+    pub(super) fn world_bounds(self) -> Option<WorldAabb> {
+        match self.bounds {
+            CandidateBounds::Exact(bounds) => Some(bounds),
+            CandidateBounds::Missing | CandidateBounds::DeferredSkin => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -823,7 +780,6 @@ pub(super) struct FrameScratch {
     pub(super) shadow_casters: Vec<Vec<Rc<VulkanRenderObject>>>,
     pub(super) shadow_for_prepare: Vec<(Rc<VulkanRenderObject>, PerInstanceUniformBuffer)>,
     pub(super) primary_water: Option<(f32, bool)>,
-    bounds_bracket_planes: Option<[[f32; 4]; 6]>,
 }
 
 #[derive(Default)]
@@ -943,7 +899,6 @@ impl FrameScratch {
             shadow_casters: (0..CASCADE_COUNT).map(|_| Vec::new()).collect(),
             shadow_for_prepare: Vec::new(),
             primary_water: None,
-            bounds_bracket_planes: None,
         }
     }
 
@@ -1081,20 +1036,11 @@ impl FrameScratch {
         ];
         let mut nearest_water_dist_sq = f32::INFINITY;
         let frustum = camera.frustum();
-        static BOUNDS_BRACKET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let bounds_bracket = *BOUNDS_BRACKET.get_or_init(|| {
-            std::env::var_os("RADIANCE_SKIN_BOUNDS_BRACKET").is_some_and(|v| v == "1")
-        }) && self.bounds_bracket_planes != Some(frustum.planes);
-        let mut bracket_samples = Vec::new();
-        if bounds_bracket {
-            self.bounds_bracket_planes = Some(frustum.planes);
-            log::info!(
-                "skin bounds bracket view: camera={:?}",
-                camera_matrix.floats()
-            );
-        }
         let default_preparer = crate::rendering::DefaultScenePreparer;
         let effective_preparer: &dyn ScenePreparer = preparer.unwrap_or(&default_preparer);
+        let defer_transparent_bounds = view_colors.is_none()
+            && !self.capture_reflection_inputs
+            && effective_preparer.allows_deferred_transparent_bounds();
         let capture_full_mirror = self.capture_reflection_inputs
             && water_reflection_scope == crate::scene::WaterReflectionScope::Full;
         let mirror_probe = capture_full_mirror
@@ -1106,11 +1052,45 @@ impl FrameScratch {
         let sections_probe = capture_full_mirror
             .then(|| effective_preparer.reflection_immediate_sections_probe())
             .flatten();
+        let main_gate = view_colors
+            .is_none()
+            .then(|| effective_preparer.main_entity_gate())
+            .flatten();
+        let reflection_gate = (view_colors.is_none()
+            && water_reflection_scope == crate::scene::WaterReflectionScope::Full
+            && mirror_probe.is_none()
+            && immediate_probe.is_none()
+            && sections_probe.is_none())
+        .then(|| effective_preparer.reflection_entity_gate())
+        .flatten();
+        let reflection_source_gate = effective_preparer.planar_reflection_source_gate();
+        let allow_reflection_source = |entity: &ComRc<IEntity>| {
+            reflection_source_gate.is_none_or(|gate| gate(entity.inner()))
+        };
+        let reflection_skin_admission =
+            |harbor,
+             entity: &ComRc<IEntity>,
+             object: &VulkanRenderObject,
+             frustum: &Frustum,
+             clip_y: Option<f32>| {
+                let material = object.material();
+                if !defer_transparent_bounds
+                    || water_reflection_scope != crate::scene::WaterReflectionScope::Full
+                    || !object.weighted_skin_needs_exact_bounds()
+                    || material.program_spec().surface_role() != SurfaceRole::DeferredSkin
+                    || material.key().blend != BlendMode::AlphaBlend
+                    || !clip_y.is_some_and(f32::is_finite)
+                {
+                    return None;
+                }
+                effective_preparer.deferred_skin_reflection_admission(harbor, entity, frustum)
+            };
         let mut section_candidates = Vec::new();
         let mut mirror_packet = Vec::new();
         let mut reflections = None;
         let mut skins_skipped = 0;
         let mut shadow_only_skins = 0;
+        let mut deferred_main_skin_bounds = 0;
         if let Some(preparer) = preparer {
             preparer.begin_view_culling(camera, &frustum);
         }
@@ -1159,7 +1139,7 @@ impl FrameScratch {
             Some(
                 self.producer_index.query(
                     &frustum,
-                    views,
+                    views.culled_views.iter().map(|(view, _, _)| view),
                     shadow_volumes
                         .filter(|_| shadows_enabled)
                         .unwrap_or_default(),
@@ -1170,9 +1150,14 @@ impl FrameScratch {
             None
         };
         let candidate_timer = crate::perf::timer("vulkan.bucket.candidates_ns");
-        let mut bounds_admission_samples =
-            (crate::perf::enabled() && skin_bounds_census_enabled()).then(Vec::new);
         let early_shadow_volumes = shadow_volumes.filter(|_| self.early_shadow_admission);
+        // An empty list means no shadow pass; None means an active pass with
+        // unknown caster volumes, which must not reject a skin.
+        let skin_shadow_volumes = if shadows_enabled {
+            shadow_volumes
+        } else {
+            Some([].as_slice())
+        };
         let mut shadow_rejected_early = 0;
         let mut rigid_groups_rejected = 0;
         let mut rigid_objects_skipped = 0;
@@ -1262,8 +1247,9 @@ impl FrameScratch {
                     .as_ref()
                     .is_some_and(|views| {
                         !views
+                            .culled_views
                             .iter()
-                            .any(|(view, _)| crate::math::aabb_visible(min, max, view))
+                            .any(|(view, _, _)| crate::math::aabb_visible(min, max, view))
                     })
             {
                 rigid_groups_rejected += 1;
@@ -1271,26 +1257,38 @@ impl FrameScratch {
                 continue;
             }
             let mut allow_color = true;
-            if sections_probe
+            let skin_main_admission =
+                (defer_transparent_bounds && deferred.is_none() && rendering.draw_gated_skinning)
+                    .then(|| effective_preparer.deferred_skin_main_admission(entity, &frustum))
+                    .flatten()
+                    .filter(|_| {
+                        reflections
+                            .get_or_insert_with(&reflection_views)
+                            .as_ref()
+                            .is_some_and(|views| !views.reuses_main_draws)
+                    });
+            let allow_main = deferred.is_some()
+                || skin_main_admission
+                    .unwrap_or_else(|| main_gate.is_none_or(|gate| gate(entity, &frustum)))
+                || reflections
+                    .get_or_insert_with(&reflection_views)
+                    .as_ref()
+                    .is_none_or(|views| views.reuses_main_draws);
+            let section_member = sections_probe
                 .as_ref()
-                .is_some_and(|probe| (probe.section)(entity, camera, None).is_some())
-                && let [object] = rendering.vulkan_render_objects()
-            {
+                .is_some_and(|probe| (probe.section)(entity, camera, None).is_some());
+            if section_member && let [object] = rendering.vulkan_render_objects() {
                 section_candidates.push((entity, object.clone()));
             }
             let mirror_member = mirror_probe
                 .is_some_and(|probe| probe(entity, camera, None).is_some())
                 || immediate_probe.is_some_and(|probe| probe(entity, camera, None).is_some());
+            let allow_reflection = allow_reflection_source(entity);
             let mut allow_shadow = producer_passes.is_none_or(|passes| passes.shadow());
-            let mut scanned_local_envelope = None;
-            let mut bracket_skin = None;
             if rendering.draw_gated_skinning
                 && let Some(component) = entity.get_component(ISkinnedMeshComponent::uuid())
             {
                 let skin = component.inner::<SkinnedMeshComponent>();
-                if bounds_bracket && deferred.is_none() && !billboard_caster {
-                    bracket_skin = Some(component.clone());
-                }
                 let objects = rendering.vulkan_render_objects();
                 let gpu_bounds = if (shadow_volumes.is_some()
                     || (skin.has_separate_shadow_pose()
@@ -1312,31 +1310,54 @@ impl FrameScratch {
                 } else {
                     None
                 };
-                if let (Some(volumes), Some((min, max))) = (shadow_volumes, gpu_bounds) {
+                if let Some((min, max)) = gpu_bounds {
                     let bounds = crate::math::transform_aabb(min, max, &world);
-                    (allow_color, allow_shadow) =
-                        skin_passes(bounds, &frustum, volumes, |(min, max)| {
+                    (allow_color, allow_shadow) = skin_passes(
+                        bounds,
+                        allow_main.then_some(&frustum),
+                        skin_shadow_volumes,
+                        |(min, max)| {
+                            if !allow_reflection {
+                                return false;
+                            }
                             reflections
                                 .get_or_insert_with(&reflection_views)
                                 .as_ref()
                                 .is_none_or(|views| {
-                                    views.iter().any(|(view, harbor)| {
-                                        crate::math::aabb_visible(min, max, view)
-                                            && objects.iter().any(|obj| {
-                                                let material = obj.material();
-                                                effective_preparer.classify_reflection_object(
-                                                    material.program_spec().surface_role(),
-                                                    material.key().blend,
-                                                    material.key().depth,
-                                                    *harbor,
-                                                    water_reflection_scope,
-                                                ) != crate::rendering::ReflectionRole::Exclude
-                                            })
+                                    views.culled_views.iter().any(|(view, harbor, clip_y)| {
+                                        let bounds_admit = LazyCell::new(|| {
+                                            reflection_gate.is_none_or(|gate| gate(entity, view))
+                                                && crate::math::aabb_visible(min, max, view)
+                                        });
+                                        objects.iter().any(|obj| {
+                                            let material = obj.material();
+                                            let clip = reflection_clip_for_object(
+                                                effective_preparer,
+                                                obj,
+                                                clip_y.filter(|y| y.is_finite()),
+                                            );
+                                            reflection_skin_admission(
+                                                *harbor, entity, obj, view, clip,
+                                            )
+                                            .unwrap_or_else(|| {
+                                                *bounds_admit
+                                                    && reflection_height_visible(clip, max[1])
+                                            }) && effective_preparer.classify_reflection_object(
+                                                material.program_spec().surface_role(),
+                                                material.key().blend,
+                                                material.key().depth,
+                                                *harbor,
+                                                water_reflection_scope,
+                                            ) != crate::rendering::ReflectionRole::Exclude
+                                        })
                                     })
                                 })
-                        });
-                    allow_color |= mirror_member;
-                    allow_shadow &= objects.iter().any(|obj| shadow_cutout(obj).is_some());
+                        },
+                    );
+                    allow_color |= mirror_member || section_member;
+                    allow_shadow &= shadows_enabled
+                        && producer_passes.is_none_or(|passes| passes.shadow())
+                        && objects.iter().any(|obj| shadow_cutout(obj).is_some());
                     if !allow_color && !allow_shadow {
                         skins_skipped += 1;
                         continue;
@@ -1345,16 +1366,13 @@ impl FrameScratch {
                 if !allow_color && skin.has_separate_shadow_pose() {
                     shadow_only_skins += 1;
                 }
-                let wrote_weighted_pose = skin.finish_pending_pose(
+                skin.finish_pending_pose(
                     rendering,
                     allow_color,
                     allow_shadow,
                     shadow_volumes.is_some(),
                     gpu_bounds,
                 );
-                if wrote_weighted_pose && bounds_admission_samples.is_some() {
-                    scanned_local_envelope = gpu_bounds;
-                }
             }
             let first_atomic_draw = self.deferred_atomic_draws.len();
             let atomic_visible = deferred.map(|d| d.visible);
@@ -1373,13 +1391,14 @@ impl FrameScratch {
                     // Sky is a background, not a world-space occluder or caster.
                     self.visible_for_prepare
                         .push((vro.clone(), PerInstanceUniformBuffer::_new(&world)));
-                    let center = world_point(&world, vro.local_centroid());
+                    let center =
+                        world_point(&world, vro.local_centroid_for(SkinBoundsRead::MainMetadata));
                     self.opaque_entries.push((
                         vro.clone(),
                         CandidateMeta {
                             entity_index: entity_idx,
                             object_index: ro_idx,
-                            world_bounds: None,
+                            bounds: CandidateBounds::Missing,
                             camera_distance_sq: distance_sq(center, camera_world),
                         },
                     ));
@@ -1421,61 +1440,68 @@ impl FrameScratch {
                 } else {
                     0.0
                 };
-                let local_bounds = vro.local_aabb();
-                let world_aabb = if let Some(slot) = static_slot {
-                    Some(self.static_props.bounds(slot, ro_idx))
-                } else if atomic_visible.is_none() {
-                    local_bounds.map(|(min, max)| wind_bounds(&world, min, max, wind, grass_wind))
+                let cached_bounds = OnceCell::new();
+                let world_aabb = |reason| {
+                    *cached_bounds.get_or_init(|| {
+                        if let Some(slot) = static_slot {
+                            Some(self.static_props.bounds(slot, ro_idx))
+                        } else if atomic_visible.is_none() {
+                            vro.local_aabb_for(reason)
+                                .map(|(min, max)| wind_bounds(&world, min, max, wind, grass_wind))
+                        } else {
+                            None
+                        }
+                    })
+                };
+                let envelope = if defer_transparent_bounds
+                    && static_slot.is_none()
+                    && atomic_visible.is_none()
+                    && wind.is_none()
+                    && grass_wind == 0.
+                    && !billboard_caster
+                    && !mirror_member
+                    && !section_member
+                    && !vro.has_camera_clip()
+                    && !material.params().visibility_background
+                    && material.program_spec().billboard_mode() == BillboardMode::None
+                    && !matches!(
+                        material.program_spec().surface_role(),
+                        SurfaceRole::Water | SurfaceRole::GrassWind
+                    ) {
+                    vro.pending_weighted_envelope()
+                        .map(|(lo, hi)| crate::math::transform_aabb(lo, hi, &world))
                 } else {
+                    // Preserve exact bounds for views and draws without a deferred path.
+                    let _ = world_aabb(if defer_transparent_bounds {
+                        SkinBoundsRead::Unsupported
+                    } else {
+                        SkinBoundsRead::Control
+                    });
                     None
                 };
                 let visible = atomic_visible.or(primary_color_visible).unwrap_or_else(|| {
-                    allow_color
+                    allow_main
+                        && allow_color
                         && coarse_visible
-                        && world_aabb.is_none_or(|(wmin, wmax)| {
-                            crate::math::aabb_visible(wmin, wmax, &frustum)
-                        })
+                        && if skin_main_admission == Some(true)
+                            && envelope.is_some_and(valid_proof_bounds)
+                            && wind.is_none()
+                            && material.program_spec().surface_role() == SurfaceRole::DeferredSkin
+                            && !material.program_spec().uses_instance_lights()
+                        {
+                            crate::perf::count("mesh.skin_alpha_main_actor_gate", 1);
+                            true
+                        } else {
+                            view_bounds_admitted(&frustum, None, envelope, || {
+                                world_aabb(SkinBoundsRead::MainFrustum).is_none_or(
+                                    |(wmin, wmax)| crate::math::aabb_visible(wmin, wmax, &frustum),
+                                )
+                            })
+                        }
                 });
-                if let Some(component) = &bracket_skin
-                    && static_slot.is_none()
-                    && vro.weighted_skin_needs_exact_bounds()
-                    && let Some(exact) = world_aabb
-                    && let Some((palette, _)) = vro.weighted_skin_palette()
-                    && let Some((lo, hi)) = component
-                        .inner::<SkinnedMeshComponent>()
-                        .draw_bounds_for_palette(&palette)
-                {
-                    let coarse = wind_bounds(&world, lo, hi, wind, grass_wind);
-                    if bounds_enclose(coarse, exact) {
-                        log::info!(
-                            "skin bounds bracket sample: object={:p} palette={:p} proof={:?} exact={} coarse={coarse:?} bounds={exact:?}",
-                            Rc::as_ptr(vro),
-                            Rc::as_ptr(&palette),
-                            view_bounds_verdict(&frustum, None, coarse),
-                            crate::math::aabb_visible(exact.0, exact.1, &frustum),
-                        );
-                        bracket_samples.push((vro.clone(), Rc::as_ptr(&palette), coarse, exact));
-                    }
-                }
-                if mirror_member && let Some(bounds) = world_aabb {
+                if mirror_member && let Some(bounds) = world_aabb(SkinBoundsRead::Mirror) {
                     mirror_packet.push((entity, vro.clone(), bounds, world, visible));
                 }
-                let admission_sample = if let Some(samples) = &mut bounds_admission_samples
-                    && let (Some((lo, hi)), Some(exact)) = (scanned_local_envelope, world_aabb)
-                    && vro.weighted_skin_needs_exact_bounds()
-                    && let Some(vertices) = vro.weighted_skin_vertex_count()
-                {
-                    samples.push(BoundsAdmissionSample {
-                        object: vro.clone(),
-                        coarse: wind_bounds(&world, lo, hi, wind, grass_wind),
-                        exact,
-                        vertices: vertices as u64,
-                        shadow_bounds: None,
-                    });
-                    samples.last_mut()
-                } else {
-                    None
-                };
                 if static_slot.is_some() && coarse_visible && allow_color {
                     static_object_tests += 1;
                     static_object_misses += u64::from(!visible);
@@ -1501,7 +1527,7 @@ impl FrameScratch {
                         self.deferred_atomic_meta.push(CandidateMeta {
                             entity_index: entity_idx,
                             object_index: ro_idx,
-                            world_bounds: world_aabb,
+                            bounds: world_aabb(SkinBoundsRead::MainMetadata).into(),
                             camera_distance_sq: decision.distance_sq,
                         });
                     }
@@ -1509,7 +1535,10 @@ impl FrameScratch {
                 }
                 if let Some(order) = rendering.transparent_order(ro_idx) {
                     if visible {
-                        let center = world_point(&world, vro.local_centroid());
+                        let center = world_point(
+                            &world,
+                            vro.local_centroid_for(SkinBoundsRead::MainMetadata),
+                        );
                         let dist_sq = distance_sq(center, camera_world);
                         self.visible_for_prepare.push((vro.clone(), instance()));
                         self.transparent.push((
@@ -1530,7 +1559,7 @@ impl FrameScratch {
                                 CandidateMeta {
                                     entity_index: entity_idx,
                                     object_index: ro_idx,
-                                    world_bounds: world_aabb,
+                                    bounds: world_aabb(SkinBoundsRead::MainMetadata).into(),
                                     camera_distance_sq: dist_sq,
                                 },
                             ),
@@ -1541,20 +1570,24 @@ impl FrameScratch {
                 if allow_color
                     && !visible
                     && !billboard_caster
+                    && allow_reflection
                     && producer_passes.is_none_or(|passes| passes.mirror())
-                    && let Some(bounds) = world_aabb
                     && reflections
                         .get_or_insert_with(&reflection_views)
                         .as_ref()
-                        .is_none_or(|views| !views.is_empty())
+                        .is_none_or(|views| !views.culled_views.is_empty())
                 {
-                    self.reflection_candidates.push(ReflectionCandidate {
-                        cull_entity,
-                        object: ro_idx,
-                        bounds,
-                        world,
-                        static_slot,
-                    });
+                    let pending = envelope.filter(|_| vro.pending_weighted_envelope().is_some());
+                    if let Some(bounds) = pending.or_else(|| world_aabb(SkinBoundsRead::Mirror)) {
+                        self.reflection_candidates.push(ReflectionCandidate {
+                            cull_entity,
+                            object: ro_idx,
+                            bounds,
+                            bounds_are_envelope: pending.is_some(),
+                            world,
+                            static_slot,
+                        });
+                    }
                 }
                 if allow_shadow
                     && shadows_enabled
@@ -1566,14 +1599,12 @@ impl FrameScratch {
                         &mut self.caster_candidates_opaque
                     };
                     let caster_bounds = ShadowBounds::select(
-                        vro.shadow_local_aabb()
-                            .or_else(|| billboard_caster.then_some(local_bounds)),
-                        world_aabb,
+                        vro.shadow_local_aabb().or_else(|| {
+                            billboard_caster.then(|| vro.local_aabb_for(SkinBoundsRead::Shadow))
+                        }),
+                        || world_aabb(SkinBoundsRead::Shadow),
                         |(min, max)| wind_bounds(&shadow_mat, min, max, shadow_wind, grass_wind),
                     );
-                    if let Some(sample) = admission_sample {
-                        sample.shadow_bounds = Some(caster_bounds);
-                    }
                     let caster_aabb = caster_bounds.world();
                     let admission = if let Some(volumes) = early_shadow_volumes
                         && static_slot.is_none()
@@ -1594,14 +1625,17 @@ impl FrameScratch {
                 match blend {
                     BlendMode::Opaque => {
                         if visible {
-                            let center = world_point(&world, vro.local_centroid());
+                            let center = world_point(
+                                &world,
+                                vro.local_centroid_for(SkinBoundsRead::MainMetadata),
+                            );
                             self.visible_for_prepare.push((vro.clone(), instance()));
                             self.opaque_entries.push((
                                 vro.clone(),
                                 CandidateMeta {
                                     entity_index: entity_idx,
                                     object_index: ro_idx,
-                                    world_bounds: world_aabb,
+                                    bounds: world_aabb(SkinBoundsRead::MainMetadata).into(),
                                     camera_distance_sq: distance_sq(center, camera_world),
                                 },
                             ));
@@ -1609,14 +1643,17 @@ impl FrameScratch {
                     }
                     BlendMode::AlphaTest => {
                         if visible {
-                            let center = world_point(&world, vro.local_centroid());
+                            let center = world_point(
+                                &world,
+                                vro.local_centroid_for(SkinBoundsRead::MainMetadata),
+                            );
                             self.visible_for_prepare.push((vro.clone(), instance()));
                             self.cutout_entries.push((
                                 vro.clone(),
                                 CandidateMeta {
                                     entity_index: entity_idx,
                                     object_index: ro_idx,
-                                    world_bounds: world_aabb,
+                                    bounds: world_aabb(SkinBoundsRead::MainMetadata).into(),
                                     camera_distance_sq: distance_sq(center, camera_world),
                                 },
                             ));
@@ -1634,8 +1671,36 @@ impl FrameScratch {
                         if !visible {
                             continue;
                         }
-                        let center = world_point(&world, vro.local_centroid());
-                        let dist_sq = distance_sq(center, camera_world);
+                        let packet_distance = if view_colors.is_none()
+                            && vro.weighted_skin_needs_exact_bounds()
+                            && let Some(point) =
+                                effective_preparer.main_transparent_sort_point(entity)
+                        {
+                            Some(distance_sq(point, camera_world))
+                        } else {
+                            None
+                        };
+                        let (bounds, dist_sq) = if defer_transparent_bounds
+                            && let Some(distance) = packet_distance
+                            && envelope.is_some()
+                            && vro.pending_weighted_envelope().is_some()
+                            && !material.program_spec().uses_instance_lights()
+                        {
+                            deferred_main_skin_bounds += 1;
+                            (CandidateBounds::DeferredSkin, distance)
+                        } else {
+                            let reason = if defer_transparent_bounds
+                                && envelope.is_some()
+                                && packet_distance.is_none()
+                                && !material.program_spec().uses_instance_lights()
+                            {
+                                SkinBoundsRead::MissingSortPoint
+                            } else {
+                                SkinBoundsRead::MainMetadata
+                            };
+                            let center = world_point(&world, vro.local_centroid_for(reason));
+                            (world_aabb(reason).into(), distance_sq(center, camera_world))
+                        };
                         if vro.material().program_spec().surface_role()
                             == crate::rendering::SurfaceRole::Water
                             && dist_sq < nearest_water_dist_sq
@@ -1654,7 +1719,7 @@ impl FrameScratch {
                                 after_water: material.params().after_water,
                                 order: None,
                                 distance_sorted_effect: false,
-                                distance_sq: dist_sq,
+                                distance_sq: packet_distance.unwrap_or(dist_sq),
                                 entity: entity_idx,
                                 object: ro_idx,
                                 deferred_sort_token: None,
@@ -1664,7 +1729,7 @@ impl FrameScratch {
                                 CandidateMeta {
                                     entity_index: entity_idx,
                                     object_index: ro_idx,
-                                    world_bounds: world_aabb,
+                                    bounds,
                                     camera_distance_sq: dist_sq,
                                 },
                             ),
@@ -1719,6 +1784,12 @@ impl FrameScratch {
         crate::perf::count("vulkan.bucket.shadow_rejected_early", shadow_rejected_early);
         crate::perf::count("mesh.skin_draw_skips", skins_skipped);
         crate::perf::count("mesh.skin_shadow_only", shadow_only_skins);
+        if defer_transparent_bounds {
+            crate::perf::count(
+                "mesh.skin_alpha_bounds_deferred_main",
+                deferred_main_skin_bounds,
+            );
+        }
         let reflection_timer = crate::perf::timer("vulkan.bucket.reflection_only_ns");
         let mut reflection_cull = None;
         if let Some((water_y, is_harbor)) = self.primary_water {
@@ -1741,9 +1812,8 @@ impl FrameScratch {
                     {
                         continue;
                     }
-                    let objects = cull_entities[candidate.cull_entity]
-                        .rendering
-                        .vulkan_render_objects();
+                    let source = &cull_entities[candidate.cull_entity];
+                    let objects = source.rendering.vulkan_render_objects();
                     let obj = &objects[candidate.object];
                     let role = effective_preparer.classify_reflection_object(
                         obj.material().program_spec().surface_role(),
@@ -1757,14 +1827,46 @@ impl FrameScratch {
                     }
                     let clip_y =
                         reflection_clip_for_object(effective_preparer, obj, policy.world_clip_y);
-                    if reflection_bounds_visible(&frustum, clip_y, candidate.bounds) {
+                    let sphere =
+                        reflection_skin_admission(is_harbor, source.entity, obj, &frustum, clip_y);
+                    if sphere == Some(false)
+                        || (sphere.is_none()
+                            && reflection_gate.is_some_and(|gate| !gate(source.entity, &frustum)))
+                    {
+                        continue;
+                    }
+                    let exact = LazyCell::new(|| {
+                        if candidate.bounds_are_envelope {
+                            let (min, max) = obj
+                                .local_aabb_for(SkinBoundsRead::Mirror)
+                                .expect("weighted draw bounds");
+                            crate::math::transform_aabb(min, max, &candidate.world)
+                        } else {
+                            candidate.bounds
+                        }
+                    });
+                    if sphere == Some(true)
+                        || view_bounds_admitted(
+                            &frustum,
+                            clip_y,
+                            candidate.bounds_are_envelope.then_some(candidate.bounds),
+                            || {
+                                let scans = candidate.bounds_are_envelope
+                                    && obj.pending_weighted_envelope().is_some();
+                                exact_reflection_admitted(&frustum, clip_y, scans, *exact)
+                            },
+                        )
+                    {
+                        if sphere == Some(true) {
+                            crate::perf::count("mesh.skin_alpha_mirror_actor_gate.staged", 1);
+                        }
                         if self.capture_reflection_inputs
                             && role == crate::rendering::ReflectionRole::DeferredAfterSun
                         {
                             self.reflection_draw_inputs.insert(
                                 Rc::as_ptr(obj),
                                 ReflectionDrawInputs {
-                                    world_bounds: Some(candidate.bounds),
+                                    world_bounds: Some(*exact),
                                     mirror_only: true,
                                 },
                             );
@@ -1800,19 +1902,6 @@ impl FrameScratch {
             total_count,
             culled_count,
         );
-
-        if let Some(samples) = bounds_admission_samples.filter(|samples| !samples.is_empty()) {
-            record_bounds_admission_census(
-                &samples,
-                &frustum,
-                shadow_volumes,
-                reflection_cull.as_ref().zip(self.primary_water).map(
-                    |((mirror_frustum, clip_y), (_, harbor))| (mirror_frustum, *clip_y, harbor),
-                ),
-                effective_preparer,
-                water_reflection_scope,
-            );
-        }
 
         let ordering_timer = crate::perf::timer("vulkan.bucket.order_and_flatten_ns");
         // Sort opaque and cutout buckets by (MaterialKey, material_ptr) in
@@ -1878,9 +1967,61 @@ impl FrameScratch {
             let _timer = crate::perf::timer("vulkan.bucket.reflection_classify_ns");
             use crate::rendering::ReflectionRole;
 
+            let reflection_role = |obj: &VulkanRenderObject, meta: &CandidateMeta| {
+                if reflection_source_gate.is_some_and(|gate| {
+                    source
+                        .entity(meta.entity_index)
+                        .is_some_and(|entity| !gate(entity.inner()))
+                }) {
+                    return ReflectionRole::Exclude;
+                }
+                let material = obj.material();
+                effective_preparer.classify_reflection_object(
+                    material.program_spec().surface_role(),
+                    material.key().blend,
+                    material.key().depth,
+                    is_harbor,
+                    water_reflection_scope,
+                )
+            };
             let reflected = |obj: &VulkanRenderObject, meta: &CandidateMeta| {
                 reflection_cull.as_ref().is_none_or(|(frustum, clip_y)| {
-                    meta.world_bounds.is_none_or(|bounds| {
+                    let clip_y = reflection_clip_for_object(effective_preparer, obj, *clip_y);
+                    if let Some(admits) = source.entity(meta.entity_index).and_then(|entity| {
+                        reflection_skin_admission(is_harbor, entity, obj, frustum, clip_y)
+                    }) {
+                        crate::perf::count("mesh.skin_alpha_mirror_actor_gate.from_main", 1);
+                        return admits;
+                    }
+                    if reflection_gate.is_some_and(|gate| {
+                        source
+                            .entity(meta.entity_index)
+                            .is_some_and(|entity| !gate(entity, frustum))
+                    }) {
+                        return false;
+                    }
+                    if let CandidateBounds::DeferredSkin = meta.bounds {
+                        let entity = source
+                            .entity(meta.entity_index)
+                            .expect("deferred skin source ordinal");
+                        let world = *entity.world_transform().matrix();
+                        let envelope = obj
+                            .pending_weighted_envelope()
+                            .map(|(min, max)| crate::math::transform_aabb(min, max, &world));
+                        return view_bounds_admitted(frustum, clip_y, envelope, || {
+                            let scans = obj.pending_weighted_envelope().is_some();
+                            let (min, max) = obj
+                                .local_aabb_for(SkinBoundsRead::Mirror)
+                                .expect("weighted draw bounds");
+                            exact_reflection_admitted(
+                                frustum,
+                                clip_y,
+                                scans,
+                                crate::math::transform_aabb(min, max, &world),
+                            )
+                        });
+                    }
+                    meta.world_bounds().is_none_or(|bounds| {
                         if self
                             .static_props
                             .slot(meta.entity_index)
@@ -1888,7 +2029,6 @@ impl FrameScratch {
                         {
                             return false;
                         }
-                        let clip_y = reflection_clip_for_object(effective_preparer, obj, *clip_y);
                         reflection_bounds_visible(frustum, clip_y, bounds)
                     })
                 })
@@ -1898,7 +2038,7 @@ impl FrameScratch {
                     self.reflection_draw_inputs.insert(
                         Rc::as_ptr(obj),
                         ReflectionDrawInputs {
-                            world_bounds: meta.world_bounds,
+                            world_bounds: meta.world_bounds(),
                             mirror_only: false,
                         },
                     );
@@ -1906,13 +2046,7 @@ impl FrameScratch {
                 self.reflection_deferred_skin.push(obj.clone());
             };
             for (obj, meta) in self.opaque.iter().zip(&self.opaque_meta) {
-                match effective_preparer.classify_reflection_object(
-                    obj.material().program_spec().surface_role(),
-                    obj.material().key().blend,
-                    obj.material().key().depth,
-                    is_harbor,
-                    water_reflection_scope,
-                ) {
+                match reflection_role(obj, meta) {
                     ReflectionRole::Sky => self.reflection_sky.push(obj.clone()),
                     ReflectionRole::World if reflected(obj, meta) => {
                         self.reflection_opaque.push(obj.clone())
@@ -1924,13 +2058,7 @@ impl FrameScratch {
                 }
             }
             for (obj, meta) in self.cutout.iter().zip(&self.cutout_meta) {
-                match effective_preparer.classify_reflection_object(
-                    obj.material().program_spec().surface_role(),
-                    obj.material().key().blend,
-                    obj.material().key().depth,
-                    is_harbor,
-                    water_reflection_scope,
-                ) {
+                match reflection_role(obj, meta) {
                     ReflectionRole::Sky => self.reflection_sky.push(obj.clone()),
                     ReflectionRole::World if reflected(obj, meta) => {
                         self.reflection_cutout.push(obj.clone())
@@ -1942,13 +2070,7 @@ impl FrameScratch {
                 }
             }
             for (obj, meta) in self.transparent_ordered.iter().zip(&self.transparent_meta) {
-                if effective_preparer.classify_reflection_object(
-                    obj.material().program_spec().surface_role(),
-                    obj.material().key().blend,
-                    obj.material().key().depth,
-                    is_harbor,
-                    water_reflection_scope,
-                ) == ReflectionRole::DeferredAfterSun
+                if reflection_role(obj, meta) == ReflectionRole::DeferredAfterSun
                     && reflected(obj, meta)
                 {
                     push_deferred(obj, meta);
@@ -2107,38 +2229,6 @@ impl FrameScratch {
                     .collect(),
                 probe.raster,
             );
-        }
-        if !bracket_samples.is_empty()
-            && let Some(((mirror, clip_y), (water_y, harbor))) =
-                reflection_cull.as_ref().zip(self.primary_water)
-        {
-            use crate::rendering::ReflectionRole;
-            let admitted: HashSet<_> = self
-                .reflection_deferred_skin
-                .iter()
-                .map(Rc::as_ptr)
-                .collect();
-            for (object, palette, coarse, exact) in bracket_samples {
-                let material = object.material();
-                if effective_preparer.classify_reflection_object(
-                    material.program_spec().surface_role(),
-                    material.key().blend,
-                    material.key().depth,
-                    harbor,
-                    water_reflection_scope,
-                ) != ReflectionRole::DeferredAfterSun
-                {
-                    continue;
-                }
-                let clip = reflection_clip_for_object(effective_preparer, &object, *clip_y);
-                let ptr = Rc::as_ptr(&object);
-                log::info!(
-                    "skin bounds bracket mirror: object={ptr:p} palette={palette:p} proof={:?} exact={} admitted={} water={water_y:?} clip={clip:?} coarse={coarse:?} bounds={exact:?}",
-                    view_bounds_verdict(mirror, clip, coarse),
-                    reflection_bounds_visible(mirror, clip, exact),
-                    admitted.contains(&ptr),
-                );
-            }
         }
     }
 
@@ -2414,7 +2504,7 @@ impl FrameScratch {
                                 material.params().two_pass_alpha_split,
                                 draw.follow_up().is_some(),
                                 material.texture_names(),
-                                meta.world_bounds,
+                                meta.world_bounds(),
                             );
                         }
                     });
@@ -2569,7 +2659,7 @@ impl FrameScratch {
                 depth: key.depth,
                 cull: key.cull,
                 casts_shadow: mat.params().casts_shadow,
-                world_bounds: meta.world_bounds.map(|(min, max)| {
+                world_bounds: meta.world_bounds().map(|(min, max)| {
                     let center = [
                         0.5 * (min[0] + max[0]),
                         0.5 * (min[1] + max[1]),
@@ -3219,19 +3309,39 @@ mod tests {
             near: 0.1,
             far: 8.,
         };
-        let reflected = |(min, max)| crate::math::aabb_visible(min, max, &mirror);
-        assert_eq!(skin_passes(bounds, &main, &[], |_| false), (false, false));
+        let reflected = |bounds| reflection_bounds_visible(&mirror, None, bounds);
+        let clipped = |bounds| reflection_bounds_visible(&mirror, Some(2.), bounds);
         assert_eq!(
-            skin_passes(bounds, &main, &[light], |_| false),
+            skin_passes(bounds, Some(&main), Some(&[]), |_| false),
+            (false, false)
+        );
+        assert_eq!(
+            skin_passes(bounds, Some(&main), None, |_| false),
             (false, true)
         );
-        assert_eq!(skin_passes(bounds, &main, &[], reflected), (true, false));
         assert_eq!(
-            skin_passes(bounds, &main, &[light], reflected),
+            skin_passes(bounds, Some(&main), Some(&[light]), |_| false),
+            (false, true)
+        );
+        assert_eq!(
+            skin_passes(bounds, Some(&main), Some(&[]), reflected),
+            (true, false)
+        );
+        assert_eq!(
+            skin_passes(bounds, None, Some(&[light]), reflected),
             (true, true)
         );
         assert_eq!(
-            skin_passes(([f32::NAN, 0., 0.], bounds.1), &main, &[], |_| false),
+            skin_passes(bounds, Some(&main), Some(&[light]), clipped),
+            (false, true)
+        );
+        assert_eq!(
+            skin_passes(
+                ([f32::NAN, 0., 0.], bounds.1),
+                Some(&main),
+                Some(&[]),
+                |_| false
+            ),
             (true, true)
         );
     }
@@ -3390,6 +3500,31 @@ mod tests {
     }
 
     #[test]
+    fn mirror_clip_can_resolve_a_pose_that_did_not_need_exact_main_bounds() {
+        let camera = Camera::new_with_params(0.7, 16.0 / 9.0, 1.0, 1_000.0);
+        let main = camera.frustum();
+        let mirror = camera.frustum_for_view(
+            &super::super::water_reflection::mirrored_view_matrix(&camera, 0.0),
+        );
+        let envelope = Some(([-1., -2., -21.], [1., 2., -19.]));
+        assert!(view_bounds_admitted(&main, None, envelope, || panic!(
+            "main admission is already known"
+        ),));
+        let below = ([-1., -2., -21.], [1., -1., -19.]);
+        let above = ([-1., 1., -21.], [1., 2., -19.]);
+        for (box_, admitted) in [(below, false), (above, true)] {
+            assert_eq!(
+                view_bounds_admitted(&mirror, Some(0.), envelope, || reflection_bounds_visible(
+                    &mirror,
+                    Some(0.),
+                    box_
+                ),),
+                admitted,
+            );
+        }
+    }
+
+    #[test]
     fn invalid_or_overflowing_bounds_proofs_require_exact_fallback() {
         let bounds = ([2., -1., -3.], [3., 1., -2.]);
         let mut frustum = Frustum {
@@ -3508,9 +3643,18 @@ mod tests {
         };
         let outside = ([6., -1., 1.], [7., 1., 3.]);
         let inside = ([3., -1., 1.], [4., 1., 3.]);
-        let color = ShadowBounds::select(None, Some(outside), |_| panic!("already in world space"));
-        let separate = ShadowBounds::select(Some(Some(outside)), Some(outside), |_| inside);
-        let unknown = ShadowBounds::select(Some(None), Some(outside), |_| panic!("no local bound"));
+        let color =
+            ShadowBounds::select(None, || Some(outside), |_| panic!("already in world space"));
+        let separate = ShadowBounds::select(
+            Some(Some(outside)),
+            || panic!("separate bounds must not read color bounds"),
+            |_| inside,
+        );
+        let unknown = ShadowBounds::select(
+            Some(None),
+            || panic!("unknown separate bounds must not read color bounds"),
+            |_| panic!("no local bound"),
+        );
         assert!(matches!(color, ShadowBounds::Color(bounds) if bounds == outside));
         assert!(matches!(separate, ShadowBounds::Separate(bounds) if bounds == inside));
         assert!(matches!(unknown, ShadowBounds::Unknown));

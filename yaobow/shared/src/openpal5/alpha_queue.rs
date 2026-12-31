@@ -388,6 +388,17 @@ pub fn rigid_sort_point([x, y, z]: [f32; 3], [right, up, at, origin]: [[f32; 3];
     std::array::from_fn(|i| (z * at[i] + y * up[i]) + (x * right[i] + origin[i]))
 }
 
+pub(crate) fn rw_vector_length([x, y, z]: [f32; 3]) -> f32 {
+    let [x, y, z] = [x, y, z].map(f64::from);
+    let squared = (x * x + y * y + z * z) as f32;
+    // RenderWare rounds the input mantissa before indexing its square-root table.
+    if squared.is_normal() {
+        f32::from_bits((squared.to_bits() + 0x800) & !0xfff).sqrt()
+    } else {
+        squared.sqrt()
+    }
+}
+
 impl SortKey {
     pub fn distance(&self) -> f32 {
         self.distance
@@ -401,17 +412,7 @@ impl SortKey {
     }
 
     pub fn from_point(flags: u32, [x, y, z]: [f32; 3], [ex, ey, ez]: [f32; 3]) -> Self {
-        let (x, y, z) = (x - ex, y - ey, z - ez);
-        let (x, y, z) = (f64::from(x), f64::from(y), f64::from(z));
-        let squared = (x * x + y * y + z * z) as f32;
-        // RenderWare rounds the input mantissa before indexing its
-        // square-root table. Evaluate that rounded input directly.
-        let distance = if squared.is_normal() {
-            f32::from_bits((squared.to_bits() + 0x800) & !0xfff).sqrt()
-        } else {
-            squared.sqrt()
-        };
-        Self::new(flags, distance)
+        Self::new(flags, rw_vector_length([x - ex, y - ey, z - ez]))
     }
 
     fn precedes(self, other: Self) -> bool {

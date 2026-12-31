@@ -28,7 +28,10 @@ use radiance::{
 
 use crate::loaders::{
     FoliageCard, FoliageResolver, Pal5RoleTextureResolver, Pal5TextureResolver, TextureResolver,
-    dff::{BillboardLighting, DffLoaderConfig, create_entity_from_dff_chunks_ref},
+    dff::{
+        BillboardLighting, DffLoaderConfig, create_entity_from_dff_chunks_ref,
+        pal5_actor_admission_sphere,
+    },
 };
 
 /// PAL5 leaf/sprite-card resolver backed by `Config/uvlist.tb`. Maps a model's
@@ -385,6 +388,21 @@ impl AssetLoader {
             }
         }
         merged.ok_or_else(|| anyhow::anyhow!("no .nod blocks found for map '{}'", map_name))
+    }
+
+    pub(super) fn load_single_prop_tree(
+        &self,
+        map_name: &str,
+    ) -> anyhow::Result<super::prop_tree::PropTree> {
+        anyhow::ensure!(
+            self.map_blocks(map_name, "mp") == [(0, 0)]
+                && self.map_blocks(map_name, "nod") == [(0, 0)],
+            "expected one exterior sector"
+        );
+        let path = format!("/Map/{map_name}/{map_name}_0_0.mp");
+        let mut header = [0; 0x30];
+        self.vfs.open(&path)?.read_exact(&mut header)?;
+        super::prop_tree::PropTree::from_mp_header(&header)
     }
 
     /// Enumerate the `(row, col)` block coordinates present for `map_name`
@@ -964,6 +982,17 @@ impl AssetLoader {
             },
             &chunks,
         );
+        if usage == ModelUsage::StoryActor
+            && let [clump] = chunks.as_slice()
+        {
+            if let Some(sphere) = pal5_actor_admission_sphere(clump) {
+                entity
+                    .inner::<radiance::scene::CoreEntity>()
+                    .set_user_data(Some(Rc::new(sphere)));
+            } else {
+                log::debug!("PAL5: no supported admission sphere for {model_path}");
+            }
+        }
         if let Some(dict) = uva {
             if draw_gated_uv {
                 crate::loaders::uv_anim::attach_draw_gated_uv_anim(&entity, &dict);

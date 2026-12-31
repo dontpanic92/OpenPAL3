@@ -141,7 +141,9 @@ Ordinary insertion first tests the record's XZ placement against
 the partition box with Y set to the box midpoint. On a hit it expands
 the node's content box with both record corners plus placement. It
 appends to the current node's `+0x4c` list if the node is terminal or
-the record exceeds either horizontal half-span. Otherwise it tries
+the record's authored width or depth strictly exceeds the corresponding
+**full partition span** (max minus min). Equal extents still descend
+when the node is nonterminal. Otherwise it tries
 children 0 through 3, stopping on the first successful insertion
 (PAL5 `0x7784b0`–`0x778681`; PAL5Q `0x77a470`–`0x77a641`).
 This is **tree construction**, not the later per-camera walk.
@@ -2407,8 +2409,8 @@ actors to a freshly cleared draw list (PAL5 manager `+0x14`, PAL5Q
 append helpers are `0x7f0dc0` / `0x81eaa0`; the dispatches are
 `0x7e87ab` / `0x813858`. The ordinary admission test checks opacity
 strictly above `0.01f`, then camera-tests a sphere with radius at
-actor `+0x10` and center equal to actor translation plus the local
-offset at `+0x44`. This is neither a posed AABB nor the queue sort
+actor `+0x10` and center equal to actor translation at `+0x44` plus
+the bound center at `+0x04`. This is neither a posed AABB nor the queue sort
 point (`0x7adc00` / `0x7b34b0`). Mode 2 bypasses that sphere gate.
 On the zero-argument branch, mode 3 skips actors with the nonzero
 field at `+0xd5c` / `+0xda4` and disables their attached effects.
@@ -2416,18 +2418,1104 @@ Prequel first grants four model IDs (`0x508`, `0x2f95`–`0x2f97`)
 admission before both checks; PAL5 has no equivalent test in this
 routine. Prequel also has a manager-wide disable byte at `+0x10`.
 
-The standard water mirror calls both actor managers with **zero** in
-both titles (`0x827451`–`0x827468`, `0x85d42d`–`0x85d444`). It
-does not select the nonzero-argument actor allowlist branch. The
-main passes forward scene field `+0x16c` / `+0x304` instead. For
-ordinary zero-argument player rendering, an override actor replaces
-the normal player list when present; otherwise players dispatch in
-list order. Prequel also has scene-state `0xd` and mode-2 player
-branches, so that ordinary rule is not a generic player fallback
-(`0x7fb6b9`–`0x7fb77e`, `0x82ad2c`–`0x82b022`). The mirror
-dispatches props, scene effects, NPCs, players, and the sun before
-flushing; it does not call the main branch's two effect managers
-between the actor dispatch and flush.
+The mode is the game-space state, not the NPC manager argument.
+The paired getters (`0x579200` / `0x579e50`) read scene
+`+0x154` / `+0x2ec`, and the setters (`0x8279c0` / `0x85d990`)
+write those same fields. The battle entry calls set 2
+(`0x78f8e2` / `0x791a18`), and battle exit sets 1
+(`0x78fa9e` / `0x791c1d`). The main argument instead starts at
+zero (`0x81fa99`, `0x821d56` / `0x854546`, `0x856c48`) and is
+the second argument of a separate scene setter
+(`0x827aeb` / `0x85dbab`). Both titles have a direct caller that
+passes one (`0x793167` / `0x796144`) and a wrapper that forwards
+the value (`0x7aefde` / `0x7b4e9c`). A game-space state of 1
+by itself is therefore not a sufficient qualification for the
+main zero-argument branch.
+
+The forwarded writer is the camera-effect scene callback
+(`0x7aebd0` / `0x7b48c0`). It is installed in effect manager
+`+0x130` (`0x81d4bf` / `0x85052f`), then copied to the
+type-7 camera-effect instance's `+0x168` at admission
+(`0x674a1e` / `0x675a1e`). Callback command 3 forwards the
+scene argument and clears the old pointer list before rebuilding
+it (`0x7aefae`–`0x7af016` / `0x7b4e6c`–`0x7b4eb3`).
+The list is separate from the selector: a nonzero selector with
+an empty list rejects every actor in the nonzero branch, not
+none (`0x827c20` / `0x85dce0`). Composite cleanup calls
+the setter with all arguments zero (`0x681154`–`0x681161` /
+`0x682384`–`0x682391`). The nonzero direct writer is distinct:
+it calls the mode-1 restoration path, clears the list, then sets
+the selector to one (`0x793117`–`0x793167` /
+`0x7960f2`–`0x796144`). The port does not yet
+publish these controls to the main producer.
+
+The attached-effect action is a state update, not an inline draw.
+The color manager calls `0x7ae600` / `0x7b3fa0` with `0` after
+appending an accepted actor, or `1` on explicit allowlist or
+mode-3 suppression. A failed ordinary sphere/opacity predicate
+skips the call entirely; it does not write `1` for the missed
+actor. The helpers walk actor effect handles and pass an inverted
+Boolean to `0x674ff0` / `0x675ff0`. For the matching live effect
+record, the latter sends opcode `4` with `1.0f` for enable or
+`0.0f` for disable, rather than issuing the late manager's color
+opcode `3`. This is not a uniform draw flag across all effect
+types. Type 3 maps values below `0.9f` to state 2 and values at
+or above it to state 1 (`0x667af7`–`0x667b41` /
+`0x6689f7`–`0x668a41`); the separate type-4 branch does not read
+the float (`0x667d0b`–`0x667d3d` / `0x668c20`–`0x668c52`).
+The dispatcher indexes its jump table by definition type minus
+one. Do not propagate an actor's per-view body rejection to all
+of its effect entities.
+
+The actor predicate itself is the same in both retail binaries
+(`0x7adc00`–`0x7adca9` / `0x7b34b0`–`0x7b3559`). The opacity
+comparison rejects equality with `0.01f`. It adds the three
+components of the bound center at `+0x04` to the actor position
+at `+0x44` with scalar single-precision adds; the radius is copied
+directly from `+0x10`. There is no transform of the bound center by
+facing, no radius scaling, and no bone or vertex access in this
+predicate.
+
+The NPC constructor assigns vtables `0x978fac` / `0x9c73c8`.
+During model assignment, their `+0x54` entries (`0x7a7360` /
+`0x7ab000`) build a clump AABB at actor `+0x14` using helpers
+`0x737c90` / `0x7396e0`. The per-atomic callbacks (`0x737fa0` /
+`0x7399f0`) read morph target zero's vertex array starting at
+vertex **1**, transform each sampled source vertex by the atomic
+frame LTM (`0x45d7c0` → `0x45bcc0`), and accumulate the box.
+They do not read bone indices, weights, or the skin palette.
+Model assignment stores the box center as `min + (max - min) * 0.5`
+at `+0x04` and the length of that half-extent at `+0x10`, using
+the RenderWare vector-length routine `0x45ba80`. This is setup work
+from unskinned geometry, not a per-frame posed scan.
+
+The base constructor initializes actor `+0x44` to zero (PAL5
+`0x75ac3f`–`0x75ac55`, Prequel `0x75cb5f`–`0x75cb75`). The
+field position setter writes the requested translation there after
+moving the model (`0x7a8782`–`0x7a8798` / `0x7ac7f2`–`0x7ac808`);
+it does not rebuild the sphere. The bound center is the other
+summand, at `+0x04`.
+
+The in-place model swap **does** rebuild both the box and sphere
+after a successful replacement load. It is virtual slot `+0x114`:
+NPC `0x7e61a0` / `0x810d60`, player `0x7f45c0` / `0x822420`.
+Their calls at `0x7e623a`, `0x7f4673` / `0x810dfa`, `0x8224d3`
+use the same unskinned clump AABB builder and half-diagonal sphere
+calculation as initial setup, before restoring position and facing.
+The separate leaf `0x7ae2b0` / `0x7b3b60` only writes the box via
+that builder; it does not refresh the sphere.
+
+The ordinary scale setter `0x7a8820` / `0x7ac890` is different.
+With a loaded model it divides each requested scale by the stored
+scale at `+0x50/+0x54/+0x58`. It scales the skin packet matrix or
+rigid frame with the three ratios, but updates **all six box
+components with the X ratio** (`0x7a89d5`–`0x7a8a52` /
+`0x7aca45`–`0x7acac2`). It does not update the sphere center
+or radius. The positive-scale model-swap branches call this setter
+after refreshing the sphere. A port of the retail admission sphere
+must therefore cache that sphere at setup or successful model
+replacement, not derive it on demand from the actor's current
+scale or its mutable box.
+
+Yaobow's existing `SkinnedMeshComponent::model_sphere()` is not
+this sphere. The DFF loader populates it per atomic from morph
+target zero's serialized center and radius. Retail's cached
+admission sphere is built once for the actor's entire loaded
+clump, including the frame transforms. Keep these two data
+sources separate when wiring the actor-level gate.
+
+Yaobow now builds that separate setup-time input for supported
+single-clump story actors and stores it on the model root as
+`Pal5ActorAdmissionSphere`. The builder follows atomic frame
+parents and samples the original vertices before any material
+splitting, with the retail `+65535/-65535` box seeds. It declines
+unsupported or unusable input rather than substituting the
+atomic sphere. The field NPC producer registers only skinned draws
+from the model's original clump, matching its container identity
+rather than assuming every descendant is body geometry. Players,
+field monsters, and separately loaded attachments are not registered
+through this route. For qualified identity-root placement the world
+sphere adds the live translation without scaling or rotating the
+cached values.
+
+The mirror qualification first tested the ordinary body sphere
+as an extra gate in the full planar reflection during interactive
+field mode. The port bypasses the experiment during battle, cutscenes
+and passive scenes. Both the main-visible
+and mirror-only lists use the reflected frustum, not the main camera.
+Prequel's four zero-argument model exceptions bypass this gate.
+The port still applies its existing per-draw bounds and water clip
+plane, and does not change the main or shadow buckets. That first
+comparison did not yet replace the posed-bounds scan.
+
+The qualification runs first compared the ordinary zero-argument
+sphere in the main view during interactive field gameplay. That gate is
+independent of the mirror flag and does not change caster admission.
+The main gate is skipped if a potential mirror reuses the main draw
+list or its reflection policy cannot be established. This is a
+sphere-only comparison, not a port of the independent selector,
+opacity, or camera-effect state.
+
+The final policy lets an admitted field NPC sphere replace the additional per-draw
+main-frustum box test for qualified deferred GPU skin. It preserves the
+component-level conservative bound, uses the live packet sort point,
+and does not change mirror or shadow admission. It is not used for
+unregistered actors, PAL5Q model exceptions, auxiliary views, capture
+paths that require exact inputs, or reflection policies that reuse
+the main draw list. `mesh.skin_alpha_main_actor_gate` counts the
+per-draw tests replaced; compare `mesh.skin_alpha_scan.main_frustum`
+to measure scans saved, since some replaced tests already avoided a
+scan and other passes can still request the same pose's exact bounds.
+
+At PAL5Q Mingzhou arrival, four matched live windows
+(`c32c6c54`, `aaef5a95`, `a7a16582`, `0edba487`) kept the actor gate
+and outer proof on and switched only the per-draw replacement.
+Main-frustum scans dropped from 3.61–3.64 per frame to zero;
+total scans fell from 8.77–8.80 to 5.83–5.84. The mirror became
+the first reader for some poses: its scans rose from 5.16–5.17
+to 5.83–5.84 per frame. With the witness also on (`2a26bcf0`,
+`78b63160`), the replacement removed the remaining 0.30 main
+scans per frame, leaving 1.08 total scans per frame, all mirror
+reads (536 frustum rejections and 34 admissions, no clip rejects).
+Shushan plaza (`64630864`) exercised 117,992 replacements in 602
+frames and stayed at zero full scans, as it already did with both
+proofs. These are scan counts, not a visual or frame-time
+qualification. Those experiments used opt-in switches.
+
+The reflected path uses the cached body sphere against the reflected camera, independently
+of the main decision, for eligible deferred GPU-skinned NPCs in the
+PAL5Q full planar pass. It replaces the posed-box test both for
+main-visible candidates and for mirror-only staging. The existing GPU
+water-plane clip remains active for the admitted draws, as in the
+retail queue flush. Exact-input captures, other materials and
+unqualified actors retain the existing path. Original PAL5's scoped
+planar pass requires the separate replay flag described below.
+
+At PAL5Q Mingzhou arrival (`e0f12a4e`, `b74b08f9`, `2b168f9c`),
+with the main-view replacement, both sphere gates and both proofs
+enabled, toggling only the mirror replacement reduced **all** full
+scans from 1.08–1.09 per frame to zero. The enabled run exercised
+19,125 admitted mirror-only draws and 5,512 main-visible mirror
+decisions across 457 frames. Shushan (`32f17c8e`) had 117,992
+main-visible mirror decisions, no mirror-only admissions via this
+route, and no full scans across 602 frames. These runs measure the
+scan dependency, not draw-list equality, image parity or FPS.
+With the sampled witness disabled, the same scan-free policies still
+did zero full scans over 470 Mingzhou frames (`0226abe3`) and 601
+Shushan frames (`fba46fdc`), with reflection and shadow passes active.
+
+For original PAL5, `YAOBOW_PAL5_PLANAR_SKIN_REPLAY=1` additionally
+requires `YAOBOW_PAL5_REFLECTION_SCOPE=1`. At qualities 3 and above it
+routes supported deferred skin into the existing planar target after the
+reflected sun, with the original planar camera and GPU water clip. It
+does not enable the PAL5Q targets, refraction or shading. The same
+mirrored sphere policy then applies to qualified field NPC bodies;
+player draws do not inherit the NPC gate. At qualities 0–2 the replay
+stays absent.
+
+The original PAL5 Shenjiang live camera sweep recorded 525 planar skin
+passes with replay enabled (`3fdbb25f`), versus none with scope alone
+(`cb4f45a7`). In the unmodified fixture, enabling scan-free mirror
+(`7c4daafd`) exercised no qualified NPC replacement and left about
+0.39 mirror scans per frame. Replay coverage by itself does not
+qualify scan elimination.
+
+A controlled Shenjiang run added one real model-592 NPC through the
+ordinary field registration path (`a7b44afb`). It exercised 519
+main and 519 main-visible mirror replacements in 259 frames.
+A paused ownership capture attributed seven recorded planar skin draws
+to the NPC and seventeen to player role 2. The same capture without the
+fixture NPC (`f360bbda`) recorded only the player's seventeen attributed
+deferred skin draws. This validates the NPC's live replay and
+replacement path, not a scene-wide zero-scan result: the six-view
+fixture still made 605 full scans through main admission, and did not
+exercise scan-free mirror-only staging. No fixture spawn code remains.
+
+The player policy separately removes the extra posed-box
+frustum test for supported PAL5 and Prequel player bodies in interactive
+field mode. The player manager has no NPC sphere test. The port limits
+this replacement to the player's original skin clump and to distances
+of at least 20 from the gameplay controller eye to the actor position
+plus `(0, 30, 0)`, where the traced near-camera veto cannot apply in
+either controller mode. Closer or unresolved cases retain the existing
+path; this does not implement the controller-mode veto itself.
+Original PAL5's mirror path applies only with scoped planar skin
+replay. Prequel uses its existing full reflection path. Both keep
+the GPU water clip. NPC sphere admission is independent of the player test.
+
+An original PAL5 Shenjiang 13-view live sweep with the sampled witness off,
+NPC admission enabled, and both reflections and shadows active measured
+1,171 full scans in 566 frames with player admission off, 992 in 563 frames
+with it on, and 1,171 in 564 frames with it off again
+(`789ebf96`, `0f3b3806`, `bc7e4d16`). The enabled run replaced 3,425 main
+and 3,425 main-visible mirror tests. First-reader mirror scans fell from
+216–217 to 43; main scans stayed about 1.69 per frame. The sweep did not
+exercise mirror-only player replacement.
+
+A separate attribution run (`47669be4`, `d9444eca`) found the remaining
+main and staged mirror reads on the animated scenery mesh
+`zs_sjmj_hehua04.dff`, not on the player or NPC roster. Temporarily
+admitting non-instance-lit split-alpha skin regardless of surface role
+did not uncover additional actor replacements. That broader rule was
+removed; the scenery asset needs its own retail admission rule.
+
+**Offline Shenjiang lotus trace.** Both retail role directories resolve
+model 3650 to `zs_sjmj_hehua04.dff`, and the two installed DFFs are
+byte-identical. The clump has five atomics; only the 1,109-vertex
+geometry is weighted skin. All five geometries have one morph target.
+The lotus tags include `X`, but no authored `?` or `g/G` marker.
+In original PAL5 `shenjiangmijing4_0_0.nod`, all 14 placements of 3650
+have raw word `+0x9c = 1` (node IDs `343, 157, 155, 169, 189, 330, 337,
+377, 392, 396, 146, 471, 507, 583`).
+
+- **Main:** The ordinary placed-prop path tests the tree and then the
+  record sphere at `+0x04`, not an NPC sphere or a posed vertex box.
+  Cold initialization fills the record sphere from the live clump's
+  atomic morph-sphere caches, with the NOD fallback below radius one
+  (`0x7570ce`–`0x757208` → `0x508300`, `0x42dcb0`; ordinary test
+  `0x6fa3e4`–`0x6fa409`). The single-morph atomic cache copies the
+  serialized sphere rather than walking positions (`0x42dac0`–`0x42db87`).
+  At opacity above `0.01f`, ordinary dispatch forwards the model into
+  its clump draw path (`0x759140` → `0x756c40` → `0x735970` →
+  `0x53a6e0` → `0x506270`). Skin packet dispatch uses the existing
+  packet, opacity, and alpha flags (`0x53a7f0`–`0x53a86c`); it does not
+  request a posed AABB for the record gate.
+- **Mirror:** NOD construction copies `+0x9c` into record `+0x3ac`
+  (`0x75884b`, `0x758aba`); the ordinary reflected wrapper rejects
+  nonzero before model dispatch (`0x756c91`–`0x756cb1`). Thus all 14
+  lotus placements are vetoed on this authored path, regardless of
+  the camera, cached distance, or skin pose. Original PAL5's standard
+  planar callback calls terrain through world virtual `+0x10`
+  (`0x827325` → `0x789070` → `0x770130` → `0x76d6f0`), then consumes
+  the prop manager's existing `+0x10` roster (`0x827440` → `0x759240`),
+  with the separate cached-distance limit below 2000. It does not
+  rebuild that roster through the ordinary tree collector in this
+  callback; the trace does not assign its last writer. Prequel does
+  rebuild the prop roster with the reflected camera
+  (`0x85d1cb` → `0x78c060` → `0x771e00`) and then applies its own
+  model-ID filter and the same record veto (`0x85d41c` → `0x75b100` →
+  `0x758d70`), without the original distance limit.
+
+This is a binary and asset trace, not a live per-placement visibility
+census. Yaobow applies the authored mirror veto before ordinary
+reflection staging or reuse of main draws. The veto belongs to the
+placed model loaded from the NOD row, not to separately attached models
+or effects; it does not change main or shadow admission. The main pass
+still needs the placed-record gate. Do not extend the NPC or player gate
+to this asset, or use the cold asset sphere alone as a visibility verdict.
+
+The original PAL5 Shenjiang 13-view replay with the veto
+(`2c7b7325`) recorded **zero mirror first-reader scans** in 564 frames,
+versus 43 in the 563-frame player-enabled run before the veto
+(`0f3b3806`). The patched run still executed 521 planar skin passes
+and had reflection and shadow work in all 13 views. Its 957 remaining
+scans were all main first readers.
+
+**Animated placed-prop main admission, both titles.** Ordinary exterior
+collection uses the tree's content spheres and each ordinary record's
+cached sphere at `+0x04`, not the current HAnim pose. Cold initialization
+places the clump, folds its transformed DFF morph spheres, applies
+model packet matrix `+0xc8` if the skin lead at `+0x74` exists, and
+uses the translated NOD bounds only if the resulting radius is below
+one. The fold is capped at 256 live atomics and follows their link
+order. The initializer writes the record sphere before selecting the
+default animation (PAL5 `0x7570de` / `0x757243`; PAL5Q `0x7591ce` /
+`0x759333`). Both role directories list one clip for 3650, ID 0,
+`zs_sjmj_hehua04.anm`.
+
+The model preparation path can build the skin packet before the NOD
+initializer applies the authored placement to the RenderWare frame
+(PAL5 `0x757dbf` → `0x507b00` → `0x509a20`; PAL5Q `0x759e1f` →
+`0x5080a0` → `0x50a110`). A build starting with a clump but no lead
+can capture the root modelling matrix relative to the saved root,
+then restore the frame; a rebuild starting with a lead clears and
+rebuilds the packet lists without taking that capture again. The NOD
+placement helper operates on the clump frame directly (`0x757578`–
+`0x757662` / `0x759668`–`0x759752`). Neither the presence of skin nor
+the placement origin supplies the numeric packet matrix by itself.
+
+The ordinary record tick advances HAnim and refreshes cached camera
+distance without calling the sphere builder (`0x756cd0` / `0x758dc0`).
+It can change roster membership through callbacks, but the main
+collector clears and rebuilds the roster before consumption. This
+establishes the cached bound for ordinary stationary placement through
+autoplay, not a lifetime guarantee for relocated or replaced props.
+The main consumer still applies its ID handling and opacity gate
+(`> 0.01f`). The Prequel branches for 170 and 171 clear local state and
+still reach record dispatch; neither is a lotus admission gate. For
+admitted weighted draws, transparent sort reads the packet matrix
+translation, not the record sphere center or a posed centroid.
+
+The original Shenjiang sector has a 16-by-16 placement grid with
+320-unit leaves. All 14 lotus XZ positions lie strictly inside the
+grid and select distinct candidate leaves. Their largest authored
+horizontal extent is about 248 units, below the last nonterminal
+node's 640-unit span. The corresponding Prequel exterior files
+`shenjiangmijing3` and `shenjiangmijingxin` contain 13 and 51 lotus
+placements in the same grid layout, all with the reflection veto.
+Under ordinary insertion all 64 reach terminal nodes: the largest
+extent in `shenjiangmijingxin` is about 472, which fits the parent,
+and terminal nodes append without another size test. This is an
+authored prediction, not a trace of successful live insertion.
+Across the checked loose v20/v21 placed-model sections, PAL5 has
+85 lotus rows in six maps and PAL5Q has 77 in five maps (including
+battle maps); every matched row has the veto set.
+
+An authored reference using all five DFF
+spheres and NOD placements gave pre-packet radii of about 82–164 in
+file order; reversing that order changed a radius by up to 4.62.
+Translated NOD boxes alone would instead give radii of about 85–173.
+These authored estimates are not exact native spheres. The older
+Shenjiang replay has camera eye/forward but not the full frustum or a
+placement-to-draw join. Use the dedicated record capture below instead.
+
+**Live PAL5 Shenjiang qualification.** Two isolated slot-01 sweeps
+(`retail-pal5-shenjiang-lotus-record.jsonl` and
+`retail-pal5-shenjiang-lotus-build.jsonl`) joined all 14 cold records
+to their NOD rows by exact placement XYZ. Across 67 sampled main views,
+the captured record spheres and six frustum planes reproduced all
+262 ordinary per-record tests (192 intersected, 70 rejected). Seven
+placements crossed this gate in both runs. The cached spheres did
+not change after autoplay. Every intersecting record reached the
+ordinary draw wrapper; 77 failed its opacity gate and the other 115
+submitted a weighted packet to the transparent queue. These counts
+cover the sampled per-record tests, not records in rejected subtrees.
+
+At the second run's sphere-builder entry, none of the 14 models had
+a skin lead, so the builder used the transformed clump morph spheres
+**without** packet correction (native radii about 81.895–163.791).
+All 14 had a lead and a different packet matrix by cold-initializer
+return. The saved root at the sphere call exactly matched the
+authored DFF root, and the captured placed root matched the NOD/DFF
+transform to within `1.2e-7` per component. Composing the final packet
+matrix with the saved root reproduced that placed root for all 14:
+in column-vector notation the packet is
+`placed_modelling * inverse(authored_root)`. All 115 queued points
+matched the packet translation. That translation is not always the
+NOD origin: one queued lotus was about 36.3 units away from it. Do
+not use the final packet matrix to correct the earlier cached sphere.
+This lifecycle join is live-confirmed for original PAL5; the
+corresponding Prequel code and authored placements were checked
+offline, not through a Prequel gameplay capture.
+
+**Authored reconstruction.** `reconstruct-lotus-record.py` reads only
+the placement TRS, authored DFF frames, and the five morph spheres to
+build the two inputs. The atomic sphere helper transforms the center
+by the frame LTM. Unless the LTM is marked orthonormal, it scales the
+radius by the RenderWare table square root of the largest squared
+basis-vector length (`0x42dcb0`–`0x42de44`). The record fold uses the
+same table approximation for inter-center distance (`0x50f995` /
+`0x510085`); using ordinary square roots is not the native recipe.
+
+The cached-clone route uses serialized atomic order, because the
+stream reader and then the clone each insert at the list head
+(`0x43011b`, `0x42ea59`, `0x42eb45`, shared `0x42ee20`).
+The forward fold reproduced all 14 native record spheres within
+0.00049 per component and all 262 sampled decisions across both
+replays. Reversing the list missed by as much as 10.14; several other
+permutations happen to match, so sphere agreement alone does not
+identify the live link order. The authored reconstruction of the
+root-relative packet matrix agreed within `2.4e-7` per matrix.
+With the same inputs in Prequel, treating the NOD origin as the
+packet point would miss by more than one unit for 6 of 13 placements
+in `shenjiangmijing3` and 38 of 51 in `shenjiangmijingxin`; one
+predicted offset is about 108.9 units. Those Prequel offsets are
+authored predictions, not live queue measurements.
+
+To remove Yaobow's main scan on this route, use the tree/record
+decision both before skin color work and at the per-draw frustum
+check, and supply the packet-equivalent sort point so admitted
+transparent metadata does not request the posed centroid. Keep
+mirror and caster decisions separate. The game layer already has
+`SkinPacketPoint::from_first_placement`. The placed-model loader now
+caches both inputs on the identified Shenjiang lotus placements and
+their owned weighted draws, before mounting sockets or effects. The
+Rust calculation matched all 14 original PAL5 captures within
+`2e-6` per sphere component and `5e-7` per sort-point component.
+The placed-prop path covers owned weighted lotus draws in these three
+single-sector maps. It reconstructs the unpadded exterior
+content tree from the MP header and successfully loaded placed models.
+Ordinary insertion expands ancestor content bounds from the translated
+NOD corners; pre-gate insertion does not. A draw needs both its node
+path and its cold record sphere to hit. The sort point is separate and
+uses the existing transparency comparator. A changed placement or an
+unavailable tree leaves the existing bounds path in place. Reflections
+and shadows keep their own rules. The retail node-padding mode, live
+registration differences from authored flags, and the opacity transition
+are not qualified by this reconstruction.
+
+Matched live PAL5 Shenjiang sweeps (`bfc5393b` / `c727512a`) reduced
+the exact CPU skin scans from 948 in 565 frames to zero in 567 frames.
+Reflection and shadow work remained active in all 13 views in both
+runs. In Prequel `shenjiangmijingxin`, a synthetic save and matched
+camera sweep (`9fe4f9fe` / `6ce5c82a`) exercised the route but did not
+lower the scan rate: 962 in 568 frames versus 960 in 566 frames.
+A Prequel follow-up (`cf515f41`) attributed the 954 remaining scans
+to missing transparent sort points (866) and main-frustum fallback
+(88), with no mirror first readers.
+
+An owner trace (`91bcd976`) tied every missing sort point to Mu
+Changlan's player body, `/Model/NpcP5/muchanglan/104.dff`. The skin
+draw inherits a small authored root translation; the old identity-root
+rule rejected it. The player opt-in now accepts that translation for
+owned Prequel field-player skin draws only, provided the root is
+unchanged and the draw's world matrix still matches the container
+times that root. It uses the container position as the sort point,
+consistent with the native field setter writing the requested
+position into the skin packet (`0x7ac715`–`0x7ac78a`), rather than
+adding the authored root offset to it.
+
+Matched 13-view sweeps (`7fc6654a` / `32bc6b76`) with only the
+player opt-in changed reduced scans from 962 in 567 frames (874 sort,
+88 frustum) to 261 in 566 frames (all first read by the mirror).
+Reflection and shadow work remained active in every view. Zero
+main-view scans does not mean zero scene-wide scans: Prequel mirror
+admission is unchanged and can now be the first consumer of deferred
+bounds. These sweeps do not establish retail visual parity or an FPS
+gain.
+
+The repeat mirror census (`6bec2ea7`) recorded 260 scans in 567
+measured frames. All 351 first-reader log entries over the entire
+run named Mu Changlan's body, reused from the main bucket; none
+came from separately staged draws. Prequel's full-world reflection
+pass passes zero to the player manager at `0x85d43b`–`0x85d444`.
+That route takes the normal player dispatch in field mode, not the
+nonzero-argument allowlist. It calls player color `0x821ce0`, which
+uses the original controller eye, then the ordinary opacity gate
+`0x7ab7e0` and clump submission `0x7373c0`. The deferred atomic
+path (`0x53ae50` → `0x538e00`) uses submission flags and packet
+distance, not a reflected posed-box test. The mirrored clip plane
+is set by the reflection pass, independent of player dispatch.
+
+Prequel's mirror experiment tested that admission rule independently
+of the main camera. The resulting policy applies only to qualified
+ordinary field-player skin in the full reflection route, and only
+where the shader already supports the GPU water clip. Unowned,
+unresolved, and near-camera draws retain the fallback. Other
+reflection quality levels and original PAL5's gate are unchanged.
+
+With only the new mirror opt-in changed, the same 13-view sweep
+went from 260 scans in 567 frames (`6bec2ea7`) to zero in 568
+frames (`cd622b83`). The enabled run took the new admission route
+962 times for draws reused from the main bucket and did not exercise
+it for mirror-only draws. Reflection and shadow work remained active
+in all 13 views.
+
+The early color-pose check now honors the same per-draw reflected
+admission as the final bucket; otherwise a coarse box could discard
+the pose before a mirror-only candidate was staged. The source veto,
+material classification and shader water clip still apply. A
+steep downward camera sweep with the main player opt-in off
+(`c7c90aad` / `e70996aa`) exercised 956 mirror-only admissions in
+11 of 13 matched views and 172 main-bucket reuses with the mirror
+opt-in on. Mirror first-reader scans fell from 43 to zero across
+564 frames per run. Remaining exact scans were main-frustum reads
+(199 off, 209 on); the mirror opt-in does not replace those.
+Reflection and shadow work remained active in every view. These
+are draw-admission and scan counts, not pixel or frame-rate results.
+With both player opt-ins on, a repeat of the original 13-view sweep
+(`169f7db5`) still recorded zero scans in 568 frames.
+
+Original PAL5's scoped planar route also exercised mirror-only player
+admission in a steep downward Shenjiang sweep (`f9046af5` / `a65c098c`).
+The isolated comparison kept normal main culling and sort behavior,
+disabled the NPC replacement, and changed only the player mirror
+admission. It went from 521 mirror first-reader scans in 565 frames
+to zero total scans in 566 frames. The enabled run staged 3,962
+mirror-only player draws across all 13 views, with no main-bucket
+player reuses. The planar skin pass ran in 566 enabled frames versus
+130 control frames; reflection and shadow work remained active in
+every view. No new runtime flag or default was added.
+
+Coverage with alternate party lead role 1 used matched 13-view sweeps
+in both titles. Original PAL5 Shenjiang4 (`100e9842` / `1140ef30`)
+had zero scans in both runs (566 / 561 frames); the enabled run
+exercised 1,122 reflected player decisions, but this lead was not a
+baseline scan bottleneck. Prequel Shenjiangxin (`d9b68073` / `a5cd3b74`)
+went from 344 scans (129 main frustum, 215 mirror) in 563 frames to
+zero in 565. The enabled actor capture confirmed role 1 as the player
+with one skin clump.
+
+Prequel Shenjiang3, map 38, used role 2 and a controller-to-debug-to-
+controller sequence (`0a334ac6` / `434634e3`). Both runs restored the
+same controller pose and used identical measured views. Scans fell
+from 954 (780 missing sort point, 174 mirror) in 564 frames to zero
+in 566, including both controller phases. Reflection and shadow work
+remained active in all views across these three comparisons. This
+covers the camera handoff.
+
+A separate transition fixture exercised `global.BeginScene` / `EndScene`
+and `battle.Begin` / victory through the current battle bridge in PAL5
+Shenjiang4 (`6d143acf` / `e1583ac9`) and Prequel Shenjiang3
+(`9069de8b` / `02b66118`). The player main and mirror admission counters
+were positive in the initial field window, zero during both non-field
+windows, and positive again after each return. On Prequel, each enabled
+field window had zero CPU skin-bounds scans in 43 frames; the cutscene
+and battle windows each retained the control's 86 scans in 43 frames.
+Original PAL5's sampled pose had zero scans even with the gates off.
+Reflection and shadow work remained active in every window. These runs
+covered the Lua cutscene and battle bridge on the exterior map, not a
+separate combat arena or a battle outcome script. No runtime changes
+were needed.
+
+The uncapped same-build benchmark (`scan-free-timing-20261231-200748`)
+measured the combined player, NPC, and placed-prop scan-free opt-ins on
+an RX 9070 XT at 1258×909. Each title ran off/on/on/off, with five-second
+live windows at each of three fixed camera headings per launch. Vulkan
+confirmed immediate presentation in all eight launches. Shadow and
+reflection work stayed active with identical settings; PAL5's scoped
+planar skin replay was enabled on both sides. The bounds witness was off.
+
+| Exterior | Opt-outs FPS / ms per frame | Opt-ins FPS / ms per frame | Exact scans off → on |
+|---|---:|---:|---:|
+| PAL5Q Shenjiangxin | 196.79 / 5.082 | 232.57 / 4.300 | 11,816 in 5,910 frames → 0 in 7,002 |
+| PAL5 Shenjiang4 | 287.84 / 3.474 | 282.56 / 3.539 | 14,919 in 8,661 frames → 0 in 8,499 |
+
+Throughput is total presents divided by total measured time. PAL5Q
+gained 18.2% pooled, with all three paired headings gaining 12.2–21.6%.
+PAL5 did not speed up: pooled throughput was 1.8% lower, and even the
+heading that removed about 5.5 scans per frame was effectively unchanged
+(218.09 → 217.72 FPS). Average GPU frame time was effectively unchanged
+within each title. This measures the combined opt-ins at these views,
+not the sort point in isolation or a speedup across all exterior maps.
+
+A follow-up (`scan-free-timing-20261231-202435`) used the same protocol
+at PAL5Q Mingzhou arrival and repeated PAL5 Shenjiang4 with CPU stage
+timings. Mingzhou kept the NPC sphere gates on in both arms, toggling
+the scan-free policies separately. It went from 51.26 to 51.53 FPS
+(19.51 to 19.41 ms/frame), with 12,606 exact scans in 1,542 control
+frames versus zero in 1,555 enabled frames. The 0.5% increase is smaller
+than the launch-to-launch variation. Exact scans cost 0.097 ms/frame
+in the control, versus 5.15 ms/frame for all render bucketing.
+
+The PAL5 repeat went from 284.84 to 282.37 FPS, with 14,704 exact
+scans in 8,564 control frames versus zero in 8,496 enabled frames.
+Those scans consumed only 0.009 ms of a 3.51 ms frame on average.
+At the scan-heaviest heading (about 5.5 scans/frame), eliminating
+0.030 ms of scans reduced bucketing from 1.944 to 1.916 ms/frame,
+while wall time was about 4.65 ms/frame in the control. The local
+CPU saving was real but too small to produce a repeatable overall
+gain. The optimization bypasses posed-bounds evaluation, not pose
+generation or GPU skinning. Reflections and shadows remained active
+throughout both titles' follow-up runs.
+
+The production scan bypass is enabled without benchmark flags for
+ordinary interactive field views in PAL5 Shenjiang4 and PAL5Q Mingzhou,
+Shushan, Shenjiang3, and Shenjiangxin. It retains exact fallback for
+unsupported draws, ambiguous conservative bounds, and shadow consumers
+without separate caster bounds. Unqualified maps and cutscene/battle
+views keep their old admission path. The rollout does not change
+reflection quality or enable original PAL5's separate planar skin replay.
+The experimental switches, sampled witness, bounds comparison probes,
+and runtime shadow-depth dump were removed. The measurements above are
+historical comparisons from before the switches were removed.
+
+The shared camera function (`0x457950`–`0x4579f2`) reads six plane
+records at camera `+0x94`, with stride `0x14`. For finite inputs it
+rounds the dot product to `f32`, subtracts the plane offset, then
+rounds again. With that signed distance, it rejects strictly above
+the radius, marks an intersection strictly above the negative radius,
+and otherwise leaves the inside result unchanged. Outer tangency
+therefore survives. The actor wrapper treats both intersection and
+full containment as admitted.
+
+Both titles' shadow NPC list builders call that same predicate on
+both branches (PAL5 `0x7e8a09`, `0x7e8a97`; Prequel `0x813ab9`,
+`0x813b47`). Neither shadow branch inherits the ordinary color
+producer's mode-2 bypass. The zero-argument shadow branch still
+checks the mode-3 actor field before admission. The NPC virtual `+0x84`
+entries (`0x7a7ac0` / `0x7ab830`) then require a loaded clump and
+opacity strictly above `0.1f`. They re-test the same sphere against
+the camera in the RenderWare current-camera slot and submit the
+model with argument `3` (`0x506750` / `0x506ce0`). This second
+test is distinct from the list builder's test, but both use the
+atlas camera, not the main camera used to fit the atlas. The
+dynamic tile begins that camera's update, calls the caster callback
+with argument `2`, and ends the update (PAL5 `0x6a9447`–`0x6a946b`
+and `0x6a9551`–`0x6a9575`; Prequel `0x6aa9de`–`0x6aaa02` and
+`0x6aaae8`–`0x6aab0c`). Both binaries install begin/end handlers
+at `0x457c80`–`0x457c8a`; the begin handler writes the camera into
+the current-camera slot (`0x4592e4`–`0x4592ed`). That is the slot
+read at NPC list entry (`0x7e899e` / `0x813a4e`) and again by
+the virtual draw. The caster callback forwards the scene's branch
+argument to separate NPC and player producers (`0x826df8` /
+`0x826e0e`, `0x85cd72` / `0x85cd88`).
+
+The cascaded R32 path (`manager +0x154 == 3`) can run the
+dynamic callback on a reused tile fit. On refit it sets the
+far distance to the tile's configured fit depth
+(`manager +0x160`) and uses the running source near distance,
+initially the source camera's near clip. After every tile,
+even a skipped one, the next near distance is the maximum of
+the current near distance and `0.6f * fit_depth`
+(`0x6a9745`–`0x6a9798` / `0x6aacdc`–`0x6aad2f`). It copies the
+eight updated source frustum corners before calling the fit
+helper (`0x6a932c`–`0x6a93af` / `0x6aa8c3`–`0x6aa946`).
+That helper takes the midpoint of the source frustum's world
+AABB and backs the light camera 2000 units along its viewing
+axis, sets its near/far to 10/3000, then projects all eight
+corners into light space. The square view-window half-width is
+the larger of the two XY spans divided by `1.3f`. The helper
+caches the eye at `+0x1a4` (12 bytes per tile) and both window
+components at `+0x1d4` (8 bytes per tile). The paired anchors
+are `0x6a9fb6`–`0x6aa1bd`, `0x6aa276`–`0x6aa43f` /
+`0x6ab546`–`0x6ab74d`, `0x6ab806`–`0x6ab9cf`.
+
+With an existing static tile raster and no forced-refit
+countdown (`+0x170 <= 0`), the refit bit is set only when the
+distance from the cached reference position (`+0x174`, per
+tile) to the current reference position is strictly greater
+than `0.05f * fit_depth`. Equality reuses the fit. A missing
+static raster or a positive countdown forces the refit bit.
+The dynamic bit is selected separately by comparing the tile
+index against a global limit. The limit starts at 1 in both
+images (`0x9df8b8` / `0xa318b8`), but a scene update virtual
+(`0x821360` / `0x855ff0`) writes 2 when it reaches its normal
+tail (`0x821ed0` / `0x856dc2`). Its early exits bypass that
+write. The two recurring passes observed in the Mingzhou
+capture are therefore compatible with the runtime limit;
+the image initializer alone does not describe gameplay.
+These tests are at `0x6a9196`–`0x6a9294` /
+`0x6aa72d`–`0x6aa82b`. A dynamic-only refresh restores the
+cached eye and window before beginning the atlas camera
+(`0x6a9484`–`0x6a9551` / `0x6aaa1b`–`0x6aaae8`);
+it does not fit again to the current view. At the end of the
+tile loop the near/far restoration applies to the **source**
+camera, not the atlas camera (`0x6a9828`–`0x6a9859` /
+`0x6aadbf`–`0x6aadf0`). These rules describe mode 3, not the
+separate mode-2 shadow path.
+
+Radiance's projected profile implements the fresh-fit shape
+(with a minimum half-width of 1), but rebuilds its projected
+volumes from the current view. Its caster overlap also leaves
+the light-facing near plane open. Neither a fresh Vulkan
+volume nor its caster overlap therefore stands in for the
+retail dynamic tile's six-plane test. A retail comparison
+needs the per-tile refresh decision and the planes of the
+actual cached or newly fitted light camera, independently of
+Vulkan's caster overlap.
+
+The ordinary scene wrappers (`0x82c0d0` / `0x8637a0`) supply
+the fit's source camera and its movement reference as separate
+arguments (`0x82c226`–`0x82c23a` / `0x8638f6`–`0x86390a`).
+Field mode uses the selected actor pointer (`+0xfc` / `+0x110`
+in the respective player manager), then looks for an actor
+with lookup key zero, and returns the actor's `+0x44` XYZ or
+zero if neither exists. The fallback scans records and compares
+key `+0x6c`; it is not a request for roster index zero
+(`0x81e880`, `0x7fc9a0` / `0x851930`, `0x82c2c0`).
+Mode 2 uses the battle controller's stored vector
+(`0x798c70` / `0x79c6f0`), and mode 3 uses the camera frame's
+translation (`0x82c191`–`0x82c1be` / `0x863861`–`0x86388e`).
+In particular, an orbit in field mode can change the fit inputs
+without changing the reference used to decide whether to refit.
+
+The wrappers also set the force-refit countdown to one through
+`0x6a8f60` / `0x6aa4d0`. Cutscene entry and return to field
+do this on a mode transition in both titles. PAL5's battle
+branch sets it every wrapper invocation, *before* checking the
+previous mode (`0x82c13e`–`0x82c176`); Prequel does so only
+when the previous mode was not battle (`0x86382f`–`0x86384d`).
+These calls are separate from map/light/cache invalidation.
+
+The archived shadow-admission probe modeled that refresh decision and
+the independent six-plane test. It takes the source slice's eight corners and the
+current light frame as inputs; on reuse it takes only the
+cached eye and window, not the current source corners. It also
+models the wrapper's reference choice and title-specific forced
+refreshes separately from the tile cache. This is a reference
+model, not evidence of retail matrix bit parity or matched atlas depth.
+
+The removed field NPC shadow probe was a read-only runtime comparison.
+In interactive field play with the follow camera and a loaded party
+leader, it uses that actor's live translation as the reference and the
+port's camera optics and shadow-light direction to fit the first two
+tiles, the recurring pair observed in the Mingzhou capture. The
+second slice starts at the running near distance after tile zero,
+even when tile zero reuses its fit. Each tile caches its own fit
+and tests movement against its own fit depth.
+Leaving that eligible state clears the comparison cache. A modeled
+fit stands in for a valid static raster; the probe does not replace
+the native cache lifecycle or assume that the leader is the retail
+fallback actor in other modes. `PAL5 NPC shadow probe` debug rows
+compare the modeled sphere test for `tile` with the Vulkan non-indexed
+caster's cascade mask (bit zero is tile zero); info rows mark refits. It
+samples registered NPC body draws that reach caster bucketing, not
+retail opacity, packet lanes, Vulkan pre-bucket rejects, or depth
+pixels. Neither the probe nor its reported mask changes any draw list.
+
+A PAL5Q Mingzhou arrival replay (`2030fbde`), using the earlier
+tile-zero-only probe, produced one modeled
+tile-zero fit and 28,542 candidate observations. The modeled sphere
+never rejected an observation that Vulkan admitted to tile zero. The
+reverse disagreement occurred in 1,813 observations (15 unique
+logged mesh/object/sphere/mask tuples); Vulkan admitted every one
+of those observations to tiles one and two. Tuples are log values,
+not stable actor IDs, so these are not counts of distinct NPCs.
+The separately paused `actor_poses` snapshot attributed 94, 206,
+and 407 NPC mesh sections to tiles zero, one, and two respectively.
+This confirms the probe runs in gameplay and the capture preserves
+tile membership. It is not a retail match, an atlas-depth comparison,
+or a basis for enabling the sphere gate.
+
+The two-tile probe was replayed in an isolated PAL5Q Mingzhou arrival
+(`707a2cba`) with a paused `YSD2` capture. Neither modeled sphere
+rejected a candidate Vulkan admitted to the corresponding tile in
+15,925 observations per tile. The opposite disagreement occurred
+1,022 times on tile zero and 3,361 times on tile one (11 and 3 unique
+logged tuples respectively). These are repeated observations from
+preraster caster bucketing, not actor counts. The paused actor
+snapshot attributed 93/180/326 NPC mesh sections and 6/6/6 player
+mesh sections to the three Vulkan cascades. The three 1024-square
+depth layers contained 449,913/723,124/498,306 non-clear samples;
+all depths were finite and in `[0, 1]`. Actor attribution and depth
+come from the same paused interval, not a proven common submission.
+
+The submitted `YSD2` matrices also show why this is not a direct
+pixel comparison with archived retail frame 65,455. The depth
+directions agree to within 0.00001 degrees, but the port's first
+two half-widths are 368.386 and 920.963 world units, versus retail's
+410.414 and 1026.630 (about 10% narrower in the port). Their XY
+clip offsets differ as well. Matching the light direction alone
+does not match the sampled world footprint, and the archive still
+lacks direct actor ownership for these draws.
+
+A separate PAL5Q Mingzhou arrival replay captured rasterized depth in gameplay
+with the now-removed shadow-depth dump.
+The `mingzhou-depth-4803b09a` capture contains three 1024×1024
+layers, with 449,718, 723,052, and 498,484 non-clear texels;
+all samples were finite and in `[0, 1]`. Actor poses were captured
+in the same pause interval, not synchronized to the exact submitted
+frame. These are aggregate port depths from all casters, not an NPC
+coverage measurement or a match against the retail R32 atlas.
+
+For a matched comparison, the ordinary retail skin casters
+(`skinshadowmap*.vsh` with `shadowmap_r32*.psh`, identical in both
+installations) write projected clip Z into R32 color. Mode 3 uses a
+parallel light camera (`W = 1`), so the unbiased depth coordinate runs
+from zero at 10 light-view units to one at 3000. That is also the
+unbiased coordinate of Radiance's projected shadow volume after its
+Vulkan clip remap. This does **not** make aggregate depth texels
+interchangeable: the Vulkan depth attachment includes raster depth
+bias, ordinary retail rigid shaders add an uploaded depth offset,
+and the retail textured R32 skin path outputs `1.0` below raw alpha
+`0.4` (equality retains the projected depth). The shader writes the
+selected value to both R32 color and hardware depth, not just color.
+The second recurring pass in the Mingzhou trace restores `LESSEQUAL`
+before the caster draws (`139898774`), so below-cutoff fragments
+cannot replace a nearer stored depth in that pass.
+
+The retail mode-3 final atlas packs tiles left to right. The composite
+quad uses tile-local UVs and subtracts `0.5` from both screen
+coordinates for D3D9 pixel-center alignment; the X origin advances
+one tile width after each quad (PAL5 `0x6a8a80`–`0x6a8b50`,
+Prequel `0x6a9ff0`–`0x6aa0c0`). Match tile-local texel columns and
+rows, not the physical atlas row stride or an extra half-texel shift.
+Verify axis orientation against captured light transforms rather than
+flipping the dump by assumption. In the composite branch, sampler 0
+reads the recurring raster (`manager +0x150`) and sampler 1 the
+per-tile static raster (`+0x140 + 4 * tile`). Pixel slot `0x33`
+resolves to `shadowblend.psh`, which takes the smaller of the two red
+depth samples (PAL5 `0x6a9664`–`0x6a96f5`, Prequel
+`0x6aabfb`–`0x6aac8c`). The caster clear is white in both builds.
+For NPC coverage, capture the dynamic input before compositing and
+attribute the NPC caster draws separately. Compare the composited
+atlas only when both inputs and their fit histories match.
+
+The archived PAL5Q Mingzhou trace's frame 65,455 has two distinct
+pre-composite passes into the same recurring target (`0x6b1eec0`).
+Snapshot immediately after draw `139898704` or `139900940`, before
+the target changes to the composite atlas at `139898718` or
+`139900954`, respectively. The recurring target is cleared between
+them; sampling it only at the end of the frame loses the first
+pass. The two view/projection pairs are at `139896975`–`139896976`
+and `139898738`–`139898739`. They give half-widths of approximately
+410.414 and 1026.630 and the same 10..3000 light-depth interval.
+The retained call window has 138 and 170 indexed draws in the two
+passes; these are all recurring casters, not identified NPC draws.
+The D3D9 matrices use row vectors: transpose `view * projection`
+and negate its Y row for the YSD2 clip convention. Check raster
+pixel-center alignment separately. This frame is not pose- or
+camera-matched to the Yaobow Mingzhou arrival capture.
+
+Native D3D9 replay at those two draw calls produced 1024×1024
+8-bit grayscale previews with 33,757 and 166,979 nonwhite texels.
+These previews confirm that the snapshot points see different
+pre-composite contents, but quantization can turn depths near
+one into white. Treat them as previews, not inputs to a float
+depth diff.
+
+The stock Win32 apitrace 14.0 replayer preserves R32F when using
+`--snapshot-prefix=- --snapshot-format=PNM --call-nos` with those
+snapshot calls. Capture stdout as **binary** (for example via
+`Start-Process -RedirectStandardOutput`); named snapshots instead
+go through the PNG encoder. Its `Pf` stream contains a call-number
+comment, dimensions and a scale line before each tile. This build
+writes little-endian `f32` in image row order despite emitting a
+positive scale line. The two float tiles reproduce the previews
+within half an 8-bit level and contain 33,757 and 166,979 texels
+below clear depth, with minima of about 0.5467634 and 0.1809754.
+The files and same-call light matrices are preserved under
+`retail-mingzhou-shadow-65455`. These are still whole dynamic passes,
+not NPC-only coverage, and are not matched to a port pose.
+
+Shader creation disassembly and bound shader pointers identify 126
+first-joint draws in the first recurring pass (118 textured, 8
+untextured) and 134 in the second (123 textured, 11 untextured).
+An offline replay omitted only those indexed draws and read each
+target at the immediately following vertex-shader reset (`139898705`
+and `139900941`). In the first pass, 32,869 texels became clear and
+138 exposed a farther non-clear depth; in the second, 5,704 became
+clear and 21 exposed a farther depth. None became nearer. This
+measures what the two skin shader variants contribute to the
+recurring R32 surface in this frame, including overlap with other
+casters. It does not identify NPCs: players and other skinned
+casters can share the shaders, and NPC rigid companions need not
+use either variant. Do not use the omission counts as a culling
+target.
+
+For an attribution join within that frame, the retained D3D9
+calls record stream zero (buffer, offset, stride), index buffer,
+indexed draw parameters, and live vertex constants. Matching the
+whole `c6` shadow palette upload to `c23` on a visible shader that
+actually reads it, along with identical mesh bindings, links 30
+shadow draws per pass to the same set of 26 main-view calls.
+Only 15 draws per pass have one matching main-view call; passes
+such as split alpha can draw the same mesh and pose more than
+once. Between the two recurring passes, the same conservative
+mesh-and-palette key matches 124 of 126 draws in the first and
+128 of 134 in the second, with multiplicity retained. The trace
+join is in `retail-mingzhou-shadow-65455`. These are frame-local
+render identities, not actor handles. Absence of a match does
+not imply culling: the join does not cover changed mesh bindings,
+different palette layouts, or all visible shader variants.
+
+The model caster first queries model state slot 0 (`0x50b8b0` →
+`0x502390` / `0x50bfa0` → `0x502900`). The slot lookup reads
+state and pointers, not geometry. A nonnegative result selects
+the bit-2 branch; a negative result selects the bit-1 rigid
+fallback, so argument `3` allows either branch. The skin-packet
+branch rejects packet flag `0x10000` or calls
+`0x6ad3d0` / `0x6ae960` with `0.65f` (PAL5 `0x5067b8`,
+Prequel `0x506d5d`). This setup scalar is not the textured R32
+pixel shader's `0.4` alpha cutoff. The rigid routes, including
+bit 2 when no skin lead is present, choose collection `+0x44`
+when nonempty and `+0x28` otherwise. Both titles skip null
+atomics, any flags in `0x80000000 | 0x40000000 | 0x40000 |
+0x10000 | 0x3f`, and a nonnull atomic particle plugin slot
+(`0x4917c0`). The paired filter anchors are `0x50683c` /
+`0x506de1` for bit 2 and `0x506929` / `0x506ece` for bit 1.
+These are not the rules for the skin packet's rigid companion
+lane. Both skin-caster wrappers use the same packet lanes and
+order:
+
+| Packet list | Visit rule | Select the textured shader pair when |
+|---|---|---|
+| `+0x40` secondary | Replaces all ordinary lanes only if selector `+0x94` is nonzero **and** this list is nonempty. Prepare each member immediately before its draw; failed preparation returns from the callback, leaving earlier draws submitted. | `0x02000000` is set. |
+| `+0x2c` rigid companions | First ordinary lane. Compose the companion frame matrix at `+0x50` with the packet matrix at `+0x54` and use the rigid buffer draw. | `0x02000000` is set. |
+| `+0x18` material effects | Second ordinary lane. Skip when the first word of the atomic skin extension at plugin offset `+0x2c` is zero. | `0x02000000` is set and `0x1000` is clear. |
+| `+0x04` primary skin | Last ordinary lane. Apply the same nonzero extension-word gate. | `0x02000000` is set and shadow mode is `3`. |
+
+The paired entry anchors for these lanes are `0x6ad564` /
+`0x6aeaf4`, `0x6ad6f3` / `0x6aec83`, `0x6ad875` / `0x6aee05`,
+and `0x6ad9c0` / `0x6aef50`. The secondary preparation helper
+(`0x6ae160` / `0x6af6f0`) can build an instanced geometry resource
+if absent. This is not a posed visibility test, and it is not the
+color route's whole-list readiness check. The skinned lanes use
+the palette draw (`0x6b0d20` / `0x6b22b0`); the rigid companion
+uses `0x6b0f40` / `0x6b24d0` and does not upload a bone palette.
+In every lane the raw `0x02000000` bit controls whether the draw
+helper binds a section texture, even when the branch selects the
+untextured shader pair. Do not equate that binding with alpha
+testing or flatten the lanes into one flag check.
+
+Vertex shader table entries 2 and 3 are `skinshadowmap.vsh` and
+`skinshadowmap_t.vsh`. Pixel base index is 2 in atlas mode 3
+(`shadowmap_r32.psh` / `shadowmap_r32_t.psh`) and 0 otherwise;
+the textured selection increments both indices. These names
+follow from the retail tables (PAL5 `0x9d78a8`, `0x9db8a8`;
+Prequel `0xa298a8`, `0xa2d8a8`). The skin draw uploads bone
+matrices starting at vertex register 6 (`0x6ae300` / `0x6af890`)
+and submits mesh sections to the device. The shipped caster
+vertex shaders use the first joint for positions. None of these
+packet lanes tests CPU-skinned vertex bounds to choose a caster.
+This does not remove Yaobow's separate cascade-AABB dependency
+or its CPU vertex-update fallback when a GPU caster is unsupported.
+
+There are two distinct shadow decisions in Yaobow. The early
+pose-work gate in `culling.rs` already uses `SkinBounds::posed`,
+which transforms cached per-joint bind boxes and covers both
+weighted color positions and first-joint shadow positions without
+a per-frame vertex scan. The envelope can also skip pose work in
+shadowless views if it misses the main view and every potential mirror.
+The mirror precheck includes the water clip height only for draws
+whose shaders (including any follow-up pass) use that clip. Unknown
+active cascade volumes keep eligible casters; surviving draws still
+use their existing per-object bounds. The later cascade lists prefer a
+separate caster bound: that same envelope for GPU first-joint
+casters, or a box from rewritten vertices for a CPU shadow pose.
+Only when there is no separate pose bound source do the lists
+fall back to the color AABB. An existing GPU fixture
+(`check_weighted_color_bounds_shadow_admission`) shows a cascade
+that accepts the envelope but rejects the exact weighted color
+box. It proves a possible membership difference, not a depth
+or image defect. Retain the cascade bound for each surviving
+caster after applying its independent retail admission. Vulkan's
+light-space overlap leaves the sun-facing side open; it is not
+the retail atlas camera's six-plane sphere gate.
+
+The mirror's sky update ends before the reflected world update
+starts. The latter begins on the reflected camera via
+`0x827145` → `0x7640f7` / `0x85d0f9` → `0x766027`; the ordinary
+begin handler sets the RenderWare current-camera slot. Before world
+submission, both titles negate the normal and offset of plane
+records 2 through 5 in that camera and leave records 0 and 1 alone
+(`0x82714d`–`0x82720e`, `0x85d101`–`0x85d1c2`). The NPC producer
+then reads this current camera (`0x7e85b7` / `0x8135a7`) for its
+ordinary sphere test. This is separate from the transformed raster
+clip plane installed immediately before the full-world producers
+(`0x827431` / `0x85d40d`). A reflected admission test therefore
+cannot reuse either the main-camera decision or a test of the
+unmodified camera planes.
+
+The reflected world uses the original far distance at quality 4
+and above, 75% at 3 and 50% at 2; Prequel state 4 restores the
+original distance regardless of quality (`0x8270b6`–`0x827141`,
+`0x85d05d`–`0x85d0f5`). The terrain branch starts at quality 2
+(`0x82720e`, `0x85d1d0`); the actor managers are called only in
+the full-world branch at quality 3 or higher (`0x82732e`,
+`0x85d2fd`). Prequel state 4 bypasses both gates. Both actor
+managers receive **zero** (`0x827451`–`0x827468`, `0x85d42d`–
+`0x85d444`); the main passes instead forward scene field `+0x16c`
+/ `+0x304`. The mirror dispatches props, tree batches, NPCs,
+players, and the sun before flushing; it does not call the main
+branch's two effect managers between actor dispatch and flush.
+
+The standard water wrappers call the reflected-world function at
+`0x73c1ed` → `0x826e60` / `0x73ddcd` → `0x85cde0`. Checking
+direct calls to the regular NPC and player color managers finds
+exactly the main and standard mirrored world sites in each binary:
+NPC `0x82246e`, `0x82745a` / `0x857381`, `0x85d436`; player
+`0x822484`, `0x827468` / `0x857397`, `0x85d444`. This bounds the
+ordinary manager route; it does not rule out direct model draws
+or indirect callbacks in other camera passes.
+
+The first late main effect manager is not part of the role or
+tree producer. At `0x822495`–`0x8224c6` /
+`0x8573a8`–`0x8573d9`, one branch walks the full live effect list
+and the other walks only definition type 7 (`0x675310` /
+`0x676310` and `0x6754c0` / `0x6764c0`, respectively). Both
+send color opcode `3` via `0x6677e0` / `0x6686e0`.
+Type 3 dispatches color to `0x66a2a0` / `0x66b1e0`; it rejects
+instance state `+0x08` equal to `-1` or `2` and a nonzero byte at
+`+0x98`. It then visits model records (ordinary draw argument
+`0`, plus a separate wrapper for flagged records) before
+dispatching its effect children with opcode `3`. The type-4
+color route instead reaches `0x66a690` / `0x66b650`.
+The ordinary actor sphere does not gate entry into these effect
+managers. This does not qualify every effect or attachment.
+
+Player managers do not run the NPC sphere predicate before virtual
+`+0x80`. The normal zero-argument route calls one override actor
+when the manager slot is populated (`+0xfc` / `+0x110`); otherwise
+it dispatches in list order (`0x7fb6b9`–`0x7fb77e`,
+`0x82aee7`–`0x82b022`). Before that override check, Prequel
+scene state `0xd` takes a separate route: it updates up to four
+indexed actors without drawing them in that loop, then dispatches
+the selected actor, subject to the allowlist only for a nonzero
+argument (`0x82ad2c`–`0x82addd`). With a zero argument and no
+override, Prequel mode 2 draws the non-null actors from four
+indexed slots instead of traversing the normal roster
+(`0x82af1d`–`0x82af8e`). The nonzero-argument allowlist is a
+pointer-membership test (`0x827c20` / `0x85dce0`), not a frustum
+test. The player virtual callbacks and their effect/model gates
+must be considered separately from manager admission:
+
+- The player constructors install vtables `0x979638` /
+  `0x9c7b90` (`0x7f33ef` / `0x82118f`). Both inherit the model
+  setup slot `+0x54` and the model color submission slot `+0x20`
+  from the ordinary role. Their color overrides `+0x80`
+  (`0x7f3e70` / `0x821ce0`) first apply a mode-2 veto: PAL5's
+  player field `+0x54c` equals `3`, or Prequel's `+0x57c` is
+  greater than `3` and scene state is not `0xd`. If the effective
+  camera mode getter (`0x577180` / `0x577c00`) returns `1`, both
+  also skip the draw when the distance from the controller eye
+  to the actor position plus `(0, 30, 0)` is strictly below `20`.
+  The eye comes from the controller camera accessor
+  (`0x577010` → `0x5791d0` / `0x5779f0` → `0x579e20`), not
+  from the RenderWare current-camera slot. This is a separate
+  near-camera veto, not a reflected-frustum test or a posed bound.
+  At distance `20` it does not veto the draw. Surviving calls
+  enter the shared role `+0x80` body for the opacity gate and
+  model dispatch.
+- The player shadow managers (`0x7fb7a0` / `0x82b040`) dispatch
+  `+0x84` without a manager sphere test. Nonzero arguments filter
+  the roster by pointer allowlist; zero chooses the override
+  actor or the normal roster. Prequel does not repeat the color
+  manager's state-`0xd` or four-slot mode-2 dispatch here. The
+  player caster overrides (`0x7f4000` / `0x821e80`) apply the
+  mode-2 player-field veto before calling the shared role caster
+  (`0x7a7ac0` / `0x7ab830`). Unlike color, Prequel's shadow veto
+  has no state-`0xd` exception. There is no near-camera veto in
+  either caster override. The body route therefore uses a single
+  atlas-camera sphere test in the shared role caster, rather than
+  the NPC route's pair of tests.
+- Both player overrides can submit combat-object weapon models
+  independently of the result of the shared body call. Color
+  checks the player byte at `+0x4dc` / `+0x50c` and passes actor
+  opacity to the helper (`0x81ba00` / `0x84ea70`). Shadow
+  additionally promotes the `f32` opacity to `f64` and compares
+  it strictly above the double constant `0.2` before calling
+  `0x81bab0` / `0x84eb20`. The stored `f32` representation of
+  `0.2` is above that double threshold. When weapon visibility
+  at combat-object `+0x2c78` is nonzero, the shadow helper submits
+  either non-null model (`+0x04`, then `+0x163c`) as argument `3`
+  to the ordinary model caster. It does not repeat the body sphere
+  test. The color helper submits the same models with argument `0`
+  and also dispatches their attached lists. Do not remove weapon
+  candidates just because the body's opacity or sphere test failed;
+  the weapon model and attached-list gates are separate.
+
+The tree producer called by the mirror (`0x56f330` / `0x56fa80`)
+is not a generic actor-effect draw. Its color shaders are
+`tree.vsh` or `treelod.vsh` and `tree.psh`; the separate atlas
+producer (`0x56ff70` / `0x5706c0`) uses `tree_shadow.vsh` or
+`treelod_shadow.vsh` and `tree_shadow.psh`. Both producers read
+the current RenderWare camera (`0x56f37f`, `0x56ffbf` /
+`0x56facf`, `0x57070f`) and share the tree-group admission helper
+(`0x56de70` / `0x56e5c0`). It takes the sphere directly from
+group `+0x04`, requires positive counts at `+0x5c` and `+0x16d0`,
+and calls the six-plane camera test. Before this helper the
+producers check distinct configuration fields: `+0x308` for
+color and `+0x30c` for shadow. Color enables the helper's
+distance/intersection branch, which updates cached fields
+`+0x16e0` and `+0x16d8` without changing the positive admission
+result. Shadow passes zero to skip that branch. The batches
+reach indexed device draws directly (`0x56fdc8`, `0x570717` /
+`0x570518`, `0x570e67` → `0x46ba00`); they do not pass through
+the actor skin caster. Keep their membership separate from
+skinned actors and from script-managed effects.
+
+Prequel has a separate, scene-byte-gated effect shadow hook
+before NPCs and players (`0x85cd47`–`0x85cd61`, scene `+0xa5`).
+Scene setup clears the byte (`0x85484c`); dispatch case `0x11`
+sets it only when its value argument equals `1` and otherwise
+clears it (`0x7b4905`–`0x7b492b`).
+PAL5 does not make this call at the corresponding phase-2 spot
+(`0x826de7` onward). Prequel `0x676670` walks live effect
+instances in list order and sends opcode `0x3e7` to those whose
+definition type is 7. That opcode's type-7 branch
+(`0x668fef`–`0x66900c`) walks the composite's child list and
+redispatches by each child's definition type (`0x680950`).
+The type-3 branch calls `0x66b320`, which traverses model
+children and submits each to the model caster with argument `3`
+(`0x670ea0` → `0x506ce0`). The shadow entry walks the model
+records without applying type 3's color state/byte veto or
+dispatching its color-only child list. It can reach the same
+skin packet caster as the player body without going through a
+player or NPC sphere test. It is not evidence that every effect casts,
+or that the whole effect list should be attached to a role's
+visibility decision.
 
 The persistent NPC roster and the temporary draw list are distinct.
 The common factory appends to the persistent roster only after actor
@@ -4595,9 +5683,9 @@ or placement rejects the entire stream instead of substituting a posed
 bound or carrying partial key writes to another view.
 The handoff is available by default without a probe or environment
 switch. No production publisher is registered yet, so normal scenes
-retain their existing draw order and CPU skin/bounds work. Qualifying
-retail visibility and reflection admission is separate from applying
-the main-view ordering hook.
+do not use the retail queue permutation. Qualifying retail visibility
+and reflection admission is separate from applying the main-view
+ordering hook.
 
 The PAL5/PAL5Q queue can project its drain onto that handoff by
 live entity identity and render-object index. Empty payloads
@@ -4611,6 +5699,12 @@ world matrix agrees with the live container matrix. It takes
 the translation from that matrix, never from posed vertices,
 asset names, or actor IDs. Other placement paths remain
 unqualified.
+
+Ordinary split-alpha weighted draws in the main view now use that
+qualified packet point with Vulkan's existing distance comparator.
+Unqualified draws, auxiliary views, and the explicit Shushan centroid
+control retain the centroid. Water selection and visibility are
+unchanged, so this does not remove the posed-bounds scan yet.
 
 A separate indoor Shushan capture traced three sorted rigid atomics to
 geometries 4–6 of `Model\BuildingP5\shinei\shushan\jz_shienei_shusanjingge.dff`.
@@ -6328,8 +7422,9 @@ At quality 2 or above, the planar pass also collects supported opaque
 and cutout objects outside the main frustum but inside the mirrored
 frustum, subject to the tier's terrain/world filter. It appends them
 to the regular reflection buckets without admitting them to the main
-view. Transparent skin replay and original refraction/shading remain
-unimplemented. Defaults and PAL5Q behavior are unchanged.
+view. Scope alone does not enable transparent skin replay; original
+refraction/shading remain unchanged. Defaults and PAL5Q behavior are
+unchanged.
 The staged Shenjiang flag-on capture (`32288e79`) reported nonzero
 mirror-only staging; the flag-off control (`fcce943b`) reported none.
 A Vulkan fixture checks that a cutout rejected by the main view reaches
@@ -6681,10 +7776,9 @@ at CPU-bound Mingzhou independently of the scalar bounds scan. It does
 not replace the capped Shushan evidence or qualify a global default
 across both titles.
 
-`RADIANCE_BENCHMARK_IMMEDIATE_PRESENT=1` explicitly selects Vulkan
-`IMMEDIATE` presentation for throughput experiments. It can tear and
-fails at startup if the surface does not support it; without the flag,
-normal mailbox/FIFO selection is unchanged. With immediate presentation
+The now-removed benchmark override explicitly selected Vulkan
+`IMMEDIATE` presentation for throughput experiments. Production uses
+normal mailbox/FIFO selection. With immediate presentation
 confirmed, Shushan plaza tree off/on/on/off (`7250adb5`, `907c76af`,
 `740bb89c`, `2015fead`) measured **62.39 / 64.02 / 65.64 / 65.61 FPS**
 and **4.263 / 4.097 / 3.994 / 4.086 ms/frame** in bucketing. Both enabled
@@ -6949,9 +8043,16 @@ producer bounds cache, so it must not begin publishing reusable rigid
 bounds as part of this optimization.
 
 The consumer audit distinguishes the per-palette scan result from
-per-view admission. `set_weighted_skin` publishes both the local AABB
-and its midpoint, once per applied color palette revision. Current
-Vulkan reads fall into three groups:
+per-view admission. The weighted split-alpha path now retains the
+applied GPU palette and computes its exact local AABB and midpoint on
+the first read of either value. Both reads share the same result for
+that pose. Publishing another pose invalidates the result, and a CPU
+vertex update replaces it with the CPU-derived bounds. A deferred
+atomic with supplied admission no longer forces an unused bounds
+read in the Vulkan candidate loop. Ordinary per-draw culling still
+requests exact bounds; no envelope has replaced those decisions or
+changed public bounds metadata. Current Vulkan reads fall into three
+groups:
 
 | Consumer | Requirement for a future scan bypass |
 |---|---|
@@ -6970,11 +8071,374 @@ ambiguous. For the live caster prerequisite, setting
 `RADIANCE_CPU_SHADOW_SKINNING` alone is not a fallback control:
 the CPU first-joint path publishes a separate shadow bound too.
 Verify that an eligible live caster actually reaches the cascade
-test without either shadow-bound source. No current render path
-is changed by this audit.
+test without either shadow-bound source. The lazy publication changes
+when the exact scan runs, not which bounds an existing consumer reads.
 
-`RADIANCE_SKIN_BOUNDS_BRACKET=1` logs main-frustum verdicts when the
-frustum changes. For deferred skin in an active mirror, it also logs
+The first Vulkan admission trial used a switch that is no longer needed.
+For qualified pending weighted split-alpha bounds, the main
+frustum may reject from the envelope without resolving exact bounds.
+A mirror-only candidate carries that envelope to the selected mirror;
+its frustum and clip height are tested independently. An ambiguous
+result resolves exact bounds, and an admitted mirror capture still
+records the exact box. Shadow selection requests color bounds only
+when no separate caster source exists, not when a separate source
+exists with unknown bounds. PAL5's frame planner does not read candidate
+geometry. In ordinary main views with a resolved skin packet sort point,
+the planner can use the existing order without an exact centroid or
+box. These draws still test mirror admission independently and resolve
+exact bounds on an ambiguous mirror result. Captures, auxiliary views,
+and materials that sample lights at the centroid retain their exact
+metadata. The trial compared `mesh.skin_alpha_sort_bounds_ns` calls
+and `mesh.skin_alpha_bounds_scanned_vertices`; the vertex counter
+counts the deduplicated path's inputs, and
+`mesh.skin_alpha_bounds_deferred_main` counts draws whose main metadata
+did not request an exact scan.
+
+`mesh.skin_alpha_scan.*` attributes each materialized pose to the first
+exact bounds or centroid consumer. Cached reads don't count again, so
+the sum of those counters matches `mesh.skin_alpha_sort_bounds_ns`
+calls. Later consumers of the same bounds aren't attributed separately.
+
+An isolated PAL5Q Mingzhou arrival A/B/A
+(`4b9a482a` / `9c1ad544` / `78ef3902`) held the same follow-camera eye
+and target across all three samples. With the combined proof trial on,
+exact split-alpha scans fell from about 60.25 to 8.91 per frame and
+processed vertices from about 129,855 to 13,620 per frame (89.5% fewer).
+Scan time fell from 0.868–0.878 to 0.093 ms/frame, and about 5.69
+main candidates per frame deferred their geometry metadata. The
+final transparent draw count was 25 in each sample. These were live
+samples, not matched-animation or pixel-parity captures, and predate
+the scoped rollout.
+
+In a follow-up live proof sample at the same Mingzhou camera
+(`5755cb62`), the first-reader counters accounted for all 3,501 scans
+over 390 frames: 2,022 in mirror admission (5.18/frame, 58%) and 1,479
+in the main frustum test (3.79/frame, 42%). There were no first reads
+for an unavailable sort point, other main metadata, or shadow caster
+bounds in that interval. The control (`39fe3252`) attributed all
+25,418 scans over 425 frames to eager bounds reads. Tighter conservative
+visibility proofs now address the measured residual more directly than
+expanding sort-point or shadow coverage at this camera.
+
+With the bounds proof enabled, the experimental witness tried a
+second admission test when the outer envelope straddles a view plane or
+the reflection clip plane. An AABB from at most 16 actual posed vertices
+is contained in the exact posed AABB. If the sampled box passes the view's
+same frustum and clip tests, the full box must pass too; a rejected sample gives
+no conclusion and still uses the full scan. This does not substitute
+sampled bounds or a sampled centroid for exact draw metadata or shadow
+bounds. Unsupported or nonfinite inputs also keep the exact path.
+
+In matched-camera live Mingzhou runs, adding the witness (`c0e0835d`)
+to the outer proof alone (`5450e88c`) cut full scans from 8.82 to 1.34
+per frame (85% fewer). The remaining scans were 0.30 main and 1.03
+mirror per frame. Full scans processed about 4,302 vertices per frame
+versus 13,789 with the outer proof alone. Witness attempts processed at
+most another 157 per frame. The measured scan plus witness timers
+totaled about 0.045 ms/frame, versus 0.098 ms/frame for the full scans
+with the outer proof alone. These are CPU timings for the named
+operations, not whole-frame or FPS measurements.
+
+All 12 held Mingzhou pairs (`3efeeca8`) matched final pixels and
+ordered signatures with reflections active; 11 recorded successful
+witness tests. Eight PAL5 Shenjiang pairs (`2f54c714`) also matched,
+but none recorded a successful witness at the original camera.
+A 38-angle Shenjiang sweep (`43538cdd`) kept reflections active in
+every pair and exercised successful witnesses at 11 angles. All 11
+matched the exact control in final pixels and ordered signatures.
+The signatures also matched at the other angles. Two angles with no
+successful witness had screen-pixel differences within a single mode,
+so those images are not stable visual controls. A focused repeat
+(`afbb0278`) matched all eight witness-active pairs; an exact-only
+control (`c12a42ac`) reproduced intermittent screen-pixel changes at
+three of 12 comparisons without either bounds proof. The Vulkan
+screenshot helper reads the last swapchain image after presenting it,
+without reacquiring it. This violates the
+[Vulkan presentation lifetime rule](https://docs.vulkan.org/refpages/latest/refpages/source/vkQueuePresentKHR.html)
+and makes screenshot readback a candidate source of the instability,
+not an established cause. The witness was removed before rollout.
+
+A follow-up diagnostic copied the rendered swapchain image before
+presentation, while the application still owned it, and compared the
+raw RGBA bytes. Four of 12 exact-only Shenjiang comparisons
+(`13a7a447`) still differed in RGB near the top edge; alpha, camera,
+and ordered signatures agreed. Invalid post-present readback therefore
+isn't required to reproduce this Shenjiang fluctuation. The same
+pre-present capture matched in all eight witness-active Shenjiang
+comparisons (`c331e003`) and all 11 witness-active Mingzhou
+comparisons (`a44cdc21`), with reflections active throughout. The
+diagnostic did not change normal screenshot handling.
+
+Disabling debug camera mode was not a HUD-only control: it restored the
+gameplay camera and changed the draw signatures (`e48bb99e`, `98480b61`).
+The gameplay view was stable in those captures, but this does not isolate
+the overlay as the cause of the fluctuation.
+
+The HUD-only control (`01a0db37`) left debug camera mode, the paused
+simulation, and both disabled bounds proofs unchanged. With reflections
+active, 24 comparisons across four held views retained identical
+camera and ordered draw/instance signatures between HUD phases.
+Repeated pre-present frames varied in 6 of 24 HUD-visible pairs and
+5 of 24 HUD-hidden pairs. Both modes showed RGB-only changes in the
+same top-edge region, at the same camera angle. The overlay is not
+required to reproduce the drift. The next discriminator is to compare
+the actual scene and reflection targets, tagging frames by in-flight
+slot and acquired image rather than comparing final color alone.
+
+The exact-only target replay `62328b46` at the reproducible Shenjiang
+yaw captured 64 rendered frames before presentation. Across 48
+held-pose comparisons, the planar reflection color matched every
+time. Final RGB varied in 38 comparisons: the offscreen scene color
+also changed in 28, while all 10 other differences appeared only in
+final color. Both patterns occurred even with the same in-flight slot
+and swapchain image. For example, frames 28 and 29 had identical
+scene and reflection targets but 465 changed final pixels near the
+top edge. The planar reflection raster is not the source of the
+observed differences; neither scene-only nor final-only evidence is
+sufficient to explain all of them. The diagnostic sampled scene color
+after command execution, not immediately after each draw, and did not
+capture bloom/light-scatter intermediates or depth.
+
+The follow-up `fa4b02d5` read both bloom ping-pong targets from the
+same exact-only Shenjiang frames as scene and final color. In 36
+held comparisons, 25 pairs changed in all four targets, eight matched
+in all four, and three changed only in final color. No comparison
+with identical scene color differed in either stored bloom target.
+The three final-only cases therefore are not explained by different
+stored bloom pixels; bloom can still spread changes already present
+in the scene. Light scatter, depth, and the inputs used at the moment
+of fullscreen composition were not independently captured.
+
+Two exact-only follow-ups (`7cedb00c`, `7fa4d69f`) captured light
+scatter's source and radial output plus all three rendered shadow
+layers and their matrices. Across 78 held comparisons the shadow
+captures matched byte-for-byte. Of the 50 final-color differences,
+30 also changed scene and scatter, 13 changed scene only among those
+inputs, and seven changed both scatter targets while scene color
+matched. In one of the seven, 12 changed pixels at the scatter-source
+edge spread into 26 radial pixels and 418 final pixels along the
+same top edge. This places the final-only drift upstream of the
+final composite, in the scatter input in those cases. The scatter
+source reuses the main scene depth and redraws sky/sun objects;
+the current evidence does not distinguish depth variation from
+source draw variation.
+
+Replay `9c050b03` copied the actual main D32 depth attachment in the
+render command buffer immediately before light scatter loaded it.
+Of 39 held comparisons, 15 matched all captured targets; 10 changed
+in depth and final color, nine changed in the scatter source and
+final color despite identical depth, and five changed in all three.
+In same-slot, same-image frames 16 and 17, depth matched byte-for-byte
+but ten scatter-source pixels and 121 final pixels changed. Depth
+variation is therefore not required for scatter-source drift. The
+remaining scatter-specific check is to distinguish the sky and sun
+draws and their inputs; depth variation is a separate observed
+symptom that should be traced to the scene pass.
+
+The scatter split `aa0f6e7c` found two sky draws and no sun draws at
+the Shenjiang camera. Its sky-only source reproduced the same
+top-edge change. A second split (`4797e3e9`) submitted each sky draw
+alone or both together, without changing the main scene or its depth
+settings. The first sky draw alone reproduced the drift in 10 of 24
+repeat pairs; the second alone matched in all 24. Both together
+drifted in 10 of 24, within the same two small pixel groups. The
+scene loaded skybox asset 2018 (`_skybox_jiming.dff`). Runtime
+submission order differs from authored batch order: the first scatter
+draw is batch 1 (`skybox_mijing`, 324 indices), followed by batch 0
+(`skybox_mijing_ding`, 48 indices).
+
+Replay `603fa8e6` recorded draw inputs on the same frames as the
+pre-present source capture. All 48 repeat pairs matched in camera and
+projection bits, viewport, scatter constants, instance fingerprints,
+material and UV parameters, texture selection, and vertex/index buffer
+handles. Nevertheless 26 pairs drifted, including four using the same
+swapchain image. Every changed pixel switched between black and a sky
+color. In the earlier `9c050b03` replay, the stored D32 value at every
+changing scatter-source pixel was identical across the pair (140 pixel
+comparisons, all with non-clear depth), even when depth changed elsewhere.
+
+Replacing `LESS_OR_EQUAL` with `ALWAYS` **only** in the scatter-source
+pipeline (`f56acfa0`) eliminated repeat drift in all 48 pairs. Restoring
+the ordinary comparison in the same binary (`fe94a957`) brought it back
+in 10 of 24. The bypass also changed source output in all 96 captures
+compared with their same-camera baseline captures; it is not a fix.
+These controls implicate the scatter depth-test path without establishing
+why its acceptance changes on equal stored depth. The depth test and
+normal game rendering are unchanged, and the separate scene drift
+remains open.
+
+Replay `d53a94c6` kept `LESS_OR_EQUAL` and the loaded scene depth, but
+substituted a scatter-only fragment shader that writes `gl_FragCoord.z`
+to `gl_FragDepth`. The variant's SPIR-V declares `DepthReplacing` and
+not `EarlyFragmentTests`. The source matched in all 40 held repeat
+pairs, versus drift in 17 of 24 with the original shader in the same
+binary (`25b6775e`). A separate control kept the original shader and
+used a global all-commands memory barrier before the scatter render
+pass; drift still occurred in 19 of 32 repeat pairs (`49fc7493`).
+These results favor investigating the raster depth-test path over
+simply widening the existing pre-pass barrier. They do not identify
+the exact Vulkan or driver mechanism.
+
+Neither diagnostic is suitable to ship as-is. Same-camera comparisons
+across launches showed absolute source differences even between the
+two original-shader controls, so they cannot establish whether the
+explicit-depth variant preserves occlusion. The next comparison needs
+both source paths against the same main-scene depth in one frame,
+with a fragment-depth reference in the affected region. No shader,
+barrier, or bounds-default change was retained.
+
+With both proofs enabled, the Mingzhou arrival census `e43cc654`
+accounted for 497 mirror-triggered exact scans over 452 frames. The
+exact test rejected 461 at the reflected frustum, rejected none at the
+water clip, and admitted 36. No mirror-triggered scans in this sample
+were left over for metadata or packet staging. The priority at this
+camera is a tighter conservative rejection bound, not a denser
+admission sample or a different water clip.
+
+The DFF loader gives every material group in an atomic the full vertex
+array and the same skin weights, or compacts a group before constructing
+its own single-geometry mesh. Exact weighted bounds cover the whole
+array, not just vertices referenced by that draw's indices. Merely
+moving the existing envelope builder to per-geometry scope therefore
+would not tighten the DFF bound without changing exact admission
+semantics.
+
+A diagnostic replay (`52b6064b`) also excluded first-joint-only
+shadow positions from the candidate color envelope while retaining the
+same weighted positions. It covered all 485 mirror-triggered scans
+over 463 frames, with no containment escapes, but resolved none of
+them (468 frustum rejections, 17 admissions by the exact path).
+Computing the extra envelopes cost about 0.052 ms/frame versus
+0.027 ms/frame for all remaining exact scans. The diagnostic was
+removed; a follow-up must tighten the weighted bound itself and
+avoid paying for a second envelope on every pose.
+
+For the rollout gate, a live PAL5Q Mingzhou arrival replay (`a519b360`)
+compared decisive proof results with a full weighted vertex scan on the
+same pose, without updating the production bounds cache or taking
+screenshots during measurement. Over 445 frames, all 26,501 main-view
+and 26,017 mirror decisions agreed with the exact tests. The run counted
+3,575 witness admissions and 635 normal fallback scans. This qualifies
+the sampled main and mirror bounds decisions, not retail pass membership
+or a shadow proof: shadow still uses its existing bounds path. An earlier
+held camera sweep matched the draw signatures but exercised no decisive
+proofs in the sampled windows, so it is not counted as coverage.
+
+A live camera sweep (`706d8233`) then covered 13 Mingzhou orientations
+with reflection and shadow passes active throughout. The non-mutating
+exact check agreed with 10,358 decisive main proofs and 10,046 decisive
+mirror proofs (1,748 for main-visible candidates and 8,298 for the
+mirror-only staging path). Thirty main draw identities and two in each
+mirror route switched between stable exact admission and rejection
+across the sampled orientations. All exercised a decisive proof.
+The 221 exact fallbacks are not counted as decisive comparisons.
+
+Original PAL5 yielded 4,057 matching main proofs in Shenjiang
+(`f031ed2f`), 4,204 with the scoped planar mirror enabled (`4209f353`),
+and 3,435 in Kuangfeng Mountain Road (`6029bcbf`). All three sampled
+admissions, not both sides of a boundary. Shenjiang rendered reflections
+in all 13 orientations in each run, but neither run exercised a
+weighted mirror proof. The original scoped mirror still excludes
+transparent skin replay; seeing a reflection does not qualify the
+retail quality-4 path. Kuangfeng had no active mirror in this sweep.
+These results do not change the PAL5 mirror qualification status.
+
+With the audit off, six 10-second live arrival windows used the same
+release executable and camera in exact/outer/witness/witness/outer/exact
+order (`a27657ea`, `f4e423db`, `538ceac6`, `17e408a5`, `5e6947e6`,
+`63df3698`). The paired ranges were:
+
+| Bounds mode | Full scans/frame | Scan + witness ms/frame | Bucket CPU ms/frame | Wall ms/frame | GPU ms/sample |
+|---|---:|---:|---:|---:|---:|
+| Exact | 59.81–59.84 | 0.826–0.840 | 6.43–6.46 | 22.06–22.27 | 3.86–3.88 |
+| Outer proof | 8.78–8.81 | 0.094–0.099 | 5.67–5.98 | 21.53–22.77 | 3.82–3.83 |
+| Outer proof + witness | 1.42–1.43 | 0.037–0.039 | 5.67–5.68 | 21.49–21.72 | 3.82–3.86 |
+
+Process CPU time per frame was 21.91–22.35 ms exact, 21.19–22.68 ms
+outer, and 21.25–21.31 ms with both. This shows a repeatable reduction
+in bucket work at that camera. Both witness windows improved wall time
+over both exact windows, but the outer-mode wall results overlapped both
+groups, and none of these short windows establishes a general FPS gain
+or a separately measurable witness-only frame-time gain.
+
+PAL5Q Shushan plaza supplied a second live exterior. At the fixed plaza
+camera, the independent same-pose exact comparison agreed with all
+113,092 decisive main and 113,092 decisive mirror proofs across 577
+frames (`80a36b60`), including 1,731 witness admissions. The audit
+did not resolve the production bounds cache; production made no full
+scans in that window. Reflection and shadow passes ran, but the audit
+did not check shadow admission or separate the two mirror staging
+routes. The fixed camera does not substitute for Mingzhou's live
+boundary sweep.
+
+Six 10-second Shushan timing windows in exact/outer/witness/witness/
+outer/exact order held the same camera and executable and disabled
+the proof audit and readbacks. With normal presentation
+(`e4c05910`, `4b8303c6`, `e5311764`, `766f5e4d`, `be963b6f`,
+`9296c0ce`), all modes rendered near 60 FPS despite lower CPU work
+with either proof. Repeating with confirmed immediate presentation
+(`c69e3b6f`, `37847b20`, `5da08629`, `c5f26059`, `eaed6054`,
+`e46751d1`) gave:
+
+| Bounds mode | Full scans/frame | Scan + witness ms/frame | Bucket CPU ms/frame | Process CPU ms/frame | Wall ms/frame | GPU ms/sample |
+|---|---:|---:|---:|---:|---:|---:|
+| Exact | 193.76–193.78 | 1.394–1.448 | 4.01–4.16 | 14.64–15.43 | 14.72–15.36 | 4.96–5.03 |
+| Outer proof | 3.00 | 0.018 | 2.70–2.74 | 13.57–13.74 | 13.86–13.89 | 4.93–5.03 |
+| Outer proof + witness | 0 | 0.003 | 2.51–2.65 | 12.70–13.47 | 12.94–13.69 | 5.01–5.03 |
+
+Both optimized modes reduced uncapped wall time relative to both
+exact runs, with no corresponding GPU time reduction. The outer
+proof accounts for almost all the directly measured scan savings;
+the witness eliminates the last three scans, but the small number
+of repeats and the spread of the witness runs do not establish its
+incremental whole-frame benefit. Mingzhou and Shushan support a scoped
+PAL5Q exterior rollout, not a title-wide or renderer-wide default.
+No defaults changed in this measurement; retain explicit opt-outs and
+exact fallbacks in any rollout. Original PAL5 transparent-skin mirror
+replay remains a separate parity gap.
+
+A held-pose proof/control harness kept the paused scene clock active
+without requesting diagnostic bounds, then compared the presented RGB
+pixels and ordered main, mirror, caster, and instance signatures in one
+process. PAL5 Kuangfeng Mountain Road (`ab5f6771`) was pixel-identical
+with nine verified main metadata deferrals per frame during the proof
+samples; two repeat launches matched at the same camera. The separate
+PAL5 Seven Palaces fixture loaded the map but did not settle its entry
+script, so it did not qualify a PAL5 mirror view. PAL5Q Mingzhou and
+Shushan plaza (`e5f4f8fe`) also matched
+exactly, with active reflection rendering and two and 193 verified
+deferrals per proof frame respectively. A second PAL5Q replay
+(`6b4c5d1a`) also matched both views. The return to proof mode was
+a drift control: the exact control had already populated the caches, so
+the resumed proof samples did not exercise metadata deferral.
+
+An earlier Mingzhou pose (`26dae5c1`) differed in 487 pixels confined to
+a 28-by-29 region despite equal draw and instance signatures. Comparing
+all four saved images shows that the two proof-on images differ from
+each other, as do the two proof-off images; each image matches one
+image in the other mode. The delta is not a repeatable difference
+between modes at that pose. Its cause is still unknown, and the proof
+stays opt-in pending further qualification.
+
+Two follow-up Mingzhou launches held the same camera and advanced the
+scene in fixed steps between 20 paused comparisons per launch. All 40
+proof-on/off pairs matched in final pixels and ordered draw/instance
+signatures; 38 pairs exercised main metadata deferral. In the first
+launch (`6795be82`), all three 1024-square directional depth layers
+and their matrices matched byte for byte within each pair, while the
+captured atlases differed across poses. The second launch (`dac8cbb0`)
+matched without the synchronous shadow readback, with the reflection
+pass active on both sides of every pair. Neither reproduced the
+screen-space fluctuation in `26dae5c1`.
+
+The PAL5 Shenjiang fixture (`shenjiangmijing4`, `485c9a1f`) supplied
+the missing active-reflection coverage. All 12 held comparisons matched
+final pixels and ordered signatures with the reflection pass active;
+11 exercised main metadata deferral. No reflection color attachment
+was captured separately.
+
+The removed bounds-bracket probe logged main-frustum verdicts when the
+frustum changed. For deferred skin in an active mirror, it also logged
 the mirrored frustum and clip-plane verdict alongside actual mirror
 list membership. It derives the envelope from the render object's
 already published weighted palette, so it can observe a new view
@@ -7007,11 +8471,11 @@ fixed clip plane, not a clip-height transition or a shadow result.
 Coarse admission proofs use the same plane arithmetic and inclusive
 boundaries as the exact tests. Nonfinite or reversed boxes, invalid
 clip or cascade parameters, and overflowing support evaluations leave
-the proof undecided. This changes only the diagnostic verdict; the
-renderer still computes exact bounds and uses them for admission.
+the proof undecided. An undecided production test that needs geometry
+still resolves exact bounds.
 The rotated-cascade regression also checks decisive proofs against
 exact sub-boxes and requires fallback when those boxes disagree.
-The census and camera bracket now expand the current-palette envelope
+The former census and camera bracket expanded the current-palette envelope
 with the same per-object wind padding as the exact color box before
 comparing them. This is diagnostic only; it does not establish that
 the sampled retail packets use wind.

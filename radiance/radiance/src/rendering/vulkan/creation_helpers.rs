@@ -158,14 +158,6 @@ pub fn get_present_mode(
         surface_entry.get_physical_device_surface_present_modes(physical_device, surface)?
     };
 
-    if std::env::var_os("RADIANCE_BENCHMARK_IMMEDIATE_PRESENT").is_some_and(|v| v == "1") {
-        if !present_modes.contains(&PresentModeKHR::IMMEDIATE) {
-            return Err("Vulkan surface does not support immediate benchmark presentation".into());
-        }
-        log::info!("Vulkan benchmark: using immediate presentation");
-        return Ok(PresentModeKHR::IMMEDIATE);
-    }
-
     if present_modes.len() == 0 {
         return Err(VulkanBackendError::NoSurfacePresentModeSupported)?;
     }

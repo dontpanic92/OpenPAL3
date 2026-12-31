@@ -10,16 +10,20 @@
 use crosscom::ComRc;
 use radiance::comdef::{IEntity, IEntityExt, IStaticMeshComponent};
 use radiance::components::mesh::StaticMeshComponent;
+use radiance::math::BoundingSphere;
 use radiance::rendering::{
     ImmediatePacketMember, MainImmediateProbe, MainTransparentDraw, ReflectionImmediateProbe,
     ReflectionImmediateSectionsProbe, ReflectionPacketProbe, ReflectionSectionRaster,
     TransparentPacketMember, TransparentPacketNeighborProbe, TransparentPacketProbe,
 };
-use radiance::scene::{Camera, CoreEntity, CoreScene, SceneLighting};
-use std::{cell::RefCell, rc::Rc};
+use radiance::scene::{Camera, CoreEntity, CoreScene, Frustum, SceneLighting};
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    rc::Rc,
+};
 
 use super::alpha_queue::{AlphaQueue, LiveSortKey, MainAlphaStream, SortKey, rigid_sort_point};
-use crate::loaders::dff::{Pal5SkinAtomicSource, Pal5SkinSectionSource};
+use crate::loaders::dff::{Pal5ActorAdmissionSphere, Pal5SkinAtomicSource, Pal5SkinSectionSource};
 
 /// Lighting overrides for PAL5 scenes without sun shadows (e.g. retail PAL5).
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -102,10 +106,15 @@ pub fn set_gloss_specular(lighting: &mut SceneLighting, specular: f32) {
 pub struct Pal5ScenePreparer {
     inner: std::rc::Rc<dyn radiance::rendering::ScenePreparer>,
     main_alpha_source: RefCell<Option<Rc<MainAlphaSource>>>,
+    scan_free_exterior: bool,
+    ordinary_field_npc_view: Cell<bool>,
+    field_player_controller_eye: Cell<Option<[f32; 3]>>,
+    prequel_player_mirror_enabled: bool,
     has_static_map_props: bool,
     half_size_planar_reflection: bool,
     reflect_before_shadows: bool,
     scoped_planar_reflection: bool,
+    planar_skin_replay: bool,
     planar_refraction_snapshot: bool,
     shenjiang_replay_probe: bool,
     shenjiang_mirror_probe: bool,
@@ -202,7 +211,188 @@ pub fn mark_shushan_immediate_npc(npc: &ComRc<IEntity>) {
     }
 }
 
+struct FieldNpcBody {
+    sphere: Rc<Pal5ActorAdmissionSphere>,
+    zero_argument_exception: bool,
+}
+
+struct FieldPlayerBody {
+    translated_root: bool,
+}
+
+struct PlacedPropReflectionVeto;
+
+pub(super) fn register_placed_prop_reflection(model: &ComRc<IEntity>, veto: u32) {
+    if veto != 0 {
+        let marker = Rc::new(PlacedPropReflectionVeto);
+        // This is the freshly loaded model tree, before mounting separate models or effects.
+        let mut pending = vec![model.clone()];
+        while let Some(node) = pending.pop() {
+            pending.extend(node.children());
+            node.inner::<CoreEntity>()
+                .set_user_data(Some(marker.clone()));
+        }
+    }
+}
+
+fn placed_prop_reflection_admits(entity: &CoreEntity) -> bool {
+    entity.user_data::<PlacedPropReflectionVeto>().is_none()
+}
+
+pub(super) fn register_placed_prop_inputs(
+    model: &ComRc<IEntity>,
+    inputs: super::placed_prop::PlacedPropInputs,
+    partition: Option<(Rc<OnceCell<Vec<BoundingSphere>>>, usize)>,
+) {
+    log::trace!(
+        "PAL5 placed prop '{}': cached sphere {:?}, packet sort point {:?}",
+        model.name(),
+        inputs.sphere,
+        inputs.sort_point.translation()
+    );
+    model
+        .inner::<CoreEntity>()
+        .set_user_data(Some(Rc::new(inputs)));
+    if let Some((tree, partition)) = partition {
+        mark_owned_skin_clump(
+            model,
+            None,
+            PlacedPropMain {
+                tree,
+                partition,
+                inputs,
+                placement_version: model.transform().borrow().version(),
+            },
+        );
+    }
+}
+
+struct PlacedPropMain {
+    tree: Rc<OnceCell<Vec<BoundingSphere>>>,
+    partition: usize,
+    inputs: super::placed_prop::PlacedPropInputs,
+    placement_version: u64,
+}
+
+impl PlacedPropMain {
+    fn for_draw(draw: &ComRc<IEntity>) -> Option<Rc<Self>> {
+        let entity = draw.inner::<CoreEntity>();
+        let route = entity.user_data::<Self>()?;
+        route.tree.get()?;
+        let source = entity.user_data::<Pal5SkinAtomicSource>()?;
+        let placement = source.clump.placement.as_ref()?;
+        let container = placement.container.upgrade()?;
+        (container.try_borrow().ok()?.version() == route.placement_version).then_some(route)
+    }
+
+    fn admits(&self, frustum: &Frustum) -> Option<bool> {
+        let nodes = self.tree.get()?;
+        Some(
+            super::prop_tree::path_admits(nodes, self.partition, frustum)
+                && super::prop_tree::sphere_admits(self.inputs.sphere, frustum),
+        )
+    }
+}
+
+fn scan_free_exterior(game: crate::GameType, name: Option<&str>) -> bool {
+    matches!(
+        (game, name),
+        (crate::GameType::PAL5, Some("shenjiangmijing4"))
+            | (
+                crate::GameType::PAL5Q,
+                Some("mingzhou" | "shushan" | "shenjiangmijing3" | "shenjiangmijingxin")
+            )
+    )
+}
+
+pub fn register_pal5_field_player_body(player: &ComRc<IEntity>, game: crate::GameType) {
+    mark_owned_skin_clump(
+        player,
+        None,
+        FieldPlayerBody {
+            translated_root: game == crate::GameType::PAL5Q,
+        },
+    );
+}
+
+fn field_player_packet_point(draw: &ComRc<IEntity>) -> Option<[f32; 3]> {
+    let body = draw.inner::<CoreEntity>().user_data::<FieldPlayerBody>()?;
+    if body.translated_root {
+        Pal5SkinAtomicSource::live_field_player_point(draw)
+    } else {
+        Pal5SkinAtomicSource::live_packet_point(draw)
+    }
+}
+
+fn field_player_body_admission(draw: &ComRc<IEntity>, eye: [f32; 3]) -> Option<bool> {
+    let [x, y, z] = field_player_packet_point(draw)?;
+    let [dx, dy, dz] = [x - eye[0], y + 30. - eye[1], z - eye[2]];
+    let distance_sq = dx * dx + dy * dy + dz * dz;
+    // Outside the near-camera veto range, neither controller mode needs a frustum test.
+    (distance_sq.is_finite() && distance_sq >= 400.).then_some(true)
+}
+
+/// Register original skinned draws of a freshly loaded field NPC model.
+pub fn register_field_npc_body(npc: &ComRc<IEntity>, game: crate::GameType, model_id: i32) {
+    let Some(sphere) = npc
+        .inner::<CoreEntity>()
+        .user_data::<Pal5ActorAdmissionSphere>()
+    else {
+        return;
+    };
+    let zero_argument_exception =
+        game == crate::GameType::PAL5Q && matches!(model_id, 1288 | 12181..=12183);
+    mark_owned_skin_clump(
+        npc,
+        None,
+        FieldNpcBody {
+            sphere,
+            zero_argument_exception,
+        },
+    );
+}
+
+#[cfg(test)]
+fn field_npc_body_world_sphere(draw: &ComRc<IEntity>) -> Option<BoundingSphere> {
+    let body = draw.inner::<CoreEntity>().user_data::<FieldNpcBody>()?;
+    body.world_sphere(draw)
+}
+
+impl FieldNpcBody {
+    fn world_sphere(&self, draw: &ComRc<IEntity>) -> Option<BoundingSphere> {
+        let Pal5ActorAdmissionSphere(local) = *self.sphere;
+        let origin = Pal5SkinAtomicSource::live_packet_point(draw)?;
+        let center = std::array::from_fn(|i| origin[i] + local.center[i]);
+        center
+            .into_iter()
+            .all(f32::is_finite)
+            .then_some(BoundingSphere {
+                center,
+                radius: local.radius,
+            })
+    }
+}
+
+fn field_npc_ordinary_color_admits(draw: &ComRc<IEntity>, frustum: &Frustum) -> bool {
+    field_npc_sphere_admission(draw, frustum).unwrap_or(true)
+}
+
+fn field_npc_sphere_admission(draw: &ComRc<IEntity>, frustum: &Frustum) -> Option<bool> {
+    let sphere = draw
+        .inner::<CoreEntity>()
+        .user_data::<FieldNpcBody>()
+        .filter(|body| !body.zero_argument_exception)
+        .and_then(|body| body.world_sphere(draw))?;
+    // Radiance planes point inward. Retail rejects strictly outside the
+    // sphere; tangency survives. The independent water clip is not a sphere plane.
+    Some(super::prop_tree::sphere_admits(sphere, frustum))
+}
+
 fn mark_immediate_clump<T: 'static>(actor: &ComRc<IEntity>, atomics: usize, marker: T) {
+    mark_owned_skin_clump(actor, Some(atomics), marker);
+}
+
+fn mark_owned_skin_clump<T: 'static>(actor: &ComRc<IEntity>, atomics: Option<usize>, marker: T) {
     let container = actor.transform();
     let marker = std::rc::Rc::new(marker);
     let mut pending = actor.children();
@@ -213,7 +403,7 @@ fn mark_immediate_clump<T: 'static>(actor: &ComRc<IEntity>, atomics: usize, mark
             .user_data::<Pal5SkinAtomicSource>()
             .is_some_and(|source| {
                 source.clump.clump_index == 0
-                    && source.clump.atomics.len() == atomics
+                    && atomics.is_none_or(|count| source.clump.atomics.len() == count)
                     && source.clump.placement.as_ref().is_some_and(|placement| {
                         placement.container.as_ptr() == std::rc::Rc::as_ptr(&container)
                     })
@@ -527,6 +717,10 @@ impl Pal5ScenePreparer {
         let preparer = Rc::new(Self {
             inner,
             main_alpha_source: RefCell::new(None),
+            scan_free_exterior: scan_free_exterior(game, exterior_name),
+            ordinary_field_npc_view: Cell::new(false),
+            field_player_controller_eye: Cell::new(None),
+            prequel_player_mirror_enabled: game == crate::GameType::PAL5Q,
             has_static_map_props,
             half_size_planar_reflection: game == crate::GameType::PAL5
                 && std::env::var_os("YAOBOW_PAL5_HALF_REFLECTION").is_some_and(|v| v == "1"),
@@ -534,6 +728,8 @@ impl Pal5ScenePreparer {
                 && std::env::var_os("YAOBOW_PAL5_REFLECT_BEFORE_SHADOWS").is_some_and(|v| v == "1"),
             scoped_planar_reflection: game == crate::GameType::PAL5
                 && std::env::var_os("YAOBOW_PAL5_REFLECTION_SCOPE").is_some_and(|v| v == "1"),
+            planar_skin_replay: game == crate::GameType::PAL5
+                && std::env::var_os("YAOBOW_PAL5_PLANAR_SKIN_REPLAY").is_some_and(|v| v == "1"),
             planar_refraction_snapshot: game == crate::GameType::PAL5
                 && std::env::var_os("YAOBOW_PAL5_REFRACTION_SNAPSHOT").is_some_and(|v| v == "1"),
             shenjiang_replay_probe: game == crate::GameType::PAL5
@@ -579,6 +775,27 @@ impl Pal5ScenePreparer {
             .ok_or_else(|| anyhow::anyhow!("scene has no PAL5 presentation policy"))?;
         preparer.main_alpha_source.replace(source);
         Ok(())
+    }
+
+    /// Publish the live gameplay mode to the map's presentation policy.
+    pub fn set_ordinary_field_npc_view(scene: &CoreScene, ordinary: bool) {
+        if let Some(preparer) = scene
+            .user_data::<std::rc::Weak<Self>>()
+            .and_then(|preparer| preparer.upgrade())
+        {
+            preparer.ordinary_field_npc_view.set(ordinary);
+        }
+    }
+
+    /// Publish the gameplay eye, not the reflected or debug render eye.
+    pub fn set_field_player_controller_eye(scene: &CoreScene, eye: [f32; 3]) {
+        if let Some(preparer) = scene
+            .user_data::<std::rc::Weak<Self>>()
+            .and_then(|preparer| preparer.upgrade())
+            && preparer.scan_free_exterior
+        {
+            preparer.field_player_controller_eye.set(Some(eye));
+        }
     }
 }
 
@@ -716,6 +933,69 @@ impl radiance::rendering::ScenePreparer for Pal5ScenePreparer {
         self.inner.reorder_deferred_pass(pass, entries)
     }
 
+    fn main_transparent_sort_point(&self, entity: &ComRc<IEntity>) -> Option<[f32; 3]> {
+        if matches!(self.shushan_mixed_probe, Some(ShushanMixedKey::Centroid)) {
+            return self.inner.main_transparent_sort_point(entity);
+        }
+        if self.allows_deferred_transparent_bounds()
+            && self.main_immediate_probe().is_none()
+            && self.transparent_packet_probe().is_none()
+            && self.main_alpha_source.borrow().is_none()
+        {
+            if let Some(prop) = PlacedPropMain::for_draw(entity) {
+                return Some(prop.inputs.sort_point.translation());
+            }
+            if let Some(point) = field_player_packet_point(entity) {
+                return Some(point);
+            }
+        }
+        Pal5SkinAtomicSource::live_packet_point(entity)
+            .or_else(|| self.inner.main_transparent_sort_point(entity))
+    }
+
+    fn allows_deferred_transparent_bounds(&self) -> bool {
+        self.scan_free_exterior && self.ordinary_field_npc_view.get()
+    }
+
+    fn main_entity_gate(&self) -> Option<fn(&ComRc<IEntity>, &Frustum) -> bool> {
+        if self.allows_deferred_transparent_bounds()
+            && self.main_immediate_probe().is_none()
+            && self.transparent_packet_probe().is_none()
+            && self.main_alpha_source.borrow().is_none()
+        {
+            Some(field_npc_ordinary_color_admits)
+        } else {
+            self.inner.main_entity_gate()
+        }
+    }
+
+    fn deferred_skin_main_admission(
+        &self,
+        entity: &ComRc<IEntity>,
+        frustum: &Frustum,
+    ) -> Option<bool> {
+        if !self.allows_deferred_transparent_bounds()
+            || self.main_immediate_probe().is_some()
+            || self.transparent_packet_probe().is_some()
+            || self.main_alpha_source.borrow().is_some()
+        {
+            return None;
+        }
+        if let Some(prop) = PlacedPropMain::for_draw(entity) {
+            let result = prop.admits(frustum);
+            radiance::perf::count("mesh.skin_alpha_main_placed_prop_gate", 1);
+            return result;
+        }
+        if let Some(admits) = self
+            .field_player_controller_eye
+            .get()
+            .and_then(|eye| field_player_body_admission(entity, eye))
+        {
+            return Some(admits);
+        }
+        field_npc_sphere_admission(entity, frustum)
+    }
+
     fn main_transparent_order(
         &self,
         camera: &Camera,
@@ -772,7 +1052,7 @@ impl radiance::rendering::ScenePreparer for Pal5ScenePreparer {
                 }
             }
             WaterReflectionScope::Full => {
-                if harbor
+                if (harbor || self.planar_skin_replay)
                     && surface_role == SurfaceRole::DeferredSkin
                     && blend == BlendMode::AlphaBlend
                 {
@@ -802,6 +1082,44 @@ impl radiance::rendering::ScenePreparer for Pal5ScenePreparer {
             || program == PAL5_SKIN_LIT_PROGRAM.key()
             || is_pal5_skin_normal_lit(program)
             || self.inner.reflection_clips_program(program)
+    }
+
+    fn planar_reflection_source_gate(&self) -> Option<fn(&CoreEntity) -> bool> {
+        Some(placed_prop_reflection_admits)
+    }
+
+    fn reflection_entity_gate(&self) -> Option<fn(&ComRc<IEntity>, &Frustum) -> bool> {
+        if self.allows_deferred_transparent_bounds() {
+            Some(field_npc_ordinary_color_admits)
+        } else {
+            self.inner.reflection_entity_gate()
+        }
+    }
+
+    fn deferred_skin_reflection_admission(
+        &self,
+        harbor: bool,
+        entity: &ComRc<IEntity>,
+        frustum: &Frustum,
+    ) -> Option<bool> {
+        let planar_replay = self.scoped_planar_reflection && self.planar_skin_replay;
+        if !self.allows_deferred_transparent_bounds() || (!harbor && !planar_replay) {
+            return None;
+        }
+        let player_replay = if harbor {
+            self.prequel_player_mirror_enabled
+        } else {
+            planar_replay
+        };
+        if player_replay
+            && let Some(admits) = self
+                .field_player_controller_eye
+                .get()
+                .and_then(|eye| field_player_body_admission(entity, eye))
+        {
+            return Some(admits);
+        }
+        field_npc_sphere_admission(entity, frustum)
     }
 
     fn water_reflection_camera_policy(
@@ -851,14 +1169,159 @@ mod tests {
     use radiance::scene::WaterReflectionScope;
     use std::rc::Rc;
 
+    #[test]
+    fn field_npc_sphere_follows_owned_draws_but_not_attachments() {
+        use crate::loaders::dff::{
+            Pal5ClumpPlacementSource, Pal5ClumpRootSource, Pal5SkinClumpSource,
+        };
+        use radiance::math::{Mat44, Transform, Vec3};
+
+        let make_model = |name: &str| {
+            let model = CoreEntity::create(name.into(), true);
+            let root = CoreEntity::create("clump root".into(), true);
+            let draw = CoreEntity::create("skin draw".into(), true);
+            model.attach(root.clone());
+            root.attach(draw.clone());
+            draw.inner::<CoreEntity>()
+                .set_user_data(Some(Rc::new(Pal5SkinAtomicSource {
+                    clump: Rc::new(Pal5SkinClumpSource {
+                        clump_index: 0,
+                        atomics: Box::new([]),
+                        placement: Some(Pal5ClumpPlacementSource {
+                            container: Rc::downgrade(&model.transform()),
+                            root: Some(Pal5ClumpRootSource {
+                                frame_index: 0,
+                                authored_local: Mat44::new_identity(),
+                                current_local: Rc::downgrade(&root.transform()),
+                            }),
+                            skin_in_modelling_space: true,
+                        }),
+                    }),
+                    atomic_index: 0,
+                    frame_index: 0,
+                    geometry_index: 0,
+                })));
+            model
+                .inner::<CoreEntity>()
+                .set_user_data(Some(Rc::new(Pal5ActorAdmissionSphere(BoundingSphere {
+                    center: [2., 3., 4.],
+                    radius: 5.,
+                }))));
+            (model, draw)
+        };
+
+        let (npc, body) = make_model("NPC");
+        let (attachment, attached_draw) = make_model("attachment");
+        let (player, player_draw) = make_model("player");
+        npc.attach(attachment);
+        {
+            let transform = npc.transform();
+            let mut transform = transform.borrow_mut();
+            transform.set_position(&Vec3::new(10., 20., 30.));
+            transform.scale_local(&Vec3::new(2., 3., 4.));
+        }
+        npc.update_world_transform(&Transform::new());
+        player.update_world_transform(&Transform::new());
+        assert_eq!(field_npc_body_world_sphere(&body), None);
+        register_field_npc_body(&npc, crate::GameType::PAL5, 1288);
+        assert_eq!(
+            field_npc_body_world_sphere(&body),
+            Some(BoundingSphere {
+                center: [12., 23., 34.],
+                radius: 5.,
+            })
+        );
+        assert_eq!(field_npc_body_world_sphere(&attached_draw), None);
+        assert_eq!(field_npc_body_world_sphere(&player_draw), None);
+        mark_owned_skin_clump(
+            &player,
+            None,
+            FieldPlayerBody {
+                translated_root: false,
+            },
+        );
+        assert_eq!(
+            field_player_body_admission(&player_draw, [20., 30., 0.]),
+            Some(true)
+        );
+        assert_eq!(
+            field_player_body_admission(&player_draw, [19., 30., 0.]),
+            None
+        );
+        assert_eq!(
+            field_player_body_admission(&attached_draw, [50., 30., 0.]),
+            None
+        );
+        let tangent = Frustum {
+            planes: [[1., 0., 0., -17.]; 6],
+        };
+        let outside = Frustum {
+            planes: [[1., 0., 0., -17.25]; 6],
+        };
+        let mut reflection = preparer();
+        reflection.scan_free_exterior = true;
+        reflection.ordinary_field_npc_view.set(true);
+        reflection
+            .field_player_controller_eye
+            .set(Some([20., 30., 0.]));
+        assert_eq!(
+            reflection.deferred_skin_reflection_admission(true, &player_draw, &outside),
+            None
+        );
+        reflection.prequel_player_mirror_enabled = true;
+        assert_eq!(
+            reflection.deferred_skin_reflection_admission(true, &player_draw, &outside),
+            Some(true)
+        );
+        assert_eq!(
+            reflection.deferred_skin_reflection_admission(false, &player_draw, &outside),
+            None
+        );
+        assert_eq!(
+            reflection.deferred_skin_reflection_admission(true, &attached_draw, &outside),
+            None
+        );
+        reflection.ordinary_field_npc_view.set(false);
+        assert_eq!(
+            reflection.deferred_skin_reflection_admission(true, &player_draw, &outside),
+            None
+        );
+        reflection.ordinary_field_npc_view.set(true);
+        reflection
+            .field_player_controller_eye
+            .set(Some([19., 30., 0.]));
+        assert_eq!(
+            reflection.deferred_skin_reflection_admission(true, &player_draw, &outside),
+            None
+        );
+        assert_eq!(field_npc_sphere_admission(&body, &tangent), Some(true));
+        assert_eq!(field_npc_sphere_admission(&body, &outside), Some(false));
+        assert_eq!(field_npc_sphere_admission(&attached_draw, &outside), None);
+        assert!(field_npc_ordinary_color_admits(&attached_draw, &outside));
+        register_field_npc_body(&npc, crate::GameType::PAL5Q, 1288);
+        assert_eq!(field_npc_sphere_admission(&body, &outside), None);
+        assert!(field_npc_ordinary_color_admits(&body, &outside));
+
+        body.transform()
+            .borrow_mut()
+            .set_position(&Vec3::new(1., 0., 0.));
+        npc.update_world_transform(&Transform::new());
+        assert_eq!(field_npc_body_world_sphere(&body), None);
+    }
+
     fn preparer() -> Pal5ScenePreparer {
         Pal5ScenePreparer {
             inner: Rc::new(DefaultScenePreparer),
             main_alpha_source: RefCell::new(None),
+            scan_free_exterior: false,
+            ordinary_field_npc_view: Cell::new(false),
+            field_player_controller_eye: Cell::new(None),
+            prequel_player_mirror_enabled: false,
             has_static_map_props: false,
             half_size_planar_reflection: false,
             reflect_before_shadows: false,
             scoped_planar_reflection: false,
+            planar_skin_replay: false,
             planar_refraction_snapshot: false,
             shenjiang_replay_probe: false,
             shenjiang_mirror_probe: false,
@@ -869,6 +1332,31 @@ mod tests {
             harbor_hull_immediate_probe: false,
             harbor_hull_probe_control: None,
             shushan_mixed_probe: None,
+        }
+    }
+
+    #[test]
+    fn scan_free_gates_follow_the_map_and_field_mode() {
+        use crate::GameType::{PAL5, PAL5Q};
+
+        for (game, map, qualified) in [
+            (PAL5Q, Some("mingzhou"), true),
+            (PAL5Q, Some("shenjiangmijing3"), true),
+            (PAL5, Some("shenjiangmijing4"), true),
+            (PAL5, Some("mingzhou"), false),
+            (PAL5Q, None, false),
+        ] {
+            let scene = CoreScene::create();
+            Pal5ScenePreparer::install(&scene, false, game, map);
+            let core = scene.inner::<CoreScene>();
+            let policy = core.scene_preparer();
+            for field in [false, true, false, true] {
+                Pal5ScenePreparer::set_ordinary_field_npc_view(core, field);
+                let expected = qualified && field;
+                assert_eq!(policy.allows_deferred_transparent_bounds(), expected);
+                assert_eq!(policy.reflection_entity_gate().is_some(), expected);
+                assert_eq!(policy.main_entity_gate().is_some(), expected);
+            }
         }
     }
 
@@ -1036,6 +1524,29 @@ mod tests {
             ),
             ReflectionRole::Exclude
         );
+        p.planar_skin_replay = true;
+        assert_eq!(
+            role(
+                &p,
+                Full,
+                SurfaceRole::DeferredSkin,
+                BlendMode::AlphaBlend,
+                DepthMode::TestOnly
+            ),
+            ReflectionRole::DeferredAfterSun
+        );
+        for scope in [SkyOnly, TerrainOnly] {
+            assert_eq!(
+                role(
+                    &p,
+                    scope,
+                    SurfaceRole::DeferredSkin,
+                    BlendMode::AlphaBlend,
+                    DepthMode::TestOnly
+                ),
+                ReflectionRole::Exclude
+            );
+        }
         let policy = p.water_reflection_camera_policy(1., false, 0.5, TerrainOnly);
         assert_eq!(policy.far_scale, 0.5);
         assert!(policy.use_sky_camera);
@@ -1174,5 +1685,25 @@ mod tests {
         assert!(!non_harbor.use_sun_camera);
         assert!(!non_harbor.use_harbor_target);
         assert!(!non_harbor.cull_reflection_only);
+    }
+
+    #[test]
+    fn placed_prop_veto_stays_with_its_loaded_model() {
+        let prop = CoreEntity::create("placed prop".into(), true);
+        let original = CoreEntity::create("original draw".into(), true);
+        let mounted = CoreEntity::create("mounted model".into(), true);
+        prop.attach(original.clone());
+
+        register_placed_prop_reflection(&prop, 0);
+        assert!(placed_prop_reflection_admits(
+            original.inner::<CoreEntity>()
+        ));
+
+        register_placed_prop_reflection(&prop, 2);
+        original.attach(mounted.clone());
+        assert!(!placed_prop_reflection_admits(
+            original.inner::<CoreEntity>()
+        ));
+        assert!(placed_prop_reflection_admits(mounted.inner::<CoreEntity>()));
     }
 }

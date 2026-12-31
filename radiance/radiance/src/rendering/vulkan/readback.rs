@@ -7,6 +7,130 @@ use super::{
 };
 use crate::rendering::CapturedFrame;
 
+/// Read strictly increasing rendered layers from a transfer-enabled D32 image.
+/// The caller must order this after rendering on the runner's queue.
+#[cfg(test)]
+pub(super) fn capture_shadow_depth(
+    allocator: &Rc<vk_mem::Allocator>,
+    runner: &AdhocCommandRunner,
+    image: &super::image::Image,
+    tile_size: u32,
+    layers: &[u32],
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    if image.vk_format() != vk::Format::D32_SFLOAT {
+        return Err(format!("unsupported shadow readback format {:?}", image.vk_format()).into());
+    }
+    if tile_size == 0 || tile_size > image.width() || tile_size > image.height() {
+        return Err(format!("invalid shadow readback tile size {tile_size}").into());
+    }
+    if layers.is_empty()
+        || layers.windows(2).any(|pair| pair[0] >= pair[1])
+        || layers
+            .last()
+            .is_some_and(|&last| last >= image.array_layers())
+    {
+        return Err(format!("invalid shadow readback layers {layers:?}").into());
+    }
+    let layer_bytes = (tile_size as usize)
+        .checked_pow(2)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or("shadow readback tile size overflow")?;
+    let size = layer_bytes
+        .checked_mul(layers.len())
+        .ok_or("shadow readback size overflow")?;
+    let mut staging = Buffer::new_staging_dst(allocator, size)?;
+    runner.run_commands_one_shot(|device, &cb| {
+        let ranges = layers.iter().map(|&layer| {
+            vk::ImageSubresourceRange::default()
+                .aspect_mask(vk::ImageAspectFlags::DEPTH)
+                .level_count(1)
+                .base_array_layer(layer)
+                .layer_count(1)
+        });
+        let layout = vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        let transfer = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+        let depth_stages = vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+            | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS
+            | vk::PipelineStageFlags::FRAGMENT_SHADER;
+        let depth_access =
+            vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE | vk::AccessFlags::SHADER_READ;
+        let barriers = |before, after, src, dst| {
+            ranges
+                .clone()
+                .map(|range| {
+                    vk::ImageMemoryBarrier::default()
+                        .image(image.vk_image())
+                        .subresource_range(range)
+                        .old_layout(before)
+                        .new_layout(after)
+                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .src_access_mask(src)
+                        .dst_access_mask(dst)
+                })
+                .collect::<Vec<_>>()
+        };
+        let transfer_stage = vk::PipelineStageFlags::TRANSFER;
+        device.cmd_pipeline_barrier(
+            cb,
+            depth_stages,
+            transfer_stage,
+            vk::DependencyFlags::empty(),
+            &[],
+            &[],
+            &barriers(
+                layout,
+                transfer,
+                depth_access,
+                vk::AccessFlags::TRANSFER_READ,
+            ),
+        );
+        let copies: Vec<_> = layers
+            .iter()
+            .enumerate()
+            .map(|(index, &layer)| {
+                vk::BufferImageCopy::default()
+                    .buffer_offset((index * layer_bytes) as u64)
+                    .image_subresource(
+                        vk::ImageSubresourceLayers::default()
+                            .aspect_mask(vk::ImageAspectFlags::DEPTH)
+                            .base_array_layer(layer)
+                            .layer_count(1),
+                    )
+                    .image_extent(vk::Extent3D {
+                        width: tile_size,
+                        height: tile_size,
+                        depth: 1,
+                    })
+            })
+            .collect();
+        unsafe {
+            device.vk_device().cmd_copy_image_to_buffer(
+                cb,
+                image.vk_image(),
+                transfer,
+                staging.vk_buffer(),
+                &copies,
+            );
+        }
+        device.cmd_pipeline_barrier(
+            cb,
+            transfer_stage,
+            depth_stages,
+            vk::DependencyFlags::empty(),
+            &[],
+            &[],
+            &barriers(
+                transfer,
+                layout,
+                vk::AccessFlags::TRANSFER_READ,
+                depth_access,
+            ),
+        );
+    })?;
+    Ok(staging.read_into_vec(size))
+}
+
 /// Read back the most recently presented swapchain image into an RGBA8 buffer.
 /// Returns `None` if the swapchain extent is zero, the format is unsupported,
 /// or staging/command submission fails.

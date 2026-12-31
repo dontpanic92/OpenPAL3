@@ -31,7 +31,9 @@ pub struct Node {
     pub unknown_f32: [f32; 3],
     pub id: u32,
     pub asset_id: u32,
-    pub unknown2: u32,
+    /// Nonzero vetoes the ordinary planar reflection of this placed model.
+    #[serde(rename = "unknown2")]
+    pub reflection_veto: u32,
     pub aabb: [f32; 6],
     pub unknown3: [u32; 7],
 }

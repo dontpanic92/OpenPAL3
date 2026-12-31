@@ -129,10 +129,10 @@ impl ProducerIndex {
         crate::perf::count("vulkan.bucket.producer_tree_rebuilds", 1);
     }
 
-    pub(super) fn query(
+    pub(super) fn query<'view>(
         &mut self,
         main: &Frustum,
-        mirrors: &[(Frustum, bool)],
+        mirrors: impl IntoIterator<Item = &'view Frustum>,
         shadows: &[CascadeVolume],
     ) -> &[ProducerPasses] {
         self.admitted.clone_from(&self.fallback);
@@ -140,7 +140,7 @@ impl ProducerIndex {
             |(min, max)| aabb_visible(min, max, main),
             |slot| self.admitted[slot].0 |= ProducerPasses::MAIN,
         );
-        for (view, _) in mirrors {
+        for view in mirrors {
             self.tree.visit_matches(
                 |(min, max)| aabb_visible(min, max, view),
                 |slot| self.admitted[slot].0 |= ProducerPasses::MIRROR,
@@ -206,12 +206,12 @@ mod tests {
             far: 10.,
         };
 
-        let passes = index.query(&miss, &[(miss.clone(), false)], &[volume]);
+        let passes = index.query(&miss, [&miss], &[volume]);
         assert!(passes[0].shadow());
         assert!(!passes[0].mirror());
         assert!(passes[1].shadow() && passes[1].mirror());
 
-        let passes = index.query(&miss, &[(hit, false)], &[]);
+        let passes = index.query(&miss, [&hit], &[]);
         assert!(passes[0].mirror());
         assert!(!passes[0].shadow());
     }

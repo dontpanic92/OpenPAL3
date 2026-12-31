@@ -1407,6 +1407,7 @@ impl Pal5ScriptContext {
 
     fn spawn_player_at(&self, role_id: i32, position: Vec3) -> Option<ComRc<IEntity>> {
         let player = self.spawn_model(role_id, position)?;
+        shared::openpal5::presentation::register_pal5_field_player_body(&player, self.game);
         if self.game == GameType::PAL5 && role_id == 2 {
             shared::openpal5::presentation::mark_alpha_replay_player(&player);
         }
@@ -2063,6 +2064,9 @@ impl Pal5ScriptContext {
         });
         if let Some((e, origin)) = entity {
             e.transform().borrow_mut().scale_local(&model_scale);
+            if !matches!(placement, NpcPlacement::Monster) {
+                shared::openpal5::presentation::register_field_npc_body(&e, self.game, model_id);
+            }
             if self.game == GameType::PAL5 && handle == 201.0 && model_id == 592 {
                 shared::openpal5::presentation::mark_shushan_immediate_npc(&e);
             }
