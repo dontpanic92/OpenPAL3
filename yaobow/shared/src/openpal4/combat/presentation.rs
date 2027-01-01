@@ -3175,7 +3175,11 @@ impl CombatPresentation {
                 })
                 .collect()
         });
-        scene.set_user_data(Some(Rc::new(source.before_effect_pass(HEF_ACTIVE_PASS))));
+        scene.set_user_data(Some(Rc::new(
+            super::super::shadow_projector::with_native_shadow_shaders(
+                source.before_effect_pass(HEF_ACTIVE_PASS),
+            ),
+        )));
     }
 
     fn amf_eft_owner(&mut self, cast: Option<EftActionId>) -> AmfEftOwner {

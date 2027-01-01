@@ -1047,13 +1047,15 @@ impl Pal4Scene {
         let players = Rc::downgrade(&self.players);
         let party_root = self.party_root.as_ref().map(ComRc::ptr_value);
         scene.set_user_data(Some(Rc::new(
-            Pal4WorldShadowSource::new(move |scene| {
-                let Some(players) = players.upgrade() else {
-                    return Vec::new();
-                };
-                Self::collect_field_shadows(scene, world.as_deref(), &players, party_root)
-            })
-            .before_effect_pass(THUNDER_PASS),
+            super::shadow_projector::with_native_shadow_shaders(
+                Pal4WorldShadowSource::new(move |scene| {
+                    let Some(players) = players.upgrade() else {
+                        return Vec::new();
+                    };
+                    Self::collect_field_shadows(scene, world.as_deref(), &players, party_root)
+                })
+                .before_effect_pass(THUNDER_PASS),
+            ),
         )));
     }
 

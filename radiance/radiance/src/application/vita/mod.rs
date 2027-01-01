@@ -2,29 +2,31 @@ mod font;
 mod screen;
 
 pub struct Platform {
+    event_loop: EventLoop,
+}
+
+#[derive(Clone)]
+pub(super) struct EventLoop {
     quit_requested: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 impl Platform {
     pub fn new() -> Self {
         Self {
-            quit_requested: std::rc::Rc::new(std::cell::Cell::new(false)),
+            event_loop: EventLoop {
+                quit_requested: std::rc::Rc::new(std::cell::Cell::new(false)),
+            },
         }
     }
 
     pub fn initialize(&mut self) {}
 
-    pub fn run_event_loop<F: FnMut()>(&self, mut update_engine: F) {
-        loop {
-            if self.quit_requested.get() {
-                break;
-            }
-            update_engine();
-        }
+    pub(super) fn event_loop(&self) -> EventLoop {
+        self.event_loop.clone()
     }
 
     pub fn request_exit(&self) {
-        self.quit_requested.set(true);
+        self.event_loop.quit_requested.set(true);
     }
 
     pub fn set_title(&self, _: &str) {}
@@ -48,5 +50,13 @@ impl Platform {
         let _ = screen.write_str(msg);
 
         std::thread::sleep(std::time::Duration::from_secs(100));
+    }
+}
+
+impl EventLoop {
+    pub(super) fn run(self, mut update_engine: impl FnMut()) {
+        while !self.quit_requested.get() {
+            update_engine();
+        }
     }
 }

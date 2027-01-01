@@ -1,4 +1,4 @@
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 
 use crate::rendering::{
     BlendMode, DepthMode, MaterialParams, ProgramDesc, ProgramSpec, ProgramSupport, Shader,
@@ -69,7 +69,7 @@ impl DrawUniforms {
         lighting: &SceneLighting,
     ) {
         let set = |location, value: [f32; 4]| {
-            if location >= 0 {
+            if has_uniform(location) {
                 unsafe { glUniform4fv(location, 1, value.as_ptr()) };
             }
         };
@@ -112,6 +112,18 @@ impl DrawUniforms {
 
 const MATERIAL_SAMPLERS: [&std::ffi::CStr; 3] = [c"texSampler", c"texSampler2", c"texSampler3"];
 pub(super) const MATERIAL_TEXTURE_UNITS: usize = MATERIAL_SAMPLERS.len();
+
+pub(super) fn has_uniform(location: i32) -> bool {
+    // VitaGL encodes locations as negated pointer values, not signed indices.
+    location != -1 && location != 0
+}
+
+pub(super) const fn cg_source(source: &'static str) -> &'static CStr {
+    match CStr::from_bytes_with_nul(source.as_bytes()) {
+        Ok(source) => source,
+        Err(_) => panic!("invalid built-in Cg source"),
+    }
+}
 
 pub(super) const ATTRIBUTES: [(VertexComponents, &std::ffi::CStr, i32); 6] = [
     (VertexComponents::POSITION, c"position", 3),
@@ -169,11 +181,23 @@ impl VitaGLShader {
         frag_src: &[u8],
         components: VertexComponents,
     ) -> anyhow::Result<Self> {
+        Self::from_cg(
+            name,
+            &CString::new(vert_src)?,
+            &CString::new(frag_src)?,
+            components,
+        )
+    }
+
+    pub(super) fn from_cg(
+        name: &str,
+        vert: &CStr,
+        frag: &CStr,
+        components: VertexComponents,
+    ) -> anyhow::Result<Self> {
         log::info!("loading shader {}", name);
-        let vert_src_c = CString::new(vert_src)?;
-        let frag_src_c = CString::new(frag_src)?;
-        let vsize = i32::try_from(vert_src.len())?;
-        let fsize = i32::try_from(frag_src.len())?;
+        let vsize = i32::try_from(vert.to_bytes().len())?;
+        let fsize = i32::try_from(frag.to_bytes().len())?;
         unsafe {
             let mut shader = Self {
                 name: name.to_owned(),
@@ -196,8 +220,8 @@ impl VitaGLShader {
             let fragment_shader = shader.fragment_shader;
             let program = shader.program;
             for (stage, handle, source, size) in [
-                ("vertex", vertex_shader, &vert_src_c, vsize),
-                ("fragment", fragment_shader, &frag_src_c, fsize),
+                ("vertex", vertex_shader, vert, vsize),
+                ("fragment", fragment_shader, frag, fsize),
             ] {
                 glShaderSource(handle, 1, &source.as_ptr(), &size);
                 glCompileShader(handle);
@@ -225,7 +249,7 @@ impl VitaGLShader {
             glUseProgram(program);
             for (unit, name) in MATERIAL_SAMPLERS.iter().enumerate() {
                 let location = glGetUniformLocation(program, name.as_ptr());
-                if location >= 0 {
+                if has_uniform(location) {
                     glUniform1i(location, unit as i32);
                 }
             }

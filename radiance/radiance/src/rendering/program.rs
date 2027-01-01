@@ -145,6 +145,7 @@ pub enum VitaGlProgramArtifacts {
 pub enum FullscreenSource {
     StaticShader(&'static [u8]),
     OwnedShader(Rc<[u8]>),
+    VitaCg(Rc<[u8]>),
     History(FullscreenHistory),
 }
 
@@ -153,7 +154,7 @@ impl FullscreenSource {
         match self {
             Self::StaticShader(bytes) => Some(bytes),
             Self::OwnedShader(bytes) => Some(bytes),
-            Self::History(_) => None,
+            Self::VitaCg(_) | Self::History(_) => None,
         }
     }
 }
@@ -178,7 +179,7 @@ impl Eq for FullscreenHistory {}
 pub struct CustomFullscreenEffect {
     /// Stable cache key for the compiled fullscreen pipeline.
     pub id: &'static str,
-    /// A Vulkan fragment shader sampling set 0/binding 0, or a frame-history composite.
+    /// A Vulkan or VitaGL fragment program, or a backend-native frame-history composite.
     pub source: FullscreenSource,
     /// Up to 16 bytes of push constants forwarded to the fragment stage.
     pub push_constants: [u32; 4],

@@ -22,6 +22,12 @@ pub struct VitaGLRenderObject {
 }
 
 impl RenderObject for VitaGLRenderObject {
+    fn local_aabb(&self) -> Option<([f32; 3], [f32; 3])> {
+        self.local_bounds
+            .get()
+            .map(|(min, max)| ([min.x, min.y, min.z], [max.x, max.y, max.z]))
+    }
+
     fn update_vertices(&self, updater: &dyn Fn(RefMut<VertexBuffer>)) {
         updater(self.vertices.borrow_mut());
         let vertices = self.vertices.borrow();

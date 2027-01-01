@@ -8,13 +8,14 @@ use imgui::TextureId;
 
 use crate::rendering::{
     ComponentFactory, MaterialDef, ProgramDesc, ProgramError, ProgramKey, ProgramSpec,
-    ProgramSupport, RenderObjectHandle, RenderingComponent, SamplerDef, StageZeroAddressing,
-    Texture, TextureDef, VertexBuffer, VideoPlayer,
+    ProgramSupport, RenderObjectHandle, RenderTarget, RenderTargetError, RenderingComponent,
+    SamplerDef, StageZeroAddressing, Texture, TextureDef, VertexBuffer, VideoPlayer,
 };
 
 use super::{
     material::VitaGLMaterial,
     render_object::{VitaGLRenderObject, VitaGlResourceOwner},
+    render_target::{PreviewResolve, VitaGLRenderTarget},
     shader::VitaGLShader,
     texture::VitaGLTexture,
 };
@@ -23,9 +24,27 @@ pub struct VitaGLComponentFactory {
     owner: Rc<VitaGlResourceOwner>,
     shaders: RefCell<HashMap<ProgramKey, (ProgramSpec, Rc<VitaGLShader>)>>,
     textures: RefCell<HashMap<(String, SamplerDef, bool), Weak<VitaGLTexture>>>,
+    preview_resolve: RefCell<Option<Rc<PreviewResolve>>>,
 }
 
 impl ComponentFactory for VitaGLComponentFactory {
+    fn supports_preview_targets(&self) -> bool {
+        true
+    }
+
+    fn try_create_preview_target(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> Result<Box<dyn RenderTarget>, RenderTargetError> {
+        let mut resolve = self.preview_resolve.borrow_mut();
+        let target = VitaGLRenderTarget::new(self.owner.clone(), width, height, resolve.as_ref())?;
+        if resolve.is_none() {
+            *resolve = Some(target.resolver().clone());
+        }
+        Ok(Box::new(target))
+    }
+
     fn program_support(&self, desc: &ProgramDesc) -> ProgramSupport {
         VitaGLShader::program_support(desc)
     }
@@ -121,6 +140,7 @@ impl VitaGLComponentFactory {
             owner: Rc::new(VitaGlResourceOwner),
             shaders: RefCell::new(HashMap::new()),
             textures: RefCell::new(HashMap::new()),
+            preview_resolve: RefCell::new(None),
         }
     }
 

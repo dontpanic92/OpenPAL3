@@ -40,7 +40,11 @@ impl Shaders {
             .as_ref()?;
         Some(CustomFullscreenEffect {
             id,
-            source: FullscreenSource::OwnedShader(binary.clone()),
+            source: if cfg!(vitagl) {
+                FullscreenSource::VitaCg(binary.clone())
+            } else {
+                FullscreenSource::OwnedShader(binary.clone())
+            },
             push_constants: [0; 4],
             push_constant_bytes: 0,
             capture_ui: true,
@@ -48,15 +52,22 @@ impl Shaders {
     }
 }
 
-pub(super) fn compile(vfs: &mini_fs::MiniFs, file: &str) -> Result<Rc<[u8]>> {
+fn compile(vfs: &mini_fs::MiniFs, file: &str) -> Result<Rc<[u8]>> {
     let path = format!("/gamedata/2d/ScreenEffect/{file}");
     let bytes = vfs
         .read_to_end(&path)
         .with_context(|| format!("read {path}"))?;
     let source = std::str::from_utf8(&bytes).with_context(|| format!("decode {path}"))?;
+    #[cfg(vitagl)]
+    {
+        let cg = translate_vita(source).with_context(|| format!("translate {path}"))?;
+        Ok(Rc::from(cg.into_bytes()))
+    }
+    #[cfg(not(vitagl))]
     compile_source(source, &path)
 }
 
+#[cfg(not(vitagl))]
 fn compile_source(source: &str, path: &str) -> Result<Rc<[u8]>> {
     let hlsl = translate(source).with_context(|| format!("translate {path}"))?;
     let compiler = shaderc::Compiler::new()?;
@@ -75,7 +86,27 @@ fn compile_source(source: &str, path: &str) -> Result<Rc<[u8]>> {
     Ok(Rc::from(spirv.as_binary_u8()))
 }
 
+#[cfg(not(vitagl))]
 fn translate(source: &str) -> Result<String> {
+    let (uv, body) = translate_body(source, "Scene.Sample(SceneSampler,")?;
+    Ok(format!(
+        "[[vk::binding(0, 0)]] Texture2D<float4> Scene;\n\
+        SamplerState SceneSampler;\n\
+        float4 main([[vk::location(0)]] float2 {uv} : TEXCOORD0) : SV_Target0 {{{body}}}",
+    ))
+}
+
+#[cfg(any(test, vitagl))]
+fn translate_vita(source: &str) -> Result<String> {
+    let (uv, body) = translate_body(source, "sampleFrame(")?;
+    Ok(format!(
+        "uniform sampler2D texSampler : TEXUNIT0;\n\
+        float4 sampleFrame(float2 uv) {{ return tex2D(texSampler, float2(uv.x, 1.0 - uv.y)); }}\n\
+        float4 main(float2 {uv} : TEXCOORD0) {{{body}}}",
+    ))
+}
+
+fn translate_body(source: &str, sample_replacement: &str) -> Result<(String, String)> {
     static COMMENTS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?s)/\*.*?\*/|//[^\r\n]*").unwrap());
     static FX: LazyLock<Regex> = LazyLock::new(|| {
@@ -114,7 +145,7 @@ fn translate(source: &str) -> Result<String> {
     );
     let sample = Regex::new(&format!(r"\btex2D\s*\(\s*{}\s*,", &fx["sampler"]))?;
     let mut body = sample
-        .replace_all(original, "Scene.Sample(SceneSampler,")
+        .replace_all(original, sample_replacement)
         .into_owned();
     ensure!(
         body != original,
@@ -143,12 +174,7 @@ fn translate(source: &str) -> Result<String> {
         let range = array.get(0).unwrap().range();
         body.replace_range(range, &replacement);
     }
-    Ok(format!(
-        "[[vk::binding(0, 0)]] Texture2D<float4> Scene;\n\
-        SamplerState SceneSampler;\n\
-        float4 main([[vk::location(0)]] float2 {} : TEXCOORD0) : SV_Target0 {{{body}}}",
-        &fx["uv"],
-    ))
+    Ok((fx["uv"].into(), body))
 }
 
 #[cfg(test)]
@@ -163,6 +189,7 @@ mod tests {
         ))
     }
 
+    #[cfg(not(vitagl))]
     #[test]
     fn unsupported_fx_passes_are_rejected() {
         let source = r"
@@ -182,6 +209,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn vita_fx_keeps_effect_coordinates_and_flips_only_texture_samples() {
+        let source = r"
+            sampler RT: register(s0);
+            float4 shade(float2 uv : TEXCOORD0) : COLOR {
+                return tex2D(RT, uv + float2(0.0, 0.1)) * uv.y;
+            }
+            technique fx { pass p { VertexShader = NULL; PixelShader = compile ps_2_0 shade(); } }
+        ";
+        let native = translate_vita(source).unwrap();
+        assert!(native.contains("tex2D(texSampler, float2(uv.x, 1.0 - uv.y))"));
+        assert!(native.contains("sampleFrame( uv + float2(0.0, 0.1)) * uv.y"));
+        assert!(translate_vita(&source.replace("s0", "s1")).is_err());
+    }
+
+    #[cfg(not(vitagl))]
     #[test]
     #[ignore = "requires PAL4_ASSET_ROOT pointing at original PAL4 assets"]
     fn stock_fx_compile_from_the_retail_archive() {

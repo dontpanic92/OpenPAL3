@@ -62,7 +62,7 @@ impl std::error::Error for RenderTargetError {
 }
 
 impl RenderTargetError {
-    #[cfg(vulkan)]
+    #[cfg(any(vulkan, vitagl))]
     pub(super) fn backend(
         operation: &'static str,
         source: impl Into<Box<dyn std::error::Error>>,
@@ -98,8 +98,7 @@ pub trait RenderTarget {
     }
 
     /// Opaque handle the imgui renderer can sample via `ui.image(id, ...)`.
-    /// Encodes an `imgui::TextureId` on backends that use imgui-rs (Vulkan
-    /// today).
+    /// Encodes an `imgui::TextureId` on backends that use imgui-rs.
     fn imgui_texture_id(&self) -> u64;
 
     /// Borrow as the backend-typed `VulkanRenderTarget`. Returns `None`
@@ -112,6 +111,11 @@ pub trait RenderTarget {
     /// host test doubles don't need to override.
     #[cfg(vulkan)]
     fn as_vulkan_mut(&mut self) -> Option<&mut super::vulkan::VulkanRenderTarget> {
+        None
+    }
+
+    #[cfg(vitagl)]
+    fn as_vitagl_mut(&mut self) -> Option<&mut super::vitagl::VitaGLRenderTarget> {
         None
     }
 }

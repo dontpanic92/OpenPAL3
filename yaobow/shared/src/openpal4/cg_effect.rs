@@ -5,13 +5,11 @@ use radiance::{
     rendering::{CustomFullscreenEffect, FullscreenSource},
 };
 
-#[cfg(not(vita))]
 mod stock_fx;
 
 pub(super) struct CgEffect {
     frame_render: FrameRenderSlot,
     active: Option<ActiveCg>,
-    #[cfg(not(vita))]
     shaders: Option<stock_fx::Shaders>,
 }
 
@@ -31,24 +29,15 @@ impl CgEffect {
         Self {
             frame_render,
             active: None,
-            #[cfg(not(vita))]
             shaders: None,
         }
     }
 
     pub(super) fn for_story(frame_render: FrameRenderSlot, vfs: Rc<mini_fs::MiniFs>) -> Self {
-        #[cfg(not(vita))]
-        {
-            Self {
-                frame_render,
-                active: None,
-                shaders: Some(stock_fx::Shaders::new(vfs)),
-            }
-        }
-        #[cfg(vita)]
-        {
-            let _ = vfs;
-            Self::new(frame_render)
+        Self {
+            frame_render,
+            active: None,
+            shaders: Some(stock_fx::Shaders::new(vfs)),
         }
     }
 
@@ -60,7 +49,6 @@ impl CgEffect {
             return;
         }
 
-        #[cfg(not(vita))]
         let effect = if key == 6 {
             Some(CustomFullscreenEffect::frame_history())
         } else {
@@ -68,8 +56,6 @@ impl CgEffect {
                 .as_ref()
                 .and_then(|shaders| shaders.effect(key))
         };
-        #[cfg(vita)]
-        let effect = None;
         self.install(key, effect);
     }
 

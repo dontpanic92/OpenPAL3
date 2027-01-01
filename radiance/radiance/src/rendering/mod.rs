@@ -2,6 +2,8 @@
 mod clip_quad;
 mod engine;
 mod factory;
+#[cfg(any(vulkan, vitagl))]
+mod frame_history;
 mod frame_plan;
 mod material;
 mod pal4_shadow;
@@ -23,6 +25,9 @@ mod vulkan;
 
 #[cfg(vitagl)]
 mod vitagl;
+#[cfg(all(test, not(vitagl)))]
+#[path = "vitagl/preview_viewport.rs"]
+mod vitagl_preview_viewport;
 
 #[cfg(not(vita))]
 pub use clip_quad::ClipSpaceQuadDraw;
@@ -41,7 +46,7 @@ pub use material::{
 };
 pub use pal4_shadow::{
     PAL4_SHADOW_MASK_SIZE, Pal4ProjectedShadow, Pal4ShadowMaskBatch, Pal4ShadowMaskVertex,
-    Pal4ShadowReceiverVertex, Pal4WorldShadow, Pal4WorldShadowSource,
+    Pal4ShadowReceiverVertex, Pal4WorldShadow, Pal4WorldShadowSource, VitaGlProjectedMask,
 };
 pub use platform::Window;
 pub use program::{

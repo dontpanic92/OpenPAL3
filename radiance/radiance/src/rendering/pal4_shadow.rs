@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{ffi::CStr, rc::Rc};
 
 use super::{AddressMode, ProgramDesc, ProgramKey, SamplerDef};
 use crate::{comdef::IEntity, math::Mat44, scene::CoreScene};
@@ -69,6 +69,18 @@ impl Pal4WorldShadow {
 pub struct Pal4WorldShadowSource {
     collect: Box<dyn Fn(&CoreScene) -> Vec<Pal4WorldShadow>>,
     pub(crate) first_effect_pass: Option<u8>,
+    #[cfg_attr(not(vitagl), allow(dead_code))]
+    pub(crate) native_mask: Option<VitaGlProjectedMask>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct VitaGlProjectedMask {
+    pub extent: u32,
+    pub mask: [&'static CStr; 2],
+    pub filter_extent: u32,
+    pub filter: &'static CStr,
+    pub filter_offsets_half_texels: &'static [[i8; 2]],
+    pub receiver: [&'static CStr; 2],
 }
 
 impl Pal4WorldShadowSource {
@@ -76,12 +88,18 @@ impl Pal4WorldShadowSource {
         Self {
             collect: Box::new(collect),
             first_effect_pass: None,
+            native_mask: None,
         }
     }
 
     /// Draw receivers before this and later explicitly ordered transparent passes.
     pub fn before_effect_pass(mut self, first_effect_pass: u8) -> Self {
         self.first_effect_pass = Some(first_effect_pass);
+        self
+    }
+
+    pub fn with_vitagl_mask(mut self, mask: VitaGlProjectedMask) -> Self {
+        self.native_mask = Some(mask);
         self
     }
 }

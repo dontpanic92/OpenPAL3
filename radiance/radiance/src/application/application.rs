@@ -184,6 +184,18 @@ impl IApplicationImpl for Application {
             super::ohos::run_ohos_event_loop(&self.platform, tick);
         }
 
+        #[cfg(vita)]
+        {
+            Self::bootstrap_engine(
+                &self.platform,
+                &self.radiance_engine,
+                &self.engine_ready,
+                self.engine_options,
+            );
+            let event_loop = self.platform.borrow().event_loop();
+            event_loop.run(tick);
+        }
+
         #[cfg(windows)]
         {
             let logical = matches!(
@@ -452,9 +464,8 @@ impl Application {
     /// Create the rendering engine for the live window and fill the
     /// `radiance_engine` slot, flipping `engine_ready` to `true`.
     /// Called from the winit `WindowReadyCallback` (after first
-    /// resumed) on Linux/macOS/Android, and inline from
-    /// `Application::run` on Windows (where the window exists from
-    /// `Platform::new` onward).
+    /// resumed) on winit platforms, and inline from `Application::run`
+    /// on Windows and Vita.
     fn bootstrap_engine(
         platform: &Rc<RefCell<Platform>>,
         radiance_engine: &Rc<RefCell<Option<Rc<RefCell<CoreRadianceEngine>>>>>,

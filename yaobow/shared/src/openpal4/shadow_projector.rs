@@ -29,6 +29,53 @@ use radiance::{
     scene::Camera,
 };
 
+pub(super) fn with_native_shadow_shaders(
+    source: radiance::rendering::Pal4WorldShadowSource,
+) -> radiance::rendering::Pal4WorldShadowSource {
+    #[cfg(vitagl)]
+    {
+        use radiance::rendering::{PAL4_SHADOW_MASK_SIZE, VitaGlProjectedMask};
+        use std::ffi::CStr;
+        const fn cg(source: &'static str) -> &'static CStr {
+            match CStr::from_bytes_with_nul(source.as_bytes()) {
+                Ok(source) => source,
+                Err(_) => panic!("invalid PAL4 shadow Cg source"),
+            }
+        }
+        source.with_vitagl_mask(VitaGlProjectedMask {
+            extent: PAL4_SHADOW_MASK_SIZE,
+            mask: [
+                cg(concat!(
+                    include_str!("../../shaders/openpal4/pal4_shadow_mask.vita.vert"),
+                    "\0"
+                )),
+                cg(concat!(
+                    include_str!("../../shaders/openpal4/pal4_shadow_mask.vita.frag"),
+                    "\0"
+                )),
+            ],
+            filter_extent: 32,
+            filter: cg(concat!(
+                include_str!("../../shaders/openpal4/pal4_shadow_filter.vita.frag"),
+                "\0"
+            )),
+            filter_offsets_half_texels: &[[0; 2], [1; 2], [-1; 2], [1; 2], [-1; 2]],
+            receiver: [
+                cg(concat!(
+                    include_str!("../../shaders/openpal4/pal4_shadow_receiver.vita.vert"),
+                    "\0"
+                )),
+                cg(concat!(
+                    include_str!("../../shaders/openpal4/pal4_shadow_receiver.vita.frag"),
+                    "\0"
+                )),
+            ],
+        })
+    }
+    #[cfg(not(vitagl))]
+    source
+}
+
 use crate::loaders::{
     Pal4TextureResolver, TextureResolver,
     dff::{decode_texture_bytes, rw_bin_mesh_strip_triangles, rw_sampler_def},

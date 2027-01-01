@@ -1206,7 +1206,7 @@ impl AssetLoader {
                 {
                     log::warn!("PAL4 camera BSP {base_dir}/{stem}: {error:#}");
                 }
-                if shadow_receivers && cfg!(vulkan) {
+                if shadow_receivers && cfg!(any(vulkan, vitagl)) {
                     match super::shadow_projector::ShadowReceiverWorld::from_sector(sector) {
                         Ok(world) => receivers = Some(world),
                         Err(error) => {
