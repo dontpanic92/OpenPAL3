@@ -259,7 +259,6 @@ impl InventoryList {
         self.inspector.is_some()
     }
 
-    #[cfg(test)]
     pub(super) fn overlay_enabled(&self) -> bool {
         self.overlay
     }

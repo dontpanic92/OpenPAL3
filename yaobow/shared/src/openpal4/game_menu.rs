@@ -1281,7 +1281,9 @@ impl Pal4GameMenu {
                     if !matches!(part, ToolbarPart::Artwork(ToolbarLayer::Info)) {
                         continue;
                     }
-                    if let Some(layers) = inspection.as_mut() {
+                    if let Some(layers) = inspection.as_mut()
+                        && self.inventory_list.borrow().overlay_enabled()
+                    {
                         layers.toolbar = toolbar.inspect_local(toolbar_frame, panel_frame);
                     }
                     #[cfg(feature = "agent")]
