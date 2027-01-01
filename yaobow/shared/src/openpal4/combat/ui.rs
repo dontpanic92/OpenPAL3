@@ -6711,10 +6711,15 @@ mod tests {
             assert!(commands.widget_sounds.is_empty());
             frame
         };
-        let publish = |frame: &PreparedCombatFrame<'_>, agent: &mut AgentUiInspection| {
-            let mut inspection = CombatInspection::new(&ui, true);
-            frame.inspect(&mut inspection);
+        let collect = |frame: &PreparedCombatFrame<'_>, agent: &mut AgentUiInspection, enabled| {
+            let mut inspection = CombatInspection::new(&ui, enabled);
+            if enabled {
+                frame.inspect(&mut inspection);
+            }
             inspection.publish(agent);
+        };
+        let publish = |frame: &PreparedCombatFrame<'_>, agent: &mut AgentUiInspection| {
+            collect(frame, agent, true);
             let AgentResponse::UiInspection(snapshot) =
                 agent.dispatch(AgentCommand::InspectUi, COMBAT_TAB, false, false)
             else {
@@ -6768,14 +6773,90 @@ mod tests {
         );
         let snapshot = publish(&held, &mut agent);
         assert_eq!(snapshot["active_modal"], "magic");
+        held.paint(&ui);
+        collect(&held, &mut agent, true);
+        assert_eq!(
+            take(),
+            expected,
+            "inspection alone must not change submissions"
+        );
         let first = first_row(&snapshot);
         assert_eq!(first["row_index"], 0);
         assert_eq!(first["enabled"], false);
         assert_eq!(first["hovered"], true);
         assert_eq!(first["selected"], true);
         highlight(&first, &mut agent);
-        publish(&held, &mut agent);
-        assert!(!take().is_empty());
+        held.paint(&ui);
+        collect(&held, &mut agent, true);
+        let outlined = take();
+        assert_eq!(&outlined[..expected.len()], expected);
+        let [x, y, w, h] = std::array::from_fn(|i| first["bounds"][i].as_f64().unwrap() as f32);
+        let (right, bottom) = (x + w, y + h);
+        let t = 3.0_f32.min(w.min(h) * 0.5);
+        let outline = [
+            [x, y, right, y + t],
+            [x, bottom - t, right, bottom],
+            [x, y + t, x + t, bottom - t],
+            [right - t, y + t, right, bottom - t],
+        ]
+        .map(|[x0, y0, x1, y1]| UiCall::FillRect {
+            x0,
+            y0,
+            x1,
+            y1,
+            r: 1.,
+            g: 0.2,
+            b: 0.8,
+            a: 1.,
+        });
+        assert_eq!(&outlined[expected.len()..], &outline);
+
+        if std::env::var_os("PAL4_UI_PROFILE").is_some_and(|v| v == "1") {
+            use std::{hint::black_box, time::Instant};
+
+            let measure = |label: &str, work: &mut dyn FnMut()| {
+                const FRAMES: u128 = 256;
+                let mut batches = std::array::from_fn::<_, 7, _>(|_| {
+                    let start = Instant::now();
+                    for _ in 0..FRAMES {
+                        work();
+                    }
+                    start.elapsed().as_nanos() / FRAMES
+                });
+                batches.sort_unstable();
+                println!("PAL4_UI_PROFILE,{label},{} ns/frame", batches[3]);
+            };
+            let mut idle_hud = CombatHudInput::default();
+            idle_hud.reset_for_actor(Some(0));
+            idle_hud.set_submenu(CommandSubmenu::Magic);
+            for _ in 0..64 {
+                black_box(prepare(&sim, &mut idle_hud, UiPointer::disabled()));
+            }
+            measure("magic_prepare", &mut || {
+                black_box(prepare(&sim, &mut idle_hud, UiPointer::disabled()));
+            });
+            for (label, enabled, highlighted) in [
+                ("magic_paint_off", false, false),
+                ("magic_paint_on", true, false),
+                ("magic_paint_highlight", true, true),
+            ] {
+                let mut probe = AgentUiInspection::default();
+                if highlighted {
+                    collect(&held, &mut probe, true);
+                    highlight(&first, &mut probe);
+                }
+                let mut work = || {
+                    held.paint(&ui);
+                    collect(&held, &mut probe, enabled);
+                    recording.calls.borrow_mut().clear();
+                };
+                for _ in 0..64 {
+                    work();
+                }
+                measure(label, &mut work);
+            }
+            recording.calls.borrow_mut().clear();
+        }
 
         let scrolled = prepare(
             &sim,

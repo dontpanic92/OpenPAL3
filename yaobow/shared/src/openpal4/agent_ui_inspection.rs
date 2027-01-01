@@ -61,7 +61,7 @@ pub(super) struct InspectionCollector<'a> {
     portable_save: bool,
     field_save: bool,
     active_modal: Option<&'static str>,
-    nodes: Vec<CollectedNode>,
+    nodes: CollectedNodes,
     inventory: Option<InventoryDetails>,
     system: Option<SystemDetails>,
     trade: Option<TradeDetails>,
@@ -82,7 +82,7 @@ impl<'a> InspectionCollector<'a> {
             portable_save,
             field_save,
             active_modal: None,
-            nodes: Vec::new(),
+            nodes: CollectedNodes::default(),
             inventory: None,
             system: None,
             trade: None,
@@ -97,9 +97,12 @@ impl<'a> InspectionCollector<'a> {
         nodes: &[UiNodeInspection],
         space: BoundsSpace,
     ) {
-        for node in nodes {
-            self.nodes
-                .push(CollectedNode::new(layer, node.clone(), space));
+        if !nodes.is_empty() {
+            let layer = self.nodes.layer(layer, false);
+            for node in nodes {
+                self.nodes
+                    .push(layer, node.clone(), space, NodeDetails::default());
+            }
         }
     }
 
@@ -118,32 +121,35 @@ impl<'a> InspectionCollector<'a> {
     pub(super) fn add_screen_tree(
         &mut self,
         layer: &'static str,
-        tree: UiTreeInspection,
+        mut tree: UiTreeInspection,
         mut annotate: impl FnMut(&mut UiNodeInspection) -> Option<i32>,
     ) {
         if tree.nodes.is_empty() {
             return;
         }
-        let mut previous = self.nodes.iter().rev().filter(|node| node.layer == layer);
-        let (tree_index, paint_offset) = previous.next().map_or((0, 0), |last| {
-            let last_paint = last
-                .node
-                .paint_order
-                .or_else(|| previous.find_map(|previous| previous.node.paint_order));
-            (
-                last.node.tree_index + 1,
-                last_paint.map_or(0, |order| order + 1),
-            )
-        });
-        for mut node in tree.nodes {
+        let layer = self.nodes.layer(layer, false);
+        let trees = &mut self.nodes.layers[layer].trees;
+        let tree_index = trees.len();
+        let paint_offset = trees
+            .iter()
+            .rev()
+            .flat_map(|tree| tree.nodes.iter().rev())
+            .find_map(|node| node.paint_order)
+            .map_or(0, |order| order + 1);
+        for (index, node) in tree.nodes.iter_mut().enumerate() {
             node.tree_index = tree_index;
             node.paint_order = node.paint_order.map(|order| order + paint_offset);
-            let row_index = annotate(&mut node);
-            let mut out = CollectedNode::new(layer, node, BoundsSpace::Screen);
-            out.tree_id = tree.id;
-            out.details.row_index = row_index;
-            self.nodes.push(out);
+            self.nodes.entries.push(NodeEntry {
+                layer,
+                tree: tree_index,
+                node: index,
+                details: NodeDetails {
+                    row_index: annotate(node),
+                    hover_bounds: None,
+                },
+            });
         }
+        trees.push(tree);
         self.has_screen = true;
     }
 
@@ -154,10 +160,16 @@ impl<'a> InspectionCollector<'a> {
         nodes: &[UiNodeInspection],
     ) {
         self.set_blocker(name);
-        for node in nodes {
-            let mut out = CollectedNode::new(layer, node.clone(), BoundsSpace::Screen);
-            out.modal = true;
-            self.nodes.push(out);
+        if !nodes.is_empty() {
+            let layer = self.nodes.layer(layer, true);
+            for node in nodes {
+                self.nodes.push(
+                    layer,
+                    node.clone(),
+                    BoundsSpace::Screen,
+                    NodeDetails::default(),
+                );
+            }
         }
     }
 
@@ -175,12 +187,12 @@ impl<'a> InspectionCollector<'a> {
         row: Option<(i32, UiRect)>,
         space: BoundsSpace,
     ) {
-        let mut out = CollectedNode::new("rows", node.clone(), space);
-        if let Some((index, hover)) = row {
-            out.details.row_index = Some(index);
-            out.details.hover_bounds = Some(space.bounds(hover));
-        }
-        self.nodes.push(out);
+        let layer = self.nodes.layer("rows", false);
+        let details = row.map_or_else(NodeDetails::default, |(index, hover)| NodeDetails {
+            row_index: Some(index),
+            hover_bounds: Some(space.bounds(hover)),
+        });
+        self.nodes.push(layer, node.clone(), space, details);
     }
 
     pub(super) fn set_inventory_details(&mut self, details: InventoryDetails) {
@@ -202,7 +214,7 @@ impl<'a> InspectionCollector<'a> {
         self.hud = Some(details);
     }
 
-    pub(super) fn publish(self, agent: &mut AgentUiInspection) {
+    pub(super) fn publish(mut self, agent: &mut AgentUiInspection) {
         if !self.has_screen && self.inventory.is_none() {
             agent.clear_frame();
             return;
@@ -222,17 +234,26 @@ impl<'a> InspectionCollector<'a> {
             .map_or(UiScreenId(agent.frame_id), |previous| {
                 previous.nodes.frame.screen
             });
-        let nodes = SnapshotNodes::collect(
-            UiInspectionFrame {
+        for layer in &mut self.nodes.layers {
+            let next_id = UiLayerId(agent.layer_ids.len() as u64);
+            layer.id = match agent.layer_ids.get(&layer.name) {
+                Some(&id) => id,
+                None => {
+                    agent.layer_ids.insert(layer.name.clone(), next_id);
+                    next_id
+                }
+            };
+        }
+        let nodes = SnapshotNodes {
+            frame: UiInspectionFrame {
                 screen,
                 frame_id: agent.frame_id,
                 viewport: UiRect::new(viewport.x, viewport.y, viewport.w, viewport.h),
                 framebuffer_scale: framebuffer_scale.unwrap_or([1.; 2]),
-                layers: Vec::new(),
+                layers: self.nodes.layers,
             },
-            self.nodes,
-            &mut agent.layer_ids,
-        );
+            entries: self.nodes.entries,
+        };
         agent.publish(
             Snapshot {
                 tab: self.tab,
@@ -340,27 +361,62 @@ struct NodeDetails {
     hover_bounds: Option<[f32; 4]>,
 }
 
-struct CollectedNode {
-    layer: &'static str,
-    modal: bool,
-    tree_id: UiTreeId,
-    node: UiNodeInspection,
-    details: NodeDetails,
+#[derive(Default)]
+struct CollectedNodes {
+    layers: Vec<UiLayerInspection>,
+    // The wire order can revisit a layer after another layer has appended nodes.
+    entries: Vec<NodeEntry>,
 }
 
-impl CollectedNode {
-    fn new(layer: &'static str, mut node: UiNodeInspection, space: BoundsSpace) -> Self {
+impl CollectedNodes {
+    fn layer(&mut self, name: &'static str, modal: bool) -> usize {
+        if let Some(index) = self.layers.iter().position(|layer| layer.name == name) {
+            self.layers[index].modal |= modal;
+            return index;
+        }
+        let index = self.layers.len();
+        self.layers.push(UiLayerInspection {
+            // Publish assigns the ID from the agent's stable layer registry.
+            id: UiLayerId(0),
+            name: name.into(),
+            modal,
+            trees: Vec::new(),
+        });
+        index
+    }
+
+    fn push(
+        &mut self,
+        layer: usize,
+        mut node: UiNodeInspection,
+        space: BoundsSpace,
+        details: NodeDetails,
+    ) {
         node.bounds = space.project(node.bounds);
         node.hit_bounds = node.hit_bounds.map(|bounds| space.project(bounds));
         node.custom_paint_clip = node.custom_paint_clip.map(|bounds| space.project(bounds));
-        Self {
+        // Legacy producers still identify trees by the wire index.
+        let id = UiTreeId(node.tree_index as u64);
+        let trees = &mut self.layers[layer].trees;
+        let tree = trees
+            .iter()
+            .position(|tree| tree.id == id)
+            .unwrap_or_else(|| {
+                let index = trees.len();
+                trees.push(UiTreeInspection {
+                    id,
+                    nodes: Vec::new(),
+                });
+                index
+            });
+        let nodes = &mut trees[tree].nodes;
+        self.entries.push(NodeEntry {
             layer,
-            modal: false,
-            // Legacy producers still identify trees by the wire index.
-            tree_id: UiTreeId(node.tree_index as u64),
-            node,
-            details: NodeDetails::default(),
-        }
+            tree,
+            node: nodes.len(),
+            details,
+        });
+        nodes.push(node);
     }
 }
 
@@ -393,64 +449,6 @@ impl NodeEntry {
             node: node.id,
             binding: node.binding_key,
         }
-    }
-}
-
-impl SnapshotNodes {
-    fn collect(
-        mut frame: UiInspectionFrame,
-        nodes: Vec<CollectedNode>,
-        layer_ids: &mut HashMap<&'static str, UiLayerId>,
-    ) -> Self {
-        let mut entries = Vec::with_capacity(nodes.len());
-        for CollectedNode {
-            layer,
-            modal,
-            tree_id,
-            node,
-            details,
-        } in nodes
-        {
-            let next_id = UiLayerId(layer_ids.len() as u64);
-            let id = *layer_ids.entry(layer).or_insert(next_id);
-            let layer_index = frame
-                .layers
-                .iter()
-                .position(|existing| existing.id == id)
-                .unwrap_or_else(|| {
-                    let index = frame.layers.len();
-                    frame.layers.push(UiLayerInspection {
-                        id,
-                        name: layer.into(),
-                        modal,
-                        trees: Vec::new(),
-                    });
-                    index
-                });
-            let layer = &mut frame.layers[layer_index];
-            layer.modal |= modal;
-            let tree_index = layer
-                .trees
-                .iter()
-                .position(|existing| existing.id == tree_id)
-                .unwrap_or_else(|| {
-                    let index = layer.trees.len();
-                    layer.trees.push(UiTreeInspection {
-                        id: tree_id,
-                        nodes: Vec::new(),
-                    });
-                    index
-                });
-            let tree = &mut layer.trees[tree_index];
-            entries.push(NodeEntry {
-                layer: layer_index,
-                tree: tree_index,
-                node: tree.nodes.len(),
-                details,
-            });
-            tree.nodes.push(node);
-        }
-        Self { frame, entries }
     }
 }
 
@@ -536,7 +534,7 @@ fn rect_array(rect: UiRect) -> [f32; 4] {
 pub(in crate::openpal4) struct AgentUiInspection {
     latest: Option<Snapshot>,
     frame_id: u64,
-    layer_ids: HashMap<&'static str, UiLayerId>,
+    layer_ids: HashMap<String, UiLayerId>,
     highlight: UiInspectionHighlight,
     highlight_row: Option<i32>,
 }
