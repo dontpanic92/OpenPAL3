@@ -9142,13 +9142,15 @@ has finished. Check the end-of-cutscene mission prompt and verify that
 the player's position responds to movement afterward. The native SWD5
 title menu, interactive props, and full collision parity are outside this opening support.
 
-The SWD5 retail `TERRAFORM` loader reads a model count after the texture and
+#### Shared SWD field loading
+
+The retail `TERRAFORM` loader reads a model count after the texture and
 terrain streams (`0x51fc30`). It reads each clump's position, quaternion,
-uniform scale, and filename (`0x51eb90`) and composes the placement onto the
-clump (`0x51f010`). Yaobow loads the full list and applies those transforms
-for SWD5; it does not bake an offset for the opening map. This covers the
-ground and scenery authored as map DFFs, not the separate terrain stream
-(`0x54c290`).
+uniform scale, and filename (SWD5 `0x51eb90`) and composes the placement onto
+the clump (SWD5 `0x51f010`, SWDHC `0x593d07`, SWDCF `0x576a37`). Yaobow
+loads the full list and applies those transforms in all three titles. This
+covers ground and scenery authored as map DFFs, not the separate terrain
+stream (SWD5 `0x54c290`).
 
 The SWD map model loader also checks for a sibling `.uva` dictionary
 (SWD5 `0x529000`). Yaobow follows the linked UV keyframes and their
@@ -9157,31 +9159,43 @@ authored scale, offset, and timing on the base material channel; the opening
 between its endpoints. Rotated or skewed tracks, secondary UV channels, and
 scripted effects are not covered.
 
-SWD5 map DFFs can contain hidden collision atomics (`#mask` or `#_mask`).
+SWD map DFFs can contain hidden collision atomics (`#mask` or `#_mask`).
 The last `#mask_only` atomic overrides the other collision candidates in
-the native clump loader (`0x51dbd2`–`0x51dc9f`). Yaobow uses the authored
-mask triangles with the DFF frame hierarchy and map placement for floor
-sampling and player movement. Existing `.msk` files still take precedence.
+the native clump loader (SWD5 `0x51dbd2`, SWDHC `0x5926d6`, SWDCF `0x5753e9`).
+Yaobow uses the authored mask triangles with the DFF frame hierarchy and
+map placement for floor sampling and player movement only when a `.msk`
+could not be loaded.
 Collision from untagged geometry, terrain, and dynamic props is not covered.
 
-SWD5's `.fld` header also gives the count of gameplay-owned records and the
+The `.fld` header also gives the count of gameplay-owned records and the
 offset of the following scenery records. The native field loader skips the
-gameplay prefix before loading scenery (`0x4227cb`), so the scene does not
-instantiate scripted actors, traps, or effects a second time. Yaobow loads
+gameplay prefix before loading scenery (SWD5 `0x4227cb`, SWDHC `0x42a65e`,
+SWDCF `0x41df91`), so these records are
+not instantiated as scenery a second time. Yaobow loads
 the type-10 DFF placements in the scenery suffix using ATP resources and
 the authored final position, pitch, yaw, and percent scale (`0x41ab40`,
 `0x41af50`, `0x4229fa`). ATP lookup uses the starting resource ID in each
-archive header; missing archives do not shift later IDs. Gameplay objects,
-non-DFF scenery, and other static prop behavior such as lighting, motion
-and collision are not covered by this pass.
+archive header; missing archives do not shift later IDs. Non-DFF scenery
+and static prop lighting, motion, and collision are not covered by this pass.
 
-SWD5 field distance fog uses the first word after the map ID in `MAPS.DAT`
-as the enable flag (`0x40ff8f`, `0x422175`). The companion `FL2` `.flf` stores
-the fog color in RGB byte order at `0x28` and absolute start/end distances
-at `0xfc` and `0x100` (`0x4223c0`). The native renderer caps the start at
-half the camera far plane and the end at the far plane (`0x4f4291`).
-Yaobow applies those clamps against its active camera. This does not change
-the camera clip plane, other field lighting, or SWDHC/SWDCF's `FL3` setup.
+All three titles separately activate prefix records with the active byte
+at `+7` equal to 1, routing category bits `0x0e` to the trap registry
+(SWD5 `0x408f64`, SWDHC `0x40ac2b`, SWDCF `0x41945b`). Yaobow loads those records' type-10 DFF
+models by ATP resource ID but addresses them in scripts by the distinct
+instance ID at `+12`. It uses the authored yaw, scale, and final position,
+and applies the hide byte at `+4`. `Hide_Trap(id, 0)` shows the trap and
+nonzero hides it (SWD5 `0x4146a0`, SWDHC `0x417520`, SWDCF `0x429e60`).
+Position and immediate integer direction updates apply to the model. Non-DFF payloads, motion and
+collision for traps are not implemented.
+
+Field distance fog uses the first word after the map ID in `MAPS.DAT`
+as the enable flag (SWD5 `0x422175`, SWDHC `0x429ee5`, SWDCF `0x41d7f5`).
+SWD5's `FL2` and the expansions' `FL3` `.flf` files both store the fog
+color in RGB byte order at `0x28` and absolute start/end distances at `0xfc`
+and `0x100`. Yaobow follows the native renderer's caps: half the camera far
+plane for the start and the far plane for the end (SWD5 `0x4f4291`, SWDHC
+`0x55ec71`, SWDCF `0x558e21`). This does not change the camera clip plane
+or implement other field lighting or the `FL3` extension.
 
 #### SWD opening prompt text
 

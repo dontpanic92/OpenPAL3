@@ -15,8 +15,8 @@ impl FieldFog {
         let mut magic = [0; 4];
         reader.read_exact(&mut magic)?;
         ensure!(
-            magic == *b"FL2\0",
-            "unsupported SWD5 field environment format"
+            matches!(&magic, b"FL2\0" | b"FL3\0"),
+            "unsupported SWD field environment format"
         );
 
         reader.seek(SeekFrom::Current(0x28 - 4))?;
@@ -43,20 +43,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_fl2_rgb_and_world_space_distances() {
-        let mut bytes = [0; 264];
-        bytes[..4].copy_from_slice(b"FL2\0");
-        bytes[0x28..0x2c].copy_from_slice(&[21, 54, 213, 255]);
-        bytes[0xfc..0x100].copy_from_slice(&237.5_f32.to_le_bytes());
-        bytes[0x100..0x104].copy_from_slice(&940_f32.to_le_bytes());
-        assert_eq!(
-            FieldFog::read(&mut Cursor::new(bytes)).unwrap(),
-            FieldFog {
-                rgb: [21, 54, 213],
-                start: 237.5,
-                end: 940.,
-            }
-        );
-        assert!(FieldFog::read(&mut Cursor::new(&bytes[..0x103])).is_err());
+    fn reads_common_fl2_and_fl3_fog_fields() {
+        for (magic, len) in [(b"FL2\0", 264), (b"FL3\0", 273)] {
+            let mut bytes = vec![0; len];
+            bytes[..4].copy_from_slice(magic);
+            bytes[0x28..0x2c].copy_from_slice(&[21, 54, 213, 255]);
+            bytes[0xfc..0x100].copy_from_slice(&237.5_f32.to_le_bytes());
+            bytes[0x100..0x104].copy_from_slice(&940_f32.to_le_bytes());
+            assert_eq!(
+                FieldFog::read(&mut Cursor::new(&bytes)).unwrap(),
+                FieldFog {
+                    rgb: [21, 54, 213],
+                    start: 237.5,
+                    end: 940.,
+                }
+            );
+            assert!(FieldFog::read(&mut Cursor::new(&bytes[..0x103])).is_err());
+        }
     }
 }

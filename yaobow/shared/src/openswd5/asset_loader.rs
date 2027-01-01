@@ -163,7 +163,11 @@ impl AssetLoader {
         ))
     }
 
-    pub fn load_map_scene(&self, map: &Map) -> (ComRc<IScene>, Option<MskFile>) {
+    pub(super) fn load_map_scene(
+        &self,
+        map: &Map,
+        walkmesh: Option<MskFile>,
+    ) -> (ComRc<IScene>, Option<MskFile>) {
         let scene = CoreScene::create();
         let mut collision_triangles = Vec::new();
         for model in &map.models {
@@ -177,8 +181,8 @@ impl AssetLoader {
                     continue;
                 }
             };
-            let placement = *map_model_transform(model, self.game).matrix();
-            if self.game == GameType::SWD5 {
+            let placement = *map_model_transform(model).matrix();
+            if walkmesh.is_none() {
                 for chunk in &chunks {
                     if let Err(error) =
                         append_dff_masks(chunk, &placement, &mut collision_triangles)
@@ -209,18 +213,18 @@ impl AssetLoader {
             }
             scene.add_entity(dff);
         }
-        (scene, MskFile::from_triangles(collision_triangles))
+        (
+            scene,
+            walkmesh.or_else(|| MskFile::from_triangles(collision_triangles)),
+        )
     }
 
     fn atp_entry(&self, id: i32) -> Option<&AtpEntry> {
         self.index.get(&id)
     }
 
-    pub(super) fn add_static_field_models(&self, scene: &ComRc<IScene>, fld: &Fld) {
-        if self.game != GameType::SWD5 {
-            return;
-        }
-        for (i, model) in fld.contents.static_models.iter().enumerate() {
+    pub(super) fn add_static_field_models(&self, scene: &ComRc<IScene>, models: &[FldStaticModel]) {
+        for (i, model) in models.iter().enumerate() {
             let id = model.resource_id;
             let Some(entry) = self.atp_entry(id) else {
                 log::warn!("Missing ATP resource {id} for static field model");
@@ -276,6 +280,27 @@ impl AssetLoader {
     fn load_atp_dff(&self, entry: &AtpEntry, name: String) -> anyhow::Result<ComRc<IEntity>> {
         let path = self.atp_dff_path(entry, &name)?;
         self.load_swd_dff(&path, name)
+    }
+
+    pub(super) fn load_trap_dff(
+        &self,
+        instance_id: i32,
+        resource_id: i32,
+    ) -> Option<ComRc<IEntity>> {
+        let Some(entry) = self.atp_entry(resource_id) else {
+            log::warn!("Missing ATP resource {resource_id} for trap {instance_id}");
+            return None;
+        };
+        if !matches!(entry.data4, Some(AtpEntryData4::Data1(_))) {
+            return None;
+        }
+        match self.load_atp_dff(entry, format!("field_trap_{instance_id}")) {
+            Ok(entity) => Some(entity),
+            Err(error) => {
+                log::warn!("Failed to load trap {instance_id} model {resource_id}: {error:#}");
+                None
+            }
+        }
     }
 
     pub(super) fn load_role_dff(
@@ -632,9 +657,6 @@ impl AssetLoader {
     }
 
     pub fn load_field_fog(&self, map_id: i32, camera_far: f32) -> Option<Fog> {
-        if self.game != GameType::SWD5 {
-            return None;
-        }
         let map = self.maps.iter().find(|map| map.id as i32 == map_id)?;
         if !map.fog_enabled() {
             return None;
@@ -935,19 +957,15 @@ fn field_fog_at_far_plane(fog: FieldFog, camera_far: f32) -> anyhow::Result<Fog>
     Ok(Fog::new(fog.rgb.map(|c| f32::from(c) / 255.), start, end))
 }
 
-fn map_model_transform(model: &MapModel, game: GameType) -> Transform {
+fn map_model_transform(model: &MapModel) -> Transform {
     let mut transform = Transform::new();
-    if game == GameType::SWD5 {
-        let [x, y, z, w] = model.rotation;
-        // The retail matrix stores the transposed quaternion basis in RW right/up/at.
-        transform
-            .scale(&Vec3::new(model.scale, model.scale, model.scale))
-            .rotate_quaternion(&Quaternion::new(-x, -y, -z, w));
-    }
-    if matches!(game, GameType::SWD5 | GameType::SWDCF) {
-        let [x, y, z] = model.translation;
-        transform.set_position(&Vec3::new(x, y, z));
-    }
+    let [x, y, z, w] = model.rotation;
+    // The retail matrix stores the transposed quaternion basis in RW right/up/at.
+    transform
+        .scale(&Vec3::new(model.scale, model.scale, model.scale))
+        .rotate_quaternion(&Quaternion::new(-x, -y, -z, w));
+    let [x, y, z] = model.translation;
+    transform.set_position(&Vec3::new(x, y, z));
     transform
 }
 
@@ -990,6 +1008,121 @@ mod tests {
                 assert!((matrix[row][col] - value).abs() < 1e-5);
             }
         }
+    }
+
+    #[cfg(not(target_os = "vita"))]
+    #[test]
+    #[ignore = "requires original SWDHC/SWDCF assets and Vulkan; set SWDHC_ASSET_ROOT and SWDCF_ASSET_ROOT"]
+    fn stock_swd_expansions_use_authored_field_data() {
+        use radiance::{comdef::ISceneExt, rendering::HeadlessSceneRenderer};
+
+        let renderer = HeadlessSceneRenderer::try_new(320, 240).unwrap();
+        for (game, root_var, map_id, trap_id, prop, rgb, placed_map, translation, mask_map) in [
+            (
+                GameType::SWDHC,
+                "SWDHC_ASSET_ROOT",
+                20,
+                7235,
+                "field_model_10_22008",
+                [225u8, 211, 132],
+                400,
+                [1165.2463, 0.000061035156, 799.16266],
+                151,
+            ),
+            (
+                GameType::SWDCF,
+                "SWDCF_ASSET_ROOT",
+                300,
+                7602,
+                "field_model_1_22008",
+                [231, 243, 248],
+                10,
+                [400., 0., 400.],
+                31,
+            ),
+        ] {
+            let root = std::env::var(root_var).unwrap();
+            let loader = AssetLoader::new(
+                renderer.factory(),
+                Rc::new(packfs::init_virtual_fs(root, None)),
+                game,
+            );
+            let mut field = super::super::scene::Swd5Scene::load(&loader, map_id).unwrap();
+            let roots = field.scene.root_entities();
+            let trap_name = format!("field_trap_{trap_id}");
+            let trap = roots.iter().find(|e| e.name() == trap_name).unwrap();
+            assert!(!trap.children().is_empty());
+            assert!(trap.visible());
+            field.set_trap_visible(trap_id, false);
+            assert!(!trap.visible());
+            assert!(
+                roots
+                    .iter()
+                    .any(|e| e.name() == prop && !e.children().is_empty())
+            );
+            assert_eq!(
+                field.scene.lighting().fog.unwrap().color,
+                rgb.map(|c| f32::from(c) / 255.),
+            );
+            let p = field.get_trap_pos(trap_id);
+            let msk = loader.load_msk(map_id).unwrap();
+            let ground = msk.sample_ground_y(p.x, p.z, None, 6., 10.).unwrap();
+            assert_eq!(field.ground_y(p.x, p.z, None), Some(ground));
+
+            let fld = loader.load_fld(placed_map).unwrap();
+            let map = loader.load_map(fld.map_file.to_string()).unwrap();
+            let (scene, _) = loader.load_map_scene(&map, loader.load_msk(placed_map));
+            let model = &scene.root_entities()[0];
+            let p = model.transform().borrow().position();
+            assert_eq!([p.x, p.y, p.z], translation);
+
+            assert!(loader.load_msk(mask_map).is_none());
+            let fld = loader.load_fld(mask_map).unwrap();
+            let map = loader.load_map(fld.map_file.to_string()).unwrap();
+            let (_, walkmesh) = loader.load_map_scene(&map, None);
+            assert!(walkmesh.is_some(), "missing DFF collision in {game:?}");
+        }
+    }
+
+    #[cfg(not(target_os = "vita"))]
+    #[test]
+    #[ignore = "requires original SWD5 assets and Vulkan; set SWD5_ASSET_ROOT"]
+    fn stock_swd5_opening_traps_follow_script_instance_state() {
+        use radiance::{comdef::ISceneExt, rendering::HeadlessSceneRenderer};
+
+        let root = std::env::var("SWD5_ASSET_ROOT").unwrap();
+        let renderer = HeadlessSceneRenderer::try_new(320, 240).unwrap();
+        let loader = AssetLoader::new(
+            renderer.factory(),
+            Rc::new(packfs::init_virtual_fs(root, None)),
+            GameType::SWD5,
+        );
+        let mut scene = super::super::scene::Swd5Scene::load(&loader, 14036).unwrap();
+        let roots = scene.scene.root_entities();
+        let gateway = |id| {
+            roots
+                .iter()
+                .find(|e| e.name() == format!("field_trap_{id}"))
+                .unwrap()
+        };
+        let first = gateway(7109);
+        let second = gateway(7110);
+        let authored_pos = scene.get_trap_pos(7109);
+        assert_eq!(
+            [authored_pos.x, authored_pos.y, authored_pos.z],
+            [49.895405, 82.8591, 384.45474]
+        );
+        assert!(first.visible() && second.visible());
+        assert!((first.transform().borrow().matrix()[2][0] - 1.).abs() < 1e-5);
+        scene.set_trap_visible(7109, false);
+        scene.set_trap_pos(7109, Vec3::new(1., 2., 3.));
+        scene.set_trap_dir(7109, 0.);
+        assert!(!first.visible() && second.visible());
+        let transform = first.transform();
+        let transform = transform.borrow();
+        let moved = transform.position();
+        assert_eq!([moved.x, moved.y, moved.z], [1., 2., 3.]);
+        assert_eq!(transform.matrix()[2][0], 0.);
     }
 
     #[cfg(not(target_os = "vita"))]
@@ -1128,7 +1261,7 @@ mod tests {
     }
 
     #[test]
-    fn swd5_map_placement_scales_and_rotates_before_translating() {
+    fn swd_map_placement_scales_and_rotates_before_translating() {
         let half = std::f32::consts::FRAC_1_SQRT_2;
         let model = MapModel {
             translation: [40., 5., -20.],
@@ -1142,7 +1275,7 @@ mod tests {
                 data: vec![],
             },
         };
-        let transform = map_model_transform(&model, GameType::SWD5);
+        let transform = map_model_transform(&model);
         let p = transform.position();
         assert_eq!([p.x, p.y, p.z], model.translation);
         let m = transform.matrix();

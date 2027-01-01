@@ -1,14 +1,17 @@
 use std::collections::HashMap;
 
 use crosscom::ComRc;
-use fileformats::swd5::{fld::FldTrigger, msk::MskFile};
+use fileformats::swd5::{
+    fld::{FldTrap, FldTrigger},
+    msk::MskFile,
+};
 use radiance::{
     comdef::{
         IArmatureComponent, IArmatureComponentExt, IEntity, IEntityExt, IHAnimBoneComponent,
         IHAnimBoneComponentExt, IScene, ISceneExt,
     },
     components::mesh::skinned_mesh::AnimationState,
-    math::Vec3,
+    math::{Transform, Vec3},
 };
 
 use super::asset_loader::AssetLoader;
@@ -42,21 +45,58 @@ pub struct Swd5Role {
     face_material: Option<DffMaterialDraw>,
 }
 
-#[derive(Debug, Clone)]
-pub struct Swd5Trap {
-    pub position: Vec3,
-    pub direction_deg: f32,
-    pub visible: bool,
-    pub motion_id: i32,
+struct Swd5Trap {
+    entity: Option<ComRc<IEntity>>,
+    position: Vec3,
+    direction_deg: f32,
+    scale: Vec3,
+    visible: bool,
+    motion_id: i32,
 }
 
 impl Default for Swd5Trap {
     fn default() -> Self {
         Self {
+            entity: None,
             position: Vec3::new(0., 0., 0.),
             direction_deg: 0.,
+            scale: Vec3::new(1., 1., 1.),
             visible: true,
             motion_id: 0,
+        }
+    }
+}
+
+impl Swd5Trap {
+    fn from_field(record: FldTrap, asset_loader: &AssetLoader) -> Self {
+        let [x, y, z] = record.position;
+        let [sx, sy, sz] = record.scale_percent.map(|percent| percent * 0.01);
+        let trap = Self {
+            entity: asset_loader.load_trap_dff(record.instance_id, record.resource_id),
+            position: Vec3::new(x, y, z),
+            direction_deg: record.yaw_deg,
+            scale: Vec3::new(sx, sy, sz),
+            visible: !record.hidden,
+            motion_id: 0,
+        };
+        trap.apply_transform();
+        if let Some(entity) = &trap.entity {
+            entity.set_visible(trap.visible);
+        }
+        trap
+    }
+
+    fn apply_transform(&self) {
+        if let Some(entity) = &self.entity {
+            let mut transform = Transform::new();
+            transform
+                .rotate_axis_angle(&Vec3::UP, self.direction_deg.to_radians())
+                .scale_local(&self.scale)
+                .set_position(&self.position);
+            entity
+                .transform()
+                .borrow_mut()
+                .set_matrix(*transform.matrix());
         }
     }
 }
@@ -188,9 +228,7 @@ impl Swd5Scene {
         let fld = asset_loader.load_fld(map_id)?;
         let map = asset_loader.load_map(fld.map_file.to_string())?;
         let swdcf = asset_loader.game() == GameType::SWDCF;
-        let (scene, dff_walkmesh) = asset_loader.load_map_scene(&map);
-        asset_loader.add_static_field_models(&scene, &fld);
-        let walkmesh = asset_loader.load_msk(map_id).or(dff_walkmesh);
+        let (scene, walkmesh) = asset_loader.load_map_scene(&map, asset_loader.load_msk(map_id));
         {
             let mut camera = scene.camera_mut();
             if swdcf {
@@ -207,7 +245,20 @@ impl Swd5Scene {
             scene.set_lighting(lighting);
         }
 
-        Ok(Self::new(scene, fld.contents.triggers, walkmesh))
+        let mut field = Self::new(scene, fld.contents.triggers, walkmesh);
+        for record in fld.contents.traps {
+            let id = record.instance_id;
+            let trap = Swd5Trap::from_field(record, asset_loader);
+            if let Some(previous) = field.traps.remove(&id).and_then(|trap| trap.entity) {
+                field.scene.remove_entity(&previous);
+            }
+            if let Some(entity) = &trap.entity {
+                field.scene.add_entity(entity.clone());
+            }
+            field.traps.insert(id, trap);
+        }
+        asset_loader.add_static_field_models(&field.scene, &fld.contents.static_models);
+        Ok(field)
     }
 
     fn new(scene: ComRc<IScene>, triggers: Vec<FldTrigger>, walkmesh: Option<MskFile>) -> Self {
@@ -872,12 +923,18 @@ impl Swd5Scene {
         }
     }
 
-    pub fn hide_trap(&mut self, trap_id: i32, visible: bool) {
-        self.traps.entry(trap_id).or_default().visible = visible;
+    pub fn set_trap_visible(&mut self, trap_id: i32, visible: bool) {
+        let trap = self.traps.entry(trap_id).or_default();
+        trap.visible = visible;
+        if let Some(entity) = &trap.entity {
+            entity.set_visible(visible);
+        }
     }
 
     pub fn set_trap_pos(&mut self, trap_id: i32, pos: Vec3) {
-        self.traps.entry(trap_id).or_default().position = pos;
+        let trap = self.traps.entry(trap_id).or_default();
+        trap.position = pos;
+        trap.apply_transform();
     }
 
     pub fn get_trap_pos(&self, trap_id: i32) -> Vec3 {
@@ -887,7 +944,9 @@ impl Swd5Scene {
     }
 
     pub fn set_trap_dir(&mut self, trap_id: i32, dir_deg: f32) {
-        self.traps.entry(trap_id).or_default().direction_deg = dir_deg;
+        let trap = self.traps.entry(trap_id).or_default();
+        trap.direction_deg = dir_deg;
+        trap.apply_transform();
     }
 
     pub fn set_trap_motion(&mut self, trap_id: i32, motion_id: i32) {

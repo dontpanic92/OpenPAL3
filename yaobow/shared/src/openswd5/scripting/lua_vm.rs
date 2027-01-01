@@ -78,7 +78,7 @@ pub fn create_lua_vm(
     def_func!(vm, set_role_weapon, role_id: number, weapon_id: number);
     def_func!(vm, get_role_weapon, role_id: number -> number);
     def_func!(vm, is_role_weapon, role_id: number -> number);
-    def_func!(vm, hide_trap, trap_id: number, visible: number);
+    def_func!(vm, hide_trap, trap_id: number, flag: number);
     def_func!(vm, set_trap_pos, trap_id: number, x: number, y: number, z: number);
     vm.register("get_trap_pos", Some(get_trap_pos_lua));
     def_func!(vm, set_trap_dir, trap_id: number, dir: number, isslow: number);

@@ -50,7 +50,18 @@ pub struct Fld {
 #[derive(Debug, Default)]
 pub struct FldContents {
     pub static_models: Vec<FldStaticModel>,
+    pub traps: Vec<FldTrap>,
     pub triggers: Vec<FldTrigger>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct FldTrap {
+    pub instance_id: i32,
+    pub resource_id: i32,
+    pub hidden: bool,
+    pub position: [f32; 3],
+    pub scale_percent: [f32; 3],
+    pub yaw_deg: f32,
 }
 
 #[derive(Debug, PartialEq)]
@@ -110,22 +121,40 @@ fn try_parse_fld_contents<R: Read + Seek>(reader: &mut R) -> anyhow::Result<FldC
             |offset: usize| u32::from_le_bytes(record[offset..offset + 4].try_into().unwrap());
         let kind = u32_at(33);
         let resource_id = u32_at(0) as i32;
+        let instance_id = u32_at(12) as i32;
+        let is_active_trap = instance_id != 0 && record[7] == 1 && u32_at(16) & 0x0e != 0;
         let length = match kind {
             10 | 30 => 101,
             20 => 109,
             _ => anyhow::bail!("unsupported field object type {kind}"),
         };
         reader.read_exact(&mut record[37..length])?;
-        if kind == 10 && i >= gameplay_count && valid_static_boundary {
+        if kind == 10 {
             let f32_at =
                 |offset| f32::from_le_bytes(record[offset..offset + 4].try_into().unwrap());
-            contents.static_models.push(FldStaticModel {
-                resource_id,
-                position: [f32_at(89), f32_at(93), f32_at(97)],
-                scale_percent: [f32_at(61), f32_at(65), f32_at(69)],
-                pitch_deg: f32_at(73),
-                yaw_deg: f32_at(77),
-            });
+            let position = [f32_at(89), f32_at(93), f32_at(97)];
+            let scale_percent = [f32_at(61), f32_at(65), f32_at(69)];
+            let yaw_deg = f32_at(77);
+            if i < gameplay_count {
+                if is_active_trap {
+                    contents.traps.push(FldTrap {
+                        instance_id,
+                        resource_id,
+                        hidden: record[4] != 0,
+                        position,
+                        scale_percent,
+                        yaw_deg,
+                    });
+                }
+            } else if valid_static_boundary {
+                contents.static_models.push(FldStaticModel {
+                    resource_id,
+                    position,
+                    scale_percent,
+                    pitch_deg: f32_at(73),
+                    yaw_deg,
+                });
+            }
         }
     }
     if gameplay_count > object_count || (gameplay_count < object_count && !valid_static_boundary) {
@@ -202,17 +231,32 @@ mod tests {
         push_s32(&mut buf, "SuSwd_7");
         push_s32(&mut buf, "S5a_02b.map");
         buf.extend_from_slice(&0.75f32.to_le_bytes());
-        buf.extend_from_slice(&1u32.to_le_bytes());
-        let static_offset = (buf.len() + 8 + 101) as u32;
-        buf.extend_from_slice(&static_offset.to_le_bytes());
         buf.extend_from_slice(&3u32.to_le_bytes());
+        let static_offset = (buf.len() + 8 + 3 * 101) as u32;
+        buf.extend_from_slice(&static_offset.to_le_bytes());
+        buf.extend_from_slice(&5u32.to_le_bytes());
 
         // Object 0: type 10 (101 bytes)
         let mut obj0 = vec![0u8; 101];
+        obj0[..4].copy_from_slice(&22008i32.to_le_bytes());
+        obj0[4] = 1;
+        obj0[7] = 1;
+        obj0[12..16].copy_from_slice(&7110i32.to_le_bytes());
+        obj0[16..20].copy_from_slice(&2u32.to_le_bytes());
         obj0[33..37].copy_from_slice(&10u32.to_le_bytes());
+        obj0[77..81].copy_from_slice(&270f32.to_le_bytes());
+        obj0[89..93].copy_from_slice(&177f32.to_le_bytes());
         buf.extend_from_slice(&obj0);
 
-        // Object 1: type 20 (109 bytes)
+        // A gameplay actor is not a trap even when its active byte is set.
+        obj0[16..20].copy_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&obj0);
+
+        obj0[12..16].copy_from_slice(&0i32.to_le_bytes());
+        obj0[16..20].copy_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(&obj0);
+
+        // Type 20 (109 bytes)
         let mut obj1 = vec![0u8; 109];
         obj1[33..37].copy_from_slice(&20u32.to_le_bytes());
         buf.extend_from_slice(&obj1);
@@ -254,6 +298,17 @@ mod tests {
         buf.extend_from_slice(&name);
 
         let fld = Fld::read(&mut Cursor::new(buf)).unwrap();
+        assert_eq!(
+            fld.contents.traps,
+            [FldTrap {
+                instance_id: 7110,
+                resource_id: 22008,
+                hidden: true,
+                position: [177., 0., 0.],
+                scale_percent: [0.; 3],
+                yaw_deg: 270.,
+            }]
+        );
         assert_eq!(
             fld.map_file.to_string().trim_end_matches('\0'),
             "S5a_02b.map"

@@ -252,9 +252,9 @@ impl SWD5Context {
             .is_some_and(|&w| w > 0) as i32
     }
 
-    pub(super) fn hide_trap(&mut self, trap_id: f64, visible: f64) {
+    pub(super) fn hide_trap(&mut self, trap_id: f64, flag: f64) {
         if let Some(scene) = self.scene.as_mut() {
-            scene.hide_trap(trap_id as i32, visible != 0.);
+            scene.set_trap_visible(trap_id as i32, flag == 0.);
         }
     }
 
@@ -272,7 +272,7 @@ impl SWD5Context {
 
     pub(super) fn set_trap_dir(&mut self, trap_id: f64, dir: f64, _isslow: f64) {
         if let Some(scene) = self.scene.as_mut() {
-            scene.set_trap_dir(trap_id as i32, dir as f32);
+            scene.set_trap_dir(trap_id as i32, dir as i32 as f32);
         }
     }
 
