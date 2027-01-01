@@ -104,7 +104,7 @@ pub struct VulkanRenderingEngine {
     shadow_map: Rc<ShadowMap>,
 
     surface_entry: ash::khr::surface::Instance,
-    debug_entry: ash::ext::debug_utils::Instance,
+    debug_entry: Option<ash::ext::debug_utils::Instance>,
 
     /// Logical scene-pass extent in pixels when
     /// `SceneScaleMode::Logical` is configured at construction.
@@ -197,7 +197,9 @@ impl RenderingEngine for VulkanRenderingEngine {
         if self.swapchain.is_none() {
             self.pending_quads.clear();
             self.drain_pending_offscreen();
-            self.recreate_swapchain().unwrap();
+            if let Err(err) = self.recreate_swapchain() {
+                log::warn!("Cannot recreate swapchain after resize: {err}");
+            }
             return;
         }
 
@@ -292,6 +294,23 @@ impl RenderingEngine for VulkanRenderingEngine {
         self.component_factory.as_component_factory()
     }
 
+    fn prewarm_material(&mut self, def: &crate::rendering::MaterialDef) -> bool {
+        if self.swapchain.is_none() {
+            return false;
+        }
+        let material = self.component_factory.get_or_create_material(def);
+        if let Some(swapchain) = self.swapchain.as_mut() {
+            swapchain.prewarm_material(&material);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn flush_pipeline_cache(&mut self) {
+        self.device.persist_pipeline_cache();
+    }
+
     fn notify_resized(&mut self, logical_size: (u32, u32)) {
         // Nothing to rebuild without a surface, and ignore zero-size
         // (minimized) windows — the next non-zero resize will retrigger
@@ -330,6 +349,10 @@ impl RenderingEngine for VulkanRenderingEngine {
     fn end_frame(&mut self) {
         self.pending_quads.clear();
         self.pending_color_visibility = None;
+    }
+
+    fn wait_gpu_idle(&mut self) {
+        self.device.wait_idle();
     }
 
     fn render_scene_to_target(
@@ -620,7 +643,7 @@ impl VulkanRenderingEngine {
         imgui_context: &ImguiContext,
         options: crate::rendering::RenderingEngineOptions,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        #[cfg(ios)]
+        #[cfg(any(ios, ohos))]
         let entry = {
             unsafe extern "system" {
                 fn vkGetInstanceProcAddr(
@@ -634,7 +657,7 @@ impl VulkanRenderingEngine {
                 })
             })
         };
-        #[cfg(not(ios))]
+        #[cfg(not(any(ios, ohos)))]
         let entry = unsafe { Rc::new(Entry::load().unwrap()) };
         let instance = Rc::new(Instance::new_for_window(entry.clone(), window)?);
         let physical_device = creation_helpers::get_physical_device(&instance.vk_instance())?;
@@ -796,10 +819,15 @@ impl VulkanRenderingEngine {
             imgui.clone(),
         ));
 
-        // DEBUG INFO
-        let debug_entry = DebugUtils::new(entry.as_ref(), &instance.vk_instance());
+        // DEBUG INFO — OHOS does not expose VK_EXT_debug_utils, and ash's
+        // DebugUtils::new panics if any messenger function pointer is missing.
+        let debug_entry = if cfg!(any(target_os = "android", target_os = "ios", ohos)) {
+            None
+        } else {
+            Some(DebugUtils::new(entry.as_ref(), &instance.vk_instance()))
+        };
         let debug_callback = {
-            if !cfg!(any(target_os = "android", target_os = "ios")) {
+            if let Some(ref debug_entry) = debug_entry {
                 let create_info = vk::DebugUtilsMessengerCreateInfoEXT {
                     s_type: vk::StructureType::DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
                     message_severity: vk::DebugUtilsMessageSeverityFlagsEXT::VERBOSE
@@ -1281,6 +1309,15 @@ impl VulkanRenderingEngine {
                 self.drop_surface();
                 return Ok(());
             }
+            // Window resized / fullscreen-window toggled: the swapchain is out
+            // of date. Drop it and rebuild on the next frame instead of
+            // aborting the engine (recreation already waits for the device).
+            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
+                log::info!("Swapchain out of date; recreating after resize");
+                self.drop_swapchain();
+                self.drain_pending_offscreen();
+                return Ok(());
+            }
             Err(e) => panic!("Unable to acquire next image {:?}", e),
         };
 
@@ -1642,10 +1679,10 @@ impl Drop for VulkanRenderingEngine {
         self.descriptor_manager = None;
         self.dub_manager = None;
         self.allocator = None;
-        if let Some(debug_callback) = self.debug_callback {
+        if let (Some(debug_callback), Some(debug_entry)) = (self.debug_callback, &self.debug_entry)
+        {
             unsafe {
-                self.debug_entry
-                    .destroy_debug_utils_messenger(debug_callback, None);
+                debug_entry.destroy_debug_utils_messenger(debug_callback, None);
             }
         }
         self.device.destroy_command_pool(self.command_pool);

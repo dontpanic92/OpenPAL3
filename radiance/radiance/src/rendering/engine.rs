@@ -54,6 +54,12 @@ pub trait RenderingEngine {
 
     fn begin_frame(&mut self);
     fn end_frame(&mut self);
+
+    /// Block until every previously submitted command buffer has finished on
+    /// the GPU. Called by the scene manager before popping a scene so the
+    /// scene's GPU resources are only destroyed after in-flight frames that
+    /// still reference them have completed.
+    fn wait_gpu_idle(&mut self) {}
     /// Record + present one frame. `scene` is optional so the engine can
     /// keep the swapchain alive (and surface imgui output from pure-script
     /// directors) even when no scene is on the stack. When `scene` is
@@ -70,6 +76,21 @@ pub trait RenderingEngine {
     }
 
     fn component_factory(&self) -> Rc<dyn ComponentFactory>;
+
+    /// Eagerly compile and cache the GPU pipeline(s) that `def` would use
+    /// when drawn. Intended for OHOS where the vendor shader compiler must not
+    /// run while the GPU queue is saturated by a scene load; callers invoke
+    /// this right after startup so a fresh install builds its own pipeline
+    /// cache. Returns `true` when the backend actually prewarmed the material
+    /// (e.g. the swapchain already exists); backends without support return
+    /// `false` and callers may retry on a later frame.
+    fn prewarm_material(&mut self, _def: &super::MaterialDef) -> bool {
+        false
+    }
+
+    /// Force the backend's persistent pipeline cache to be written to disk
+    /// (used at the end of the full pipeline warmup).
+    fn flush_pipeline_cache(&mut self) {}
 
     /// Notify the backend that the host window's drawable surface changed
     /// size (or DPI), passing the window's new *logical* (DPI-independent)

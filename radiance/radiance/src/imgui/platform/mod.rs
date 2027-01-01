@@ -1,3 +1,5 @@
+#[cfg(ohos)]
+mod ohos;
 #[cfg(vita)]
 mod vita;
 #[cfg(windows)]
@@ -7,6 +9,8 @@ mod winit;
 #[cfg(any(ios, android))]
 mod winit_mobile;
 
+#[cfg(ohos)]
+pub use self::ohos::ImguiPlatform;
 #[cfg(any(linux, macos))]
 pub use self::winit::ImguiPlatform;
 #[cfg(any(ios, android))]

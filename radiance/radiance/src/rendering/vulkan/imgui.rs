@@ -67,8 +67,13 @@ impl ImguiRenderer {
             // and must match `MAX_FRAMES_IN_FLIGHT`.
             let options = Some(Options {
                 in_flight_frames: super::vulkan_engine::MAX_FRAMES_IN_FLIGHT,
-                enable_depth_test: true,
-                enable_depth_write: true,
+                // On the OHOS logical path ImGui is composited in a color-only
+                // render pass (no depth attachment); a pipeline with depth
+                // test/write enabled is incompatible with that pass and its
+                // draws are silently dropped. ImGui is 2D and ordered by draw
+                // commands, so depth state is not needed there.
+                enable_depth_test: !cfg!(ohos),
+                enable_depth_write: !cfg!(ohos),
                 ..Options::default()
             });
 
@@ -150,6 +155,18 @@ impl ImguiRenderer {
         {
             log::error!("Failed to rebuild imgui font atlas: {err}");
         }
+        // Log the rebuilt atlas: the CJK glyph ranges are baked eagerly, so a
+        // range/size change that pushes the atlas past the device's
+        // maxImageDimension2D would silently drop all text.
+        let mut ctx = context.context_mut();
+        let atlas = ctx.fonts();
+        let tex = atlas.build_rgba32_texture();
+        log::info!(
+            "Rebuilt imgui font atlas: {}x{} ({} bytes)",
+            tex.width,
+            tex.height,
+            tex.data.len()
+        );
     }
 
     pub fn record_command_buffer(&mut self, frame: ImguiFrame, command_buffer: vk::CommandBuffer) {

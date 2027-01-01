@@ -21,7 +21,7 @@ pub fn instance_extension_names() -> Vec<*const c_char> {
         ash::khr::get_physical_device_properties2::NAME.as_ptr(),
     ]
 }
-#[cfg(target_os = "linux")]
+#[cfg(linux)]
 pub fn instance_extension_names(surface_extensions: &[*const c_char]) -> Vec<*const c_char> {
     let mut extensions = vec![ash::ext::debug_utils::NAME.as_ptr()];
     if surface_extensions.is_empty() {
@@ -30,6 +30,17 @@ pub fn instance_extension_names(surface_extensions: &[*const c_char]) -> Vec<*co
         extensions.extend_from_slice(surface_extensions);
     }
     extensions
+}
+#[cfg(ohos)]
+pub fn instance_extension_names() -> Vec<*const c_char> {
+    use std::ffi::CString;
+    static VK_OHOS_SURFACE: std::sync::OnceLock<CString> = std::sync::OnceLock::new();
+    vec![
+        ash::khr::surface::NAME.as_ptr(),
+        VK_OHOS_SURFACE
+            .get_or_init(|| CString::new("VK_OHOS_surface").unwrap())
+            .as_ptr(),
+    ]
 }
 #[cfg(target_os = "android")]
 pub fn instance_extension_names() -> Vec<*const c_char> {

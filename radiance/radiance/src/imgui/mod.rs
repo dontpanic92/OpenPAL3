@@ -1,4 +1,4 @@
-#[cfg_attr(any(android, ios, vita), path = "clipboard_nop.rs")]
+#[cfg_attr(any(android, ios, vita, ohos), path = "clipboard_nop.rs")]
 mod clipboard;
 
 pub mod additive;
@@ -358,6 +358,112 @@ impl ImguiContext {
     }
 }
 
+/// Glyph ranges for every registered CJK font face.
+///
+/// ImGui 1.89 bakes the *entire* range eagerly into the atlas at each
+/// registered size. `chinese_full` spans the whole CJK Unified Ideographs
+/// block (20 902 codepoints); together with the two bundled faces and the
+/// game font's two large faces it balloons to >130M pixels, i.e. an
+/// 8192×16384 atlas — above the 8192 maxImageDimension2D of the OHOS GPU
+/// (and 512MB of RGBA). imgui then packs past the device limit and text
+/// renders blank. On OHOS we restrict to GB2312 (the charset PAL3 scripts
+/// are authored in: 6763 hanzi + symbols) so the atlas stays small enough
+/// to fit a legal power-of-two texture.
+#[cfg(target_os = "ios")]
+fn cjk_glyph_ranges() -> FontGlyphRanges {
+    FontGlyphRanges::chinese_simplified_common()
+}
+
+#[cfg(all(target_env = "ohos", not(target_os = "ios")))]
+fn cjk_glyph_ranges() -> FontGlyphRanges {
+    FontGlyphRanges::from_slice(gb2312_glyph_ranges())
+}
+
+#[cfg(all(target_env = "ohos", not(target_os = "ios")))]
+fn gb2312_glyph_ranges() -> &'static [u32] {
+    use std::sync::OnceLock;
+    static RANGES: OnceLock<&'static [u32]> = OnceLock::new();
+    *RANGES.get_or_init(|| {
+        let mut codepoints: Vec<u32> = Vec::with_capacity(8192);
+        codepoints.extend(0x20..=0x7E); // Basic Latin
+        codepoints.extend(0xA0..=0xFF); // Latin-1 Supplement
+        codepoints.extend(0x2000..=0x206F); // General Punctuation
+        codepoints.extend(0x2190..=0x21FF); // Arrows
+        codepoints.extend(0x3000..=0x303F); // CJK Symbols and Punctuation
+        codepoints.extend(0xFF00..=0xFFEF); // Halfwidth and Fullwidth Forms
+        // GB2312 rows 1-9 (symbols) and 16-87 (6763 hanzi), decoded through
+        // GBK to Unicode.
+        for &(first_row, last_row) in &[(0xA1u8, 0xA9u8), (0xB0u8, 0xF7u8)] {
+            for hi in first_row..=last_row {
+                for lo in 0xA1u8..=0xFE {
+                    let bytes = [hi, lo];
+                    let (decoded, _, had_errors) = encoding_rs::GBK.decode(&bytes);
+                    if had_errors {
+                        continue;
+                    }
+                    let mut chars = decoded.chars();
+                    if let (Some(ch), None) = (chars.next(), chars.next()) {
+                        let cp = ch as u32;
+                        if cp > 0x20 {
+                            codepoints.push(cp);
+                        }
+                    }
+                }
+            }
+        }
+        codepoints.sort_unstable();
+        codepoints.dedup();
+        let mut ranges: Vec<u32> = Vec::with_capacity(4096);
+        let mut iter = codepoints.into_iter();
+        if let Some(first) = iter.next() {
+            let mut start = first;
+            let mut end = first;
+            for cp in iter {
+                if cp == end + 1 {
+                    end = cp;
+                } else {
+                    ranges.push(start);
+                    ranges.push(end);
+                    start = cp;
+                    end = cp;
+                }
+            }
+            ranges.push(start);
+            ranges.push(end);
+        }
+        ranges.push(0);
+        let leaked: &'static [u32] = Box::leak(ranges.into_boxed_slice());
+        leaked
+    })
+}
+
+#[cfg(all(not(target_os = "ios"), not(target_env = "ohos")))]
+fn cjk_glyph_ranges() -> FontGlyphRanges {
+    FontGlyphRanges::chinese_full()
+}
+
+/// Base `FontConfig` for CJK faces. Default `oversample_h` is 3, which
+/// triples every glyph's atlas footprint horizontally; on OHOS, where the
+/// atlas is dominated by several thousand CJK glyphs at several sizes,
+/// that alone is the difference between a legal 8192×2048 and an oversized
+/// 8192×16384 texture. 1x rasterization with pixel-snapped advances looks
+/// identical at the 29-45px sizes the game uses.
+fn cjk_base_font_config() -> FontConfig {
+    #[cfg(target_env = "ohos")]
+    {
+        FontConfig {
+            oversample_h: 1,
+            oversample_v: 1,
+            pixel_snap_h: true,
+            ..FontConfig::default()
+        }
+    }
+    #[cfg(not(target_env = "ohos"))]
+    {
+        FontConfig::default()
+    }
+}
+
 #[cfg(not(vita))]
 fn add_font_with_lucide(context: &mut Context, size_pixels: f32) {
     // imgui-rs flips `MergeMode` for every FontSource after the first
@@ -372,16 +478,13 @@ fn add_font_with_lucide(context: &mut Context, size_pixels: f32) {
             size_pixels,
             config: Some(FontConfig {
                 rasterizer_multiply: 1.75,
-                #[cfg(target_os = "ios")]
-                glyph_ranges: FontGlyphRanges::chinese_simplified_common(),
-                #[cfg(not(target_os = "ios"))]
-                glyph_ranges: FontGlyphRanges::chinese_full(),
+                glyph_ranges: cjk_glyph_ranges(),
                 // Source Han Serif renders slightly low within the line box,
                 // so nudge it up a touch (negative y = up) for vertical
                 // centering. Scales with the font size, which the caller has
                 // already DPI-scaled.
                 glyph_offset: [0.0, -size_pixels * 0.06],
-                ..FontConfig::default()
+                ..cjk_base_font_config()
             }),
         },
         FontSource::TtfData {
@@ -397,7 +500,7 @@ fn add_font_with_lucide(context: &mut Context, size_pixels: f32) {
                 // size add_font_with_lucide is called with, already DPI-scaled
                 // by the caller) to share the text baseline.
                 glyph_offset: [0.0, size_pixels * 0.12],
-                ..FontConfig::default()
+                ..cjk_base_font_config()
             }),
         },
     ]);
@@ -472,12 +575,9 @@ fn add_game_font_face(context: &mut Context, data: &[u8], size_pixels: f32) -> i
             size_pixels,
             config: Some(FontConfig {
                 rasterizer_multiply: 1.75,
-                #[cfg(target_os = "ios")]
-                glyph_ranges: FontGlyphRanges::chinese_simplified_common(),
-                #[cfg(not(target_os = "ios"))]
-                glyph_ranges: FontGlyphRanges::chinese_full(),
+                glyph_ranges: cjk_glyph_ranges(),
                 glyph_offset: [0.0, -size_pixels * 0.06],
-                ..FontConfig::default()
+                ..cjk_base_font_config()
             }),
         },
         FontSource::TtfData {
@@ -487,7 +587,7 @@ fn add_game_font_face(context: &mut Context, data: &[u8], size_pixels: f32) -> i
                 rasterizer_multiply: 1.75,
                 glyph_ranges: FontGlyphRanges::from_slice(&ARROW_RANGES),
                 glyph_offset: [0.0, -size_pixels * 0.06],
-                ..FontConfig::default()
+                ..cjk_base_font_config()
             }),
         },
     ])
@@ -511,12 +611,9 @@ fn add_native_game_font_face(
     if size <= 0. {
         return None;
     }
-    let glyph_ranges = ranges.map(FontGlyphRanges::from_slice).unwrap_or_else(|| {
-        #[cfg(target_os = "ios")]
-        return FontGlyphRanges::chinese_simplified_common();
-        #[cfg(not(target_os = "ios"))]
-        FontGlyphRanges::chinese_full()
-    });
+    let glyph_ranges = ranges
+        .map(FontGlyphRanges::from_slice)
+        .unwrap_or_else(cjk_glyph_ranges);
     static ARROW_RANGES: [u32; 3] = [0x2190, 0x2193, 0];
     let primary_config = FontConfig {
         oversample_h: 1,
@@ -524,7 +621,7 @@ fn add_native_game_font_face(
         pixel_snap_h: true,
         glyph_ranges,
         glyph_offset: [0., ascent - ascent.ceil()],
-        ..FontConfig::default()
+        ..cjk_base_font_config()
     };
     let mut sources = vec![FontSource::TtfData {
         data,
@@ -541,7 +638,7 @@ fn add_native_game_font_face(
                 pixel_snap_h: true,
                 glyph_ranges: FontGlyphRanges::from_slice(&ARROW_RANGES),
                 glyph_offset: [0., ascent - ascent.ceil()],
-                ..FontConfig::default()
+                ..cjk_base_font_config()
             }),
         });
     }

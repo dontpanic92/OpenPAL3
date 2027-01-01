@@ -15,7 +15,7 @@ pub struct Pipeline {
     pipeline_layout: PipelineLayout,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum SkinAlphaPass {
     Unsplit,
     DepthWrite(u8),
@@ -80,26 +80,41 @@ impl Pipeline {
         } else if matches!(skin_alpha_pass, SkinAlphaPass::Immediate(_)) {
             key.blend = BlendMode::AlphaBlend;
         }
-        let pipeline = Self::create_pipeline(
-            &device,
-            render_pass.vk_render_pass(),
-            pipeline_layout.vk_pipeline_layout(),
-            &extent,
-            projected_shader
-                .as_ref()
-                .unwrap_or_else(|| material.shader()),
-            &key,
-            projected.map_or_else(
-                || material.program_spec(),
-                |(program, _)| ProgramSpec(program),
-            ),
-            scatter_source,
-            water_mask,
-            super::water_reflection::is_harbor_water(material),
-            skin_alpha_pass,
-            weighted,
-        )
-        .unwrap()[0];
+        let pipeline = {
+            log::debug!(
+                "[PIPE] Pipeline::new material='{}' program='{}' vertex={:?} key={:?} alpha_pass={:?} scatter={} water_mask={} weighted={}",
+                material.debug_name(),
+                projected
+                    .map(|(program, _)| program.id)
+                    .unwrap_or_else(|| material.program_spec().desc().id),
+                material.program_spec().desc().vertex_components,
+                key,
+                skin_alpha_pass,
+                scatter_source,
+                water_mask,
+                weighted,
+            );
+            Self::create_pipeline(
+                &device,
+                render_pass.vk_render_pass(),
+                pipeline_layout.vk_pipeline_layout(),
+                &extent,
+                projected_shader
+                    .as_ref()
+                    .unwrap_or_else(|| material.shader()),
+                &key,
+                projected.map_or_else(
+                    || material.program_spec(),
+                    |(program, _)| ProgramSpec(program),
+                ),
+                scatter_source,
+                water_mask,
+                super::water_reflection::is_harbor_water(material),
+                skin_alpha_pass,
+                weighted,
+            )
+            .unwrap()[0]
+        };
 
         Self {
             device,
@@ -131,14 +146,6 @@ impl Pipeline {
         weighted: bool,
     ) -> Result<Vec<vk::Pipeline>, Box<dyn Error>> {
         let entry_point = CString::new("main").unwrap();
-        let vert_shader_stage_create_info = vk::PipelineShaderStageCreateInfo::default()
-            .name(&entry_point)
-            .stage(vk::ShaderStageFlags::VERTEX)
-            .module(if weighted {
-                shader.weighted_vertex_module()
-            } else {
-                shader.vk_vert_shader_module()
-            });
 
         // Engine-owned specialization IDs:
         //   0 -> ALPHA_TEST, 1 -> ALPHA_BLEND, 7 -> SKYBOX,
@@ -179,16 +186,52 @@ impl Pipeline {
             skin_alpha_ref,
             program_spec.custom_spec_constants(),
         );
-        let spec_info = vk::SpecializationInfo::default()
-            .map_entries(&spec_map_entries)
-            .data(&spec_bytes);
-        let vert_shader_stage_create_info =
-            vert_shader_stage_create_info.specialization_info(&spec_info);
-        let frag_shader_stage_create_info = vk::PipelineShaderStageCreateInfo::default()
+        // Only pass each stage the specialization constants its own module
+        // declares (per `OpDecorate ... SpecId`). The engine unconditionally
+        // emits entries for 0/1/7/8/9 plus program custom ids, but e.g. the
+        // vertex stages declare none of them and `radiance.textured_no_light`
+        // declares none at all. Feeding entries whose constantID does not
+        // exist in the stage module is at best ignored, and on the OHOS
+        // BiSheng GPU compiler it can leave garbage in its internal
+        // specialization table and SIGSEGV later in the same compile.
+        let vert_entries: Vec<vk::SpecializationMapEntry> = spec_map_entries
+            .iter()
+            .filter(|e| shader.vert_spec_constant_ids().contains(&e.constant_id))
+            .copied()
+            .collect();
+        let frag_entries: Vec<vk::SpecializationMapEntry> = spec_map_entries
+            .iter()
+            .filter(|e| shader.frag_spec_constant_ids().contains(&e.constant_id))
+            .copied()
+            .collect();
+        let vert_spec_info = (!vert_entries.is_empty()).then(|| {
+            vk::SpecializationInfo::default()
+                .map_entries(&vert_entries)
+                .data(&spec_bytes)
+        });
+        let frag_spec_info = (!frag_entries.is_empty()).then(|| {
+            vk::SpecializationInfo::default()
+                .map_entries(&frag_entries)
+                .data(&spec_bytes)
+        });
+        let mut vert_shader_stage_create_info = vk::PipelineShaderStageCreateInfo::default()
+            .name(&entry_point)
+            .stage(vk::ShaderStageFlags::VERTEX)
+            .module(if weighted {
+                shader.weighted_vertex_module()
+            } else {
+                shader.vk_vert_shader_module()
+            });
+        if let Some(spec) = &vert_spec_info {
+            vert_shader_stage_create_info = vert_shader_stage_create_info.specialization_info(spec);
+        }
+        let mut frag_shader_stage_create_info = vk::PipelineShaderStageCreateInfo::default()
             .name(&entry_point)
             .stage(vk::ShaderStageFlags::FRAGMENT)
-            .module(shader.vk_frag_shader_module())
-            .specialization_info(&spec_info);
+            .module(shader.vk_frag_shader_module());
+        if let Some(spec) = &frag_spec_info {
+            frag_shader_stage_create_info = frag_shader_stage_create_info.specialization_info(spec);
+        }
 
         let mut binding = shader.get_binding_description();
         let mut attribute_descriptions = shader.get_attribute_descriptions();
@@ -438,8 +481,15 @@ impl Pipeline {
             .depth_bounds_test_enable(false)
             .stencil_test_enable(false);
 
-        let dynamic_state_create_info = vk::PipelineDynamicStateCreateInfo::default()
-            .dynamic_states(&[vk::DynamicState::VIEWPORT]);
+        // The slice backing `pDynamicStates` must outlive the
+        // `create_graphics_pipelines` call below. Passing a temporary
+        // `&[...]` here dropped it at the end of this statement, leaving the
+        // ash builder with a dangling pointer; on OHOS the vendor GPU driver
+        // then read stale stack memory as the dynamic-state list and its
+        // shader/pipeline compiler crashed with SIGSEGV.
+        let dynamic_states = [vk::DynamicState::VIEWPORT];
+        let dynamic_state_create_info =
+            vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
 
         let stages = [vert_shader_stage_create_info, frag_shader_stage_create_info];
         let create_info = vk::GraphicsPipelineCreateInfo::default()

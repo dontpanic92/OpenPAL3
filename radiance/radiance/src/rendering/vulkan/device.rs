@@ -15,9 +15,10 @@ use ash::{
         Fence, Framebuffer, FramebufferCreateInfo, GraphicsPipelineCreateInfo, Image, ImageLayout,
         ImageMemoryBarrier, ImageView, ImageViewCreateInfo, IndexType, MemoryBarrier,
         PhysicalDevice, Pipeline, PipelineBindPoint, PipelineCache, PipelineLayout,
-        PipelineLayoutCreateInfo, PipelineStageFlags, Queue, RenderPass, RenderPassBeginInfo,
-        RenderPassCreateInfo, Sampler, SamplerCreateInfo, Semaphore, SemaphoreCreateInfo,
-        ShaderModule, ShaderModuleCreateInfo, SubmitInfo, SubpassContents, WriteDescriptorSet,
+        PipelineLayoutCreateInfo, PipelineShaderStageCreateInfo, PipelineStageFlags, Queue,
+        RenderPass, RenderPassBeginInfo, RenderPassCreateInfo, Sampler, SamplerCreateInfo,
+        Semaphore, SemaphoreCreateInfo, ShaderModule, ShaderModuleCreateInfo, SubmitInfo,
+        SubpassContents, WriteDescriptorSet,
     },
 };
 
@@ -446,9 +447,135 @@ impl Device {
         &self,
         create_infos: &[GraphicsPipelineCreateInfo],
     ) -> Result<Vec<Pipeline>, (Vec<Pipeline>, ash::vk::Result)> {
+        // Diagnostic: the OHOS GPU shader compiler (libbishenggpucompiler)
+        // can SIGSEGV while compiling a pipeline; log the pipeline state
+        // right before handing it to the driver so the crashing pipeline can
+        // be identified from the last log line before the crash.
+        for (index, info) in create_infos.iter().enumerate() {
+            unsafe {
+                let stages: &[PipelineShaderStageCreateInfo] =
+                    if info.p_stages.is_null() || info.stage_count == 0 {
+                        &[]
+                    } else {
+                        std::slice::from_raw_parts(info.p_stages, info.stage_count as usize)
+                    };
+                let modules: Vec<String> = stages
+                    .iter()
+                    .map(|stage| format!("{:?}", stage.module))
+                    .collect();
+                let kinds: Vec<String> = stages
+                    .iter()
+                    .map(|stage| format!("{:?}", stage.stage))
+                    .collect();
+                let raster = info.p_rasterization_state.as_ref();
+                let multisample = info.p_multisample_state.as_ref();
+                let depth = info.p_depth_stencil_state.as_ref();
+                let blend_attachments = info.p_color_blend_state.as_ref().map_or(0, |blend| {
+                    if blend.p_attachments.is_null() {
+                        0
+                    } else {
+                        blend.attachment_count
+                    }
+                });
+                log::debug!(
+                    "[PIPE] create_graphics_pipelines[{}/{}] stages={:?} modules={:?} render_pass={:?} subpass={} samples={:?} polygon={:?} cull={:?} depth_test={:?} depth_write={:?} blend_attachments={}",
+                    index,
+                    create_infos.len(),
+                    kinds,
+                    modules,
+                    info.render_pass,
+                    info.subpass,
+                    multisample.map(|m| m.rasterization_samples),
+                    raster.map(|r| r.polygon_mode),
+                    raster.map(|r| r.cull_mode),
+                    depth.map(|d| d.depth_test_enable),
+                    depth.map(|d| d.depth_write_enable),
+                    blend_attachments,
+                );
+            }
+        }
+        // OHOS: drain all in-flight GPU work before handing the pipeline to
+        // the vendor shader compiler. The BiSheng compiler
+        // (libbishenggpucompiler_v200.so) SIGSEGVs intermittently when it
+        // runs while previous submissions / the driver's async worker are
+        // still active (observed right after scene loads that upload many
+        // textures). Pipeline creation is rare (once per material variant),
+        // so waiting for idle here is cheap.
+        #[cfg(ohos)]
         unsafe {
+            let _ = self.device.device_wait_idle();
+        }
+        let result = unsafe {
             self.device
                 .create_graphics_pipelines(self.pipeline_cache.get(), create_infos, None)
+        };
+        match &result {
+            Ok(pipelines) => {
+                log::debug!("[PIPE] created {} graphics pipeline(s)", pipelines.len());
+                // Persist the driver pipeline cache so compiled entries survive
+                // a later crash; the next launch can then hit the cache instead
+                // of re-invoking the vendor shader compiler. On OHOS this is
+                // throttled: calling vkGetPipelineCacheData after every single
+                // pipeline creation can destabilize the BiSheng compiler.
+                #[cfg(ohos)]
+                self.maybe_persist_pipeline_cache();
+            }
+            Err((_, err)) => log::warn!("[PIPE] create_graphics_pipelines failed: {:?}", err),
+        }
+        result
+    }
+
+    /// OHOS: persist at most once every 2 seconds (first creation persists
+    /// immediately). Call `persist_pipeline_cache()` directly to force a flush.
+    #[cfg(ohos)]
+    fn maybe_persist_pipeline_cache(&self) {
+        use std::cell::Cell;
+        use std::time::{Duration, Instant};
+        thread_local! {
+            static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
+        }
+        let should = LAST.with(|last| {
+            let now = Instant::now();
+            let ok = match last.get() {
+                Some(t) => now.duration_since(t) >= Duration::from_secs(2),
+                None => true,
+            };
+            if ok {
+                last.set(Some(now));
+            }
+            ok
+        });
+        if should {
+            self.persist_pipeline_cache();
+        }
+    }
+
+    /// Write the in-process `vk::PipelineCache` data to disk now.
+    pub fn persist_pipeline_cache(&self) {
+        let cache = self.pipeline_cache.get();
+        if cache == ash::vk::PipelineCache::null() {
+            return;
+        }
+        let Some(path) = self.pipeline_cache_path.as_ref() else {
+            return;
+        };
+        match unsafe { self.device.get_pipeline_cache_data(cache) } {
+            Ok(bytes) if !bytes.is_empty() => {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if let Err(e) = std::fs::write(path, &bytes) {
+                    log::warn!("Failed to persist vk::PipelineCache to {:?}: {:?}", path, e);
+                } else {
+                    log::debug!(
+                        "persisted vk::PipelineCache ({} bytes) to {:?}",
+                        bytes.len(),
+                        path
+                    );
+                }
+            }
+            Ok(_) => {}
+            Err(e) => log::warn!("get_pipeline_cache_data failed: {:?}", e),
         }
     }
 
@@ -479,7 +606,39 @@ impl Device {
         &self,
         create_info: &ShaderModuleCreateInfo,
     ) -> VkResult<ShaderModule> {
-        unsafe { self.device.create_shader_module(&create_info, None) }
+        // Diagnostic: log size + content hash + resulting handle so pipeline
+        // logs (which print module handles) can be mapped back to a shader.
+        let hash = unsafe {
+            let words: &[u32] = if create_info.p_code.is_null() || create_info.code_size == 0 {
+                &[]
+            } else {
+                std::slice::from_raw_parts(create_info.p_code, create_info.code_size / 4)
+            };
+            let mut h: u64 = 0xcbf29ce484222325;
+            for word in words {
+                for byte in word.to_le_bytes() {
+                    h ^= u64::from(byte);
+                    h = h.wrapping_mul(0x100000001b3);
+                }
+            }
+            h
+        };
+        let result = unsafe { self.device.create_shader_module(&create_info, None) };
+        match &result {
+            Ok(module) => log::debug!(
+                "[PIPE] create_shader_module size={} hash=0x{:016x} -> {:?}",
+                create_info.code_size,
+                hash,
+                module
+            ),
+            Err(err) => log::warn!(
+                "[PIPE] create_shader_module size={} hash=0x{:016x} failed: {:?}",
+                create_info.code_size,
+                hash,
+                err
+            ),
+        }
+        result
     }
 
     pub fn destroy_shader_module(&self, shader: ShaderModule) {
@@ -585,21 +744,42 @@ fn pipeline_cache_disk_path(namespace: &str) -> Option<PathBuf> {
         return Some(PathBuf::from(override_dir).join("pipeline_cache.bin"));
     }
 
-    let base: PathBuf = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?
-    } else if cfg!(any(target_os = "macos", target_os = "ios")) {
-        let home = std::env::var_os("HOME").map(PathBuf::from)?;
-        home.join("Library").join("Caches")
-    } else {
-        if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME") {
-            PathBuf::from(xdg)
-        } else {
-            let home = std::env::var_os("HOME").map(PathBuf::from)?;
-            home.join(".cache")
+    // OHOS: `HOME`/XDG are not usable inside the app sandbox; use the app's
+    // writable files dir (parent of PAL3_ASSET_PATH, or PAL3_DATA_DIR).
+    #[cfg(ohos)]
+    {
+        if let Some(dir) = std::env::var_os("PAL3_DATA_DIR") {
+            return Some(
+                PathBuf::from(dir)
+                    .join(namespace)
+                    .join("pipeline_cache.bin"),
+            );
         }
-    };
+        if let Some(asset) = std::env::var_os("PAL3_ASSET_PATH") {
+            let parent = PathBuf::from(asset).parent().map(PathBuf::from)?;
+            return Some(parent.join(namespace).join("pipeline_cache.bin"));
+        }
+        return None;
+    }
 
-    Some(base.join(namespace).join("pipeline_cache.bin"))
+    #[cfg(not(ohos))]
+    {
+        let base: PathBuf = if cfg!(windows) {
+            std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?
+        } else if cfg!(any(target_os = "macos", target_os = "ios")) {
+            let home = std::env::var_os("HOME").map(PathBuf::from)?;
+            home.join("Library").join("Caches")
+        } else {
+            if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME") {
+                PathBuf::from(xdg)
+            } else {
+                let home = std::env::var_os("HOME").map(PathBuf::from)?;
+                home.join(".cache")
+            }
+        };
+
+        Some(base.join(namespace).join("pipeline_cache.bin"))
+    }
 }
 
 #[cfg(test)]

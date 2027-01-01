@@ -21,9 +21,9 @@ pub fn create_instance(entry: &Entry, _surface_extensions: &[*const c_char]) -> 
     let app_info = vk::ApplicationInfo::default()
         .api_version(make_api_version(0, 1, 0, 0))
         .engine_name(&name);
-    #[cfg(target_os = "linux")]
+    #[cfg(linux)]
     let extension_names = helpers::instance_extension_names(_surface_extensions);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(linux))]
     let extension_names = helpers::instance_extension_names();
     let layer_names = enabled_layer_names();
     let flags = if cfg!(target_os = "macos") {
@@ -66,7 +66,48 @@ pub fn create_surface(
     unsafe { win32surface_entry.create_win32_surface(&create_info, None) }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(ohos)]
+pub fn create_surface(
+    _entry: &Entry,
+    instance: &Instance,
+    window: &Window,
+) -> VkResult<vk::SurfaceKHR> {
+    // ash 0.38 does not generate the VK_OHOS_surface extension, so declare
+    // the minimal OHOS struct and entry point directly. `vkCreateSurfaceOHOS`
+    // is exported by libvulkan.so on HarmonyOS.
+    #[repr(C)]
+    struct VkSurfaceCreateInfoOHOS {
+        s_type: vk::StructureType,
+        p_next: *const std::ffi::c_void,
+        flags: u32,
+        window: *mut std::ffi::c_void,
+    }
+    unsafe extern "system" {
+        fn vkCreateSurfaceOHOS(
+            instance: vk::Instance,
+            p_create_info: *const VkSurfaceCreateInfoOHOS,
+            p_allocator: *const std::ffi::c_void,
+            p_surface: *mut vk::SurfaceKHR,
+        ) -> vk::Result;
+    }
+    let info = VkSurfaceCreateInfoOHOS {
+        // VK_STRUCTURE_TYPE_SURFACE_CREATE_INFO_OHOS (ash 0.38 has no constant)
+        s_type: unsafe { std::mem::transmute::<i32, vk::StructureType>(1000685000) },
+        p_next: std::ptr::null(),
+        flags: 0,
+        window: window.native_window,
+    };
+    let mut surface = vk::SurfaceKHR::null();
+    let res =
+        unsafe { vkCreateSurfaceOHOS(instance.handle(), &info, std::ptr::null(), &mut surface) };
+    if res == vk::Result::SUCCESS {
+        Ok(surface)
+    } else {
+        Err(res)
+    }
+}
+
+#[cfg(not(any(target_os = "windows", ohos)))]
 pub fn create_surface(
     entry: &Entry,
     instance: &Instance,
@@ -252,6 +293,20 @@ pub fn create_swapchain_with_usage(
     present_mode: PresentModeKHR,
     extra_usage: vk::ImageUsageFlags,
 ) -> VkResult<SwapchainKHR> {
+    // On HarmonyOS the surface reports a rotated current_transform while
+    // current_extent is already in display (landscape) coordinates. Using
+    // current_transform makes the compositor rotate the rendered image by 90
+    // degrees; forcing IDENTITY (as in the T1a OHOS Vulkan host) keeps the
+    // image upright and full-screen.
+    let pre_transform = if cfg!(ohos)
+        && capabilities
+            .supported_transforms
+            .contains(vk::SurfaceTransformFlagsKHR::IDENTITY)
+    {
+        vk::SurfaceTransformFlagsKHR::IDENTITY
+    } else {
+        capabilities.current_transform
+    };
     let create_info = vk::SwapchainCreateInfoKHR::default()
         .surface(surface)
         .min_image_count(capabilities.min_image_count + 1)
@@ -261,7 +316,7 @@ pub fn create_swapchain_with_usage(
         .image_extent(capabilities.current_extent)
         .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | extra_usage)
         .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
-        .pre_transform(capabilities.current_transform)
+        .pre_transform(pre_transform)
         .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
         .present_mode(present_mode)
         .clipped(true)

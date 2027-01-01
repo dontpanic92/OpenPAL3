@@ -28,7 +28,7 @@ pub fn create_radiance_engine(
         hwnd: platform.hwnd(),
     };
 
-    #[cfg(any(linux, macos, ios, android))]
+    #[cfg(any(linux, macos, ios, android, ohos))]
     let window = platform.get_window();
 
     // If the caller asked for Logical mode but did not supply an
@@ -75,7 +75,7 @@ pub fn create_radiance_engine(
             }
         }));
     }
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
+    #[cfg(any(linux, macos, ios))]
     {
         use crate::rendering::RenderingEngine;
         use winit::event::WindowEvent;
@@ -100,9 +100,28 @@ pub fn create_radiance_engine(
         }));
     }
 
+    #[cfg(ohos)]
+    {
+        use crate::rendering::RenderingEngine;
+        let rendering_engine_clone = rendering_engine.clone();
+        platform.add_resize_callback(Box::new(move |w, h| {
+            rendering_engine_clone.borrow_mut().notify_resized((w, h));
+        }));
+    }
+
     let audio_engine = Rc::new(SoftwareAudioEngine::new());
     let input_engine = crate::input::CoreInputEngine::new(platform);
-    let scene_manager = ComRc::from_object(DefaultSceneManager::new());
+    let scene_manager: ComRc<crate::comdef::ISceneManager> =
+        ComRc::from_object(DefaultSceneManager::new());
+    #[cfg(vulkan)]
+    {
+        let renderer = rendering_engine.clone();
+        scene_manager
+            .inner::<DefaultSceneManager>()
+            .set_gpu_idle_hook(Rc::new(move || {
+                crate::rendering::RenderingEngine::wait_gpu_idle(&mut *renderer.borrow_mut());
+            }));
+    }
 
     Ok(CoreRadianceEngine::new(
         rendering_engine,

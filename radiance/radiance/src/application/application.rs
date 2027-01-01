@@ -25,6 +25,11 @@ struct AppComponentEntry {
 /// `ComRc<IApplication>` clone to call back into the app.
 pub type EngineReadyCallback = Box<dyn FnOnce()>;
 
+/// Per-frame callback invoked after the core engine has updated each tick,
+/// while the engine is alive. Used (on OHOS) to advance the on-device
+/// pipeline prewarm a few variants per frame.
+pub type FrameCallback = Box<dyn FnMut(&CoreRadianceEngine)>;
+
 pub struct Application {
     /// Engine slot, filled by the first-resumed `WindowReadyCallback`
     /// registered in [`Application::new`]. Before that hook fires
@@ -48,6 +53,8 @@ pub struct Application {
     /// [`IApplicationExt::add_engine_ready_callback`] calls fire the
     /// closure immediately.
     engine_ready_callbacks: Rc<RefCell<Vec<EngineReadyCallback>>>,
+    /// Per-frame callbacks fired after the core engine's update each tick.
+    frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
     /// Flipped to `true` inside the first-resumed `WindowReadyCallback`
     /// once the engine slot is filled. Read by
     /// `add_engine_ready_callback` to decide between deferring and
@@ -58,7 +65,7 @@ pub struct Application {
     /// `radiance::create_radiance_engine` at first-resumed bootstrap.
     /// Captured at `Application::with_options` time; defaults to a
     /// Native-mode all-zero struct for the `Application::new()` path.
-    #[cfg_attr(any(linux, macos, ios, android), allow(dead_code))]
+    #[cfg_attr(any(linux, macos, ios, android, ohos), allow(dead_code))]
     engine_options: crate::rendering::RenderingEngineOptions,
 }
 
@@ -144,6 +151,12 @@ impl IApplicationImpl for Application {
 
             if let Some(engine) = inner.radiance_engine.borrow().as_ref() {
                 engine.borrow().update(elapsed);
+                let mut callbacks = inner.frame_callbacks.borrow_mut();
+                if !callbacks.is_empty() {
+                    for callback in callbacks.iter_mut() {
+                        callback(&engine.borrow());
+                    }
+                }
             }
         };
 
@@ -164,6 +177,11 @@ impl IApplicationImpl for Application {
                 (event_loop, adapter)
             };
             let _ = event_loop.run_app(&mut adapter);
+        }
+
+        #[cfg(ohos)]
+        {
+            super::ohos::run_ohos_event_loop(&self.platform, tick);
         }
 
         #[cfg(windows)]
@@ -262,6 +280,11 @@ impl Application {
         } else {
             self.engine_ready_callbacks.borrow_mut().push(cb);
         }
+    }
+
+    /// Register `cb` to run after the core engine update on every tick.
+    pub fn add_frame_callback(&self, cb: FrameCallback) {
+        self.frame_callbacks.borrow_mut().push(cb);
     }
 
     /// Per-tick guard: if the engine just became ready and we've
@@ -372,6 +395,7 @@ impl Application {
         let engine_ready = Rc::new(Cell::new(false));
         let engine_ready_callbacks: Rc<RefCell<Vec<EngineReadyCallback>>> =
             Rc::new(RefCell::new(vec![]));
+        let frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Rc::new(RefCell::new(vec![]));
 
         // First-resumed bootstrap (winit-only). The closure captures
         // the platform Rc and re-borrows it mutably here to call
@@ -389,7 +413,7 @@ impl Application {
         // hook; the window already exists by the time `Platform::new`
         // returns, so `Application::run` bootstraps the engine inline
         // via `bootstrap_engine` and skips this registration entirely.
-        #[cfg(any(linux, macos, ios, android))]
+        #[cfg(any(linux, macos, ios, android, ohos))]
         {
             let platform_for_hook = platform.clone();
             let radiance_engine_for_hook = radiance_engine.clone();
@@ -419,6 +443,7 @@ impl Application {
             loaded: Cell::new(false),
             initialize_requested: Cell::new(false),
             engine_ready_callbacks,
+            frame_callbacks,
             engine_ready,
             engine_options: options,
         }

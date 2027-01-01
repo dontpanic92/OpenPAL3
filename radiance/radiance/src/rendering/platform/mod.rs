@@ -1,5 +1,7 @@
 #[cfg(vita)]
 mod dummy;
+#[cfg(ohos)]
+mod ohos;
 #[cfg(windows)]
 mod windows;
 
@@ -10,3 +12,5 @@ pub use windows::Window;
 
 #[cfg(vita)]
 pub use dummy::Window;
+#[cfg(ohos)]
+pub use ohos::Window;

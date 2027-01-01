@@ -86,6 +86,39 @@ impl CoreInputEngine {
     }
 
     fn append_message_callback_to(_self: Rc<RefCell<Self>>, platform: &mut Platform) {
+        #[cfg(ohos)]
+        {
+            let input_self = _self.clone();
+            platform.add_touch_callback(Box::new(move |touches| {
+                let mut me = input_self.borrow_mut();
+                let CoreInputEngine {
+                    last_mouse_button_states,
+                    last_mouse_delta,
+                    mouse,
+                    ..
+                } = &mut *me;
+                mouse.process_ohos_touches(last_mouse_button_states, last_mouse_delta, touches);
+            }));
+
+            let input_self = _self.clone();
+            platform.add_mouse_callback(Box::new(move |events| {
+                let mut me = input_self.borrow_mut();
+                let CoreInputEngine {
+                    last_mouse_button_states,
+                    last_mouse_delta,
+                    last_mouse_wheel,
+                    mouse,
+                    ..
+                } = &mut *me;
+                mouse.process_ohos_mouse(
+                    last_mouse_button_states,
+                    last_mouse_delta,
+                    last_mouse_wheel,
+                    events,
+                );
+            }));
+        }
+
         #[cfg(windows)]
         platform.add_message_callback(Box::new(move |msg| {
             _self.borrow_mut().message_callback(msg)
@@ -194,6 +227,11 @@ impl InputEngine for CoreInputEngine {
         self.mouse_wheel
     }
 
+    #[cfg(ohos)]
+    fn get_client_cursor_pos(&self) -> Option<(i32, i32)> {
+        self.mouse.cursor_pos()
+    }
+
     #[cfg(windows)]
     fn get_client_cursor_pos(&self) -> Option<(i32, i32)> {
         if self.hwnd.is_null() {
@@ -221,6 +259,14 @@ impl InputEngineInternal for CoreInputEngine {
         self.touch_controls
             .borrow_mut()
             .apply_to_input(&mut self.last_key_states, &mut self.axis_states);
+        #[cfg(ohos)]
+        {
+            // Virtual gamepad / skip button synthetic input: the OHOS
+            // keyboard/gamepad backends are no-ops, so overlay the injected
+            // state here before the published frame state is swapped in.
+            super::ohos_input::apply_key_overlay(&mut self.last_key_states, &self.key_states);
+            super::ohos_input::apply_axis_overlay(&mut self.axis_states);
+        }
 
         swap(&mut self.key_states, &mut self.last_key_states);
         for (next_state, cur_state) in self

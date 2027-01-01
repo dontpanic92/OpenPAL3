@@ -182,6 +182,15 @@ impl Drop for FullscreenUi {
 }
 
 impl SwapChain {
+    /// Pre-compile the pipelines a material needs into the scene pipeline
+    /// manager (see `RenderingEngine::prewarm_material`).
+    pub(super) fn prewarm_material(&mut self, material: &super::material::VulkanMaterial) {
+        match self.logical.as_mut() {
+            Some(logical) => logical.scene_pipelines.prewarm_material(material),
+            None => self.pipeline_manager.prewarm_material(material),
+        }
+    }
+
     pub fn new(
         instance: &Rc<Instance>,
         device: Rc<Device>,

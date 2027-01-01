@@ -458,10 +458,12 @@ impl ShadowMap {
             .depth_bounds_test_enable(false)
             .stencil_test_enable(false);
 
-        // No color attachments in the depth-only pass.
+        // No color attachments in the depth-only pass. Bind the (empty) array
+        // as a local so the ash builder's pointer outlives pipeline creation.
+        let no_color_attachments: [vk::PipelineColorBlendAttachmentState; 0] = [];
         let color_blend = vk::PipelineColorBlendStateCreateInfo::default()
             .logic_op_enable(false)
-            .attachments(&[]);
+            .attachments(&no_color_attachments);
 
         let create_info = vk::GraphicsPipelineCreateInfo::default()
             .stages(&stages)
