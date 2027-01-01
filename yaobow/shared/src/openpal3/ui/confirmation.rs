@@ -1,7 +1,7 @@
 use crosscom::ComRc;
 use radiance::ui::{
     CaptionStyle, ControlKind, UiEvent, UiLayerInspection, UiNode, UiPointer, UiRect, UiSurface,
-    UiTree, UiTreeId,
+    UiTree, UiTreeFrame, UiTreeId,
 };
 use radiance_scripting::comdef::services::ISprite;
 
@@ -103,6 +103,41 @@ impl ConfirmationArt {
 #[derive(Default)]
 pub(super) struct ConfirmationDialog(Option<(UiTree, ConfirmationArt)>);
 
+pub(super) struct PreparedConfirmation<'a> {
+    tree: &'a UiTree,
+    frame: UiTreeFrame,
+    font: Option<&'a SaveFont>,
+    clip: UiRect,
+}
+
+impl PreparedConfirmation<'_> {
+    pub fn present(&self, canvas: &Canvas, mut inspection: Option<&mut UiLayerInspection>) {
+        with_surface(canvas, self.font, |surface| {
+            surface.clip_rect(self.clip, &mut || {
+                if let Some(layer) = inspection.take() {
+                    layer.present_tree(UiTreeId(1), surface, self.tree, &self.frame, None);
+                } else {
+                    self.tree.paint_frame(surface, &self.frame);
+                }
+            });
+        });
+    }
+}
+
+fn with_surface<T>(
+    canvas: &Canvas,
+    font: Option<&SaveFont>,
+    f: impl FnOnce(&dyn UiSurface) -> T,
+) -> T {
+    let bitmap = font.map(|font| BitmapTextSurface {
+        host: canvas.ui,
+        font,
+    });
+    f(bitmap
+        .as_ref()
+        .map_or(canvas.ui as &dyn UiSurface, |surface| surface))
+}
+
 pub(super) fn shortcut(yes: bool, no: bool) -> Option<bool> {
     yes.then_some(true).or(no.then_some(false))
 }
@@ -134,20 +169,26 @@ impl ConfirmationDialog {
         pointer: Pointer,
         input: ConfirmationInput,
     ) -> Option<bool> {
-        self.standard_inspected(canvas, font, text, pointer, input, None)
+        let (prepared, answer) = self.prepare_standard(canvas, font, text, pointer, input);
+        prepared.present(canvas, None);
+        if answer.is_some()
+            && let Some((tree, _)) = &mut self.0
+        {
+            tree.reset_pointer();
+        }
+        answer
     }
 
-    pub fn standard_inspected(
-        &mut self,
+    pub fn prepare_standard<'a>(
+        &'a mut self,
         canvas: &Canvas,
-        font: Option<&SaveFont>,
+        font: Option<&'a SaveFont>,
         text: &str,
         pointer: Pointer,
         input: ConfirmationInput,
-        inspection: Option<&mut UiLayerInspection>,
-    ) -> Option<bool> {
+    ) -> (PreparedConfirmation<'a>, Option<bool>) {
         let inset = if font.is_some() { 8. } else { 6. };
-        self.render_inspected(
+        let (prepared, events) = self.prepare(
             canvas,
             font,
             ConfirmationLayout {
@@ -162,8 +203,8 @@ impl ConfirmationDialog {
             pointer,
             input,
             || ConfirmationArt::load(|path| canvas.atlas.and_then(|atlas| atlas.sprite(path))),
-            inspection,
-        )
+        );
+        (prepared, clicked_button(events).map(|id| id == YES))
     }
 
     pub fn render(
@@ -176,20 +217,34 @@ impl ConfirmationDialog {
         input: ConfirmationInput,
         load: impl FnOnce() -> ConfirmationArt,
     ) -> Option<bool> {
-        self.render_inspected(canvas, font, layout, text, pointer, input, load, None)
+        let (prepared, events) = self.prepare(canvas, font, layout, text, pointer, input, load);
+        with_surface(canvas, font, |surface| {
+            for event in &events {
+                if let UiEvent::SoundRequested { sound_id } = event {
+                    surface.play_sound(*sound_id);
+                }
+            }
+        });
+        prepared.present(canvas, None);
+        let answer = clicked_button(events).map(|id| id == YES);
+        if answer.is_some()
+            && let Some((tree, _)) = &mut self.0
+        {
+            tree.reset_pointer();
+        }
+        answer
     }
 
-    fn render_inspected(
-        &mut self,
+    fn prepare<'a>(
+        &'a mut self,
         canvas: &Canvas,
-        font: Option<&SaveFont>,
+        font: Option<&'a SaveFont>,
         layout: ConfirmationLayout,
         text: &str,
         pointer: Pointer,
         ConfirmationInput(pointer_active, key): ConfirmationInput,
         load: impl FnOnce() -> ConfirmationArt,
-        mut inspection: Option<&mut UiLayerInspection>,
-    ) -> Option<bool> {
+    ) -> (PreparedConfirmation<'a>, Vec<UiEvent>) {
         let (tree, _) = self.0.get_or_insert_with(|| {
             let art = load();
             (art.build(layout, text, font.is_some()), art)
@@ -207,34 +262,19 @@ impl ConfirmationDialog {
             down: pointer.down,
             ..Default::default()
         };
-        let bitmap_surface = font.map(|font| BitmapTextSurface {
-            host: canvas.ui,
-            font,
-        });
-        let surface: &dyn UiSurface = bitmap_surface
-            .as_ref()
-            .map_or(canvas.ui as &dyn UiSurface, |surface| surface);
         let clip = UiRect::new(origin[0], origin[1], 800. * scale, 600. * scale);
-        let mut answer = None;
-        surface.clip_rect(clip, &mut || {
-            let (frame, events) =
-                tree.update_frame(surface, origin, [scale; 2], pointer, key.map(answer_id));
-            for event in &events {
-                if let UiEvent::SoundRequested { sound_id } = event {
-                    surface.play_sound(*sound_id);
-                }
-            }
-            if let Some(layer) = inspection.take() {
-                layer.present_tree(UiTreeId(1), surface, tree, &frame, None);
-            } else {
-                tree.paint_frame(surface, &frame);
-            }
-            answer = clicked_button(events).map(|id| id == YES);
+        let (frame, events) = with_surface(canvas, font, |surface| {
+            tree.update_frame(surface, origin, [scale; 2], pointer, key.map(answer_id))
         });
-        if answer.is_some() {
-            tree.reset_pointer();
-        }
-        answer
+        (
+            PreparedConfirmation {
+                tree,
+                frame,
+                font,
+                clip,
+            },
+            events,
+        )
     }
 }
 

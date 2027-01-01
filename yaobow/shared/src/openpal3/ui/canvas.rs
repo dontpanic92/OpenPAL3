@@ -1,12 +1,9 @@
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 use crosscom::{ComRc, IActionImpl};
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiNode, UiRect, UiSprite, UiVisual},
+    ui::{ControlKind, UiNode, UiPaintContext, UiRect, UiSprite, UiVisual},
 };
 use radiance_scripting::comdef::services::ISprite;
 
@@ -272,8 +269,18 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    pub(super) fn record(&self, paint: impl FnOnce(&Self)) -> RecordedPaint {
-        RecordedPaint(Cell::new(self.capture(paint)))
+    pub(super) fn record_component(
+        &self,
+        [x, y]: [f64; 2],
+        paint: impl FnOnce(&Self),
+    ) -> RecordedPaint {
+        let local = Self {
+            x: -x,
+            y: -y,
+            scale: 1.,
+            ..self.clone()
+        };
+        RecordedPaint(local.capture(paint).into())
     }
 
     fn capture(&self, paint: impl FnOnce(&Self)) -> Vec<Draw> {
@@ -299,7 +306,7 @@ impl<'a> Canvas<'a> {
         if let Some(pending) = &self.pending {
             pending.borrow_mut().push(draw);
         } else {
-            draw.paint(self.ui);
+            draw.paint(self.ui, PaintTransform::IDENTITY);
         }
     }
 }
@@ -317,12 +324,52 @@ impl DeferredDraw<'_, '_> {
     }
 }
 
-pub(super) struct RecordedPaint(Cell<Vec<Draw>>);
+pub(super) struct RecordedPaint(Rc<[Draw]>);
 
 impl RecordedPaint {
-    pub fn submit(&self, canvas: &Canvas) {
-        for draw in self.0.take() {
-            canvas.emit(draw);
+    pub fn submit(&self, canvas: &Canvas, context: UiPaintContext) {
+        canvas.emit(Draw::Component(
+            PaintTransform {
+                origin: [context.bounds.x, context.bounds.y],
+                scale: context.scale,
+            },
+            self.0.clone(),
+        ));
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PaintTransform {
+    origin: [f32; 2],
+    scale: [f32; 2],
+}
+
+impl PaintTransform {
+    const IDENTITY: Self = Self {
+        origin: [0.; 2],
+        scale: [1.; 2],
+    };
+
+    fn point(self, [x, y]: [f32; 2]) -> [f32; 2] {
+        [
+            (f64::from(self.origin[0]) + f64::from(x) * f64::from(self.scale[0])) as f32,
+            (f64::from(self.origin[1]) + f64::from(y) * f64::from(self.scale[1])) as f32,
+        ]
+    }
+
+    fn rect(self, [x0, y0, x1, y1]: [f32; 4]) -> [f32; 4] {
+        let [x0, y0] = self.point([x0, y0]);
+        let [x1, y1] = self.point([x1, y1]);
+        [x0, y0, x1, y1]
+    }
+
+    fn then(self, local: Self) -> Self {
+        Self {
+            origin: self.point(local.origin),
+            scale: [
+                self.scale[0] * local.scale[0],
+                self.scale[1] * local.scale[1],
+            ],
         }
     }
 }
@@ -333,33 +380,48 @@ enum Draw {
     Text([f32; 2], f32, [f32; 4], String),
     Fill([f32; 4], [f32; 4]),
     Clip([f32; 4], Rc<[Draw]>),
+    Component(PaintTransform, Rc<[Draw]>),
 }
 
 impl Draw {
-    fn paint(&self, ui: &ComRc<IUiHost>) {
+    fn paint(&self, ui: &ComRc<IUiHost>, transform: PaintTransform) {
         match self {
-            Self::Image(id, [x0, y0, x1, y1], [u0, v0, u1, v1], _owner) => {
-                ui.image_rect(*id, *x0, *y0, *x1, *y1, *u0, *v0, *u1, *v1)
+            Self::Image(id, bounds, [u0, v0, u1, v1], _owner) => {
+                let [x0, y0, x1, y1] = transform.rect(*bounds);
+                ui.image_rect(*id, x0, y0, x1, y1, *u0, *v0, *u1, *v1)
             }
-            Self::Tinted(id, [x0, y0, x1, y1], [u0, v0, u1, v1], [r, g, b, a], _owner) => {
-                ui.image_rect_tinted(*id, *x0, *y0, *x1, *y1, *u0, *v0, *u1, *v1, *r, *g, *b, *a)
+            Self::Tinted(id, bounds, [u0, v0, u1, v1], [r, g, b, a], _owner) => {
+                let [x0, y0, x1, y1] = transform.rect(*bounds);
+                ui.image_rect_tinted(*id, x0, y0, x1, y1, *u0, *v0, *u1, *v1, *r, *g, *b, *a)
             }
-            Self::Text([x, y], size, [r, g, b, a], text) => {
-                ui.text_at_size(*x, *y, *size, *r, *g, *b, *a, text)
+            Self::Text(origin, size, [r, g, b, a], text) => {
+                let [x, y] = transform.point(*origin);
+                ui.text_at_size(x, y, *size * transform.scale[1], *r, *g, *b, *a, text)
             }
-            Self::Fill([x0, y0, x1, y1], [r, g, b, a]) => {
-                ui.fill_rect(*x0, *y0, *x1, *y1, *r, *g, *b, *a)
+            Self::Fill(bounds, [r, g, b, a]) => {
+                let [x0, y0, x1, y1] = transform.rect(*bounds);
+                ui.fill_rect(x0, y0, x1, y1, *r, *g, *b, *a)
             }
-            Self::Clip([x0, y0, x1, y1], commands) => ui.clip_rect(
-                *x0,
-                *y0,
-                *x1,
-                *y1,
-                ComRc::from_object(Pal3UiPaint {
-                    ui: ui.clone(),
-                    commands: commands.clone(),
-                }),
-            ),
+            Self::Clip(bounds, commands) => {
+                let [x0, y0, x1, y1] = transform.rect(*bounds);
+                ui.clip_rect(
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    ComRc::from_object(Pal3UiPaint {
+                        ui: ui.clone(),
+                        commands: commands.clone(),
+                        transform,
+                    }),
+                );
+            }
+            Self::Component(local, commands) => {
+                let transform = transform.then(*local);
+                for command in commands.iter() {
+                    command.paint(ui, transform);
+                }
+            }
         }
     }
 }
@@ -367,6 +429,7 @@ impl Draw {
 struct Pal3UiPaint {
     ui: ComRc<IUiHost>,
     commands: Rc<[Draw]>,
+    transform: PaintTransform,
 }
 
 ComObject_Pal3UiPaint!(super::Pal3UiPaint);
@@ -374,7 +437,7 @@ ComObject_Pal3UiPaint!(super::Pal3UiPaint);
 impl IActionImpl for Pal3UiPaint {
     fn invoke(&self) {
         for command in self.commands.iter() {
-            command.paint(&self.ui);
+            command.paint(&self.ui, self.transform);
         }
     }
 }
