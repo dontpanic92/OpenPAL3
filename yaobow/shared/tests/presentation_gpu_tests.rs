@@ -2302,9 +2302,8 @@ fn add_pal4_clip_depth_control(
     scene
         .inner::<CoreScene>()
         .set_scene_preparer(Rc::new(InsertionOrder));
-    let background = TextureStore::get_or_update_straight(texture_name, || {
-        Some(solid_rgba(0, 255, 0, 255))
-    });
+    let background =
+        TextureStore::get_or_update_straight(texture_name, || Some(solid_rgba(0, 255, 0, 255)));
     let background = MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM)
         .textures(vec![background])
         .cull(CullMode::None)
@@ -2372,9 +2371,8 @@ fn gpu_pal4_generic_clip_ordinary_textured_props_write_only_covered_depth() {
         setup_camera(&scene);
         scene.set_camera_distance_opt_enabled(true);
         scene.set_lighting(SceneLighting::new(ambient, vec![]));
-        let texture = TextureStore::get_or_update(foreground_name, || {
-            Some(solid_rgba(200, 160, 120, alpha))
-        });
+        let texture =
+            TextureStore::get_or_update(foreground_name, || Some(solid_rgba(200, 160, 120, alpha)));
         let material = MaterialDef::builder(&PAL4_PROP_AMBIENT_PROGRAM)
             .textures(vec![texture])
             .params(MaterialParams {

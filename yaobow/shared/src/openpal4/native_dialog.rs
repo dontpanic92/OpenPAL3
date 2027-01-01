@@ -524,11 +524,7 @@ impl Canvas {
     }
 }
 
-pub(super) fn image_uvs(
-    rect: [u32; 4],
-    [width, height]: [u32; 2],
-    mirror: bool,
-) -> [[f32; 2]; 2] {
+pub(super) fn image_uvs(rect: [u32; 4], [width, height]: [u32; 2], mirror: bool) -> [[f32; 2]; 2] {
     let (u0, v0, u1, v1) = uv_for(rect, width, height);
     let (u0, u1) = if mirror { (u1, u0) } else { (u0, u1) };
     [[u0, v0], [u1, v1]]

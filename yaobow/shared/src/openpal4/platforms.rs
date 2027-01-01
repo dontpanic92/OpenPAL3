@@ -450,7 +450,8 @@ fn configure_static_camera_clip(
     for mesh in &meshes {
         let component = mesh.inner::<StaticMeshComponent>();
         let enabled = if shared_color {
-            component.enable_camera_clip_shared_color(distance, super::field_clip::FIELD_CLIP_POLICY)
+            component
+                .enable_camera_clip_shared_color(distance, super::field_clip::FIELD_CLIP_POLICY)
         } else {
             component.enable_camera_clip(distance)
         };

@@ -239,7 +239,8 @@ pub(super) fn set_object_visible(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> P
     as_params!(vm, object_name: i32, is_visible: i32);
 
     let object_name = get_str(vm, object_name as usize).unwrap_or_default();
-    vm.vm_context.enable_object(&object_name, is_visible as u8 != 0);
+    vm.vm_context
+        .enable_object(&object_name, is_visible as u8 != 0);
 
     Pal4FunctionState::Completed
 }

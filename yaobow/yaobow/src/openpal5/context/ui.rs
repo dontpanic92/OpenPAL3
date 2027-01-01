@@ -1601,7 +1601,6 @@ mod dialog_tests {
 
     use super::*;
 
-
     #[test]
     fn portrait_size_changes_both_sides_without_replacing_the_layout_origins() {
         for layout in load_dialog_layouts(&MiniFs::new(false)) {

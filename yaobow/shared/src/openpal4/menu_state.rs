@@ -612,13 +612,11 @@ impl Pal4MenuState {
             .is_some_and(|view| view.center == center && view.revealed_center);
         let reveal = exploring && valid_center.is_some() && !revealed_center;
         if !reveal
-            && view
-                .as_ref()
-                .is_some_and(|view| {
-                    view.center == center
-                        && view.exploring == exploring
-                        && (center.is_none() || view.crop_size == crop_size)
-                })
+            && view.as_ref().is_some_and(|view| {
+                view.center == center
+                    && view.exploring == exploring
+                    && (center.is_none() || view.crop_size == crop_size)
+            })
         {
             return;
         }
@@ -784,7 +782,8 @@ impl Pal4MenuState {
             let view = view.as_ref()?;
             let scene = scene.borrow();
             let icons = scene.authored_minimap_icons();
-            let key = authored_minimap_hit(&icons, &layer.def?, view.center?, view.crop_size, point)?;
+            let key =
+                authored_minimap_hit(&icons, &layer.def?, view.center?, view.crop_size, point)?;
             Some(scene.authored_minimap_hint_id(key))
         };
         let Some(id) = hit() else {
@@ -2463,7 +2462,11 @@ mod tests {
 
         let mut incompatible = restored.snapshot(true);
         incompatible.masks[0].as_mut().unwrap().dimensions.0 += 1;
-        incompatible.masks[2].as_mut().unwrap().centers.push(usize::MAX);
+        incompatible.masks[2]
+            .as_mut()
+            .unwrap()
+            .centers
+            .push(usize::MAX);
         let fresh = MiniMapBlock::load(&vfs, "Q14", "Q14B").unwrap();
         fresh.restore("Q14/Q14B", &incompatible, true);
         assert_eq!(pixel(&fresh, 0, 25, 30)[3], 0);
@@ -2505,7 +2508,9 @@ mod tests {
             !session.minimap_exploring(),
             "interiors do not reveal masks"
         );
-        session.state_mut().set_scene("Q01".into(), "missing".into());
+        session
+            .state_mut()
+            .set_scene("Q01".into(), "missing".into());
         session.setup_field_minimap(&vfs);
         assert!(
             session.minimap_exploring(),

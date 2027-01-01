@@ -3274,7 +3274,10 @@ mod tests {
                         assert!(obstacle.supports_taskless_touch(), "{scene}/{block}/{name}");
                         visible_finite_taskless += 1;
                     } else {
-                        assert!(!obstacle.supports_taskless_touch(), "{scene}/{block}/{name}");
+                        assert!(
+                            !obstacle.supports_taskless_touch(),
+                            "{scene}/{block}/{name}"
+                        );
                         hidden_finite_with_tasks += 1;
                     }
                 }

@@ -216,9 +216,10 @@ impl Pal4ObjectComponent {
                     || !self.research_auto_disappears()
                     || Self::numeric_property(&self.entry, GobFixedProperty::RESEARCH_NUM)
                         .is_some_and(|count| count < 0)
-                    || self.obstacle.as_ref().is_some_and(|obstacle| {
-                        obstacle.borrow().supports_taskless_touch()
-                    })
+                    || self
+                        .obstacle
+                        .as_ref()
+                        .is_some_and(|obstacle| obstacle.borrow().supports_taskless_touch())
             }
             _ => false,
         }

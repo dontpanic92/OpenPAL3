@@ -404,7 +404,9 @@ impl<TAppContext: 'static> ScriptVm<TAppContext> {
         self.executing_scene_key = task.kind.scene_key().map(|scene| {
             (
                 scene.to_owned(),
-                task.module.borrow().functions[task.function_index].name.clone(),
+                task.module.borrow().functions[task.function_index]
+                    .name
+                    .clone(),
             )
         });
         self.swap_task_state(&mut task.state);

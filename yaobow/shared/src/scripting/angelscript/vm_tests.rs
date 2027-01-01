@@ -845,7 +845,12 @@ fn generic_examine_reserves_its_scene_key_while_running() {
     let module = Rc::new(RefCell::new(ScriptModule::test_module(vec![
         ScriptFunction::test_function(
             "callback",
-            assemble(&[&op(97), &operand.to_le_bytes(), &op(13), &0u16.to_le_bytes()]),
+            assemble(&[
+                &op(97),
+                &operand.to_le_bytes(),
+                &op(13),
+                &0u16.to_le_bytes(),
+            ]),
         ),
     ])));
     let mut vm = ScriptVm::new_idle(Rc::new(RefCell::new(globals)), 0);

@@ -279,7 +279,11 @@ pub(super) enum MinimapUpdate {
         z: f32,
         exploring: bool,
     },
-    MechanismPosition { x: f32, z: f32, exploring: bool },
+    MechanismPosition {
+        x: f32,
+        z: f32,
+        exploring: bool,
+    },
 }
 
 /// One active PAL4 playthrough. Owns the serializable game progress and
@@ -393,10 +397,10 @@ impl Pal4Session {
         let Some(active) = self.transient.minimap.get_mut().as_ref() else {
             return;
         };
-        if active.key == key && let Some(block) = &active.block {
-            self.state
-                .minimaps
-                .insert(key, block.snapshot(exploring));
+        if active.key == key
+            && let Some(block) = &active.block
+        {
+            self.state.minimaps.insert(key, block.snapshot(exploring));
         }
     }
 
@@ -553,7 +557,12 @@ impl Pal4Session {
     }
 
     pub(super) fn advance_poetry(&mut self, delta: f32) {
-        if self.transient.poetry.as_mut().is_some_and(|window| !window.advance(delta)) {
+        if self
+            .transient
+            .poetry
+            .as_mut()
+            .is_some_and(|window| !window.advance(delta))
+        {
             self.transient.poetry = None;
         }
     }
@@ -1371,7 +1380,9 @@ impl Pal4Session {
             vip_monster_id: staged.vip_monster_id,
             round_limit: staged.round_limit,
             round_limit_monster_id: staged.round_limit_monster_id,
-            round_limit_outcome: staged.round_limit_outcome.unwrap_or(defaults.round_limit_outcome),
+            round_limit_outcome: staged
+                .round_limit_outcome
+                .unwrap_or(defaults.round_limit_outcome),
             force_manual_entry: staged.must_win.is_some(),
             allow_defeat_continue: staged.must_win == Some(false),
             forbidden_skills: self.state().forbidden_skills().clone(),
@@ -1874,7 +1885,9 @@ mod tests {
         assert!(session.minimap_exploring());
         assert!(!session.minimap_surface_visible(true));
 
-        session.state_mut().set_scene("Q01".into(), "missing".into());
+        session
+            .state_mut()
+            .set_scene("Q01".into(), "missing".into());
         session.setup_field_minimap(&vfs);
         assert!(!session.minimap_surface_visible(true));
 

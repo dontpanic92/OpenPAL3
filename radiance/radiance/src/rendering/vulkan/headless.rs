@@ -1474,7 +1474,11 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert!(background.chunks_exact(4).all(|pixel| pixel == [255, 255, 255, 0]));
+        assert!(
+            background
+                .chunks_exact(4)
+                .all(|pixel| pixel == [255, 255, 255, 0])
+        );
     }
 
     #[test]

@@ -148,7 +148,8 @@ impl ActorCollisionAtomic {
         let inverse = Mat44::inversed(self.frame.world_transform().matrix());
         centers.into_iter().rev().any(|center| {
             let end = Vec3::add(&center, &step);
-            self.sphere_contact(Vec3::crossed_mat(&end, &inverse)).is_some()
+            self.sphere_contact(Vec3::crossed_mat(&end, &inverse))
+                .is_some()
         })
     }
 
@@ -427,7 +428,9 @@ impl Pal4GameContext {
     }
 
     pub(super) fn leap_owns_movement(&self) -> bool {
-        self.leaps[self.current_leader.get()].borrow().owns_movement()
+        self.leaps[self.current_leader.get()]
+            .borrow()
+            .owns_movement()
     }
 
     pub(super) fn record_leap_launch(&self, origin: Vec3) {
@@ -728,7 +731,9 @@ impl Pal4GameContext {
                                     player_pos: origin.pos,
                                     player_forward: origin.forward,
                                     monster_pos: transform.position(),
-                                    monster_forward: super::scene::actor_forward(transform.matrix()),
+                                    monster_forward: super::scene::actor_forward(
+                                        transform.matrix(),
+                                    ),
                                     starts_battle: *starts_battle,
                                 });
                             }
@@ -892,7 +897,13 @@ impl Pal4GameContext {
             }
             step = resolved;
         }
-        self.resolve_movement_rows(leader, centers, step, floating_support, monster_contact_origin)
+        self.resolve_movement_rows(
+            leader,
+            centers,
+            step,
+            floating_support,
+            monster_contact_origin,
+        )
     }
 
     pub(super) fn movement_ground(&self, leader: usize, point: Vec3) -> Option<f32> {
@@ -933,7 +944,10 @@ impl Pal4GameContext {
         step: Vec3,
         forward: Option<Vec3>,
     ) -> Option<Vec3> {
-        let target = Vec3::add(&from, &self.resolve_walk_step(leader, from, step, false, forward));
+        let target = Vec3::add(
+            &from,
+            &self.resolve_walk_step(leader, from, step, false, forward),
+        );
         self.movement_ground(leader, target)
             .map(|height| Vec3::new(target.x, height, target.z))
     }
@@ -1226,13 +1240,11 @@ mod tests {
         use radiance::{math::Transform, scene::CoreEntity};
 
         let frame = CoreEntity::create("collision frame".into(), true);
-        let mut atomic = ActorCollisionAtomic::new(
-            RayCaster::new(),
-            frame.clone(),
-            Vec3::new_zeros(),
-            30.,
-        );
-        let frustum = Frustum { planes: [[0.; 4]; 6] };
+        let mut atomic =
+            ActorCollisionAtomic::new(RayCaster::new(), frame.clone(), Vec3::new_zeros(), 30.);
+        let frustum = Frustum {
+            planes: [[0.; 4]; 6],
+        };
         for (x, z, fully_visible) in [
             (34.899498, -999.3908, true),
             (0., -1000., false),
@@ -1317,7 +1329,9 @@ mod tests {
                 .mount("/gamedata/PALActor", mini_fs::LocalFs::new(&actor_dir)),
         );
         let monster = loader.load_actor("m01-01-01", "401", None).unwrap();
-        let atomics = loader.load_actor_collision_atomics(&monster, "401").unwrap();
+        let atomics = loader
+            .load_actor_collision_atomics(&monster, "401")
+            .unwrap();
         assert_eq!(atomics.len(), 8);
         let stream_first = atomics.last().unwrap();
         // Face probe from the native model 401 atomic-0 comparison.

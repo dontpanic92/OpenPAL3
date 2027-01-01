@@ -1502,9 +1502,21 @@ fn gallery_movie_keeps_pad_focus_and_consumes_only_the_dismissal_press() {
         assert!(calls.windows(3).any(|calls| matches!(
             calls,
             [
-                UiCall::ClipRect { x0: 360., y0: 0., x1: 1560., y1: 900. },
+                UiCall::ClipRect {
+                    x0: 360.,
+                    y0: 0.,
+                    x1: 1560.,
+                    y1: 900.
+                },
                 UiCall::BodyEnter("clip_rect"),
-                UiCall::ImageRect { texture_com_id: -9876, x0: 480., y0: 90., x1: 1440., y1: 810., .. }
+                UiCall::ImageRect {
+                    texture_com_id: -9876,
+                    x0: 480.,
+                    y0: 90.,
+                    x1: 1440.,
+                    y1: 810.,
+                    ..
+                }
             ]
         )));
     }

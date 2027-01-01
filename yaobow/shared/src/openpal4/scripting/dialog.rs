@@ -44,7 +44,9 @@ pub(super) fn show_hint(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Functi
         log::debug!("PAL4 giShowHint: missing string at {text:#x}; showing an empty hint");
         String::new()
     });
-    vm.vm_context.session_mut().show_script_hint(message, [x, y]);
+    vm.vm_context
+        .session_mut()
+        .show_script_hint(message, [x, y]);
     Pal4FunctionState::Completed
 }
 

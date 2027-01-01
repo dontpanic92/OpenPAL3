@@ -575,7 +575,8 @@ struct GobScaleTask {
 }
 
 fn gob_scale_model_loaded(object: &ComRc<IEntity>) -> bool {
-    object.get_rendering_component().is_some() || object.children().iter().any(gob_scale_model_loaded)
+    object.get_rendering_component().is_some()
+        || object.children().iter().any(gob_scale_model_loaded)
 }
 
 impl GobScaleTask {
@@ -825,7 +826,12 @@ impl ScriptVm<Pal4VmContext> {
         true
     }
 
-    fn dispatch_gob_research(&mut self, entity: &ComRc<IEntity>, function: &str, kind: &str) -> bool {
+    fn dispatch_gob_research(
+        &mut self,
+        entity: &ComRc<IEntity>,
+        function: &str,
+        kind: &str,
+    ) -> bool {
         if function.is_empty() {
             return true;
         }
@@ -1339,10 +1345,10 @@ impl Pal4VmContext {
             turn.play_yaw_arc_animation(true);
             self.scene.borrow().clear_field_weapons(slot);
         }
-        let previous = self.rotating_entities.borrow_mut().insert(
-            RotationKey::Player(slot),
-            turn,
-        );
+        let previous = self
+            .rotating_entities
+            .borrow_mut()
+            .insert(RotationKey::Player(slot), turn);
         if let Some(previous) = previous
             && previous.facing.is_some()
         {
@@ -1410,10 +1416,10 @@ impl Pal4VmContext {
         if let Some(previous) = self.npc_flights.remove(name) {
             previous.interrupt();
         }
-        let previous = self.rotating_entities.borrow_mut().insert(
-            RotationKey::Npc(name.to_string()),
-            turn,
-        );
+        let previous = self
+            .rotating_entities
+            .borrow_mut()
+            .insert(RotationKey::Npc(name.to_string()), turn);
         if let Some(previous) = previous
             && (previous.facing.is_some() || previous.has_active_npc_turn())
         {
@@ -1509,10 +1515,7 @@ impl Pal4VmContext {
             .test_interaction(self.input.clone(), leader)
     }
 
-    fn execute_scene_interaction(
-        &mut self,
-        interaction: SceneInteraction,
-    ) -> Option<String> {
+    fn execute_scene_interaction(&mut self, interaction: SceneInteraction) -> Option<String> {
         match interaction {
             SceneInteraction::Quake(entity) => {
                 self.start_object_quake(&entity);
@@ -1536,7 +1539,8 @@ impl Pal4VmContext {
             }
             SceneInteraction::NpcWithoutCallback | SceneInteraction::EvfWithoutCallback => None,
             SceneInteraction::Script(function) => Some(function),
-            SceneInteraction::GenericExamine(..) | SceneInteraction::TasklessObstacleExamine(..) => {
+            SceneInteraction::GenericExamine(..)
+            | SceneInteraction::TasklessObstacleExamine(..) => {
                 unreachable!("GOB examine requires its VM")
             }
             SceneInteraction::Reward(entity) => {
@@ -2102,13 +2106,18 @@ impl Pal4VmContext {
             .inner::<Pal4ActorAnimationController>()
             .prepare_timed_player_move()
         {
-            log::warn!("giPlayerCurrentMovement: could not select C01 for slot {player}: {error:#}");
+            log::warn!(
+                "giPlayerCurrentMovement: could not select C01 for slot {player}: {error:#}"
+            );
         }
         if !duration.is_finite() || duration <= 0.0 {
             log::warn!("giPlayerCurrentMovement: invalid duration {duration}");
             return None;
         }
-        if ![target.x, target.y, target.z].into_iter().all(f32::is_finite) {
+        if ![target.x, target.y, target.z]
+            .into_iter()
+            .all(f32::is_finite)
+        {
             log::warn!("giPlayerCurrentMovement: non-finite target {target:?}");
             return None;
         }
@@ -2210,7 +2219,10 @@ impl Pal4VmContext {
                         .inner::<Pal4ActorAnimationController>()
                         .play_end_move_idle()
                 {
-                    log::warn!("PAL4 EndMove: {:?} could not select C01 or Z01: {error:#}", waiter.actor);
+                    log::warn!(
+                        "PAL4 EndMove: {:?} could not select C01 or Z01: {error:#}",
+                        waiter.actor
+                    );
                 }
             })
         });
@@ -4918,14 +4930,14 @@ impl EndMoveWaiter {
                 } else {
                     waiter.actor == actor
                 }
-        })
-        {
+        }) {
             // Only replacement of the same native key resets the ground controller.
             let previous = waiters.remove(index);
             previous.done.set(true);
-            if moving.get(&previous.actor).is_some_and(|movement| {
-                movement.entity.ptr_value() == previous.entity.ptr_value()
-            }) {
+            if moving
+                .get(&previous.actor)
+                .is_some_and(|movement| movement.entity.ptr_value() == previous.entity.ptr_value())
+            {
                 moving.remove(&previous.actor);
             }
         }
@@ -4944,12 +4956,9 @@ impl EndMoveWaiter {
         moving: &HashMap<ActorId, MovingEntity>,
         select_idle: impl FnOnce(&ComRc<IEntity>),
     ) -> bool {
-        if moving
-            .get(&self.actor)
-            .is_some_and(|movement| {
-                !movement.cancelled && movement.entity.ptr_value() == self.entity.ptr_value()
-            })
-        {
+        if moving.get(&self.actor).is_some_and(|movement| {
+            !movement.cancelled && movement.entity.ptr_value() == self.entity.ptr_value()
+        }) {
             return true;
         }
         select_idle(&self.entity);
@@ -5191,7 +5200,8 @@ impl TimedActorPosition {
         self.elapsed = elapsed as f32;
         // Retail stores the fraction as f32, but rounds each weighted sum only on publication.
         let t = f64::from(self.elapsed / self.duration);
-        let interpolate = |start, target| ((1. - t) * f64::from(start) + t * f64::from(target)) as f32;
+        let interpolate =
+            |start, target| ((1. - t) * f64::from(start) + t * f64::from(target)) as f32;
         Vec3::new(
             interpolate(self.start.x, self.target.x),
             interpolate(self.start.y, self.target.y),
@@ -5212,7 +5222,10 @@ impl NpcFlight {
         let offset = Vec3::sub(&target, &start);
         let length = super::native_math::vector_length(offset);
         if !length.is_finite() {
-            log::warn!("giNPCFlyTo: NPC {:?} has a non-finite flight path", entity.name());
+            log::warn!(
+                "giNPCFlyTo: NPC {:?} has a non-finite flight path",
+                entity.name()
+            );
             return None;
         }
         Self::select_clip(&entity, true);
@@ -5250,7 +5263,10 @@ impl NpcFlight {
                 .inner::<Pal4ActorAnimationController>()
                 .play_npc_flight_clip(flying)
         {
-            log::warn!("giNPCFlyTo: NPC {:?} could not select flight clip: {error:#}", entity.name());
+            log::warn!(
+                "giNPCFlyTo: NPC {:?} could not select flight clip: {error:#}",
+                entity.name()
+            );
         }
     }
 }
@@ -5336,7 +5352,9 @@ impl Drop for ActorTaskWait {
 impl MovingEntity {
     fn interrupt_player_route_key(&mut self, current_player_key: bool) -> bool {
         if let Some(route) = &mut self.player_route
-            && route.waits[usize::from(current_player_key)].take().is_some()
+            && route.waits[usize::from(current_player_key)]
+                .take()
+                .is_some()
         {
             route.arrived = true;
             return route.waits.iter().all(Option::is_none);
@@ -7054,7 +7072,10 @@ mod tests {
         };
         for modeled in [false, true] {
             let actor = if modeled {
-                vm.vm_context.loader.load_actor("member2", "103", None).unwrap()
+                vm.vm_context
+                    .loader
+                    .load_actor("member2", "103", None)
+                    .unwrap()
             } else {
                 radiance::scene::CoreEntity::create("member2".into(), false)
             };
@@ -7101,7 +7122,11 @@ mod tests {
         use crate::{openpal4::scripting, scripting::angelscript::GlobalFunctionState};
 
         let mut vm = headless_stock_test_vm();
-        let actor = vm.vm_context.loader.load_actor("player", "103", None).unwrap();
+        let actor = vm
+            .vm_context
+            .loader
+            .load_actor("player", "103", None)
+            .unwrap();
         vm.vm_context
             .scene
             .borrow()
@@ -7184,7 +7209,10 @@ mod tests {
                 .set_position(&Vec3::new(10., 20., 30.));
             transform
         };
-        player.transform().borrow_mut().set_matrix(*pose(180.).matrix());
+        player
+            .transform()
+            .borrow_mut()
+            .set_matrix(*pose(180.).matrix());
 
         let (mut turn, active) = RotatingEntity::explicit_yaw_turn(player.clone(), 540.);
         assert!(active);
@@ -7243,7 +7271,10 @@ mod tests {
         let done = equivalent.yaw_arc.as_ref().unwrap().done.clone();
         let before = *actor.transform().borrow().matrix();
         assert_eq!(equivalent.tick_yaw_arc(0.1), Some(true));
-        assert_eq!(actor.transform().borrow().matrix().floats(), before.floats());
+        assert_eq!(
+            actor.transform().borrow().matrix().floats(),
+            before.floats()
+        );
         assert!(!done.get());
         drop(equivalent);
         assert!(done.get());
@@ -7266,7 +7297,10 @@ mod tests {
                 .set_position(&translation);
             transform
         };
-        actor.transform().borrow_mut().set_matrix(*pose(15.).matrix());
+        actor
+            .transform()
+            .borrow_mut()
+            .set_matrix(*pose(15.).matrix());
         let mut turn = RotatingEntity::npc_set_dir(actor.clone(), 120.);
         for yaw in [60., 90., 120.] {
             turn.current_deg = yaw;
@@ -7292,12 +7326,10 @@ mod tests {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
 
         let root = std::path::PathBuf::from(std::env::var_os("PAL4_ASSET_ROOT").unwrap());
-        let loader = eft_fixture_loader(
-            mini_fs::MiniFs::new(false).mount(
-                "/gamedata/PALActor",
-                packfs::cpk::CpkFs::new(root.join("gamedata/PALActor.cpk")).unwrap(),
-            ),
-        );
+        let loader = eft_fixture_loader(mini_fs::MiniFs::new(false).mount(
+            "/gamedata/PALActor",
+            packfs::cpk::CpkFs::new(root.join("gamedata/PALActor.cpk")).unwrap(),
+        ));
         let actor = loader.load_actor("turner", "401", None).unwrap();
         let controller = actor_animation_controller(&actor).unwrap();
         let controller = controller.inner::<Pal4ActorAnimationController>();
@@ -7496,7 +7528,9 @@ mod tests {
     #[test]
     fn script_music_handoff_uses_the_retail_millisecond_gate_after_fade_in() {
         use super::BgmVoice;
-        use radiance::audio::{AudioChannel, AudioEngine, Codec, SoftwareAudioEngine, mixed_source};
+        use radiance::audio::{
+            AudioChannel, AudioEngine, Codec, SoftwareAudioEngine, mixed_source,
+        };
         use std::{sync::Arc, time::Duration};
 
         let audio = SoftwareAudioEngine::new_headless(8000);
@@ -7531,11 +7565,15 @@ mod tests {
         use std::time::Duration;
 
         let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
-        let data = crate::loaders::smp::load_smp(vfs.read_to_end("/gamedata/Music/p56.smp").unwrap())
-            .unwrap();
+        let data =
+            crate::loaders::smp::load_smp(vfs.read_to_end("/gamedata/Music/p56.smp").unwrap())
+                .unwrap();
         let duration = mp3_decoded_duration(data.clone()).unwrap();
         let pass_frames = 3_776_256;
-        assert_eq!(duration, Duration::from_secs_f64(pass_frames as f64 / 44100.));
+        assert_eq!(
+            duration,
+            Duration::from_secs_f64(pass_frames as f64 / 44100.)
+        );
         let audio = SoftwareAudioEngine::new_headless(44100);
         let mut source = audio.create_source();
         source.set_data(data, Codec::Mp3);
@@ -7732,15 +7770,30 @@ mod tests {
         let mut moving = HashMap::from([(player.clone(), motion()), (other.clone(), motion())]);
         let owner = moving[&player].entity.clone();
         let mut waiters = Vec::new();
-        let current =
-            EndMoveWaiter::schedule(&mut waiters, &mut moving, player.clone(), owner.clone(), true);
-        let indexed =
-            EndMoveWaiter::schedule(&mut waiters, &mut moving, player.clone(), owner.clone(), false);
+        let current = EndMoveWaiter::schedule(
+            &mut waiters,
+            &mut moving,
+            player.clone(),
+            owner.clone(),
+            true,
+        );
+        let indexed = EndMoveWaiter::schedule(
+            &mut waiters,
+            &mut moving,
+            player.clone(),
+            owner.clone(),
+            false,
+        );
         assert!(waiters[0].poll(&moving, |_| panic!("must not select idle while moving")));
         assert!(!current.get() && !indexed.get());
 
-        let replacement =
-            EndMoveWaiter::schedule(&mut waiters, &mut moving, player.clone(), owner.clone(), true);
+        let replacement = EndMoveWaiter::schedule(
+            &mut waiters,
+            &mut moving,
+            player.clone(),
+            owner.clone(),
+            true,
+        );
         assert!(current.get());
         assert!(!indexed.get() && !replacement.get());
         assert!(!moving.contains_key(&player) && moving.contains_key(&other));
@@ -7821,13 +7874,17 @@ mod tests {
         let replacement = CoreEntity::create("replacement".into(), true);
         let ctx = vm.vm_context_mut();
         let slot = ctx.leader();
-        ctx.scene.borrow().replace_player_for_test(slot, actor.clone());
+        ctx.scene
+            .borrow()
+            .replace_player_for_test(slot, actor.clone());
         let target = Vec3::new(40., 50., 60.);
         actor.set_visible(false);
         assert!(ctx.start_current_player_movement(3., target).is_none());
         actor.set_visible(true);
         let done = ctx.start_current_player_movement(3., target).unwrap();
-        ctx.scene.borrow().replace_player_for_test(slot, replacement.clone());
+        ctx.scene
+            .borrow()
+            .replace_player_for_test(slot, replacement.clone());
         ctx.tick_timed_actor_positions(1.5);
         assert!(!done.get());
         assert_eq!(actor.transform().borrow().position().x, 20.);
@@ -8571,10 +8628,9 @@ mod tests {
             );
             if group == "M15" {
                 assert_eq!(entry.file_name.to_string().unwrap(), "G");
-                let effect = ObjectEffect::load_generic(entry, index, &effects.loader, || {
-                    effects.clone()
-                })
-                .unwrap();
+                let effect =
+                    ObjectEffect::load_generic(entry, index, &effects.loader, || effects.clone())
+                        .unwrap();
                 assert!(effect.is_stored());
                 component
                     .inner::<Pal4ObjectComponent>()
@@ -8593,7 +8649,11 @@ mod tests {
             vm.stack_push(sync);
             vm.stack_push(duration);
             vm.stack_push(object_ref);
-            let host = bindings.functions().iter().find(|f| f.name == host).unwrap();
+            let host = bindings
+                .functions()
+                .iter()
+                .find(|f| f.name == host)
+                .unwrap();
             (host.func)(&host.name, &mut vm)
         };
 
@@ -8615,20 +8675,14 @@ mod tests {
         else {
             panic!("M15 ctrlA_2 did not yield for its authored fade");
         };
-        let m15_object = vm
-            .vm_context
-            .scene
-            .borrow()
-            .get_object("ctrlA_2")
-            .unwrap();
+        let m15_object = vm.vm_context.scene.borrow().get_object("ctrlA_2").unwrap();
         let m15_key = vm.vm_context.reward_key(&m15_object);
         assert_eq!(
             vm.vm_context.persistent_state().effect_activation(&m15_key),
             Some(true)
         );
-        let active = |vm: &ScriptVm<Pal4VmContext>, name| {
-            vm.vm_context.scene.borrow().object_active(name)
-        };
+        let active =
+            |vm: &ScriptVm<Pal4VmContext>, name| vm.vm_context.scene.borrow().object_active(name);
         assert!(active(&vm, "gEff01") && active(&vm, "bigBoom_eff"));
         vm.vm_context.tick_object_blends(0.25);
         for wait in &mut waits {
@@ -8659,7 +8713,9 @@ mod tests {
         use crate::openpal4::{
             comdef::IPal4ObjectComponent,
             object_blend::{Model, supported},
-            object_component::Pal4ObjectComponent, scene::TAG_OBJECT, scripting,
+            object_component::Pal4ObjectComponent,
+            scene::TAG_OBJECT,
+            scripting,
         };
         use crate::scripting::angelscript::{ContinuationState, GlobalFunctionState};
         use fileformats::pal4::gob::GobObjectType;
@@ -8732,7 +8788,10 @@ mod tests {
         assert!(model.has_color(Some([255, 255, 255, 127])));
         assert!(matches!(fade_in(&mut vm, 0.75), ContinuationState::Loop));
         vm.vm_context.tick_object_blends(0.75);
-        assert!(matches!(fade_in(&mut vm, 0.75), ContinuationState::Completed));
+        assert!(matches!(
+            fade_in(&mut vm, 0.75),
+            ContinuationState::Completed
+        ));
 
         vm.stack_push(1_i32);
         vm.stack_push(-1_i32);
@@ -8942,8 +9001,7 @@ mod tests {
         assert_eq!(clock.animation_tick(), 0.125);
         assert!(!Pal4VmContext::object_act_completed(&object));
 
-        let GlobalFunctionState::Yield(mut removed) = call(&mut vm, object_ref, clip, 1, 1)
-        else {
+        let GlobalFunctionState::Yield(mut removed) = call(&mut vm, object_ref, clip, 1, 1) else {
             panic!("finite action must install a waiter");
         };
         assert!(matches!(hidden(&mut vm, 0.), ContinuationState::Completed));
@@ -9057,11 +9115,15 @@ mod tests {
             vm.current_function_name().as_deref(),
             Some("world_map_fixture")
         );
-        vm.vm_context.session().buffer_world_map_callback("missing".into());
+        vm.vm_context
+            .session()
+            .buffer_world_map_callback("missing".into());
         vm.execute(0.016);
         assert!(vm.vm_context.session().world_map_open());
         assert!(!vm.vm_context.session().has_pending_scene_load());
-        vm.vm_context.session().buffer_world_map_callback("M13".into());
+        vm.vm_context
+            .session()
+            .buffer_world_map_callback("M13".into());
         let request = (0..128)
             .find_map(|_| {
                 vm.execute(0.016);
@@ -9086,7 +9148,10 @@ mod tests {
             scene.set_waiting_for_arena_ready(true);
             scene.replace_player_for_test(leader, actor);
         }
-        vm.vm_context.session_mut().state_mut().set_player_locked(true);
+        vm.vm_context
+            .session_mut()
+            .state_mut()
+            .set_player_locked(true);
         vm.vm_context.session().note_deferred_load_finished(true);
         for _ in 0..128 {
             vm.execute(0.016);
@@ -9977,7 +10042,11 @@ mod tests {
             Rc::new(RefCell::new(NoInput)),
         );
         let npc = CoreEntity::create("walker".into(), true);
-        let other = vm.vm_context.loader.load_actor("other", "101", None).unwrap();
+        let other = vm
+            .vm_context
+            .loader
+            .load_actor("other", "101", None)
+            .unwrap();
         let controller = actor_animation_controller(&other).unwrap();
         let controller = controller.inner::<Pal4ActorAnimationController>();
         controller.play_script_action("Z02", 0).unwrap();
@@ -10366,7 +10435,10 @@ mod tests {
                 .set_position(&Vec3::new(10., 20., 30.));
             transform
         };
-        actor.transform().borrow_mut().set_matrix(*pose(180.).matrix());
+        actor
+            .transform()
+            .borrow_mut()
+            .set_matrix(*pose(180.).matrix());
         let done = ctx.npc_reset_dir("4001").unwrap();
         let mut turn = ctx
             .rotating_entities
@@ -10410,7 +10482,10 @@ mod tests {
         };
         for (gob, final_yaw) in [(true, 54.733963), (false, 89.99613)] {
             let actor = CoreEntity::create("actor".into(), true);
-            actor.transform().borrow_mut().set_matrix(*pose(180.).matrix());
+            actor
+                .transform()
+                .borrow_mut()
+                .set_matrix(*pose(180.).matrix());
             let mut turn = if gob {
                 RotatingEntity::toward_gob(actor.clone(), Vec3::new(1., 1., 1.))
             } else {
@@ -12874,8 +12949,14 @@ mod tests {
             let mut scene = Pal4Scene::new_empty();
             let actor = CoreEntity::create("actor".into(), true);
             let mut queue = Vec::new();
-            let out =
-                ActorBlend::schedule(&mut queue, &mut scene, actor.clone(), duration, false, false);
+            let out = ActorBlend::schedule(
+                &mut queue,
+                &mut scene,
+                actor.clone(),
+                duration,
+                false,
+                false,
+            );
             assert!(actor.visible() && !out.get());
             queue.retain_mut(|fade| !fade.advance(&mut scene, 0.));
             assert!(!actor.visible() && out.get());
@@ -13260,18 +13341,21 @@ mod tests {
             inst.extend([97, 0, 0, 0]);
             inst.extend((-116_i32).to_le_bytes());
             inst.extend([108, 0, 0, 0]);
-            let module = ScriptModule::test_module(vec![ScriptFunction::test_function(
-                "test_level",
-                inst,
-            )]);
+            let module =
+                ScriptModule::test_module(vec![ScriptFunction::test_function("test_level", inst)]);
             vm.set_function(Rc::new(RefCell::new(module)), 0);
             vm.execute_script_tick(0.0);
-            let actual = trace.drain().into_iter().find_map(|event| match event.kind {
-                TraceEventKind::CallSys {
-                    sysfn_name, r1_after, ..
-                } if sysfn_name == "giGetPlayerLevel" => Some(r1_after as i32),
-                _ => None,
-            });
+            let actual = trace
+                .drain()
+                .into_iter()
+                .find_map(|event| match event.kind {
+                    TraceEventKind::CallSys {
+                        sysfn_name,
+                        r1_after,
+                        ..
+                    } if sysfn_name == "giGetPlayerLevel" => Some(r1_after as i32),
+                    _ => None,
+                });
             assert_eq!(actual, Some(level), "role {role}");
         }
     }
@@ -13485,13 +13569,15 @@ mod tests {
             if reset {
                 assert_eq!(entity.transform().borrow().matrix().floats(), pose.floats());
                 #[cfg(vulkan)]
-                assert!(entity
-                    .inner::<CoreEntity>()
-                    .user_data::<FieldClump>()
-                    .unwrap()
-                    .registered_after
-                    .get()
-                    .is_some());
+                assert!(
+                    entity
+                        .inner::<CoreEntity>()
+                        .user_data::<FieldClump>()
+                        .unwrap()
+                        .registered_after
+                        .get()
+                        .is_some()
+                );
                 let key = vm.vm_context.reward_key(entity);
                 assert_eq!(
                     vm.vm_context
@@ -13878,9 +13964,8 @@ mod tests {
 
         let ctx = vm.vm_context_mut();
         let stock_loader = ctx.loader.clone();
-        ctx.loader = crate::openpal4::object_blend::tests::eft_fixture_loader(
-            mini_fs::MiniFs::new(false),
-        );
+        ctx.loader =
+            crate::openpal4::object_blend::tests::eft_fixture_loader(mini_fs::MiniFs::new(false));
         assert!(ctx.play_script_bgm("P56.mp3", 1, 2., 4.).is_err());
         assert!(ctx.bgm_source.is_none());
         assert_eq!(ctx.bgm_current.as_deref(), Some("p56"));
@@ -13980,12 +14065,8 @@ mod tests {
             "Q01",
             loader.crt_random(),
         );
-        let night_track = super::evaluate_scene_music_from_module(
-            module,
-            "Q01",
-            "q01y",
-            loader.crt_random(),
-        );
+        let night_track =
+            super::evaluate_scene_music_from_module(module, "Q01", "q01y", loader.crt_random());
         assert!(
             day_track.is_some(),
             "daytime Q01_MUSIC must select a baseline track"

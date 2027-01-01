@@ -2332,7 +2332,10 @@ impl ScriptVm<Pal4VmContext> {
                     Vec::new()
                 };
                 app.sync_lava_move_effects(&entity, &mut obstacle);
-                (linked_touches, was_running && obstacle.projectile_research_settled())
+                (
+                    linked_touches,
+                    was_running && obstacle.projectile_research_settled(),
+                )
             };
             if projectile_settled {
                 self.finish_gob_research(&entity, component);

@@ -394,7 +394,8 @@ impl Pal4VmContext {
             return;
         }
         let key = self.reward_key(entity);
-        if Self::stored_generic(entity) || self.persistent_state().model_activation(&key).is_some() {
+        if Self::stored_generic(entity) || self.persistent_state().model_activation(&key).is_some()
+        {
             let active = component.map_or_else(
                 || entity.enabled(),
                 |component| component.inner::<Pal4ObjectComponent>().active.get(),
@@ -431,8 +432,7 @@ pub(super) mod tests {
         rendering::{
             BlendMode, ComponentFactory, GRADIENT_Y_PROGRAM, MaterialDef, RenderObject,
             RenderObjectHandle, RenderTarget, RenderingComponent, TEXTURED_NO_LIGHT_PROGRAM,
-            Texture, TextureDef, VertexBuffer, VertexComponents,
-            VideoPlayer,
+            Texture, TextureDef, VertexBuffer, VertexComponents, VideoPlayer,
         },
         scene::CoreEntity,
     };
@@ -543,7 +543,10 @@ pub(super) mod tests {
 
             matches!(
                 material.blend(),
-                BlendMode::Opaque | BlendMode::AlphaTest | BlendMode::AlphaBlend | BlendMode::Additive
+                BlendMode::Opaque
+                    | BlendMode::AlphaTest
+                    | BlendMode::AlphaBlend
+                    | BlendMode::Additive
             ) && match material.program_spec().color_override_policy() {
                 ColorOverridePolicy::PrelitMultiplyAlpha => true,
                 ColorOverridePolicy::MaterialTint | ColorOverridePolicy::PrelitTintFlag => {

@@ -41,11 +41,11 @@ mod forging_menu;
 pub mod game_context;
 mod game_hud;
 mod game_menu;
-mod inventory_layout;
-mod inventory_list;
 pub mod gameplay;
 pub(crate) mod hef_geometry;
 mod help_window;
+mod inventory_layout;
+mod inventory_list;
 mod item_actions;
 mod item_activation;
 #[cfg(feature = "agent")]
@@ -74,10 +74,9 @@ mod party_controller;
 mod platform_motion;
 mod platforms;
 mod poetry;
+mod puzzle;
 mod quake_motion;
 mod random;
-mod puzzle;
-mod ui_timer;
 mod repeat_touch;
 mod rewards;
 mod save_slots;
@@ -86,6 +85,7 @@ pub mod scene_editor_access;
 pub mod scripting;
 pub mod service;
 pub mod session;
+mod ui_timer;
 // Used by the pending actor shadow draw path.
 #[cfg_attr(not(test), allow(dead_code))]
 mod shadow_projector;

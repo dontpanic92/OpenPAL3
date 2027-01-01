@@ -14,8 +14,8 @@ pub use light::{
     SceneLighting, WaterReflectionScope, sun_billboard_frame,
 };
 pub use scene::{
-    CoreScene, ISceneExt, MainDrawCapture, MainDrawOwners, MirrorSkinDrawCapture, PlanarDrawCapture,
-    SceneCaptureClock,
+    CoreScene, ISceneExt, MainDrawCapture, MainDrawOwners, MirrorSkinDrawCapture,
+    PlanarDrawCapture, SceneCaptureClock,
 };
 #[cfg(vulkan)]
 pub(crate) use scene::{VisibleRenderRoster, invalidate_render_roster};

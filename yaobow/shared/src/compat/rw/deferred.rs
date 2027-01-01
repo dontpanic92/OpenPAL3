@@ -576,7 +576,10 @@ pub(crate) fn atomic_sphere_visible(sphere: BoundingSphere, frustum: &Frustum) -
         .all(|&[nx, ny, nz, d]| nx * x + ny * y + nz * z + d >= -sphere.radius)
 }
 
-pub(crate) fn deferred_world_sphere(world: &Mat44, local: BoundingSphere) -> Option<BoundingSphere> {
+pub(crate) fn deferred_world_sphere(
+    world: &Mat44,
+    local: BoundingSphere,
+) -> Option<BoundingSphere> {
     if !local.radius.is_finite() || local.radius < 0.0 {
         return None;
     }
@@ -837,9 +840,11 @@ impl ScenePreparer for RwDeferredScenePreparer {
         world: &mut Mat44,
         frustum: &Frustum,
     ) -> Option<bool> {
-        self.state.main_draw_preparer.borrow().as_ref().and_then(|preparer| {
-            preparer.visit_primary_view_entity(index, entity, world, frustum)
-        })
+        self.state
+            .main_draw_preparer
+            .borrow()
+            .as_ref()
+            .and_then(|preparer| preparer.visit_primary_view_entity(index, entity, world, frustum))
     }
 
     fn evaluate_deferred_entity(

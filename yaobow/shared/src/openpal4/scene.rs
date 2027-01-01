@@ -172,7 +172,8 @@ fn pack_alert_in_range(
 ) -> bool {
     let offset = Vec3::sub(&other_pos, &source_pos);
     offset.y.abs() < 2. * leader_diameter
-        && super::native_math::vector_length(Vec3::new(offset.x, 0., offset.z)) <= propagation_radius
+        && super::native_math::vector_length(Vec3::new(offset.x, 0., offset.z))
+            <= propagation_radius
 }
 
 fn alert_wall_clear(collision: &CollisionWorldComponent, source: Vec3, target: Vec3) -> bool {
@@ -397,11 +398,7 @@ const FIELD_MONSTER_RETURN_DISTANCE: f32 = 0.05;
 const FIELD_MONSTER_PURSUIT_LIMIT: f32 = 1000.;
 
 fn pursuit_distance_xz(position: Vec3, anchor: Vec3) -> f32 {
-    super::native_math::vector_length(Vec3::new(
-        position.x - anchor.x,
-        0.,
-        position.z - anchor.z,
-    ))
+    super::native_math::vector_length(Vec3::new(position.x - anchor.x, 0., position.z - anchor.z))
 }
 
 #[derive(Default)]
@@ -461,7 +458,10 @@ impl FieldMonster {
 
     fn alert_center(&self, position: Vec3) -> Vec3 {
         self.navigation.local_center.map_or(position, |center| {
-            super::effect_particles::transform_point(self.entity.transform().borrow().matrix(), center)
+            super::effect_particles::transform_point(
+                self.entity.transform().borrow().matrix(),
+                center,
+            )
         })
     }
 
@@ -559,7 +559,8 @@ impl FieldMonster {
     }
 
     fn prepare_return_route(&mut self, floor: &NpcFloor, radius: f32) {
-        if self.ai_state == FieldMonsterAiState::Returning && !self.navigation.return_route_attempted
+        if self.ai_state == FieldMonsterAiState::Returning
+            && !self.navigation.return_route_attempted
         {
             self.navigation.return_route_attempted = true;
             let anchor = self.navigation.anchor.unwrap_or(self.home_position);
@@ -1066,9 +1067,9 @@ impl Pal4Scene {
         party_root: Option<*const std::ffi::c_void>,
     ) -> Vec<radiance::rendering::Pal4WorldShadow> {
         use super::shadow_projector::{ShadowProjector, shadow_caster_visible};
-        use radiance::rendering::{AddressMode, Pal4WorldShadow};
         #[cfg(vulkan)]
         use crate::compat::rw::deferred::RwDeferredSceneExt;
+        use radiance::rendering::{AddressMode, Pal4WorldShadow};
 
         let frustum = scene.camera().frustum();
         let mut shadows = Vec::new();
@@ -1079,7 +1080,9 @@ impl Pal4Scene {
             .and_then(|_| {
                 let tree = scene.bsp_visibility()?;
                 let root = roots.iter().find(|root| {
-                    root.inner::<CoreEntity>().user_data::<crate::loaders::bsp::BspDrawWorld>().is_some()
+                    root.inner::<CoreEntity>()
+                        .user_data::<crate::loaders::bsp::BspDrawWorld>()
+                        .is_some()
                 })?;
                 Some((tree, root.children()))
             });
@@ -1558,7 +1561,9 @@ fn placement_blocker_triangles(event: &EvfEvent) -> anyhow::Result<Vec<[Vec3; 3]
         .triangles
         .iter()
         .map(|triangle| {
-            let [a, b, c] = triangle.index.map(|i| vertices.get(usize::from(i)).copied());
+            let [a, b, c] = triangle
+                .index
+                .map(|i| vertices.get(usize::from(i)).copied());
             let (Some(a), Some(b), Some(c)) = (a, b, c) else {
                 anyhow::bail!("invalid EVF placement triangle index");
             };
@@ -4154,7 +4159,8 @@ impl Pal4Scene {
     }
 
     pub(super) fn script_monster_actor(&self, name: &str) -> Option<ComRc<IEntity>> {
-        self.script_monster(name).map(|monster| monster.entity.clone())
+        self.script_monster(name)
+            .map(|monster| monster.entity.clone())
     }
 
     pub(super) fn set_script_monster_visible(&mut self, name: &str, visible: bool, reinsert: bool) {
@@ -4165,7 +4171,12 @@ impl Pal4Scene {
         self.set_monster_entity_visible(&actor, visible, reinsert);
     }
 
-    fn set_monster_entity_visible(&mut self, actor: &ComRc<IEntity>, visible: bool, reinsert: bool) {
+    fn set_monster_entity_visible(
+        &mut self,
+        actor: &ComRc<IEntity>,
+        visible: bool,
+        reinsert: bool,
+    ) {
         // Slot 120 unbinds behavior on hide; slot 145 only removes the actor.
         if !visible
             && !reinsert
@@ -4256,7 +4267,8 @@ impl Pal4Scene {
                 m.entity.set_enabled(false);
                 let entity = m.entity.clone();
                 if let Some(game) = &self.game_context {
-                    game.inner::<Pal4GameContext>().detach_monster_collision(&entity);
+                    game.inner::<Pal4GameContext>()
+                        .detach_monster_collision(&entity);
                 }
                 self.stop_actor_bottom_effect(&entity);
             }
@@ -4371,7 +4383,9 @@ impl Pal4Scene {
                             );
                         }
                         Err(error) => {
-                            log::warn!("PAL4 field snare: could not load initial action: {error:#}");
+                            log::warn!(
+                                "PAL4 field snare: could not load initial action: {error:#}"
+                            );
                         }
                     }
                 }
@@ -4392,11 +4406,13 @@ impl Pal4Scene {
             .field_effects
             .get_mut()
             .get_or_insert_with(|| FieldEffects::new(loader, self.effect_playback_seq.clone()));
-        if effects
-            .player
-            .borrow_mut()
-            .play_field_skill_effect(&tag, "Enthrall", origin, &self.scene, loader)
-        {
+        if effects.player.borrow_mut().play_field_skill_effect(
+            &tag,
+            "Enthrall",
+            origin,
+            &self.scene,
+            loader,
+        ) {
             self.field_skill_records.last_mut().unwrap().effect_tag = Some(tag);
         } else {
             log::warn!("PAL4 field skill: could not start Enthrall EFT");
@@ -4564,7 +4580,10 @@ impl Pal4Scene {
         let collision = self.scene.collision_world();
         let collision = collision.inner::<CollisionWorldComponent>();
 
-        for contact in game.into_iter().flat_map(Pal4GameContext::take_monster_contacts) {
+        for contact in game
+            .into_iter()
+            .flat_map(Pal4GameContext::take_monster_contacts)
+        {
             let Some(game) = game.filter(|game| game.admits_monster_movement_contact()) else {
                 break;
             };
@@ -5184,7 +5203,8 @@ impl Pal4Scene {
                 } else if reward_available {
                     SceneInteraction::Reward(entity.clone())
                 } else {
-                    let Some(interaction) = self.gob_callback_interaction(&entity, component) else {
+                    let Some(interaction) = self.gob_callback_interaction(&entity, component)
+                    else {
                         continue;
                     };
                     interaction
@@ -8624,9 +8644,8 @@ mod tests {
 
     #[test]
     fn reveal_sound_cues_require_admission_and_do_not_depend_on_finding_an_object() {
-        let loader = super::super::object_blend::tests::eft_fixture_loader(
-            mini_fs::MiniFs::new(false),
-        );
+        let loader =
+            super::super::object_blend::tests::eft_fixture_loader(mini_fs::MiniFs::new(false));
         for (role, sound) in [(TREASURE_ROLE, "WF033"), (ORE_ROLE, "WF035")] {
             let mut scene = Pal4Scene::new_empty();
             let mut session = field_skill_test_session(role, REVEAL_COST - 1);
@@ -8790,7 +8809,10 @@ mod tests {
         session.state_mut().player_mut(ENTHRALL_ROLE).rage = 2 * ENTHRALL_COST;
         let sound = scene.use_field_skill_with_presentation(&mut session, &loader, origin);
         assert_eq!(sound, Some("WF034"));
-        assert_eq!(&loader.load_sound(sound.unwrap(), "wav").unwrap()[..4], b"RIFF");
+        assert_eq!(
+            &loader.load_sound(sound.unwrap(), "wav").unwrap()[..4],
+            b"RIFF"
+        );
         let first = scene.field_skill_records[0].effect_tag.clone().unwrap();
         scene.update_field_monsters(0.5, origin, None, false, None);
         let next_origin = Vec3::new(90., 20., 10.);
@@ -8823,7 +8845,9 @@ mod tests {
     #[ignore = "requires original PAL4 model, action table and sound; set PAL4_ASSET_ROOT"]
     fn stock_snare_model_retires_with_a_separate_rgba_fade() {
         use super::super::object_blend::tests::eft_fixture_loader;
-        use radiance::components::mesh::{armature::ArmatureComponent, skinned_mesh::AnimationState};
+        use radiance::components::mesh::{
+            armature::ArmatureComponent, skinned_mesh::AnimationState,
+        };
 
         let loader = eft_fixture_loader(packfs::init_virtual_fs(
             &std::env::var("PAL4_ASSET_ROOT").unwrap(),
@@ -8898,7 +8922,10 @@ mod tests {
         let retired = publish(&mut scene, &mut session);
         scene.field_skill_records[0].consumed = true;
         scene.update_field_monsters(0.25, origin, None, false, None);
-        assert_eq!(scene.retiring_snares[0].entity.ptr_value(), retired.ptr_value());
+        assert_eq!(
+            scene.retiring_snares[0].entity.ptr_value(),
+            retired.ptr_value()
+        );
         publish(&mut scene, &mut session);
         scene.hide_ga_skill_objects(&session);
         assert_eq!(scene.scene.root_entities().len(), root_count);
@@ -8931,7 +8958,10 @@ mod tests {
         assert_eq!(controller.current(), Pal4ActorAnimation::Run);
 
         for tick in [0., 0.125] {
-            scene.use_field_skill(&mut field_skill_test_session(SNARE_ROLE, SNARE_COST), origin);
+            scene.use_field_skill(
+                &mut field_skill_test_session(SNARE_ROLE, SNARE_COST),
+                origin,
+            );
             let monster = &mut scene.field_monsters[idx];
             scan_field_skill_contact(&mut scene.field_skill_records, origin, monster);
             assert!(monster.is_snared());
@@ -9401,7 +9431,8 @@ mod tests {
         assert!(game.take_monster_contacts().is_empty());
         game.resolve_movement_step(0, from, Vec3::new(0., 0., -1.));
         assert_eq!(
-            game.resolve_walk_step(0, from, step, false, Some(Vec3::BACK)).z,
+            game.resolve_walk_step(0, from, step, false, Some(Vec3::BACK))
+                .z,
             step.z
         );
         let pose = *actor.transform().borrow().matrix();
@@ -9422,7 +9453,10 @@ mod tests {
         let from = Vec3::new(0., 0., -70.);
         let step = Vec3::new(0., 0., -35.);
         let displaced_player = scene.get_player(0);
-        displaced_player.transform().borrow_mut().set_position(&from);
+        displaced_player
+            .transform()
+            .borrow_mut()
+            .set_position(&from);
         game.submit_obstacle_force(0, &displaced_player, step, 0.125);
         let player = Vec3::add(&from, &step);
         let encounter = scene
@@ -9466,7 +9500,10 @@ mod tests {
                 .update_field_monsters(1. / 60., player_pos, None, true, None)
                 .is_none()
         );
-        assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Chasing);
+        assert_eq!(
+            scene.field_monsters[0].ai_state,
+            FieldMonsterAiState::Chasing
+        );
         assert!(scene.field_monsters[0].navigation.route.is_some());
 
         assert!(game.reset_bound_leap().is_some());
@@ -9667,7 +9704,10 @@ mod tests {
         scene.interrupt_field_monster_pursuit();
 
         scene.update_field_monsters(1.5, leader, None, false, None);
-        assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Returning);
+        assert_eq!(
+            scene.field_monsters[0].ai_state,
+            FieldMonsterAiState::Returning
+        );
         assert_eq!(actor.position_x(), 60.);
         // The wider sum exceeds the deadline even though it rounds back to 1.5f32.
         scene.update_field_monsters(f32::EPSILON / 4., leader, None, false, None);
@@ -9692,15 +9732,24 @@ mod tests {
         monster.navigation.anchor = Some(anchor);
 
         scene.update_field_monsters(0.125, leader, None, true, None);
-        assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Chasing);
+        assert_eq!(
+            scene.field_monsters[0].ai_state,
+            FieldMonsterAiState::Chasing
+        );
         place(600., 800.);
         scene.update_field_monsters(0.125, leader, None, true, None);
-        assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Returning);
+        assert_eq!(
+            scene.field_monsters[0].ai_state,
+            FieldMonsterAiState::Returning
+        );
 
         place(0.049992435, 0.0008726212);
         scene.update_field_monsters(0.125, leader, None, false, None);
         assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Idle);
-        assert_eq!(Vec3::sub(&actor.transform().borrow().position(), &anchor).norm(), 0.);
+        assert_eq!(
+            Vec3::sub(&actor.transform().borrow().position(), &anchor).norm(),
+            0.
+        );
     }
 
     #[test]
@@ -9719,12 +9768,18 @@ mod tests {
 
         let leader = Vec3::new(900., 0., 0.);
         scene.update_field_monsters(0.25, leader, None, false, None);
-        assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Returning);
+        assert_eq!(
+            scene.field_monsters[0].ai_state,
+            FieldMonsterAiState::Returning
+        );
         assert!(scene.field_monsters[0].navigation.route.is_none());
         assert_eq!(actor.position_x(), 60.);
         scene.update_field_monsters(1.5, leader, None, false, None);
         assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Idle);
-        assert_eq!(actor.transform().borrow().matrix().floats(), authored.floats());
+        assert_eq!(
+            actor.transform().borrow().matrix().floats(),
+            authored.floats()
+        );
     }
 
     #[test]
@@ -9862,7 +9917,10 @@ mod tests {
             }
             scene.update_field_monsters(0.01, leader, None, true, None);
             let refresh_age = 0.375_f32 + 0.01;
-            assert_eq!(scene.field_monsters[0].navigation.repath_elapsed, refresh_age);
+            assert_eq!(
+                scene.field_monsters[0].navigation.repath_elapsed,
+                refresh_age
+            );
             assert_eq!(
                 scene.field_monsters[0].ai_state,
                 FieldMonsterAiState::Chasing
@@ -9885,7 +9943,10 @@ mod tests {
                     FieldMonsterSkillState::Normal
                 );
                 assert!(scene.field_monsters[0].navigation.route.is_some());
-                assert_eq!(scene.field_monsters[0].navigation.repath_elapsed, refresh_age);
+                assert_eq!(
+                    scene.field_monsters[0].navigation.repath_elapsed,
+                    refresh_age
+                );
                 for _ in 0..2 {
                     scene.update_field_monsters(0.01, leader, None, true, None);
                 }
@@ -9893,7 +9954,10 @@ mod tests {
             } else {
                 scene.update_field_monsters(0.01, leader, None, true, None);
                 assert!(scene.field_monsters[0].navigation.route.is_none());
-                assert_eq!(scene.field_monsters[0].navigation.repath_elapsed, refresh_age + 0.01);
+                assert_eq!(
+                    scene.field_monsters[0].navigation.repath_elapsed,
+                    refresh_age + 0.01
+                );
             }
         }
     }
@@ -9919,7 +9983,10 @@ mod tests {
             let request = scene.update_field_monsters(0.125, player_pos, None, true, None);
             assert_eq!(request.is_some(), contact);
             if !contact {
-                assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Returning);
+                assert_eq!(
+                    scene.field_monsters[0].ai_state,
+                    FieldMonsterAiState::Returning
+                );
                 assert!(scene.field_monsters[0].navigation.target_slot.is_none());
             }
         }
@@ -9933,7 +10000,10 @@ mod tests {
         let island = Vec3::new(475., 5., 35.);
         for _ in 0..3 {
             scene.update_field_monsters(1. / 60., island, None, true, None);
-            assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Returning);
+            assert_eq!(
+                scene.field_monsters[0].ai_state,
+                FieldMonsterAiState::Returning
+            );
             scene.update_field_monsters(1. / 60., island, None, true, None);
             assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Idle);
             assert_eq!(monster.transform().borrow().position().x, anchor.x);
@@ -9959,10 +10029,7 @@ mod tests {
             }
         }
         assert!(returning);
-        assert_eq!(
-            scene.field_monsters[0].ai_state,
-            FieldMonsterAiState::Idle
-        );
+        assert_eq!(scene.field_monsters[0].ai_state, FieldMonsterAiState::Idle);
         assert_eq!(
             Vec3::sub(&monster.transform().borrow().position(), &anchor).norm(),
             0.
@@ -10296,7 +10363,12 @@ mod tests {
         let effects = scene.field_effects.borrow().as_ref().unwrap().clone();
         let tag = actor_hand_effect_tag(&actor, true);
         assert_eq!(
-            effects.player.borrow().tag_root_frame(&tag).unwrap().floats(),
+            effects
+                .player
+                .borrow()
+                .tag_root_frame(&tag)
+                .unwrap()
+                .floats(),
             expected.floats()
         );
         scene.attach_gob_hand(&loader, &actor, "MO005", "", true);
@@ -10330,7 +10402,12 @@ mod tests {
             .translate_local(&Vec3::new(0., 1., 1.))
             .matrix();
         assert_eq!(
-            effects.player.borrow().tag_root_frame(&tag).unwrap().floats(),
+            effects
+                .player
+                .borrow()
+                .tag_root_frame(&tag)
+                .unwrap()
+                .floats(),
             script_anchor.floats()
         );
         assert_eq!(
@@ -11008,7 +11085,10 @@ mod tests {
                 scene.interaction_at(Vec3::new(0., 0., 0.), 30.).is_some(),
                 count != 0
             );
-            assert_eq!(scene.gob_interaction_for_entity(&entity).is_some(), count != 0);
+            assert_eq!(
+                scene.gob_interaction_for_entity(&entity).is_some(),
+                count != 0
+            );
         }
     }
 
@@ -11144,8 +11224,9 @@ mod tests {
             input.clone(),
             packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None),
         );
-        let staged = Pal4Scene::load_staged(&loader, input.clone(), "M15", "1", "", None, [false; 3])
-            .unwrap();
+        let staged =
+            Pal4Scene::load_staged(&loader, input.clone(), "M15", "1", "", None, [false; 3])
+                .unwrap();
         let root = staged.scene.clone();
         let scene = Rc::new(RefCell::new(staged));
         let mut vm = scripting::create_script_vm(Pal4VmContext::new(
@@ -11170,7 +11251,8 @@ mod tests {
         assert!(FieldClump::cold_pending(clipped_core));
 
         let app = vm.vm_context_mut();
-        app.persistent_state_mut().set_scene("M15".into(), "1".into());
+        app.persistent_state_mut()
+            .set_scene("M15".into(), "1".into());
         let initial = moving.transform().borrow().position();
         let restored = Vec3::new(initial.x + 12., initial.y + 3., initial.z - 7.);
         moving.transform().borrow_mut().set_position(&restored);
@@ -11247,12 +11329,18 @@ mod tests {
         };
 
         fn supported(entity: &ComRc<IEntity>, factory: &dyn ComponentFactory) -> bool {
-            entity.get_component(IStaticMeshComponent::uuid()).is_none_or(|mesh| {
-                mesh.inner::<StaticMeshComponent>()
-                    .get_geometries()
+            entity
+                .get_component(IStaticMeshComponent::uuid())
+                .is_none_or(|mesh| {
+                    mesh.inner::<StaticMeshComponent>()
+                        .get_geometries()
+                        .iter()
+                        .all(|geometry| factory.supports_color_override(&geometry.material))
+                })
+                && entity
+                    .children()
                     .iter()
-                    .all(|geometry| factory.supports_color_override(&geometry.material))
-            }) && entity.children().iter().all(|child| supported(child, factory))
+                    .all(|child| supported(child, factory))
         }
 
         let renderer = HeadlessSceneRenderer::try_new(32, 32).unwrap();
@@ -11472,7 +11560,10 @@ mod tests {
                 .has_remaining_research()
         );
         app.persist_model_activation(&restored);
-        assert_eq!(app.persistent_state().model_activation(&wine_key), Some(false));
+        assert_eq!(
+            app.persistent_state().model_activation(&wine_key),
+            Some(false)
+        );
 
         let m17 = stage("M17", "1");
         let launcher = m17.get_object("cookie01_1").unwrap();
@@ -11646,9 +11737,7 @@ mod tests {
     #[test]
     #[ignore = "requires original PAL4 GOBs; set PAL4_ASSET_ROOT"]
     fn original_generic_examine_settles_stock_objects() {
-        use super::super::{
-            object_blend::tests::Factory, scripting, vm_context::Pal4VmContext,
-        };
+        use super::super::{object_blend::tests::Factory, scripting, vm_context::Pal4VmContext};
         use crate::scripting::angelscript::{ScriptFunction, ScriptModule};
         use common::store_ext::StoreExt2;
         use fileformats::{
@@ -11778,10 +11867,22 @@ mod tests {
             .find(|(_, e)| e.name.to_string().unwrap() == "temp0")
             .unwrap();
         assert_eq!(gob.header.object_types[temp_index], GobObjectType::GENERIC);
-        assert!(temp_entry.get_property(GobFixedProperty::AUTO_DISAPPEAR).is_none());
-        assert!(temp_entry.get_property(GobFixedProperty::RESEARCH_NUM).is_none());
+        assert!(
+            temp_entry
+                .get_property(GobFixedProperty::AUTO_DISAPPEAR)
+                .is_none()
+        );
+        assert!(
+            temp_entry
+                .get_property(GobFixedProperty::RESEARCH_NUM)
+                .is_none()
+        );
         assert!(temp_entry.get_property(GobFixedProperty::STORE).is_none());
-        assert!(temp_entry.get_property(GobFixedProperty::HEIGHT_LIMIT).is_none());
+        assert!(
+            temp_entry
+                .get_property(GobFixedProperty::HEIGHT_LIMIT)
+                .is_none()
+        );
         assert!(temp_entry.get_property(GobFixedProperty::CLIP).is_none());
         assert!(temp_entry.research_function.to_string().unwrap().is_empty());
         let temp_entry = temp_entry.clone();
@@ -11791,7 +11892,9 @@ mod tests {
             .find(|e| e.name.to_string().unwrap() == "light01_f")
             .unwrap();
         assert_eq!(
-            entry.get_property(GobFixedProperty::CLIP).and_then(GobProperty::value_i32),
+            entry
+                .get_property(GobFixedProperty::CLIP)
+                .and_then(GobProperty::value_i32),
             Some(0),
         );
         let mut field = Pal4Scene::new_empty();
@@ -11848,7 +11951,9 @@ mod tests {
         meshes(&light, &mut light_meshes);
         assert!(!light_meshes.is_empty(), "expected the stock GOB model");
         check_shared_clip(&light, &factory, None);
-        scene.borrow().set_object_research_enabled("light01_f", false);
+        scene
+            .borrow()
+            .set_object_research_enabled("light01_f", false);
         // No module is installed: the failed callback still spends the use.
         assert!(vm.touch_named_gob("light01_f"));
         assert!(!vm.touch_named_gob("light01_f"));
@@ -11897,9 +12002,11 @@ mod tests {
         app.enable_object("light01_f", true);
         app.tick_research_fades(1.);
         assert!(scene.borrow().object_active("light01_f"));
-        assert!(light_meshes.iter().all(|mesh| {
-            mesh.inner::<StaticMeshComponent>().color_override() == Some([0; 4])
-        }));
+        assert!(
+            light_meshes.iter().all(|mesh| {
+                mesh.inner::<StaticMeshComponent>().color_override() == Some([0; 4])
+            })
+        );
         assert!(vm.touch_named_gob("light01_f"));
         let app = vm.vm_context_mut();
         app.tick_research_fades(0.5);
@@ -11936,7 +12043,10 @@ mod tests {
         let arg = vm.push_object("light01_f".to_owned()) as u32;
         vm.stack_push(arg);
         (touch.func)(&touch.name, &mut vm);
-        assert!(!component.has_remaining_research(), "named touch bypasses activation");
+        assert!(
+            !component.has_remaining_research(),
+            "named touch bypasses activation"
+        );
         assert!(vm.vm_context().research_fades.is_empty());
 
         for (name, authored, fades) in [
@@ -12034,7 +12144,10 @@ mod tests {
             check_shared_clip(&entity, &factory, None);
             app.persist_model_activation(&entity);
             let key = app.reward_key(&entity);
-            assert_eq!(app.persistent_state().model_activation(&key), fades.then_some(false));
+            assert_eq!(
+                app.persistent_state().model_activation(&key),
+                fades.then_some(false)
+            );
 
             let mut fresh = Pal4Scene::new_empty();
             fresh.scene_name = "M06".into();
@@ -12051,7 +12164,11 @@ mod tests {
             app.restore_model_activations();
             assert_eq!(scene.borrow().object_active(name), !fades);
             let component = object_component(&entity).unwrap();
-            assert!(component.inner::<Pal4ObjectComponent>().has_remaining_research());
+            assert!(
+                component
+                    .inner::<Pal4ObjectComponent>()
+                    .has_remaining_research()
+            );
         }
 
         for (name, count) in [("finite", 1), ("unlimited", -1)] {
@@ -12059,12 +12176,19 @@ mod tests {
             let mut entry = test_gob_entry();
             entry.name = name.into();
             entry.flags[2] = 1;
-            entry.properties = [(GobFixedProperty::RESEARCH_NUM, count), (GobFixedProperty::MARKER, 2)]
-                .into_iter()
-                .map(|(name, value)| {
-                    GobProperty::GobPropertyI32(GobPropertyI32 { ty: 1, name: name.into(), value })
+            entry.properties = [
+                (GobFixedProperty::RESEARCH_NUM, count),
+                (GobFixedProperty::MARKER, 2),
+            ]
+            .into_iter()
+            .map(|(name, value)| {
+                GobProperty::GobPropertyI32(GobPropertyI32 {
+                    ty: 1,
+                    name: name.into(),
+                    value,
                 })
-                .collect();
+            })
+            .collect();
             add_test_gob(
                 &scene.borrow(),
                 entity.clone(),
@@ -12073,16 +12197,37 @@ mod tests {
                 Mat44::new_identity(),
             );
             scene.borrow().refresh_authored_minimap_icons();
-            assert!(scene.borrow().authored_minimap_icons().contains_key(name.as_bytes()));
+            assert!(
+                scene
+                    .borrow()
+                    .authored_minimap_icons()
+                    .contains_key(name.as_bytes())
+            );
             let action = scene.borrow().gob_interaction_for_entity(&entity).unwrap();
             assert!(vm.execute_field_interaction(action).is_none());
-            assert_eq!(scene.borrow().authored_minimap_icons().contains_key(name.as_bytes()), count < 0);
+            assert_eq!(
+                scene
+                    .borrow()
+                    .authored_minimap_icons()
+                    .contains_key(name.as_bytes()),
+                count < 0
+            );
             assert_eq!(vm.touch_named_gob(name), count < 0);
             if count > 0 {
                 assert!(scene.borrow_mut().reset_object(name));
-                assert!(!scene.borrow().authored_minimap_icons().contains_key(name.as_bytes()));
+                assert!(
+                    !scene
+                        .borrow()
+                        .authored_minimap_icons()
+                        .contains_key(name.as_bytes())
+                );
                 scene.borrow().refresh_authored_minimap_icons();
-                assert!(scene.borrow().authored_minimap_icons().contains_key(name.as_bytes()));
+                assert!(
+                    scene
+                        .borrow()
+                        .authored_minimap_icons()
+                        .contains_key(name.as_bytes())
+                );
                 assert!(vm.touch_named_gob(name));
                 assert!(!vm.touch_named_gob(name));
             }
@@ -13308,7 +13453,11 @@ mod tests {
         }
         scene.open_script_weather(&loader, 2);
         assert_eq!(
-            group.player.borrow().tag_root_frames(SCRIPT_WEATHER_TAG).len(),
+            group
+                .player
+                .borrow()
+                .tag_root_frames(SCRIPT_WEATHER_TAG)
+                .len(),
             1
         );
         let next = Vec3::new(60., 70., 80.);
@@ -13587,7 +13736,11 @@ mod tests {
         let poll = scene.begin_player_end_action(1).unwrap();
 
         scene.players.borrow_mut()[1] = replacement.clone();
-        assert!(actor_animation_controller(&replacement).unwrap().animation_completed());
+        assert!(
+            actor_animation_controller(&replacement)
+                .unwrap()
+                .animation_completed()
+        );
         assert!(!poll(&scene));
         scene.scene.update(10.);
         assert!(poll(&scene));
@@ -13600,7 +13753,8 @@ mod tests {
     #[test]
     #[ignore = "requires original M09 field assets; set PAL4_ASSET_ROOT"]
     fn stock_m09_player_movement_queues_callback_without_battle_or_idle_vm() {
-        let mut scene = stage_stock_field_actors_with_loader(stock_field_actor_loader(), "M09", "1");
+        let mut scene =
+            stage_stock_field_actors_with_loader(stock_field_actor_loader(), "M09", "1");
         let context = Pal4GameContext::create(scene.scene.clone());
         let game = context.inner::<Pal4GameContext>();
         let session = Rc::new(RefCell::new(super::super::session::Pal4Session::new()));
@@ -13641,7 +13795,8 @@ mod tests {
     #[test]
     #[ignore = "requires original M09 field assets; set PAL4_ASSET_ROOT"]
     fn stock_script_only_monster_contact_queues_callback_and_retires() {
-        let mut scene = stage_stock_field_actors_with_loader(stock_field_actor_loader(), "M09", "1");
+        let mut scene =
+            stage_stock_field_actors_with_loader(stock_field_actor_loader(), "M09", "1");
         let context = Pal4GameContext::create(scene.scene.clone());
         scene.game_context = Some(context.clone());
         let game = context.inner::<Pal4GameContext>();
@@ -13675,7 +13830,8 @@ mod tests {
     #[test]
     #[ignore = "requires original M13 field assets; set PAL4_ASSET_ROOT"]
     fn stock_m13_script_monster_visibility_uses_exact_roster_and_admission() {
-        let mut scene = stage_stock_field_actors_with_loader(stock_field_actor_loader(), "M13", "1");
+        let mut scene =
+            stage_stock_field_actors_with_loader(stock_field_actor_loader(), "M13", "1");
         for index in 1..=4 {
             assert!(!scene.script_monster_visible(&format!("key{index:02}")));
             assert!(scene.script_monster_visible(&format!("m13-09-{index:02}")));

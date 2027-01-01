@@ -271,10 +271,7 @@ pub(super) fn lingsha_legs_injured(_: &str, vm: &mut ScriptVm<Pal4VmContext>) ->
     Pal4FunctionState::Completed
 }
 
-pub(super) fn lingsha_legs_healing(
-    _: &str,
-    vm: &mut ScriptVm<Pal4VmContext>,
-) -> Pal4FunctionState {
+pub(super) fn lingsha_legs_healing(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     lingsha_leg_texture(vm.vm_context(), None);
     Pal4FunctionState::Completed
 }
@@ -290,10 +287,9 @@ fn lingsha_leg_texture(context: &Pal4VmContext, replacement: Option<&str>) {
 
 pub(super) fn npc_set_emotion(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, name: i32, expression: i32);
-    if let (Some(name), Some(expression)) = (
-        get_str(vm, name as usize),
-        get_str(vm, expression as usize),
-    ) {
+    if let (Some(name), Some(expression)) =
+        (get_str(vm, name as usize), get_str(vm, expression as usize))
+    {
         if let Some(controller) = vm.vm_context().scene.borrow().get_npc_controller(&name) {
             controller
                 .inner::<Pal4ActorAnimationController>()
@@ -647,7 +643,8 @@ fn indexed_player_action_rejects_out_of_range_slots_without_leader_aliasing() {
 pub(super) fn player_set_pos(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, player_id: i32, x: f32, y: f32, z: f32);
     if let Some(slot) = indexed_action_player("giPlayerSetPos", player_id) {
-        vm.vm_context.set_script_player_pos(Some(slot), &Vec3::new(x, y, z));
+        vm.vm_context
+            .set_script_player_pos(Some(slot), &Vec3::new(x, y, z));
     }
     Pal4FunctionState::Completed
 }
@@ -657,7 +654,8 @@ pub(super) fn player_current_set_pos(
     vm: &mut ScriptVm<Pal4VmContext>,
 ) -> Pal4FunctionState {
     as_params!(vm, x:f32, y:f32, z:f32);
-    vm.vm_context.set_script_player_pos(None, &Vec3::new(x, y, z));
+    vm.vm_context
+        .set_script_player_pos(None, &Vec3::new(x, y, z));
     Pal4FunctionState::Completed
 }
 
@@ -710,7 +708,9 @@ pub(super) fn player_face_to_player(
 pub(super) fn player_set_dir(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, player_id: i32, direction: f32, sync: i32);
 
-    let task = vm.vm_context.start_indexed_player_turn(player_id, direction);
+    let task = vm
+        .vm_context
+        .start_indexed_player_turn(player_id, direction);
     wait_actor_task(task, sync)
 }
 
@@ -1060,8 +1060,8 @@ pub(super) fn npc_set_rot(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Func
 
 pub(super) fn npc_set_dir(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4FunctionState {
     as_params!(vm, npc_str: i32, direction: f32, sync: i32);
-    let task =
-        get_str(vm, npc_str as usize).and_then(|name| vm.vm_context.npc_rotate_to(&name, direction));
+    let task = get_str(vm, npc_str as usize)
+        .and_then(|name| vm.vm_context.npc_rotate_to(&name, direction));
     wait_actor_task(task, sync)
 }
 

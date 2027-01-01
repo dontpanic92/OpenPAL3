@@ -462,10 +462,10 @@ impl Pal4VmContext {
             }
             available
         });
-        let result = self
-            .session_handle()
-            .borrow_mut()
-            .scripted_add_equipment(id, notice, hint_available);
+        let result =
+            self.session_handle()
+                .borrow_mut()
+                .scripted_add_equipment(id, notice, hint_available);
         match result {
             Ok(Some(sound)) => {
                 if let Err(error) = self.play_sound(sound.trim_end_matches(".wav")) {
@@ -1061,7 +1061,11 @@ mod tests {
             assert_eq!(session.state().equipment_count(3500), count);
             assert_eq!(
                 session.reward_notice(),
-                Some(if feedback { "gain sword x1" } else { "previous" })
+                Some(if feedback {
+                    "gain sword x1"
+                } else {
+                    "previous"
+                })
             );
             assert_eq!(sound, feedback.then_some("WA06.wav"));
         }

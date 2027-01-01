@@ -8972,7 +8972,14 @@ mod tests {
             .collect();
         assert_eq!(
             enemy_slots,
-            vec![(1003, 5), (1004, 2), (1001, 0), (1002, 1), (1005, 3), (1006, 4)],
+            vec![
+                (1003, 5),
+                (1004, 2),
+                (1001, 0),
+                (1002, 1),
+                (1005, 3),
+                (1006, 4)
+            ],
             "explicit slots must take precedence; deferred entries fill free slots in input order"
         );
 
