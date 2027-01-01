@@ -376,7 +376,7 @@ impl SWD5Context {
     }
 
     pub(super) fn mapmsg(&mut self, map_id: f64, _mode: f64) {
-        log::info!("mapmsg(map_id={})", map_id as i32);
+        log::trace!("mapmsg({}) skipped (not implemented)", map_id as i32);
     }
 
     pub(super) fn selmsg(&mut self, _count: f64, prompt: *const c_char) {

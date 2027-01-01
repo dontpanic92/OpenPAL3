@@ -25,8 +25,9 @@ use fileformats::{
 };
 use mini_fs::{MiniFs, StoreExt};
 use radiance::{
-    comdef::{IEntity, IScene},
+    comdef::{IEntity, IEntityExt, IScene},
     components::mesh::skinned_mesh::AnimKeyFrame,
+    math::Vec3,
     rendering::{ComponentFactory, Sprite},
     scene::CoreScene,
     utils::SeekRead,
@@ -148,11 +149,17 @@ impl AssetLoader {
         ))
     }
 
-    pub fn load_scene_dff(&self, model_name: &str) -> anyhow::Result<ComRc<IScene>> {
+    pub fn load_scene_dff(
+        &self,
+        model_name: &str,
+        translation: [f32; 3],
+    ) -> anyhow::Result<ComRc<IScene>> {
         let path = format!("/Map/{}", model_name);
         println!("loading scene: {}", path);
 
         let dff = self.load_swd_dff(&path, model_name.to_string())?;
+        let [x, y, z] = translation;
+        dff.transform().borrow_mut().translate(&Vec3::new(x, y, z));
 
         let scene = CoreScene::create();
         scene.add_entity(dff);

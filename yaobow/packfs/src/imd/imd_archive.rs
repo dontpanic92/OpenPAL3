@@ -24,7 +24,7 @@ impl ImdArchive {
         reader.seek(SeekFrom::Start(4))?;
         for _ in 0..meta.file_count {
             let file = ImdFile::read(&mut reader)?;
-            files.insert(file.name.clone(), file);
+            files.insert(file.name.to_ascii_lowercase(), file);
         }
 
         Ok(Self {
@@ -39,7 +39,7 @@ impl PlainArchive for ImdArchive {
     fn open<P: AsRef<Path>>(&mut self, path: P) -> anyhow::Result<MemoryFile> {
         let path = path.as_ref().to_str().unwrap();
 
-        if let Some(file) = self.files.get(path) {
+        if let Some(file) = self.files.get(&path.to_ascii_lowercase()) {
             self.reader
                 .seek(SeekFrom::Start(file.start_position as u64))?;
             let data = self.reader.read_u8_vec(file.file_size as usize)?;
@@ -72,7 +72,7 @@ impl PlainArchive for ImdArchive {
     }
 
     fn files(&self) -> Vec<String> {
-        self.files.keys().map(|s| s.to_string()).collect()
+        self.files.values().map(|file| file.name.clone()).collect()
     }
 }
 
@@ -207,5 +207,41 @@ impl ImdFile {
             start_position,
             unknown12,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use super::*;
+
+    #[test]
+    fn opens_member_case_insensitively_without_changing_listed_name() {
+        let name = b"Room.DDS";
+        let payload = b"texture";
+        let mut archive = b"IMD ".to_vec();
+        archive
+            .write_u32::<LittleEndian>((56 + name.len() + payload.len()) as u32)
+            .unwrap();
+        for field in [0, 7, 0, 0, 0, 0, 0, 0, payload.len() as u32, 0, 0, 0] {
+            archive.write_u32::<LittleEndian>(field).unwrap();
+        }
+        archive
+            .write_u32::<LittleEndian>(name.len() as u32)
+            .unwrap();
+        archive.extend_from_slice(name);
+        archive.extend_from_slice(payload);
+        archive.write_u32::<LittleEndian>(1).unwrap();
+
+        let mut archive = ImdArchive::load(Box::new(Cursor::new(archive))).unwrap();
+        let mut bytes = Vec::new();
+        archive
+            .open("room.dds")
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes, payload);
+        assert_eq!(archive.files(), ["Room.DDS"]);
     }
 }

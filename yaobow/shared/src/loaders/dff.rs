@@ -3851,21 +3851,25 @@ fn load_material_texture(
             }
         }
         let name = texture.name.clone();
-        let get_reader = |_name: &str| {
-            let data = texture_resolver.resolve_texture(vfs, model_path, &texture.name);
-            if data.is_none() {
+        let load_image = || {
+            let image = decode_texture(vfs, model_path, &texture.name, texture_resolver);
+            if image.is_none() {
                 log::warn!(
-                    "Failed to resolve texture {} for {:?}",
+                    "Failed to resolve or decode texture {} for {:?}",
                     texture.name,
                     model_path
                 );
             }
-            data.map(std::io::Cursor::new)
+            image
         };
         return if dynamic_lighting {
-            radiance::rendering::LitMaterialDef::create_with_sampler(&name, get_reader, sampler)
+            radiance::rendering::LitMaterialDef::create_lazy_with_sampler(
+                &name, load_image, sampler,
+            )
         } else {
-            radiance::rendering::SimpleMaterialDef::create_with_sampler(&name, get_reader, sampler)
+            radiance::rendering::SimpleMaterialDef::create_lazy_with_sampler(
+                &name, load_image, sampler,
+            )
         };
     }
 
@@ -4300,11 +4304,7 @@ fn decode_texture(
     name: &str,
     texture_resolver: &dyn TextureResolver,
 ) -> Option<image::RgbaImage> {
-    let data = texture_resolver.resolve_texture(vfs, model_path, name)?;
-    image::load_from_memory(&data)
-        .or_else(|_| image::load_from_memory_with_format(&data, image::ImageFormat::Tga))
-        .ok()
-        .map(|img| img.to_rgba8())
+    texture_resolver.decode_texture(texture_resolver.resolve_texture(vfs, model_path, name)?)
 }
 
 /// Composite a RenderWare mask texture onto `main`'s alpha channel.

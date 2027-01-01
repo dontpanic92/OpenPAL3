@@ -9152,6 +9152,17 @@ instead of the different retail transition styles. The post-movie trap `7201`
 is not rendered, and the opening's BGM cues `178` and `157` are not served
 by the current single-bank music loader.
 
+The dream map's DFF is authored around the origin; its `.map` model
+translation places it at `(400, 0, 400)`, where the script stages the actors.
+SWDCF uses the retail 4:3 view window (`0.5`, `0.375`) and clip planes
+(`1`, `5000`) for the wide and close shots. In the retail camera, the
+depth calculation uses the near and far fields at `+0x80` and `+0x84`;
+the `5` at `+0x88` is fog distance, not the near plane.
+IMD texture names are matched case-insensitively. IMD types 3 and 5
+expose raw RGBA to the SWD material loader even when the member name ends
+in `.png`. The dream's fog and scene lighting still differ from retail,
+and scripted camera rotation timing is still approximate.
+
 Use an optimized build for the 1280×1024 Bink movie. For a development
 build without a full release build:
 

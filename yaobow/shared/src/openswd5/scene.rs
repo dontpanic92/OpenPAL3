@@ -12,6 +12,7 @@ use radiance::{
 };
 
 use super::asset_loader::AssetLoader;
+use crate::GameType;
 
 const SWDHC_HEAD_BONE_ID: u32 = 5400;
 pub const SWDHC_MOTION_IDLE: i32 = 100;
@@ -179,9 +180,25 @@ impl Swd5Scene {
     pub fn load(asset_loader: &AssetLoader, map_id: i32) -> anyhow::Result<Self> {
         let fld = asset_loader.load_fld(map_id)?;
         let map = asset_loader.load_map(fld.map_file.to_string())?;
-        let scene = asset_loader.load_scene_dff(&map.model_chunk.model_file.to_string())?;
+        let swdcf = asset_loader.game() == GameType::SWDCF;
+        let translation = if swdcf {
+            map.model_chunk.translation
+        } else {
+            [0.; 3]
+        };
+        let scene =
+            asset_loader.load_scene_dff(&map.model_chunk.model_file.to_string(), translation)?;
         let walkmesh = asset_loader.load_msk(map_id);
-        scene.camera_mut().set_fov43(60_f32.to_radians());
+        {
+            let mut camera = scene.camera_mut();
+            if swdcf {
+                // Retail's 4:3 RenderWare view window and world-space clip planes.
+                camera.set_perspective_longest_axis_half_tan(0.5);
+                camera.set_clip_planes(1., 5000.);
+            } else {
+                camera.set_fov43(60_f32.to_radians());
+            }
+        }
 
         Ok(Self {
             scene,

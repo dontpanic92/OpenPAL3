@@ -59,7 +59,8 @@ pub struct MapTerrainChunk {
 #[derive(Debug)]
 pub struct MapModelChunk {
     pub unknown1: u32,
-    pub unknown2: [f32; 8],
+    pub translation: [f32; 3],
+    pub unknown2: [f32; 5],
     pub unknown3: u8,
     pub unknown4: [f32; 6],
     pub unknown5: u32,

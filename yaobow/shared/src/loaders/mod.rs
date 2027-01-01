@@ -45,6 +45,10 @@ pub trait TextureResolver: Send + Sync {
         model_path: &Path,
         texture_name: &str,
     ) -> Option<Vec<u8>>;
+
+    fn decode_texture(&self, data: Vec<u8>) -> Option<image::RgbaImage> {
+        radiance::rendering::decode_texture_data(Some(data))
+    }
 }
 
 /// A leaf / sprite card resolved from PAL5's `Config/uvlist.tb` for a model's
@@ -334,6 +338,36 @@ impl TextureResolver for Swd5TextureResolver {
             .ok()?;
 
         Some(data)
+    }
+
+    fn decode_texture(&self, data: Vec<u8>) -> Option<image::RgbaImage> {
+        if let Some((width, height)) = swd_imd_rgba_dimensions(&data) {
+            return image::RgbaImage::from_raw(width, height, data[8..].to_vec());
+        }
+        radiance::rendering::decode_texture_data(Some(data))
+    }
+}
+
+#[cfg(feature = "swd5-runtime")]
+fn swd_imd_rgba_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    let width = u32::from_le_bytes(data.get(..4)?.try_into().ok()?);
+    let height = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?);
+    let pixel_bytes = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    (pixel_bytes != 0 && pixel_bytes == data.len() - 8).then_some((width, height))
+}
+
+#[cfg(all(test, feature = "swd5-runtime"))]
+mod swd_texture_tests {
+    use super::{Swd5TextureResolver, TextureResolver};
+
+    #[test]
+    fn decodes_imd_rgba_with_alpha() {
+        let texture = vec![2, 0, 0, 0, 1, 0, 0, 0, 10, 20, 30, 0, 40, 50, 60, 127];
+        let image = Swd5TextureResolver.decode_texture(texture).unwrap();
+        assert_eq!(image.dimensions(), (2, 1));
+        assert_eq!(image.as_raw(), &[10, 20, 30, 0, 40, 50, 60, 127]);
     }
 }
 

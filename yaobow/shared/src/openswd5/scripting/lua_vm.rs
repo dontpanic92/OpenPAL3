@@ -25,16 +25,6 @@ macro_rules! def_func {
                     );
 
                     $(lua50_32_sys::[<lua_push $ret_type>](state, _ret.into());)?
-
-                    let _log_str = format!(concat!("{}(", $(concat!("{", stringify!($param_names), ":?},"), )* ")"),
-                        stringify!($fn_name),
-                        $($param_names=$param_names),*);
-
-                    $(stringify!($ret_type); let _log_str = format!("{} -> {}", _log_str, _ret);)?
-
-                    if stringify!($fn_name) != "anykey" {
-                        log::warn!("{}", _log_str);
-                    }
                 }
 
                 let _ret = 0;
@@ -329,7 +319,6 @@ extern "C" fn bigmap_open_lua(state: *mut lua_State) -> i32 {
         let slots = [arg(2), arg(3), arg(4), arg(5), arg(6), arg(7), arg(8)];
         lua50_32_sys::lua_settop(state, 0);
         context.borrow_mut().bigmap_open(origin, slots);
-        log::warn!("bigmap_open({}, {:?})", origin, slots);
     }
     0
 }
@@ -342,7 +331,6 @@ extern "C" fn get_rolename(state: *mut lua_State) -> i32 {
         lua50_32_sys::lua_remove(state, 1);
         let name = context.borrow().role_name_big5(role_id);
         lua50_32_sys::lua_pushstring(state, name.as_ptr());
-        log::warn!("get_rolename({}) -> {:?}", role_id, name);
     }
     1
 }
