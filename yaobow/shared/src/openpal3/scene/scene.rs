@@ -3700,6 +3700,7 @@ impl ScnScene {
     }
 
     /// Right-button drag camera rotation (dx in screen pixels).
+    #[cfg(ohos)]
     pub(crate) fn turn_player_camera_drag(&self, position: Vec3, dx: f32) {
         if dx != 0. {
             self.initialize_player_camera(position);

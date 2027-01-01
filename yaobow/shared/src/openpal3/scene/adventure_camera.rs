@@ -403,6 +403,7 @@ impl AdventureCamera {
     /// Rotate the camera horizontally while the right mouse button is dragged.
     /// Mirrors the wheel path: only while following in a field (non-town)
     /// scene without a scripted horizontal direction override.
+    #[cfg(ohos)]
     pub(super) fn drag_turn(&mut self, dx: f32) {
         if self.following
             && !self.town
