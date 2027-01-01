@@ -5,6 +5,10 @@ use radiance_scripting::comdef::services::{ISprite, ISpriteService};
 
 use crate::openpal3::scene::FieldPointerCursor;
 
+/// The shipped cursor art is 32x32-ish and reads small on phone/tablet
+/// screens; draw it at 2x while keeping the hotspot at the mouse position.
+const CURSOR_SCALE: f32 = 2.0;
+
 const PATHS: [&str; 3] = [
     "/basedata/basedata/ui/cursor/jt.tga",
     "/basedata/basedata/ui/cursor/sb_s.tga",
@@ -91,8 +95,8 @@ impl FieldCursor {
                 texture,
                 mouse,
                 [
-                    mouse[0] + sprite.width() as f32,
-                    mouse[1] + sprite.height() as f32,
+                    mouse[0] + sprite.width() as f32 * CURSOR_SCALE,
+                    mouse[1] + sprite.height() as f32 * CURSOR_SCALE,
                 ],
             )
             .uv_min([sprite.u0(), sprite.v0()])
@@ -103,7 +107,11 @@ impl FieldCursor {
         }
         if jump {
             let [x, y] = mouse;
-            let points = [[x + 17., y + 13.], [x + 23., y + 5.], [x + 29., y + 13.]];
+            let points = [
+                [x + 17. * CURSOR_SCALE, y + 13. * CURSOR_SCALE],
+                [x + 23. * CURSOR_SCALE, y + 5. * CURSOR_SCALE],
+                [x + 29. * CURSOR_SCALE, y + 13. * CURSOR_SCALE],
+            ];
             draw.add_triangle(points[0], points[1], points[2], [1., 1., 1., 1.])
                 .filled(true)
                 .build();

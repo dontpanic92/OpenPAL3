@@ -6,6 +6,8 @@ pub mod fog;
 pub mod materials;
 pub mod node_blend;
 pub mod preparer;
+#[cfg(ohos)]
+pub mod prewarm;
 pub mod programs;
 pub mod screen_bump;
 

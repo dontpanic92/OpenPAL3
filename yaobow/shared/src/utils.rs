@@ -86,11 +86,20 @@ pub(crate) struct MovementInput {
 
 impl MovementInput {
     pub(crate) fn sample(input: &dyn InputEngine) -> Self {
+        // Arrow keys and WASD both drive field movement (WASD = Up/Left/Down/Right).
+        // Camera rotation is bound to Q/E instead (see AdventureDirector::do_update).
+        let combined = |primary: Key, secondary: Key| {
+            let a = input.get_key_state(primary);
+            let b = input.get_key_state(secondary);
+            (a.is_down() || b.is_down()).then(|| a.pressed() || b.pressed())
+        };
         Self {
-            arrows: [Key::Left, Key::Right, Key::Up, Key::Down].map(|key| {
-                let state = input.get_key_state(key);
-                state.is_down().then(|| state.pressed())
-            }),
+            arrows: [
+                combined(Key::Left, Key::A),
+                combined(Key::Right, Key::D),
+                combined(Key::Up, Key::W),
+                combined(Key::Down, Key::S),
+            ],
             dpad: [
                 Key::GamePadDPadLeft,
                 Key::GamePadDPadRight,

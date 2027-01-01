@@ -565,6 +565,16 @@ impl ScnScene {
             .loading_cursor
             .get()
             .expect("scene loading not deferred");
+        // Every texture/mesh created in this loading slice goes through one
+        // batched upload command buffer instead of one `vkQueueSubmit` +
+        // `vkQueueWaitIdle` per upload. A scene load uploads hundreds of
+        // textures/models back-to-back; without batching that floods the OHOS
+        // GPU driver's command/synchronisation resource pool (HM_GPU:
+        // "cannot get cq entries" / "Alloc kva semaddr failed"), after which
+        // the driver's shader compiler can crash (SIGSEGV in
+        // libbishenggpucompiler) on the next pipeline creation.
+        let factory = self.asset_mgr.component_factory();
+        let _upload_batch = radiance::rendering::UploadBatchGuard::new(&factory);
         let objects_end = 2 + self.scn_file.nodes.len();
         let total = objects_end + 6 + self.scn_file.roles.len();
         let start = Instant::now();
@@ -3689,6 +3699,17 @@ impl ScnScene {
         }
     }
 
+    /// Right-button drag camera rotation (dx in screen pixels).
+    pub(crate) fn turn_player_camera_drag(&self, position: Vec3, dx: f32) {
+        if dx != 0. {
+            self.initialize_player_camera(position);
+            if let Some(camera) = self.adventure_camera.borrow_mut().as_mut() {
+                camera.drag_turn(dx);
+                camera.apply(&mut self.scene.camera_mut());
+            }
+        }
+    }
+
     pub(crate) fn update_player_camera(&self, position: Vec3, delta_sec: f32, yaw_input: f32) {
         self.initialize_player_camera(position);
         let bounds = self
@@ -3821,6 +3842,31 @@ impl ScnScene {
         self.initialize_player_camera(player);
         if let Some(camera) = self.adventure_camera.borrow_mut().as_mut() {
             camera.restore_pose(pose);
+            camera.apply(&mut self.scene.camera_mut());
+        }
+    }
+
+    /// Snapshot the live field camera for persistence. `None` before the
+    /// adventure camera has been initialized for the current scene.
+    pub(crate) fn camera_snapshot(
+        &self,
+    ) -> Option<super::adventure_camera::AdventureCameraSnapshot> {
+        self.adventure_camera
+            .borrow()
+            .as_ref()
+            .map(super::adventure_camera::AdventureCamera::snapshot)
+    }
+
+    /// Apply a persisted field-camera view after the scene camera was
+    /// initialized for a load.
+    pub(crate) fn restore_camera_snapshot(
+        &self,
+        player: Vec3,
+        snapshot: super::adventure_camera::AdventureCameraSnapshot,
+    ) {
+        self.initialize_player_camera(player);
+        if let Some(camera) = self.adventure_camera.borrow_mut().as_mut() {
+            camera.restore_snapshot(snapshot);
             camera.apply(&mut self.scene.camera_mut());
         }
     }

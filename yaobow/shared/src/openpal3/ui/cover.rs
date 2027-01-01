@@ -217,6 +217,13 @@ impl CoverInput {
         if route.mode == Some(Pad) {
             focus.apply(tree, order, UiButtonCommand::FocusDefault(order[0]));
         }
+        // On OHOS (virtual pad / external keyboard) Escape must not trigger
+        // "leave game" (quit) from the title menu; only the back gesture /
+        // right click (`route.back`) keeps the back behaviour. Desktop keeps
+        // the original keyboard Escape = back handling.
+        #[cfg(ohos)]
+        let back = route.back;
+        #[cfg(not(ohos))]
         let back = route.back || (keyboard && escape);
         let activate = focus
             .selected(tree, order)

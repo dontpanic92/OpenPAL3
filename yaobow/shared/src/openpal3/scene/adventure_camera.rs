@@ -4,6 +4,42 @@ use radiance::{
     math::{Mat44, Vec3},
     scene::Camera,
 };
+use serde::{Deserialize, Serialize};
+
+/// Anchor kind of a persisted [`AdventureCameraSnapshot`]. The live camera
+/// keeps a `ComRc<IEntity>` for role-focus shots; the save format stores only
+/// the kind and the sampled anchor position.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AdventureCameraAnchorSnapshot {
+    Player,
+    Role,
+    Object(u16),
+    Stored,
+}
+
+/// Serializable slice of the field camera state.
+///
+/// PAL3 saves did not rebuild the fixed-view camera on load (the scene entry
+/// procedure takes the "already visited" branch and skips its `CameraSet` /
+/// `CameraDefault` commands), so the view at load time differed from the view
+/// at save time. Persisting the orbit pose + follow flag lets the load path
+/// restore the exact framing; scripted camera commands that do run on load
+/// still override it afterwards, matching normal play.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub(crate) struct AdventureCameraSnapshot {
+    target: Vec3,
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
+    fov: f32,
+    horizontal_direction: Option<(f32, f32)>,
+    following: bool,
+    yaw_remaining: f32,
+    world_rotation: Vec3,
+    anchor_position: Vec3,
+    anchor: AdventureCameraAnchorSnapshot,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct AdventureCameraPose {
@@ -278,6 +314,55 @@ impl AdventureCamera {
         self.pose = pose;
     }
 
+    pub(crate) fn snapshot(&self) -> AdventureCameraSnapshot {
+        let anchor = match &self.anchor {
+            CameraAnchor::Player => AdventureCameraAnchorSnapshot::Player,
+            CameraAnchor::Role(_) => AdventureCameraAnchorSnapshot::Role,
+            CameraAnchor::Object(id) => AdventureCameraAnchorSnapshot::Object(*id),
+            CameraAnchor::Stored => AdventureCameraAnchorSnapshot::Stored,
+        };
+        AdventureCameraSnapshot {
+            target: self.pose.target,
+            yaw: self.pose.yaw,
+            pitch: self.pose.pitch,
+            distance: self.pose.distance,
+            fov: self.pose.fov,
+            horizontal_direction: self.pose.horizontal_direction,
+            following: self.following,
+            yaw_remaining: self.yaw_remaining,
+            world_rotation: self.world_rotation,
+            anchor_position: self.anchor_position,
+            anchor,
+        }
+    }
+
+    /// Restore a saved view. Scene-derived traits (`town`, listener mode and
+    /// the camera currently owning the anchor lookups) stay as created by the
+    /// load path; only the view state captured at save time is applied.
+    pub(crate) fn restore_snapshot(&mut self, snapshot: AdventureCameraSnapshot) {
+        self.pose = AdventureCameraPose {
+            target: snapshot.target,
+            yaw: snapshot.yaw,
+            pitch: snapshot.pitch,
+            distance: snapshot.distance,
+            fov: snapshot.fov,
+            horizontal_direction: snapshot.horizontal_direction,
+        };
+        self.following = snapshot.following;
+        self.yaw_remaining = snapshot.yaw_remaining;
+        self.world_rotation = snapshot.world_rotation;
+        self.anchor_position = snapshot.anchor_position;
+        self.anchor = match snapshot.anchor {
+            AdventureCameraAnchorSnapshot::Player => CameraAnchor::Player,
+            // The focused role entity is not persisted; keep following the
+            // player instead of freezing on a stale stored anchor.
+            AdventureCameraAnchorSnapshot::Role => CameraAnchor::Player,
+            AdventureCameraAnchorSnapshot::Object(id) => CameraAnchor::Object(id),
+            AdventureCameraAnchorSnapshot::Stored => CameraAnchor::Stored,
+        };
+        self.tween = None;
+    }
+
     pub(super) fn focus_point(&mut self, point: Vec3) {
         self.anchor = CameraAnchor::Stored;
         self.anchor_position = point;
@@ -313,6 +398,21 @@ impl AdventureCamera {
         };
         // 41c280 adds to the cached coordinate in town even without an entity.
         self.anchor_position = Self::raise_anchor(position, self.town);
+    }
+
+    /// Rotate the camera horizontally while the right mouse button is dragged.
+    /// Mirrors the wheel path: only while following in a field (non-town)
+    /// scene without a scripted horizontal direction override.
+    pub(super) fn drag_turn(&mut self, dx: f32) {
+        if self.following
+            && !self.town
+            && self.pose.horizontal_direction.is_none()
+            && dx.is_finite()
+        {
+            const RADIANS_PER_PIXEL: f32 = 0.0045;
+            // Dragging right turns the view left (inverted per user feedback).
+            self.pose.yaw += dx * RADIANS_PER_PIXEL;
+        }
     }
 
     pub(super) fn set_wheel_turn(&mut self, notches: f32) {

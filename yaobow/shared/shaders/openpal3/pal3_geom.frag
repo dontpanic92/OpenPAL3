@@ -3,6 +3,10 @@
 
 // Single-texture POL: geom_t draws a depth-writing coverage pass followed by
 // a strictly depth-tested blend pass.
+//
+// NOTE: kept in a conservative GLSL subset (separate structured discard
+// checks, no ternary on a specialization constant); the OHOS GPU driver
+// shader compiler (libbishenggpucompiler) crashes on the previous form.
 
 layout(constant_id = 0) const bool ALPHA_TEST = true;
 layout(constant_id = 1) const bool ALPHA_BLEND = false;
@@ -41,7 +45,10 @@ layout(location = 0) out vec4 outColor;
 
 void main() {
     vec4 color = texture(texSampler, fragTexCoord) * fragColor;
-    if ((ALPHA_TEST && color.a < mat.misc.x) || (ALPHA_BLEND && color.a <= 0.0)) {
+    if (ALPHA_TEST && color.a < mat.misc.x) {
+        discard;
+    }
+    if (ALPHA_BLEND && color.a <= 0.0) {
         discard;
     }
 
@@ -55,5 +62,10 @@ void main() {
         float vis = clamp((fEnd - dist) / max(fEnd - fStart, 1e-4), 0.0, 1.0);
         color.rgb = mix(perFrameUbo.fogColor.rgb, color.rgb, vis);
     }
-    outColor = vec4(ALPHA_BLEND ? color.rgb * color.a : color.rgb, color.a);
+
+    vec3 rgb = color.rgb;
+    if (ALPHA_BLEND) {
+        rgb *= color.a;
+    }
+    outColor = vec4(rgb, color.a);
 }
