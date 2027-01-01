@@ -321,6 +321,7 @@ fn handle_save_slot(ctx: &Pal3DispatchCtx, params: SlotParams) -> AgentResponse 
             .state()
             .capture_save_thumbnail(&mut *engine.borrow_mut());
     }
+    director.sce_vm().state().capture_save_camera_snapshot();
     match director
         .sce_vm()
         .global_state()

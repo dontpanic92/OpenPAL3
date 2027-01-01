@@ -3299,6 +3299,23 @@ impl SceState {
             .capture_save_thumbnail(engine);
     }
 
+    pub(crate) fn install_save_camera_snapshot_provider(
+        &self,
+        provider: Rc<
+            dyn Fn() -> Option<crate::openpal3::scene::adventure_camera::AdventureCameraSnapshot>,
+        >,
+    ) {
+        self.menu_state
+            .inner::<crate::openpal3::menu_state::Pal3MenuState>()
+            .install_camera_snapshot_provider(provider);
+    }
+
+    pub(crate) fn capture_save_camera_snapshot(&self) {
+        self.menu_state
+            .inner::<crate::openpal3::menu_state::Pal3MenuState>()
+            .capture_save_camera_snapshot();
+    }
+
     pub fn take_menu_exit(&mut self) -> bool {
         if matches!(
             self.ending_prompt,

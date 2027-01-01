@@ -105,6 +105,7 @@ fn render(
             ui,
             mouse,
             cursor_update,
+            1.0,
             #[cfg(windows)]
             None,
             resolve,
@@ -241,6 +242,7 @@ fn field_cursor_draws_retail_textures_and_geometry_for_both_titles() {
             let frame = capture(&mut ctx, [120., 120.], |ui| {
                 menu_cursor.draw_menu(
                     ui,
+                    1.0,
                     #[cfg(windows)]
                     None,
                     |id| cache.borrow_mut().resolve(id),
@@ -301,6 +303,7 @@ fn field_cursor_keeps_a_native_cursor_when_art_is_missing() {
         ui.set_mouse_cursor(Some(MouseCursor::Hand));
         cursor.draw_menu(
             ui,
+            1.0,
             #[cfg(windows)]
             None,
             |_| None,

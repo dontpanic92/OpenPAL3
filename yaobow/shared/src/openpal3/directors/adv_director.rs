@@ -773,6 +773,18 @@ impl AdventureDirector {
             status_renderer,
             fades,
         );
+        {
+            let snapshot_scene_manager = scene_manager.clone();
+            sce_vm
+                .state()
+                .install_save_camera_snapshot_provider(Rc::new(move || {
+                    snapshot_scene_manager.scn_scene().and_then(|scene| {
+                        scene
+                            .inner::<crate::openpal3::scene::ScnScene>()
+                            .camera_snapshot()
+                    })
+                }));
+        }
         if let Some(proc_id) = initial_proc {
             sce_vm.call_proc(proc_id);
         }
@@ -910,6 +922,18 @@ impl AdventureDirector {
             status_renderer,
             fades,
         );
+        {
+            let snapshot_scene_manager = scene_manager.clone();
+            sce_vm
+                .state()
+                .install_save_camera_snapshot_provider(Rc::new(move || {
+                    snapshot_scene_manager.scn_scene().and_then(|scene| {
+                        scene
+                            .inner::<crate::openpal3::scene::ScnScene>()
+                            .camera_snapshot()
+                    })
+                }));
+        }
 
         // don't draw curtain when loading a save
         sce_vm.state_mut().set_curtain(0.);
@@ -3123,6 +3147,7 @@ impl AdventureDirectorProps {
             -1
         };
 
+        self.sce_vm.state().capture_save_camera_snapshot();
         self.sce_vm
             .global_state()
             .persistent_state()
@@ -3674,22 +3699,6 @@ impl AdventureDirectorProps {
         delta_sec: f32,
         footstep_cue: &mut Option<&'static str>,
     ) -> Option<ComRc<IDirector>> {
-        // Keep the persistent state's camera snapshot in sync with the live
-        // field camera (sampled before this frame's camera updates: the scene
-        // camera still holds the final pose of the previous frame). Saves
-        // serialize the persistent state, so the view at save time travels
-        // with the save and can be restored exactly on load.
-        let live_camera = self.scene_manager.scn_scene().and_then(|scene| {
-            scene
-                .inner::<crate::openpal3::scene::ScnScene>()
-                .camera_snapshot()
-        });
-        if let Some(snapshot) = live_camera {
-            let state = self.sce_vm.global_state_mut();
-            state
-                .persistent_state_mut()
-                .set_camera_snapshot(Some(snapshot));
-        }
         let mut field_mouse = std::mem::take(&mut self.field_mouse);
         if self.update_coin_throw(delta_sec) {
             return None;
@@ -3837,6 +3846,7 @@ impl AdventureDirectorProps {
                 .field_cursor
                 .draw_menu(
                     self.ui.ui(),
+                    self.ui.dpi_scale(),
                     #[cfg(windows)]
                     Some(self.sce_vm.state().asset_mgr().vfs()),
                     |id| {
@@ -4126,6 +4136,7 @@ impl AdventureDirectorProps {
                     ui,
                     pointer.1,
                     hit.cursor,
+                    self.ui.dpi_scale(),
                     #[cfg(windows)]
                     Some(self.sce_vm.state().asset_mgr().vfs()),
                     |id| {
@@ -4359,7 +4370,10 @@ impl AdventureDirectorProps {
                     - i8::from(input.get_key_state(Key::E).is_down());
                 if !self.ui.ui().io().want_capture_mouse {
                     scn.turn_player_camera_with_wheel(position, input.get_mouse_wheel());
-                    // Right mouse button drag rotates the field camera.
+                    // Right mouse button drag rotates the field camera on
+                    // OHOS only; on desktop right click triggers the original
+                    // mouse jump, so leave it untouched there.
+                    #[cfg(ohos)]
                     if input
                         .get_mouse_button_state(radiance::input::MouseButton::Right)
                         .is_down()

@@ -5,7 +5,7 @@ use radiance::{
     audio::AudioMemorySource,
     comdef::{IDirector, IDirectorImpl, IUiHost, IUiLayerImpl},
     input::Key,
-    ui::{UiInputFrame, UiPadInput, UiPointer, UiRect},
+    ui::{UiInputFrame, UiPadInput, UiPointer, UiRect, UiSurface},
 };
 use radiance_scripting::{
     comdef::services::{IAudioSource, IInputService},
@@ -420,9 +420,11 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
             && !s.movies.movie.is_active()
             && let Some((cursor, _assets)) = &self.cursor
         {
+            let dpi_scale = UiSurface::dpi_scale(&ui);
             radiance_scripting::services::ui_host::with_ui_frame(|ui, textures| {
                 cursor.draw_menu(
                     ui,
+                    dpi_scale,
                     #[cfg(windows)]
                     Some(_assets.vfs()),
                     |id| textures.resolve(id),
