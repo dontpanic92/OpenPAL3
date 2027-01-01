@@ -6615,6 +6615,226 @@ mod tests {
 
     #[cfg(feature = "agent")]
     #[test]
+    #[ignore = "requires original PAL4 UI assets; set PAL4_ASSET_ROOT"]
+    fn stock_combat_frame_keeps_selector_replay_and_inspection_across_turns() {
+        use crate::openpal4::agent_ui_inspection::{AgentUiInspection, COMBAT_TAB};
+        use crate::openpal4::object_blend::tests::eft_fixture_loader;
+        use crate::openpal4::platforms::tests::UnrenderedFactory;
+        use agent_server::{AgentCommand, AgentResponse, protocol::UiHighlightParams};
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let vfs = packfs::init_virtual_fs(&std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
+            UnrenderedFactory(false),
+        ))));
+        let layouts = CombatCeguiLayouts::load(&vfs, cache);
+        let magic = layouts.magic_select.as_ref().unwrap();
+        let list = find_window_rect(magic, "List", 800., 600.).expect("stock Magic list");
+        let return_button = find_window_rect(magic, "anniu-shu", 800., 600.).unwrap();
+        let assets = CombatHudAssets {
+            layouts: Some(layouts),
+            ..Default::default()
+        };
+        let mut sim = party_test_sim();
+        sim.phase = BattlePhase::AwaitingPlayerCommand(0);
+        let spells = 100..132;
+        let mut gameplay = GameplayCatalog::default();
+        for id in spells.clone() {
+            gameplay.magics.insert(
+                id,
+                MagicDefinition {
+                    id,
+                    name: format!("Spell {id}"),
+                    description: format!("Description {id}"),
+                    prop: String::new(),
+                    element: 0,
+                    need_total_used_point: 0,
+                    need_point: 0,
+                    parent_magic: 0,
+                    attached_skill: 0,
+                    consumed_mp: 10,
+                    target: 0,
+                    ai_cmd_type: 1,
+                },
+            );
+        }
+        sim.gameplay = Rc::new(gameplay);
+        sim.combatants[0].magics = spells.collect();
+        sim.combatants[0].mp = 0;
+        let mut next = sim.combatants[0].clone();
+        next.id = 1;
+        next.role_slot = Some(1);
+        next.name = "Next actor".into();
+        next.mp = 50;
+        sim.combatants.push(next);
+
+        let loader = eft_fixture_loader(MiniFs::new(false));
+        let mut pres = CombatPresentation::build(&sim, loader.clone(), loader.audio_engine());
+        pres.entry_fade = 0.;
+        assert!(!pres.is_action_busy());
+        let state = Pal4PersistentState::new("stock-combat-selector-acceptance".into());
+        let (recording, ui) = RecordingUiHost::create();
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        let mut agent = AgentUiInspection::default();
+        let mut hud = CombatHudInput::default();
+        let prepare = |sim: &BattleSimulation, hud: &mut CombatHudInput, pointer| {
+            let (frame, commands) = prepare_combat_frame(
+                &ui,
+                sim,
+                &pres,
+                &state,
+                None,
+                false,
+                0.,
+                None,
+                &assets,
+                hud,
+                CombatFrameInput {
+                    viewport: [800., 600.],
+                    pointer,
+                    cancel: false,
+                },
+            );
+            assert!(commands.action.is_none());
+            assert!(commands.widget_sounds.is_empty());
+            frame
+        };
+        let publish = |frame: &PreparedCombatFrame<'_>, agent: &mut AgentUiInspection| {
+            let mut inspection = CombatInspection::new(&ui, true);
+            frame.inspect(&mut inspection);
+            inspection.publish(agent);
+            let AgentResponse::UiInspection(snapshot) =
+                agent.dispatch(AgentCommand::InspectUi, COMBAT_TAB, false, false)
+            else {
+                panic!("expected combat inspection");
+            };
+            snapshot
+        };
+        let first_row = |snapshot: &serde_json::Value| {
+            snapshot["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["layer"] == "selector_list" && !node["row_index"].is_null())
+                .expect("visible selector row")
+                .clone()
+        };
+        let highlight = |node: &serde_json::Value, agent: &mut AgentUiInspection| {
+            assert!(matches!(
+                agent.dispatch(
+                    AgentCommand::HighlightUi(UiHighlightParams::Set {
+                        layer: "selector_list".into(),
+                        id: node["id"].as_u64().unwrap() as u32,
+                        tree_index: Some(node["tree_index"].as_u64().unwrap() as usize),
+                    }),
+                    COMBAT_TAB,
+                    false,
+                    false,
+                ),
+                AgentResponse::Ok
+            ));
+        };
+
+        hud.reset_for_actor(Some(0));
+        hud.set_submenu(CommandSubmenu::Magic);
+        let body = [list.x + list.w / 2., list.y + 8.];
+        assert!(
+            !return_button.contains(body[0], body[1]),
+            "{return_button:?}"
+        );
+        prepare(&sim, &mut hud, UiPointer::new(body, true, true));
+        assert_eq!(hud.submenu, CommandSubmenu::Magic, "press at {body:?}");
+        let held = prepare(&sim, &mut hud, UiPointer::new(body, false, false));
+        assert_eq!(hud.submenu, CommandSubmenu::Magic);
+        assert!(take().is_empty());
+        held.paint(&ui);
+        let expected = take();
+        assert!(
+            expected
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Spell 100"))
+        );
+        let snapshot = publish(&held, &mut agent);
+        assert_eq!(snapshot["active_modal"], "magic");
+        let first = first_row(&snapshot);
+        assert_eq!(first["row_index"], 0);
+        assert_eq!(first["enabled"], false);
+        assert_eq!(first["hovered"], true);
+        assert_eq!(first["selected"], true);
+        highlight(&first, &mut agent);
+        publish(&held, &mut agent);
+        assert!(!take().is_empty());
+
+        let scrolled = prepare(
+            &sim,
+            &mut hud,
+            UiPointer {
+                wheel: -1.,
+                ..UiPointer::new(body, false, false)
+            },
+        );
+        let scrolled_row = first_row(&publish(&scrolled, &mut agent));
+        assert_eq!(scrolled_row["row_index"], 1);
+        assert_eq!(scrolled_row["bounds"], first["bounds"]);
+        assert_ne!(scrolled_row["binding_key_text"], first["binding_key_text"]);
+        assert!(
+            take().is_empty(),
+            "a rebound row must not inherit the highlight"
+        );
+        highlight(&scrolled_row, &mut agent);
+        publish(&scrolled, &mut agent);
+        assert!(!take().is_empty());
+
+        sim.phase = BattlePhase::AwaitingPlayerCommand(1);
+        let handoff = prepare(&sim, &mut hud, UiPointer::disabled());
+        let snapshot = publish(&handoff, &mut agent);
+        assert!(snapshot["active_modal"].is_null());
+        assert!(
+            !snapshot["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|node| node["layer"] == "selector_list")
+        );
+        assert_eq!(hud.submenu, CommandSubmenu::Root);
+        assert!(take().is_empty());
+
+        hud.set_submenu(CommandSubmenu::Magic);
+        let reopened = prepare(&sim, &mut hud, UiPointer::disabled());
+        let replacement = first_row(&publish(&reopened, &mut agent));
+        assert_eq!(replacement["row_index"], 0);
+        assert_eq!(replacement["enabled"], true);
+        assert_ne!(replacement["binding_key_text"], first["binding_key_text"]);
+        assert!(take().is_empty());
+
+        let overlap = [list.x + 10., list.y + 8.];
+        assert!(return_button.contains(overlap[0], overlap[1]));
+        let closing = prepare(&sim, &mut hud, UiPointer::new(overlap, true, true));
+        assert_eq!(hud.submenu, CommandSubmenu::Root);
+        let snapshot = publish(&closing, &mut agent);
+        assert_eq!(snapshot["active_modal"], "magic");
+        assert!(
+            !snapshot["nodes"].as_array().unwrap().iter().any(|node| {
+                matches!(
+                    node["layer"].as_str(),
+                    Some("selector_list" | "selector_tabs" | "commands")
+                )
+            }),
+            "Return owns the overlapping click and paints only the outgoing selector chrome"
+        );
+        assert!(take().is_empty());
+
+        held.paint(&ui);
+        assert_eq!(take(), expected);
+        assert_eq!(first_row(&publish(&held, &mut agent)), first);
+        assert!(
+            take().is_empty(),
+            "replaying the old frame must not restore a cleared highlight"
+        );
+    }
+
+    #[cfg(feature = "agent")]
+    #[test]
     fn combat_inspection_publishes_painted_layers_and_drops_stale_highlights() {
         use crate::openpal4::agent_ui_inspection::{AgentUiInspection, COMBAT_TAB};
         use crate::openpal4::combat::BattleDirectorPhase;
@@ -8376,6 +8596,64 @@ mod tests {
                     if *rect == expected_rect && *color == [1.0, 1.0, 1.0, expected_alpha]
             )));
         }
+    }
+
+    #[test]
+    fn prepared_game_over_replays_backing_artwork_and_sampled_fade_in_order() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let assets = CombatHudAssets {
+            combat_over: Some(CombatChromeAtlas {
+                com_id: 17,
+                uv_rects: HashMap::from([("full".into(), (0., 0., 1., 1.))]),
+                pending_forgets: Default::default(),
+            }),
+            ..Default::default()
+        };
+        let input = CombatFrameInput {
+            viewport: [800., 600.],
+            pointer: UiPointer::disabled(),
+            cancel: false,
+        };
+        let (recording, ui) = RecordingUiHost::create();
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        let early = prepare_game_over(input, &assets, 0.75);
+        assert!(matches!(early.modal, Some(CombatModal::GameOver)));
+        assert!(take().is_empty());
+        early.paint(&ui);
+        let expected = take();
+        let black = |a| UiCall::FillRect {
+            x0: 0.,
+            y0: 0.,
+            x1: 800.,
+            y1: 600.,
+            r: 0.,
+            g: 0.,
+            b: 0.,
+            a,
+        };
+        assert_eq!(
+            expected,
+            [
+                black(1.),
+                UiCall::ImageRect {
+                    texture_com_id: 17,
+                    x0: 0.,
+                    y0: 0.,
+                    x1: 800.,
+                    y1: 600.,
+                    u0: 0.,
+                    v0: 0.,
+                    u1: 1.,
+                    v1: 1.,
+                },
+                black(0.25),
+            ]
+        );
+        prepare_game_over(input, &assets, 0.25).paint(&ui);
+        assert_eq!(take().last(), Some(&black(0.75)));
+        early.paint(&ui);
+        assert_eq!(take(), expected);
     }
 
     fn settlement_fixture() -> BattleSettlement {
