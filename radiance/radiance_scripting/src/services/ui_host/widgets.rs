@@ -449,6 +449,27 @@ impl IUiHostImpl for ImguiUiHost {
         .unwrap_or(value)
     }
 
+    fn input_text(&self, label: &str, value: &str) -> &str {
+        let mut text = value.to_owned();
+        with_frame("input_text", |f| {
+            f.ui.input_text(label, &mut text).build();
+        });
+        *self.input_text_result.borrow_mut() = text;
+        // The dispatcher copies the result before the next single-threaded UI call.
+        unsafe { (*self.input_text_result.as_ptr()).as_str() }
+    }
+
+    fn modal_popup(&self, title: &str, body: ComRc<IAction>) {
+        with_frame("modal_popup", |f| {
+            f.ui.open_popup(title);
+            f.ui.modal_popup(title, || body.invoke());
+        });
+    }
+
+    fn close_current_popup(&self) {
+        with_frame("close_current_popup", |f| f.ui.close_current_popup());
+    }
+
     fn set_next_item_width(&self, w: f32) {
         let _ = with_frame("set_next_item_width", |f| {
             let scaled = if w >= 0.0 {

@@ -115,6 +115,14 @@ pub enum UiCall {
         label: String,
         value: bool,
     },
+    InputText {
+        label: String,
+        value: String,
+    },
+    ModalPopup {
+        title: String,
+    },
+    CloseCurrentPopup,
     SliderInt {
         label: String,
         value: i32,
@@ -256,6 +264,8 @@ const NO_PRESS: i32 = -1;
 pub struct RecordingUiHost {
     pub calls: RefCell<Vec<UiCall>>,
     pub button_results: RefCell<std::collections::HashMap<String, bool>>,
+    pub input_text_results: RefCell<std::collections::HashMap<String, String>>,
+    input_text_result: RefCell<String>,
     pub window_close_results: RefCell<std::collections::HashMap<String, bool>>,
     pub tab_item_results: RefCell<std::collections::HashMap<String, bool>>,
     pub tree_leaf_results: RefCell<std::collections::HashMap<String, bool>>,
@@ -299,6 +309,8 @@ impl Default for RecordingUiHost {
         Self {
             calls: RefCell::new(Vec::new()),
             button_results: RefCell::new(std::collections::HashMap::new()),
+            input_text_results: RefCell::new(std::collections::HashMap::new()),
+            input_text_result: RefCell::new(String::new()),
             window_close_results: RefCell::new(std::collections::HashMap::new()),
             tab_item_results: RefCell::new(std::collections::HashMap::new()),
             tree_leaf_results: RefCell::new(std::collections::HashMap::new()),
@@ -611,6 +623,33 @@ impl IUiHostImpl for HostFacade {
             max,
         });
         value
+    }
+
+    fn input_text(&self, label: &str, value: &str) -> &str {
+        self.inner.record(UiCall::InputText {
+            label: label.into(),
+            value: value.into(),
+        });
+        *self.inner.input_text_result.borrow_mut() = self
+            .inner
+            .input_text_results
+            .borrow()
+            .get(label)
+            .cloned()
+            .unwrap_or_else(|| value.to_owned());
+        // The dispatcher copies the result before the next single-threaded UI call.
+        unsafe { (*self.inner.input_text_result.as_ptr()).as_str() }
+    }
+
+    fn modal_popup(&self, title: &str, body: ComRc<IAction>) {
+        self.inner.record(UiCall::ModalPopup {
+            title: title.into(),
+        });
+        invoke_body("modal_popup", &self.inner, body);
+    }
+
+    fn close_current_popup(&self) {
+        self.inner.record(UiCall::CloseCurrentPopup);
     }
 
     fn set_next_item_width(&self, w: f32) {

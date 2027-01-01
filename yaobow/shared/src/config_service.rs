@@ -9,7 +9,8 @@
 //! `GameType::config_key()`); ordinal axes belong to `IGameRegistry`,
 //! not to the config surface.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use crosscom::ComRc;
@@ -26,6 +27,7 @@ pub struct ConfigService {
     /// changes can be applied immediately. Headless tests pass `None`.
     imgui: Option<Rc<ImguiContext>>,
     last_string: RefCell<String>,
+    folder_picker_failed: Cell<bool>,
 }
 
 ComObject_ConfigService!(super::ConfigService);
@@ -46,7 +48,19 @@ impl ConfigService {
             config,
             imgui,
             last_string: RefCell::new(String::new()),
+            folder_picker_failed: Cell::new(false),
         })
+    }
+
+    fn store_folder_pick(&self, result: Result<Option<PathBuf>, ()>) -> &str {
+        self.folder_picker_failed.set(result.is_err());
+        *self.last_string.borrow_mut() = result
+            .ok()
+            .flatten()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        // SAFETY: see ConfigService::get_asset_path.
+        unsafe { (*self.last_string.as_ptr()).as_str() }
     }
 }
 
@@ -85,9 +99,11 @@ impl IConfigServiceImpl for ConfigService {
     }
 
     fn pick_folder(&self, initial: &str) -> &str {
-        let picked = pick_folder_native(initial);
-        *self.last_string.borrow_mut() = picked;
-        unsafe { (*self.last_string.as_ptr()).as_str() }
+        self.store_folder_pick(pick_folder_native(initial))
+    }
+
+    fn folder_picker_failed(&self) -> bool {
+        self.folder_picker_failed.get()
     }
 
     fn pick_save_file(&self, initial: &str, default_name: &str, ext_filter: &str) -> &str {
@@ -164,18 +180,17 @@ impl IConfigServiceImpl for ConfigService {
     feature = "desktop-dialogs",
     any(target_os = "windows", target_os = "linux", target_os = "macos")
 ))]
-fn pick_folder_native(initial: &str) -> String {
+fn pick_folder_native(initial: &str) -> Result<Option<PathBuf>, ()> {
     use native_dialog::FileDialogBuilder;
     let mut dialog = FileDialogBuilder::default();
     if !initial.is_empty() {
         dialog = dialog.set_location(initial);
     }
     match dialog.open_single_dir().show() {
-        Ok(Some(path)) => path.to_string_lossy().to_string(),
-        Ok(None) => String::new(),
+        Ok(path) => Ok(path),
         Err(e) => {
             log::warn!("folder picker failed: {}", e);
-            String::new()
+            Err(())
         }
     }
 }
@@ -184,8 +199,8 @@ fn pick_folder_native(initial: &str) -> String {
     feature = "desktop-dialogs",
     any(target_os = "windows", target_os = "linux", target_os = "macos")
 )))]
-fn pick_folder_native(_initial: &str) -> String {
-    String::new()
+fn pick_folder_native(_initial: &str) -> Result<Option<PathBuf>, ()> {
+    Err(())
 }
 
 #[cfg(all(
@@ -268,4 +283,29 @@ fn pick_open_file_native(initial: &str, ext_filter: &str) -> String {
 )))]
 fn pick_open_file_native(_initial: &str, _ext_filter: &str) -> String {
     String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_picker_distinguishes_failure_from_cancellation_and_resets_status() {
+        let service = ConfigService {
+            config: Rc::default(),
+            imgui: None,
+            last_string: RefCell::default(),
+            folder_picker_failed: Cell::new(false),
+        };
+        assert_eq!(service.store_folder_pick(Err(())), "");
+        assert!(service.folder_picker_failed());
+        assert_eq!(service.store_folder_pick(Ok(None)), "");
+        assert!(!service.folder_picker_failed());
+        assert_eq!(service.store_folder_pick(Err(())), "");
+        assert_eq!(
+            service.store_folder_pick(Ok(Some(PathBuf::from("/games/仙剑三 assets")))),
+            "/games/仙剑三 assets"
+        );
+        assert!(!service.folder_picker_failed());
+    }
 }

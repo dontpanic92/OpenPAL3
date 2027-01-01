@@ -593,6 +593,11 @@ interface IUiHost: IUnknown {
     // owns persistent state and feeds it in each frame.
     bool checkbox(&str label, bool value);
 
+    // Single-line text editor. Returns the edited value for this frame.
+    &str input_text(&str label, &str value);
+    void modal_popup(&str title, IAction body);
+    void close_current_popup();
+
     // Integer slider. Returns the (possibly modified) value clamped to
     // `[min, max]`. Set width via `set_next_item_width` beforehand to
     // size the slider; otherwise imgui picks a default width.

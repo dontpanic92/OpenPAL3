@@ -36,6 +36,50 @@ pub fn entry(ui: &radiance.IUiHost) -> int {
 "#;
 
 #[test]
+fn input_text_returns_edited_path_across_script_bridge() {
+    let host = ScriptHost::new();
+    host.load_source(
+        r#"
+        import radiance;
+        pub fn entry(ui: &radiance.IUiHost) {
+            ui.modal_popup("asset-path", () => {
+                ui.text(ui.input_text("path", "/games/original"));
+                ui.close_current_popup();
+            });
+        }
+    "#,
+    )
+    .unwrap();
+    let (recorder, ui) = RecordingUiHost::create();
+    recorder
+        .input_text_results
+        .borrow_mut()
+        .insert("path".into(), "/games/仙剑三 assets".into());
+    let id = host.intern(ui);
+    host.call_void(
+        "entry",
+        vec![host.foreign_box("radiance.comdef.IUiHost", id).unwrap()],
+    )
+    .unwrap();
+    assert_eq!(
+        *recorder.calls.borrow(),
+        vec![
+            UiCall::ModalPopup {
+                title: "asset-path".into()
+            },
+            UiCall::BodyEnter("modal_popup"),
+            UiCall::InputText {
+                label: "path".into(),
+                value: "/games/original".into(),
+            },
+            UiCall::Text("/games/仙剑三 assets".into()),
+            UiCall::CloseCurrentPopup,
+            UiCall::BodyExit("modal_popup"),
+        ]
+    );
+}
+
+#[test]
 fn tinted_sprite_preserves_color_geometry_and_uv_across_script_bridge() {
     let host = ScriptHost::new();
     host.load_source(

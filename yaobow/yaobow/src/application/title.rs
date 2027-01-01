@@ -4,7 +4,9 @@ use std::rc::Rc;
 use crosscom::ComRc;
 use imgui::StyleColor;
 use radiance::comdef::{IDirector, IDirectorImpl, IUiHost, IUiLayerImpl};
-use radiance_scripting::comdef::services::{IAudioSource, IGifAnimation, IHostContext, ITexture};
+use radiance_scripting::comdef::services::{
+    IAudioSource, IConfigService, IGifAnimation, IHostContext, ITexture,
+};
 use shared::{GameType, ui_action::ui_action};
 
 const BACKGROUND: [f32; 4] = [241. / 255., 240. / 255., 237. / 255., 1.];
@@ -409,21 +411,46 @@ enum SettingsAction {
     Cancel,
     Pick(i32),
     Clear(i32),
+    ConfirmPath,
+    CancelPath,
     LogicalScale(bool),
+}
+
+struct PathPrompt {
+    ordinal: i32,
+    path: String,
+}
+
+type FolderPicker = fn(&ComRc<IConfigService>, &str) -> (String, bool);
+
+fn pick_folder(config: &ComRc<IConfigService>, initial: &str) -> (String, bool) {
+    let path = config.pick_folder(initial).to_owned();
+    (path, config.folder_picker_failed())
 }
 
 struct TitleSettingsDirector {
     host: ComRc<IHostContext>,
     actions: Rc<RefCell<Vec<SettingsAction>>>,
+    path_prompt: Rc<RefCell<Option<PathPrompt>>>,
+    folder_picker: FolderPicker,
 }
 
 ComObject_TitleSettingsDirector!(super::TitleSettingsDirector);
 
 impl TitleSettingsDirector {
     fn create(host: ComRc<IHostContext>) -> ComRc<IDirector> {
+        Self::create_with_picker(host, pick_folder)
+    }
+
+    fn create_with_picker(
+        host: ComRc<IHostContext>,
+        folder_picker: FolderPicker,
+    ) -> ComRc<IDirector> {
         ComRc::from_object(Self {
             host,
             actions: Rc::default(),
+            path_prompt: Rc::default(),
+            folder_picker,
         })
     }
 }
@@ -448,13 +475,27 @@ impl IDirectorImpl for TitleSettingsDirector {
                 }
                 SettingsAction::Pick(ordinal) => {
                     let key = games.config_key(ordinal);
-                    let picked = config.pick_folder(&config.get_asset_path(&key));
-                    if !picked.is_empty() {
+                    let initial = config.get_asset_path(&key).to_owned();
+                    let (picked, failed) = (self.folder_picker)(&config, &initial);
+                    if failed {
+                        *self.path_prompt.borrow_mut() = Some(PathPrompt {
+                            ordinal,
+                            path: initial,
+                        });
+                    } else if !picked.is_empty() {
                         config.set_asset_path(&key, &picked);
                     }
                 }
                 SettingsAction::Clear(ordinal) => {
                     config.set_asset_path(&games.config_key(ordinal), "")
+                }
+                SettingsAction::ConfirmPath => {
+                    if let Some(prompt) = self.path_prompt.borrow_mut().take() {
+                        config.set_asset_path(&games.config_key(prompt.ordinal), &prompt.path);
+                    }
+                }
+                SettingsAction::CancelPath => {
+                    self.path_prompt.borrow_mut().take();
                 }
                 SettingsAction::LogicalScale(logical) => {
                     config.set_scene_scale_mode(if logical { "logical" } else { "native" })
@@ -469,21 +510,27 @@ impl IUiLayerImpl for TitleSettingsDirector {
     fn render(&self, ui: ComRc<IUiHost>, _dt: f32) {
         let host = self.host.clone();
         let actions = self.actions.clone();
+        let path_prompt = self.path_prompt.clone();
         tinted(&ui, StyleColor::WindowBg, BACKGROUND, move |ui| {
             let (paint, host, actions) = (ui.clone(), host.clone(), actions.clone());
+            let path_prompt = path_prompt.clone();
             ui.window_centered(
                 "游戏路径设置",
                 820.,
                 460.,
                 ui_action(move || {
                     let (host, actions) = (host.clone(), actions.clone());
+                    let path_prompt = path_prompt.clone();
                     tinted(&paint, StyleColor::Text, gray(0.1), move |ui| {
                         ui.text_with_font(0, "游戏资源路径设置");
                         ui.dummy(0., 12.);
                         let (paint, host, actions) = (ui.clone(), host.clone(), actions.clone());
+                        let path_prompt = path_prompt.clone();
                         ui.with_font(
                             1,
-                            ui_action(move || paint_settings(&paint, &host, &actions)),
+                            ui_action(move || {
+                                paint_settings(&paint, &host, &actions, &path_prompt)
+                            }),
                         );
                     });
                 }),
@@ -496,6 +543,7 @@ fn paint_settings(
     ui: &ComRc<IUiHost>,
     host: &ComRc<IHostContext>,
     actions: &Rc<RefCell<Vec<SettingsAction>>>,
+    path_prompt: &Rc<RefCell<Option<PathPrompt>>>,
 ) {
     let config = host.config();
     let rows = ui.clone();
@@ -542,21 +590,48 @@ fn paint_settings(
             .push(SettingsAction::LogicalScale(selected));
     }
     ui.dummy(0., 8.);
-    let (footer, actions) = (ui.clone(), actions.clone());
+    let (footer, footer_actions) = (ui.clone(), actions.clone());
     ui.table(
         "title.settings.footer",
         2,
         ui_action(move || {
             footer.table_next_column();
             if footer.button("保存并返回", 200., 32.) {
-                actions.borrow_mut().push(SettingsAction::Save);
+                footer_actions.borrow_mut().push(SettingsAction::Save);
             }
             footer.table_next_column();
             if footer.button("取消", 200., 32.) {
-                actions.borrow_mut().push(SettingsAction::Cancel);
+                footer_actions.borrow_mut().push(SettingsAction::Cancel);
             }
         }),
     );
+
+    if path_prompt.borrow().is_some() {
+        let (popup, actions, path_prompt) = (ui.clone(), actions.clone(), path_prompt.clone());
+        ui.modal_popup(
+            "输入游戏资源路径",
+            ui_action(move || {
+                let mut prompt = path_prompt.borrow_mut();
+                let Some(prompt) = prompt.as_mut() else {
+                    return;
+                };
+                popup.text("无法打开系统文件选择窗口，请直接输入资源路径。");
+                popup.set_next_item_width(480.);
+                prompt.path = popup
+                    .input_text("##title_asset_path", &prompt.path)
+                    .to_owned();
+                if popup.button("确定##title_asset_path", 120., 24.) {
+                    actions.borrow_mut().push(SettingsAction::ConfirmPath);
+                    popup.close_current_popup();
+                }
+                popup.same_line();
+                if popup.button("取消##title_asset_path", 120., 24.) {
+                    actions.borrow_mut().push(SettingsAction::CancelPath);
+                    popup.close_current_popup();
+                }
+            }),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -665,6 +740,128 @@ mod tests {
     }
 
     #[test]
+    fn settings_opens_path_popup_only_when_native_picker_fails() {
+        let cases: [(FolderPicker, &str, bool); 3] = [
+            (
+                |_, _| ("/games/selected".into(), false),
+                "/games/selected",
+                false,
+            ),
+            (|_, _| (String::new(), false), "/games/original", false),
+            (|_, _| (String::new(), true), "/games/original", true),
+        ];
+        for (picker, expected, popup) in cases {
+            let config = shared::config_service::ConfigService::create(Rc::default());
+            config.set_asset_path(GameType::PAL3.config_key(), "/games/original");
+            let host = ComRc::from_object(TestHost {
+                config: config.clone(),
+                opened: Rc::new(Cell::new(None)),
+            });
+            let settings = TitleSettingsDirector::create_with_picker(host, picker);
+            let layer = settings.query_interface::<IUiLayer>().unwrap();
+            let (recorder, ui) = RecordingUiHost::create();
+            let ordinal = super::super::ordinal_for_game(GameType::PAL3);
+            recorder
+                .button_results
+                .borrow_mut()
+                .insert(format!("选择...##title_pick_{ordinal}"), true);
+            layer.render(ui.clone(), 0.016);
+            assert!(!recorder.calls.borrow().iter().any(|call| {
+                matches!(call, UiCall::InputText { .. } | UiCall::ModalPopup { .. })
+            }));
+            assert!(settings.update(0.016).is_none());
+            assert_eq!(config.get_asset_path(GameType::PAL3.config_key()), expected);
+            recorder.button_results.borrow_mut().clear();
+            recorder.calls.borrow_mut().clear();
+            layer.render(ui, 0.016);
+            assert_eq!(
+                recorder
+                    .calls
+                    .borrow()
+                    .iter()
+                    .any(|call| matches!(call, UiCall::ModalPopup { .. })),
+                popup
+            );
+            assert_eq!(
+                recorder.calls.borrow().iter().any(|call| matches!(
+                    call, UiCall::InputText { value, .. } if value == "/games/original"
+                )),
+                popup
+            );
+        }
+    }
+
+    #[test]
+    fn settings_path_popup_confirms_or_discards_draft() {
+        for (button, expected) in [
+            ("确定##title_asset_path", "/games/仙剑三 assets"),
+            ("取消##title_asset_path", "/games/original"),
+        ] {
+            let config = shared::config_service::ConfigService::create(Rc::default());
+            let key = GameType::PAL3.config_key();
+            config.set_asset_path(key, "/games/original");
+            let host = ComRc::from_object(TestHost {
+                config: config.clone(),
+                opened: Rc::new(Cell::new(None)),
+            });
+            let settings =
+                TitleSettingsDirector::create_with_picker(host, |_, _| (String::new(), true));
+            let layer = settings.query_interface::<IUiLayer>().unwrap();
+            let (recorder, ui) = RecordingUiHost::create();
+            let ordinal = super::super::ordinal_for_game(GameType::PAL3);
+            recorder
+                .button_results
+                .borrow_mut()
+                .insert(format!("选择...##title_pick_{ordinal}"), true);
+            layer.render(ui.clone(), 0.016);
+            settings.update(0.016);
+            recorder.button_results.borrow_mut().clear();
+            recorder
+                .input_text_results
+                .borrow_mut()
+                .insert("##title_asset_path".into(), "/games/仙剑三 assets".into());
+            layer.render(ui.clone(), 0.016);
+            settings.update(0.016);
+            assert_eq!(
+                config.get_asset_path(key),
+                "/games/original",
+                "editing is only a draft"
+            );
+            recorder
+                .button_results
+                .borrow_mut()
+                .insert(button.into(), true);
+            layer.render(ui.clone(), 0.016);
+            assert_eq!(
+                config.get_asset_path(key),
+                "/games/original",
+                "confirmation is deferred until update"
+            );
+            settings.update(0.016);
+            assert_eq!(config.get_asset_path(key), expected);
+            assert!(recorder.calls.borrow().contains(&UiCall::CloseCurrentPopup));
+            recorder.calls.borrow_mut().clear();
+            recorder.button_results.borrow_mut().clear();
+            layer.render(ui.clone(), 0.016);
+            assert!(
+                !recorder
+                    .calls
+                    .borrow()
+                    .iter()
+                    .any(|call| matches!(call, UiCall::ModalPopup { .. }))
+            );
+
+            recorder
+                .button_results
+                .borrow_mut()
+                .insert(format!("清除##title_clear_{ordinal}"), true);
+            layer.render(ui, 0.016);
+            settings.update(0.016);
+            assert_eq!(config.get_asset_path(key), "");
+        }
+    }
+
+    #[test]
     fn game_button_opens_settings_for_unconfigured_game_and_launches_configured_game() {
         let opened = Rc::new(Cell::new(None));
         let config = shared::config_service::ConfigService::create(Rc::default());
@@ -693,7 +890,7 @@ mod tests {
                 .calls
                 .borrow()
                 .iter()
-                .any(|call| matches!(call, UiCall::Text(text) if text == "(未设置)"))
+                .any(|call| matches!(call, UiCall::Text(value) if value == "(未设置)"))
         );
 
         config.set_asset_path(GameType::PAL3.config_key(), "test-assets");

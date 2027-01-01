@@ -61,6 +61,7 @@ pub struct ImguiUiHost {
     /// Keyed read-only text buffers for `set_text_buffer` /
     /// `show_text_buffer` (see `TextBufferRegistry`).
     text_buffers: RefCell<TextBufferRegistry>,
+    input_text_result: RefCell<String>,
     /// Cross-frame press latch for script-drawn interactive widgets
     /// (`press_latch` / `set_press_latch`).
     ///
@@ -89,6 +90,7 @@ impl ImguiUiHost {
         ComRc::<IUiHost>::from_object(ImguiUiHost {
             dock_layouts_built: RefCell::new(HashSet::new()),
             text_buffers: RefCell::new(TextBufferRegistry::default()),
+            input_text_result: RefCell::new(String::new()),
             press_latch: Cell::new(NO_PRESS),
             rich_text_formatter,
         })

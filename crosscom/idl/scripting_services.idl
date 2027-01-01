@@ -263,6 +263,8 @@ interface IConfigService: IUnknown {
     bool save();
     void reload();
     &str pick_folder(&str initial);
+    // Whether the last folder picker failed to open (not user cancellation).
+    bool folder_picker_failed();
 
     // Show a "save file" dialog and return the chosen absolute path
     // (empty string if cancelled). `default_name` pre-fills the

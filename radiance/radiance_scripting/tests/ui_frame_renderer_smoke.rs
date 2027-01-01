@@ -63,6 +63,63 @@ pub fn make_layer(seed: int) -> &radiance.IDirector {
 static EVENTS: Mutex<Vec<(i64, i64)>> = Mutex::new(Vec::new());
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
+#[test]
+fn live_path_popup_shows_text_input_and_closes_inside_its_body() {
+    use radiance_scripting::services::ui_host::{ImguiFrameState, ImguiUiHost, with_imgui_frame};
+
+    let _lock = TEST_LOCK.lock().unwrap();
+    struct NoTextures;
+    impl radiance_scripting::TextureResolver for NoTextures {
+        fn resolve(&mut self, _: i64) -> Option<imgui::TextureId> {
+            None
+        }
+    }
+    let host = ScriptHost::new();
+    EVENTS.lock().unwrap().clear();
+    host.with_ctx_mut(|ctx| {
+        ctx.register_host_function("imp_test.record_event".to_string(), record_event_host_fn);
+    });
+    host.load_source(
+        r#"
+        import radiance;
+        @intrinsic(name="imp_test.record_event")
+        fn record_event(seed: int, event: int);
+        pub fn entry(ui: &radiance.IUiHost) {
+            ui.modal_popup("asset-path", () => {
+                ui.set_next_item_width(480.0);
+                let path = ui.input_text("path", "/games/original");
+                if path == "/games/original" {
+                    record_event(1, 1);
+                }
+                ui.close_current_popup();
+            });
+        }
+    "#,
+    )
+    .unwrap();
+    let id = host.intern(ImguiUiHost::create());
+    let ui_box = host.foreign_box("radiance.comdef.IUiHost", id).unwrap();
+    let mut context = imgui::Context::create();
+    context.set_ini_filename(None);
+    context.io_mut().display_size = [800., 600.];
+    context.io_mut().delta_time = 1. / 60.;
+    context.fonts().build_rgba32_texture();
+    let fonts = context.fonts().fonts().to_vec();
+    let mut textures = NoTextures;
+    for _ in 0..2 {
+        let ui = context.frame();
+        let mut frame = ImguiFrameState::new(ui, &mut textures, &fonts, 1.);
+        ui.window("Settings").build(|| {
+            with_imgui_frame(&mut frame, || {
+                host.call_void("entry", vec![ui_box.clone()]).unwrap();
+            });
+            assert!(ui.begin_popup("asset-path").is_none());
+        });
+        context.render();
+    }
+    assert_eq!(*EVENTS.lock().unwrap(), vec![(1, 1), (1, 1)]);
+}
+
 fn record_event_host_fn(ctx: &mut Context) -> Result<(), RuntimeError> {
     let frame = ctx.stack_frame_mut()?;
     let event = frame.stack.pop().expect("event arg");
