@@ -107,7 +107,11 @@ cargo check -p yaobow --no-default-features \
 
     编译好的 ffmpeg 二进制文件将自动保存在 `vcpkg_installed` 目录下。
 
-    Cargo 通过 `.cargo\config.toml` 中的 `VCPKG_INSTALLED_ROOT` 使用这些文件；
+    仅在使用 `video-ffmpeg` 时，将 `VCPKG_INSTALLED_ROOT` 指向安装目录：
+    ```powershell
+    $env:VCPKG_INSTALLED_ROOT = Join-Path $PWD "vcpkg_installed"
+    ```
+
     Windows 默认链接 `vcpkg_installed\x64-windows-static-md\lib`，不需要启用
     Rust `ffmpeg` 依赖的 `build` feature，也不会在 Cargo 构建期间重新编译 FFmpeg。
 

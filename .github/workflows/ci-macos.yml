@@ -12,8 +12,6 @@ env:
 jobs:
   macos-build:
     runs-on: macos-latest
-    env:
-      VCPKG_FEATURE_FLAGS: manifests
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,15 +24,5 @@ jobs:
       - name: Install Deps
         run: |
           brew install nasm molten-vk vulkan-headers vulkan-loader shaderc
-      - name: Cache ffmpeg
-        id: cache-ffmpeg
-        uses: actions/cache@v3
-        with:
-          path: vcpkg_installed
-          key: ${{ runner.os }}-vcpkg-${{ hashFiles('vcpkg.json') }}
-      - name: Install ffmpeg
-        if: steps.cache-ffmpeg.outputs.cache-hit != 'true'
-        run: |
-          vcpkg install --triplet=arm64-osx
       - name: Build
         run: cargo build --workspace --release --verbose

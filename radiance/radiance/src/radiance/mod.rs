@@ -60,7 +60,7 @@ pub fn create_radiance_engine(
 
     #[cfg(target_os = "android")]
     {
-        use crate::application::winit::LifecycleEvent;
+        use crate::application::LifecycleEvent;
         let rendering_engine_clone = rendering_engine.clone();
         let w = window.clone();
         platform.add_lifecycle_callback(Box::new(move |event| {

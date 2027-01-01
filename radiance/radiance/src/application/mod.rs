@@ -16,8 +16,10 @@ pub use self::ohos::{
     OHOS_MOUSE_MOVE, OHOS_MOUSE_RIGHT_DOWN, OHOS_MOUSE_RIGHT_UP, OHOS_MOUSE_WHEEL, OhosMouseEvent,
     OhosTouchEvent, Platform,
 };
+#[cfg(android)]
+pub use self::winit::{AndroidApp, android_app, initialize_android_app};
 #[cfg(any(linux, macos, ios, android))]
-pub use self::winit::Platform;
+pub use self::winit::{LifecycleEvent, Platform};
 #[cfg(vita)]
 pub use vita::Platform;
 #[cfg(windows)]

@@ -1,5 +1,2 @@
-[env]
-VCPKG_INSTALLED_ROOT = { value = "vcpkg_installed", relative = true }
-
 [target.armv7-sony-vita-newlibeabihf]
 linker = "arm-vita-eabi-gcc"

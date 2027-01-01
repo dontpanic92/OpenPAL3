@@ -67,9 +67,6 @@ features = ["max_level_debug", "release_max_level_debug"]
 p7 = { path = "../../radiance/protosept/p7" }
 shared = { path = "../shared", default-features = false, features = ["protosept"] }
 
-[target.'cfg(target_os = "android")'.dependencies]
-ndk-glue = "0.5.0"
-
 [target.'cfg(not(target_os = "vita"))'.dependencies]
 simple_logger = "4"
 

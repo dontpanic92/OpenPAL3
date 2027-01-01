@@ -34,7 +34,13 @@ pub use application::*;
 #[cfg(feature = "pal3-runtime")]
 pub use openpal3::*;
 
-#[cfg_attr(target_os = "android", ndk_glue::main(backtrace = "on"))]
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+fn android_main(app: radiance::application::AndroidApp) {
+    radiance::application::initialize_android_app(app);
+    android_entry();
+}
+
 pub fn android_entry() {
     #[cfg(feature = "pal3")]
     run_app(boot_for(shared::GameType::PAL3));

@@ -11,9 +11,6 @@ env:
 jobs:
   build-windows:
     runs-on: windows-latest
-    env:
-      VCPKG_ROOT: C:\vcpkg
-      VCPKG_FEATURE_FLAGS: manifests
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,17 +28,6 @@ jobs:
           Invoke-WebRequest https://sdk.lunarg.com/sdk/download/$vulkanSdkVersion/windows/VulkanSDK-$vulkanSdkVersion-Installer.exe -OutFile ./temp/vulkan_sdk.exe
           ./temp/vulkan_sdk.exe in --da --al -c
           ls C:\VulkanSDK
-      - name: Cache ffmpeg
-        id: cache-ffmpeg
-        uses: actions/cache@v3
-        with:
-          path: vcpkg_installed
-          key: ${{ runner.os }}-vcpkg-${{ hashFiles('vcpkg.json') }}
-      - name: Install ffmpeg
-        if: steps.cache-ffmpeg.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          & "$env:VCPKG_ROOT\vcpkg.exe" install --triplet=x64-windows-static-md --x-manifest-root="$env:GITHUB_WORKSPACE" --x-install-root="$env:GITHUB_WORKSPACE\vcpkg_installed"
       - name: Build Yaobow
         shell: pwsh
         run: |
@@ -79,16 +65,6 @@ jobs:
           sudo wget -qO /etc/apt/sources.list.d/lunarg-vulkan-jammy.list https://packages.lunarg.com/vulkan/lunarg-vulkan-jammy.list
           sudo apt update
           sudo apt install nasm vulkan-sdk libudev-dev libasound2-dev
-      - name: Cache ffmpeg
-        id: cache-ffmpeg
-        uses: actions/cache@v3
-        with:
-          path: vcpkg_installed
-          key: ${{ runner.os }}-vcpkg-${{ hashFiles('vcpkg.json') }}
-      - name: Install ffmpeg
-        if: steps.cache-ffmpeg.outputs.cache-hit != 'true'
-        run: |
-          vcpkg install --triplet=x64-linux
       - name: Build
         run: cargo build --workspace --release --verbose
       - name: AppImage Packaging
@@ -111,8 +87,6 @@ jobs:
 
   build-macos:
     runs-on: macos-latest
-    env:
-      VCPKG_FEATURE_FLAGS: manifests
     steps:
       - uses: actions/checkout@v4
         with:
@@ -125,16 +99,6 @@ jobs:
       - name: Install Deps
         run: |
           brew install nasm molten-vk vulkan-headers vulkan-loader shaderc
-      - name: Cache ffmpeg
-        id: cache-ffmpeg
-        uses: actions/cache@v3
-        with:
-          path: vcpkg_installed
-          key: ${{ runner.os }}-vcpkg-${{ hashFiles('vcpkg.json') }}
-      - name: Install ffmpeg
-        if: steps.cache-ffmpeg.outputs.cache-hit != 'true'
-        run: |
-          vcpkg install --triplet=arm64-osx
       - name: Build
         run: cargo build --workspace --release --verbose
       - name: Zip Packaging

@@ -47,13 +47,10 @@ pub fn save_dir() -> PathBuf {
 
     #[cfg(target_os = "android")]
     {
-        PathBuf::from(
-            ndk_glue::native_activity()
-                .external_data_path()
-                .to_str()
-                .unwrap(),
-        )
-        .join("yaobow")
+        radiance::application::android_app()
+            .external_data_path()
+            .expect("Android external data directory unavailable")
+            .join("yaobow")
     }
 
     #[cfg(target_os = "ios")]

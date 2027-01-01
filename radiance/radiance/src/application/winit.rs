@@ -8,6 +8,24 @@ use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowAttributes, WindowId};
 
+#[cfg(target_os = "android")]
+pub use winit::platform::android::activity::AndroidApp;
+#[cfg(target_os = "android")]
+static ANDROID_APP: std::sync::OnceLock<AndroidApp> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub fn initialize_android_app(app: AndroidApp) {
+    assert!(
+        ANDROID_APP.set(app).is_ok(),
+        "Android app already initialized"
+    );
+}
+
+#[cfg(target_os = "android")]
+pub fn android_app() -> &'static AndroidApp {
+    ANDROID_APP.get().expect("Android app not initialized")
+}
+
 /// Lifecycle transitions surfaced by winit's `resumed`/`suspended`
 /// hooks. On desktop both fire (resumed once at startup); on Android
 /// they bracket every surface-destroy cycle.
@@ -58,7 +76,16 @@ pub struct Platform {
 
 impl Platform {
     pub fn new() -> Self {
+        #[cfg(not(target_os = "android"))]
         let event_loop = EventLoop::new().unwrap();
+        #[cfg(target_os = "android")]
+        let event_loop = {
+            use winit::platform::android::EventLoopBuilderExtAndroid;
+            EventLoop::builder()
+                .with_android_app(android_app().clone())
+                .build()
+                .unwrap()
+        };
         #[cfg(target_os = "macos")]
         let transparent_cursor = event_loop.create_custom_cursor(
             winit::window::CustomCursor::from_rgba(vec![0; 4], 1, 1, 0, 0)

@@ -47,6 +47,9 @@ winit = "0.30"
 [target.'cfg(target_env = "ohos")'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30", features = ["android-native-activity"] }
+
 [target.'cfg(not(any(target_os = "ios", target_os = "vita", target_env = "ohos")))'.dependencies]
 gilrs = "0.10.10"
 
