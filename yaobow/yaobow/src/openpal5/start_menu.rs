@@ -797,13 +797,7 @@ impl Pal5StartMenuDirector {
                 .as_ref()
                 .filter(|_| panel.kind == PanelKind::Music)
             {
-                gallery.render(
-                    self,
-                    ui,
-                    panel,
-                    |rect| rect.scaled([offset_x, offset_y], scale),
-                    scale,
-                );
+                gallery.render(self, ui, panel, [offset_x, offset_y], scale);
             } else {
                 self.render_panel(
                     ui,
