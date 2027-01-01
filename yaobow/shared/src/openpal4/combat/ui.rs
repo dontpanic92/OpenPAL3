@@ -550,6 +550,7 @@ impl CombatTabControls {
         &mut self,
         ui: &ComRc<IUiHost>,
         layout: &'a CombatLayout,
+        kind: CombatSelectorKind,
         [w, h]: [f32; 2],
         pointer: UiPointer,
         tabs: &[(&str, T, bool)],
@@ -575,6 +576,7 @@ impl CombatTabControls {
                 node.visible = true;
                 node.enabled = enabled;
                 node.set_selected(active == Some(value));
+                node.set_binding_key(Some(kind.tab_binding(index)));
             }
         }
         let (frame, events) =
@@ -631,6 +633,11 @@ enum CombatSelectorKind {
 }
 
 impl CombatSelectorKind {
+    fn tab_binding(self, index: usize) -> u64 {
+        // Each authored selector has its own fixed category order.
+        (u64::from(self as u8) << 32) | index as u64
+    }
+
     fn fallback_list(self, x: f32, h: f32) -> ScreenRect {
         let height = match self {
             Self::Magic | Self::Item => 186.,
@@ -3819,7 +3826,7 @@ fn prepare_command_panel<'a>(
                 .map(|(name, elem)| (name, elem, has_magic_in_elem(elem)));
                 let (chrome, action) =
                     hud.tabs
-                        .prepare(ui, ml, [w, h], pointer, &elem_btns, Some(active_elem));
+                        .prepare(ui, ml, kind, [w, h], pointer, &elem_btns, Some(active_elem));
                 match action {
                     Some(CombatTabAction::Close) => {
                         screen.layers.push(CombatLayer::SelectorHeader(
@@ -3943,7 +3950,9 @@ fn prepare_command_panel<'a>(
             let kind = CombatSelectorKind::Stunt;
             let fallback = kind.fallback_list(x0, h);
             let (header, list_rect, desc_rect) = if let Some(sl) = stunt_layout {
-                let (chrome, action) = hud.tabs.prepare::<()>(ui, sl, [w, h], pointer, &[], None);
+                let (chrome, action) =
+                    hud.tabs
+                        .prepare::<()>(ui, sl, kind, [w, h], pointer, &[], None);
                 if matches!(action, Some(CombatTabAction::Close)) {
                     screen.layers.push(CombatLayer::SelectorHeader(
                         PreparedSelectorHeader::Native(chrome),
@@ -4119,7 +4128,7 @@ fn prepare_command_panel<'a>(
                     .map(|(name, cat)| (name, cat, tab_has_items(cat)));
                 let (chrome, action) =
                     hud.tabs
-                        .prepare(ui, pl, [w, h], pointer, &cat_btns, Some(active_cat));
+                        .prepare(ui, pl, kind, [w, h], pointer, &cat_btns, Some(active_cat));
                 match action {
                     Some(CombatTabAction::Close) => {
                         screen.layers.push(CombatLayer::SelectorHeader(
@@ -6723,7 +6732,7 @@ mod tests {
             assert!(matches!(
                 agent.dispatch(
                     AgentCommand::HighlightUi(UiHighlightParams::Set {
-                        layer: "selector_list".into(),
+                        layer: node["layer"].as_str().unwrap().into(),
                         id: node["id"].as_u64().unwrap() as u32,
                         tree_index: Some(node["tree_index"].as_u64().unwrap() as usize),
                     }),
@@ -6831,6 +6840,34 @@ mod tests {
             take().is_empty(),
             "replaying the old frame must not restore a cleared highlight"
         );
+
+        let tab = |snapshot: &serde_json::Value, name| {
+            snapshot["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["layer"] == "selector_tabs" && node["name"] == name)
+                .unwrap()
+                .clone()
+        };
+        hud.set_submenu(CommandSubmenu::Magic);
+        let magic = prepare(&sim, &mut hud, UiPointer::disabled());
+        let water = tab(&publish(&magic, &mut agent), "BtnWater");
+        highlight(&water, &mut agent);
+        publish(&magic, &mut agent);
+        assert!(!take().is_empty(), "the same tab keeps its highlight");
+
+        hud.set_submenu(CommandSubmenu::Item);
+        let item = prepare(&sim, &mut hud, UiPointer::disabled());
+        let snapshot = publish(&item, &mut agent);
+        assert_eq!(snapshot["active_modal"], "item");
+        let cure = tab(&snapshot, "BtnCure");
+        assert_eq!(water["id"], cure["id"]);
+        assert_eq!(water["tree_index"], cure["tree_index"]);
+        assert_ne!(water["binding_key_text"], cure["binding_key_text"]);
+        assert!(take().is_empty(), "Item must not inherit Magic's highlight");
+        publish(&magic, &mut agent);
+        assert!(take().is_empty(), "the old highlight must not reappear");
     }
 
     #[cfg(feature = "agent")]
@@ -7855,6 +7892,11 @@ mod tests {
             ("Stunt", "OiramLook", "MultiListSelectionBrush"),
             ("Property", "OiramLook", "MultiListSelectionBrush"),
         ] {
+            let kind = match name {
+                "Magic" => CombatSelectorKind::Magic,
+                "Property" => CombatSelectorKind::Item,
+                _ => CombatSelectorKind::Stunt,
+            };
             let handle = UiLayoutHandle::try_create(
                 &vfs,
                 &format!("/gamedata/ui/layouts/Combat{name}SelectWindow.xml"),
@@ -7900,8 +7942,15 @@ mod tests {
                         draw_named_widget(&ui, &layout, tab, width, height, art, 1.).unwrap();
                     }
                     let expected = take();
-                    let (old, action) =
-                        tabs.prepare(&ui, &layout, positions, click(second), &choices, Some(0));
+                    let (old, action) = tabs.prepare(
+                        &ui,
+                        &layout,
+                        kind,
+                        positions,
+                        click(second),
+                        &choices,
+                        Some(0),
+                    );
                     assert!(action.is_none());
                     assert!(take().is_empty());
                     let (tree, frame) = old.tabs.as_ref().unwrap();
@@ -7916,8 +7965,15 @@ mod tests {
                     old.paint(&ui);
                     assert_eq!(take(), expected);
                     let choices = [(first, 0, true), (second, 1, true)];
-                    let (outgoing, action) =
-                        tabs.prepare(&ui, &layout, positions, click(second), &choices, Some(0));
+                    let (outgoing, action) = tabs.prepare(
+                        &ui,
+                        &layout,
+                        kind,
+                        positions,
+                        click(second),
+                        &choices,
+                        Some(0),
+                    );
                     assert!(matches!(action, Some(CombatTabAction::Select(1))));
                     let (tree, frame) = outgoing.tabs.as_ref().unwrap();
                     let nodes = tree.inspect_frame(frame);
@@ -7927,12 +7983,20 @@ mod tests {
                             .iter()
                             .any(|node| node.name == second && node.hovered && !node.selected)
                     );
-                    let (_, action) =
-                        tabs.prepare(&ui, &layout, positions, click(second), &choices, Some(1));
+                    let (_, action) = tabs.prepare(
+                        &ui,
+                        &layout,
+                        kind,
+                        positions,
+                        click(second),
+                        &choices,
+                        Some(1),
+                    );
                     assert!(action.is_none());
                     let (closing, action) = tabs.prepare(
                         &ui,
                         &layout,
+                        kind,
                         positions,
                         click("anniu-shu"),
                         &choices,
@@ -7943,8 +8007,15 @@ mod tests {
                     old.paint(&ui);
                     assert_eq!(take(), expected);
                 } else {
-                    let (_, action) =
-                        tabs.prepare::<()>(&ui, &layout, positions, click("anniu-shu"), &[], None);
+                    let (_, action) = tabs.prepare::<()>(
+                        &ui,
+                        &layout,
+                        kind,
+                        positions,
+                        click("anniu-shu"),
+                        &[],
+                        None,
+                    );
                     assert!(matches!(action, Some(CombatTabAction::Close)));
                 }
 

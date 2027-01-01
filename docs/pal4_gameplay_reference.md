@@ -13861,6 +13861,13 @@ card's actor as the outgoing role, including when several living reserves
 require a picker. The root Swap command still substitutes the turn actor.
 Inspection identifies reserve rows by combatant so a highlight clears if
 another reserve takes over the same row.
+While the reserve picker is open, Escape returns to the command wheel.
+Other combat keys are consumed rather than reaching the wheel or enemy
+targeting; picking a reserve still uses the existing pointer path. The
+retail F1–F3 branches (`0x5419c1`–`0x541b83`) are direct slot shortcuts,
+not evidence of a keyboard confirmation binding in the picker.
+Magic and Item category tabs also carry selector-scoped inspection
+bindings, so a highlight cannot follow a reused tab ID across selectors.
 
 Projected target labels prepare their screen bounds, status art, and text
 before paint. In target selection the label reports the current target

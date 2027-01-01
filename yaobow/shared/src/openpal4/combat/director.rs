@@ -579,6 +579,16 @@ impl Pal4BattleDirector {
         }
     }
 
+    fn cancel_command_selection(&self) {
+        self.hud
+            .borrow_mut()
+            .input
+            .set_submenu(super::ui::CommandSubmenu::Root);
+        if let Some(pres) = self.presentation.borrow_mut().as_mut() {
+            pres.set_highlighted_target(None);
+        }
+    }
+
     fn handle_keyboard(&self) {
         let input = self.input.borrow();
         let confirm =
@@ -624,6 +634,16 @@ impl Pal4BattleDirector {
                 if self.entry.get() == BattleEntry::Automatic {
                     return;
                 }
+                if matches!(
+                    self.hud.borrow().input.submenu,
+                    super::ui::CommandSubmenu::Swap { .. }
+                ) {
+                    // Reserve rows are pointer-driven; don't forward keys to the command wheel.
+                    if cancel {
+                        self.cancel_command_selection();
+                    }
+                    return;
+                }
                 if auto_toggle {
                     let mut sim = self.sim.borrow_mut();
                     sim.config.auto_fight = !sim.config.auto_fight;
@@ -655,13 +675,7 @@ impl Pal4BattleDirector {
                 };
                 if let Some(actor_id) = waiting {
                     if cancel {
-                        self.hud
-                            .borrow_mut()
-                            .input
-                            .set_submenu(super::ui::CommandSubmenu::Root);
-                        if let Some(pres) = self.presentation.borrow_mut().as_mut() {
-                            pres.set_highlighted_target(None);
-                        }
+                        self.cancel_command_selection();
                         return;
                     }
                     // `pal4_dump.exe` `CombatMagicSelectWindow` (`0x552920`),
@@ -1472,6 +1486,77 @@ mod tests {
         fn get_axis_state(&self, _: Axis) -> AxisState {
             AxisState::default()
         }
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 monster data; set PAL4_ASSET_ROOT"]
+    fn reserve_picker_consumes_combat_hotkeys_until_escape() {
+        use super::super::ui::CommandSubmenu;
+
+        let loader = battle_entry_fixture_loader(&[], None);
+        let input = Rc::new(RefCell::new(SyntheticInputBridge::new(Rc::new(
+            RefCell::new(NoInput),
+        ))));
+        let battle = Pal4BattleDirector::new(
+            loader.clone(),
+            ComRc::from_object(DefaultSceneManager::new()),
+            input.clone(),
+            loader.audio_engine(),
+            Rc::new(RefCell::new(Pal4Session::new())),
+            ComRc::from_object(ReturnDirector),
+            PendingBattleRequest {
+                config: super::super::BattleConfig::default(),
+                monsters: vec![super::super::EncounterMonster::new(2501, 0)],
+                source_monster_names: vec![],
+                seed: Some(1),
+            },
+        );
+        let actor_id = {
+            let mut sim = battle.sim.borrow_mut();
+            let actor = sim.combatants.first_mut().unwrap();
+            actor.hp = 100;
+            let actor_id = actor.id;
+            sim.phase = BattlePhase::AwaitingPlayerCommand(actor_id);
+            actor_id
+        };
+        assert!(battle.active_target().is_some());
+        battle.selected_target.set(None);
+        let swap = CommandSubmenu::Swap {
+            out_actor: Some(actor_id),
+        };
+        battle.hud.borrow_mut().input.set_submenu(swap);
+        let press = |key| {
+            input.borrow_mut().tap(key);
+            battle.handle_keyboard();
+            input.borrow_mut().end_frame();
+        };
+        for key in [
+            Key::Enter,
+            Key::Space,
+            Key::Right,
+            Key::Num3,
+            Key::Num5,
+            Key::A,
+            Key::Q,
+        ] {
+            press(key);
+            assert_eq!(battle.hud.borrow().input.submenu, swap, "{key:?}");
+            assert_eq!(
+                battle.sim.borrow().phase,
+                BattlePhase::AwaitingPlayerCommand(actor_id),
+                "{key:?}"
+            );
+            assert!(!battle.sim.borrow().config.auto_fight);
+            assert!(!battle.sim.borrow().config.quick_combat);
+            assert_eq!(battle.selected_target.get(), None, "{key:?}");
+        }
+        press(Key::Escape);
+        assert_eq!(battle.hud.borrow().input.submenu, CommandSubmenu::Root);
+        press(Key::Enter);
+        assert_ne!(
+            battle.sim.borrow().phase,
+            BattlePhase::AwaitingPlayerCommand(actor_id)
+        );
     }
 
     fn battle_entry_fixture_loader(
