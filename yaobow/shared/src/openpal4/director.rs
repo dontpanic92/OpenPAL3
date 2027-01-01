@@ -1987,7 +1987,9 @@ impl IUiLayerImpl for OpenPAL4Director {
                 let ui_manager = vm.vm_context.ui.clone();
                 if let Some(window) = vm.vm_context.trade.as_mut() {
                     #[cfg(feature = "agent")]
-                    if self.agent.borrow().is_some() {
+                    if self.agent.borrow().is_some()
+                        || super::agent_ui_inspection::local_inspector_enabled()
+                    {
                         window.enable_inspection();
                     }
                     let preview = menu

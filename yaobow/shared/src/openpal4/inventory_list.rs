@@ -216,12 +216,17 @@ impl InventoryList {
                 .update_frame(frame.ui, frame.origin, [frame.scale; 2], pointer, None);
         if let Some(inspector) = &mut self.inspector {
             let mut nodes = self.tree.inspect_input_frame(&resolved);
+            let local = |bounds: UiRect| {
+                UiRect::new(
+                    (bounds.x - frame.origin[0]) / frame.scale,
+                    (bounds.y - frame.origin[1]) / frame.scale,
+                    bounds.width / frame.scale,
+                    bounds.height / frame.scale,
+                )
+            };
             for node in &mut nodes {
-                let bounds = &mut node.bounds;
-                bounds.x = (bounds.x - frame.origin[0]) / frame.scale;
-                bounds.y = (bounds.y - frame.origin[1]) / frame.scale;
-                bounds.width /= frame.scale;
-                bounds.height /= frame.scale;
+                node.bounds = local(node.bounds);
+                node.hit_bounds = node.hit_bounds.map(local);
             }
             inspector.record(nodes, layout, offset, dragging, events.iter());
         }
@@ -245,18 +250,37 @@ impl InventoryList {
             }
             #[cfg(feature = "agent")]
             if let Some(collector) = collector {
-                inspector.collect(
-                    collector,
+                collector.set_inventory_details(inspector.details(
                     layers,
                     hovered,
                     super::agent_ui_inspection::BoundsSpace::Local(frame.origin, frame.scale),
-                );
+                ));
             }
         }
     }
 
     pub(super) fn inspection_enabled(&self) -> bool {
         self.inspector.is_some()
+    }
+
+    #[cfg(feature = "agent")]
+    pub(super) fn collect_inspection(
+        &self,
+        frame: MenuFrameContext<'_>,
+        layers: Option<&InventoryLayers>,
+        collector: Option<&mut InspectionCollector<'_>>,
+    ) {
+        if let (Some(inspector), Some(layers), Some(collector)) =
+            (&self.inspector, layers, collector)
+        {
+            collector.submit_inventory(|collector| {
+                inspector.collect_nodes(
+                    collector,
+                    layers,
+                    super::agent_ui_inspection::BoundsSpace::Local(frame.origin, frame.scale),
+                );
+            });
+        }
     }
 
     pub(super) fn overlay_enabled(&self) -> bool {

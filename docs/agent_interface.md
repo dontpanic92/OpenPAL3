@@ -159,7 +159,8 @@ requests.
 With the `agent` build feature, `YAOBOW_UI_INSPECTOR=1 yaobow --pal4` also
 shows the retained snapshot locally without starting the HTTP server. The
 read-only overlay follows the displayed HUD, menu, Trade, or combat snapshot;
-it shows details for hovered widgets and does not capture input.
+it shows details for hovered widgets and does not capture input. Help and
+other active menu dialogs block inspection of inventory widgets beneath them.
 
 1. `GET /v1/ui/inspect` returns `{"type":"ui_inspection","data":{…}}`.
    The snapshot contains node names, IDs, layers, logical UI bounds

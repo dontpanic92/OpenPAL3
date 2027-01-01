@@ -79,6 +79,7 @@ pub(super) struct InspectionCollector<'a> {
     active_modal: Option<&'static str>,
     capture: UiInspectionCollector,
     entries: Vec<NodeEntry>,
+    inventory_entries: Option<std::ops::Range<usize>>,
     wire_trees: Vec<WireTree>,
     framebuffer_scale: Option<[f32; 2]>,
     inventory: Option<InventoryDetails>,
@@ -110,6 +111,7 @@ impl<'a> InspectionCollector<'a> {
                 framebuffer_scale.unwrap_or([1.; 2]),
             ),
             entries: Vec::new(),
+            inventory_entries: None,
             wire_trees: Vec::new(),
             framebuffer_scale,
             inventory: None,
@@ -312,6 +314,13 @@ impl<'a> InspectionCollector<'a> {
         self.inventory = Some(details);
     }
 
+    pub(super) fn submit_inventory(&mut self, collect: impl FnOnce(&mut Self)) {
+        debug_assert!(self.inventory_entries.is_none());
+        let start = self.entries.len();
+        collect(self);
+        self.inventory_entries = Some(start..self.entries.len());
+    }
+
     pub(super) fn set_system_details(&mut self, details: SystemDetails) {
         if let Some(name) = details.modal {
             self.active_modal = Some(name);
@@ -327,7 +336,7 @@ impl<'a> InspectionCollector<'a> {
         self.hud = Some(details);
     }
 
-    pub(super) fn publish(self, agent: &mut AgentUiInspection) {
+    pub(super) fn publish(mut self, agent: &mut AgentUiInspection) {
         if !self.has_screen && self.inventory.is_none() {
             agent.clear_frame();
             return;
@@ -348,6 +357,10 @@ impl<'a> InspectionCollector<'a> {
         let mut frame = self.capture.finish();
         frame.screen = screen;
         frame.frame_id = agent.frame_id;
+        if let Some(inventory) = self.inventory_entries {
+            // Legacy clients receive inventory nodes last; picking uses composition order.
+            self.entries[inventory.start..].rotate_left(inventory.len());
+        }
         let nodes = SnapshotNodes {
             frame,
             entries: self.entries,

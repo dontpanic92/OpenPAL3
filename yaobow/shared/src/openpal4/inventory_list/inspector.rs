@@ -139,11 +139,10 @@ impl InventoryInspector {
     }
 
     #[cfg(feature = "agent")]
-    pub(super) fn collect(
+    pub(super) fn collect_nodes(
         &self,
         collector: &mut InspectionCollector<'_>,
         layers: &InventoryLayers,
-        hovered: i32,
         space: BoundsSpace,
     ) {
         let ui_rect = |r: Rect| UiRect::new(r.x, r.y, r.w, r.h);
@@ -165,7 +164,17 @@ impl InventoryInspector {
         ] {
             collector.add_layer(layer, nodes, BoundsSpace::Screen);
         }
-        collector.set_inventory_details(InventoryDetails {
+    }
+
+    #[cfg(feature = "agent")]
+    pub(super) fn details(
+        &self,
+        layers: &InventoryLayers,
+        hovered: i32,
+        space: BoundsSpace,
+    ) -> InventoryDetails {
+        let ui_rect = |r: Rect| UiRect::new(r.x, r.y, r.w, r.h);
+        InventoryDetails {
             browsed_row: hovered,
             scroll_offset: self.offset.unwrap_or_default(),
             scroll_limit: self.limit,
@@ -178,7 +187,7 @@ impl InventoryInspector {
             activation_bounds: space.bounds(ui_rect(self.activation)),
             paint_clip: space.bounds(ui_rect(self.paint_clip)),
             events: self.events.iter().cloned().collect(),
-        });
+        }
     }
 
     pub(super) fn record<'a>(

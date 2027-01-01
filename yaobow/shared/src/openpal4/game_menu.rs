@@ -1356,6 +1356,12 @@ impl Pal4GameMenu {
                                 ));
                                 inventory.paint_body(ui, inspection.as_mut());
                                 #[cfg(feature = "agent")]
+                                self.inventory_list.borrow().collect_inspection(
+                                    panel_frame,
+                                    inspection.as_ref(),
+                                    collector.as_mut(),
+                                );
+                                #[cfg(feature = "agent")]
                                 if let Some(collector) = collector.as_mut() {
                                     collector.begin_modal("system", "Portable save");
                                 }
@@ -1424,6 +1430,12 @@ impl Pal4GameMenu {
                                 inspection.as_mut(),
                             ));
                             inventory.paint_body(ui, inspection.as_mut());
+                            #[cfg(feature = "agent")]
+                            self.inventory_list.borrow().collect_inspection(
+                                panel_frame,
+                                inspection.as_ref(),
+                                collector.as_mut(),
+                            );
                             MenuScreenResult::default()
                         }
                     };
@@ -3267,6 +3279,70 @@ mod tests {
         menu.render(ui.clone(), 0.);
         assert_eq!(panel.state.borrow().scroll, offset);
         assert!(!panel.actions.active() && !panel.help.active());
+
+        #[cfg(feature = "agent")]
+        {
+            use radiance::ui::UiInspectionSpace;
+
+            let composed = || {
+                game.inner::<Pal4MenuState>()
+                    .ui_inspection
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .frame()
+                    .unwrap()
+                    .clone()
+            };
+            let inventory = composed();
+            let rows = inventory
+                .layers
+                .iter()
+                .find(|layer| layer.name == "rows")
+                .unwrap();
+            click(help_x, help_y);
+            let snapshot = composed();
+            let help = snapshot.layers.last().unwrap();
+            assert_eq!(help.name, "help");
+            assert!(help.modal);
+            let row = rows
+                .trees
+                .iter()
+                .flat_map(|tree| &tree.nodes)
+                .find(|node| node.binding_key.is_some() && node.hit_bounds.is_some())
+                .expect("populated inventory has a visible row");
+            assert_eq!(row.hit_bounds, Some(row.bounds));
+            let point = [
+                row.bounds.x + row.bounds.width * 0.5,
+                row.bounds.y + row.bounds.height * 0.5,
+            ];
+            let picked = inventory.pick(point, UiInspectionSpace::Screen).unwrap();
+            assert!(inventory.layers.iter().any(|layer| {
+                layer.id == picked.layer && matches!(layer.name.as_str(), "rows" | "list")
+            }));
+            assert!(
+                snapshot
+                    .pick(point, UiInspectionSpace::Screen)
+                    .is_none_or(|picked| picked.layer == help.id)
+            );
+
+            let wire = inspect();
+            assert_eq!(wire["active_modal"], "Help");
+            let nodes = wire["nodes"].as_array().unwrap();
+            let last_help = nodes
+                .iter()
+                .rposition(|node| node["layer"] == "help")
+                .unwrap();
+            let first_row = nodes
+                .iter()
+                .position(|node| node["layer"] == "rows")
+                .unwrap();
+            assert!(
+                last_help < first_row,
+                "legacy JSON still reports inventory last"
+            );
+            panel.help.close();
+        }
 
         let original_help = panel.toolbar.borrow_mut().replace_help_bounds(UiRect::new(
             left,
