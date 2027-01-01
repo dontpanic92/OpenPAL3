@@ -235,6 +235,8 @@ pub struct UiNode {
     pub focus_visual: UiVisual,
     /// Request custom drawing during [`UiTree::paint_frame_with`].
     pub custom_paint: bool,
+    /// Omit this node's own paint while retaining its input and children.
+    pub skip_self_paint: bool,
     /// Clip this node's custom callback to its screen-space bounds.
     /// Authored visuals and children keep their own clipping policy.
     pub clip_custom_paint: bool,
@@ -275,6 +277,7 @@ impl UiNode {
             focused: false,
             focus_visual: UiVisual::None,
             custom_paint: false,
+            skip_self_paint: false,
             clip_custom_paint: false,
             hovered: false,
             press_visual_requires_hover: false,
@@ -757,7 +760,28 @@ pub struct UiControlState {
     pub selected: bool,
 }
 
-/// Read-only node state in one prepared frame, in paint traversal order.
+/// The node's declared role in this presentation, independent of whether
+/// its current visibility or enabled state allows it to participate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiParticipation {
+    PaintOnly,
+    InputOnly,
+    PaintAndInput,
+    Structural,
+}
+
+impl UiParticipation {
+    fn new(paint: bool, input: bool) -> Self {
+        match (paint, input) {
+            (true, true) => Self::PaintAndInput,
+            (true, false) => Self::PaintOnly,
+            (false, true) => Self::InputOnly,
+            (false, false) => Self::Structural,
+        }
+    }
+}
+
+/// Read-only node state in one prepared frame, in traversal order.
 #[derive(Clone, Debug)]
 pub struct UiNodeInspection {
     pub id: u32,
@@ -766,6 +790,11 @@ pub struct UiNodeInspection {
     pub tree_index: usize,
     pub name: String,
     pub bounds: UiRect,
+    /// Effective bounds for pointer hits or wheel routing in this tree.
+    pub hit_bounds: Option<UiRect>,
+    /// Clip configured for custom paint only, not for the whole subtree.
+    pub custom_paint_clip: Option<UiRect>,
+    pub participation: UiParticipation,
     pub binding_key: Option<u64>,
     pub visible: bool,
     pub enabled: bool,
@@ -775,7 +804,7 @@ pub struct UiNodeInspection {
     pub interactive: bool,
     pub custom_paint: bool,
     pub selected: bool,
-    /// Position in the visible node traversal, not a renderer draw-call index.
+    /// Position among visible paint participants, not a renderer draw-call index.
     pub paint_order: Option<usize>,
 }
 
@@ -1470,6 +1499,13 @@ impl UiTree {
         let mut nodes = self.inspect_frame(frame);
         for node in &mut nodes {
             node.paint_order = None;
+            node.custom_paint_clip = None;
+            node.participation = match node.participation {
+                UiParticipation::InputOnly | UiParticipation::PaintAndInput => {
+                    UiParticipation::InputOnly
+                }
+                _ => UiParticipation::Structural,
+            };
         }
         nodes
     }
@@ -1506,6 +1542,21 @@ impl UiTree {
         painter: &UiPainter<'_>,
     ) {
         self.paint_prepared(surface, frame, Some(painter));
+    }
+
+    /// Present a prepared tree and optionally append the same tree's inspection.
+    /// With no inspection sink this performs only the ordinary paint pass.
+    pub fn present_frame(
+        &self,
+        surface: &dyn UiSurface,
+        frame: &UiTreeFrame,
+        painter: Option<&UiPainter<'_>>,
+        inspection: Option<&mut Vec<UiNodeInspection>>,
+    ) {
+        self.paint_prepared(surface, frame, painter);
+        if let Some(nodes) = inspection {
+            self.append_inspection(frame, nodes);
+        }
     }
 
     /// Paint one root of a prepared tree when a host interleaves its layers
@@ -1780,7 +1831,11 @@ fn inspect_node(
     let visible = node.visible && parent.is_none_or(|(_, visible, _)| visible);
     let enabled = node.enabled && parent.is_none_or(|(_, _, enabled)| enabled);
     let state = frame.control_state(node, visible, enabled);
-    let paint_order = visible.then(|| {
+    let interactive = is_interactive_kind(&node.kind);
+    let accepts_input = interactive || is_scrollable_kind(&node.kind);
+    let nonempty = bounds.width > 0. && bounds.height > 0.;
+    let paints = !node.skip_self_paint;
+    let paint_order = (visible && paints).then(|| {
         let order = *next_order;
         *next_order += 1;
         order
@@ -1791,13 +1846,21 @@ fn inspect_node(
         tree_index,
         name: node.name.clone(),
         bounds,
+        hit_bounds: (visible && enabled && accepts_input && nonempty).then_some(bounds),
+        custom_paint_clip: (visible
+            && paints
+            && node.custom_paint
+            && node.clip_custom_paint
+            && nonempty)
+            .then_some(bounds),
+        participation: UiParticipation::new(paints, accepts_input),
         binding_key: node.binding_key,
         visible: state.visible,
         enabled: state.enabled,
         hovered: state.hovered,
         captured: state.pressed,
         focused: state.focused,
-        interactive: is_interactive_kind(&node.kind),
+        interactive,
         custom_paint: node.custom_paint,
         selected: state.selected,
         paint_order,
@@ -1883,6 +1946,21 @@ fn paint_node(
     let rect = frame_rect(node, origin, use_local_offset, scale_xy);
     let logical_bounds = frame_rect(node, logical_origin, use_local_offset, [1.; 2]);
     let state = frame.control_state(node, true, parent_enabled && node.enabled);
+    if node.skip_self_paint {
+        for child in &node.children {
+            paint_node(
+                child,
+                surface,
+                [rect.x, rect.y],
+                [logical_bounds.x, logical_bounds.y],
+                true,
+                state.enabled,
+                frame,
+                painter,
+            );
+        }
+        return;
+    }
     let UiControlState {
         enabled,
         hovered,
@@ -2469,6 +2547,58 @@ mod tests {
                 .any(|e| matches!(e, UiEvent::Clicked { id: 2, .. }))
         );
         assert!(surface.ops().is_empty());
+    }
+
+    #[test]
+    fn mixed_tree_preserves_capture_and_child_paint_without_painting_the_hit_region() {
+        let mut hit = UiNode::new(
+            1,
+            "hit region",
+            UiRect::new(0., 0., 40., 20.),
+            ControlKind::Button {
+                selected: false,
+                hover_sound: None,
+                click_sound: None,
+            },
+        );
+        hit.skip_self_paint = true;
+        hit.custom_paint = true;
+        hit.clip_custom_paint = true;
+        let mut art = UiNode::new(2, "art", UiRect::new(5., 3., 10., 6.), ControlKind::Static);
+        art.custom_paint = true;
+        art.clip_custom_paint = true;
+        hit.children.push(art);
+        let mut tree = UiTree::from_roots(vec![hit]);
+        let surface = MockUiSurface::new();
+        let (frame, _) = tree.update_frame(
+            &surface,
+            [100., 50.],
+            [2.; 2],
+            UiPointer::new([103., 55.], true, true),
+            None,
+        );
+        let nodes = tree.inspect_frame(&frame);
+        let [hit, art] = nodes.as_slice() else {
+            panic!("expected the hit region and its visual child");
+        };
+        assert!(hit.captured);
+        assert_eq!(hit.participation, UiParticipation::InputOnly);
+        assert_eq!(hit.hit_bounds, Some(UiRect::new(100., 50., 80., 40.)));
+        assert_eq!(hit.paint_order, None);
+        assert_eq!(hit.custom_paint_clip, None);
+        assert_eq!(art.participation, UiParticipation::PaintOnly);
+        assert_eq!(art.hit_bounds, None);
+        assert_eq!(art.paint_order, Some(0));
+        assert_eq!(
+            art.custom_paint_clip,
+            Some(UiRect::new(110., 56., 20., 12.))
+        );
+
+        let painted = std::cell::RefCell::new(Vec::new());
+        tree.paint_frame_with(&surface, &frame, &|_, ctx| {
+            painted.borrow_mut().push((ctx.id, ctx.bounds));
+        });
+        assert_eq!(*painted.borrow(), [(art.id, art.bounds)]);
     }
 
     #[test]

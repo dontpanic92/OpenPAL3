@@ -1,5 +1,10 @@
 use super::*;
-use std::collections::BTreeSet;
+use radiance::ui::{
+    UiInspectionCollector, UiInspectionSpace, UiInspector, UiLayerId, UiScreenId, UiSurface,
+    UiTreeId,
+};
+use radiance_scripting::services::ui_host::{ui_framebuffer_scale, with_ui_frame};
+use std::{cell::Cell, collections::BTreeSet};
 
 use crate::openpal5::profile;
 use crate::openpal5::ui::{UiCanvas, UiEvent, UiPointer, UiTree, UiVisual};
@@ -23,6 +28,7 @@ struct State {
     tree: Option<(usize, UiTree)>,
     unlocked: BTreeSet<u32>,
     playable: BTreeSet<u32>,
+    tree_generation: u64,
 }
 
 impl State {
@@ -45,9 +51,19 @@ impl State {
     }
 }
 
+fn gallery_pointer(pointer: UiPointer, inspector: &UiInspector, imgui_captures: bool) -> UiPointer {
+    if inspector.blocks_pointer() || imgui_captures {
+        UiPointer::disabled()
+    } else {
+        pointer
+    }
+}
+
 pub(in crate::openpal5::start_menu) struct MusicGallery {
     labels: HashMap<u32, String>,
     state: RefCell<State>,
+    inspector: Option<RefCell<UiInspector>>,
+    inspection_frame: Cell<u64>,
 }
 
 impl MusicGallery {
@@ -72,6 +88,10 @@ impl MusicGallery {
         Self {
             labels,
             state: RefCell::default(),
+            inspector: std::env::var_os("YAOBOW_UI_INSPECTOR")
+                .is_some_and(|value| value == "1")
+                .then(RefCell::default),
+            inspection_frame: Cell::default(),
         }
     }
 
@@ -84,6 +104,9 @@ impl MusicGallery {
         game: shared::GameType,
         audio: &crate::openpal5::audio::Pal5AudioPlayer,
     ) {
+        if let Some(inspector) = &self.inspector {
+            *inspector.borrow_mut() = UiInspector::default();
+        }
         let unlocked = profile::unlocked_soundtrack(game);
         let playable = unlocked
             .iter()
@@ -106,7 +129,12 @@ impl MusicGallery {
         scale: f32,
     ) {
         let mut state = self.state.borrow_mut();
-        let pointer = UiPointer::sample_host(ui);
+        let mut pointer = UiPointer::sample_host(ui);
+        if let Some(inspector) = &self.inspector {
+            let imgui_captures =
+                with_ui_frame(|imgui, _| imgui.io().want_capture_mouse) == Some(true);
+            pointer = gallery_pointer(pointer, &inspector.borrow(), imgui_captures);
+        }
         let input = menu.input.borrow();
         let key = |k| input.get_key_state(k).pressed();
         let back = key(Key::GamePadEast);
@@ -194,6 +222,7 @@ impl MusicGallery {
                 }
             }
             state.tree = Some((key, tree));
+            state.tree_generation += 1;
         }
 
         let playable_selection = state.selected.filter(|id| state.playable.contains(id));
@@ -214,6 +243,7 @@ impl MusicGallery {
         let play_sound = |id: u32| menu.audio.play_sound(id);
         let canvas = UiCanvas::new(ui, &menu.ui, &draw_sprite, &play_sound);
 
+        let tree_id = UiTreeId(state.tree_generation);
         let events = if let Some((_, tree)) = state.tree.as_mut() {
             for (column, (name, tracks)) in [
                 ("ListBoxlLeft", &left_tracks),
@@ -243,7 +273,45 @@ impl MusicGallery {
             if let Some(play) = tree.find_mut("ButtonPlay") {
                 play.set_enabled(playable_selection.is_some());
             }
-            tree.render(&canvas, origin, scale, pointer)
+            let (frame, events) = tree.update_frame(&canvas, origin, [scale; 2], pointer, None);
+            for event in &events {
+                if let UiEvent::SoundRequested { sound_id } = event {
+                    canvas.play_sound(*sound_id);
+                }
+            }
+            if let Some(inspector) = &self.inspector {
+                let frame_id = self.inspection_frame.get() + 1;
+                self.inspection_frame.set(frame_id);
+                let mut capture = UiInspectionCollector::new(
+                    UiScreenId(1),
+                    frame_id,
+                    Rect::new(
+                        0.,
+                        0.,
+                        ui.display_size_x() as f32,
+                        ui.display_size_y() as f32,
+                    ),
+                    ui_framebuffer_scale().unwrap_or([1.; 2]),
+                );
+                capture.layer(UiLayerId(1), "Music gallery controls", true, |layer| {
+                    layer.present_tree(tree_id, &canvas, tree, &frame, None);
+                });
+                let snapshot = capture.finish();
+                let dpi = ui.dpi_scale();
+                with_ui_frame(|imgui, _| {
+                    inspector.borrow_mut().draw_in_space(
+                        imgui,
+                        Some(&snapshot),
+                        UiInspectionSpace::Local {
+                            origin: [0.; 2],
+                            scale: [dpi; 2],
+                        },
+                    );
+                });
+            } else {
+                tree.paint_frame(&canvas, &frame);
+            }
+            events
         } else {
             Vec::new()
         };
@@ -334,5 +402,49 @@ mod tests {
             assert_eq!(state.column_tracks(0), 0..bounds[0]);
             assert_eq!(state.column_tracks(1), 6..bounds[1]);
         }
+    }
+
+    #[test]
+    fn inspector_pointer_cannot_activate_a_music_tab_or_finish_a_gallery_press() {
+        use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+
+        let layout = br#"<Head><Planemusic Width="760" Height="400">
+                <Button2 ID="2" Left="30" Top="20" Width="120" Height="50"
+                    NormalPic="10" Enabled="1"/>
+                </Planemusic></Head>"#;
+        let mut tree = crate::openpal5::start_menu::layout::parse_music_panel(layout)
+            .unwrap()
+            .tree;
+        let (_, ui) = RecordingUiHost::create();
+        let point = [60., 40.];
+        let press = UiPointer::new(point, true, true);
+        let release = UiPointer {
+            x: point[0],
+            y: point[1],
+            released: true,
+            ..UiPointer::default()
+        };
+        let mut update = |pointer| tree.update_frame(&ui, [0.; 2], [1.; 2], pointer, None).1;
+        let clicked = |events: &[UiEvent]| {
+            events
+                .iter()
+                .any(|event| matches!(event, UiEvent::Clicked { name, .. } if name == "Button2"))
+        };
+        let mut inspector = UiInspector::default();
+        update(gallery_pointer(press, &inspector, false));
+        assert!(clicked(&update(gallery_pointer(
+            release, &inspector, false
+        ))));
+
+        update(gallery_pointer(press, &inspector, false));
+        assert!(!clicked(&update(gallery_pointer(
+            release, &inspector, true
+        ))));
+
+        inspector.arm_pick();
+        assert!(!clicked(&update(gallery_pointer(press, &inspector, false))));
+        assert!(!clicked(&update(gallery_pointer(
+            release, &inspector, false
+        ))));
     }
 }

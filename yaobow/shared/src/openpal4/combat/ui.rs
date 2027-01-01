@@ -479,6 +479,7 @@ impl Default for CombatListCursor {
             let mut button = hit_button(id, name, Rect::default());
             button.report_pointer_press = true;
             button.custom_paint = id != LIST_BODY;
+            button.skip_self_paint = id == LIST_BODY;
             button
         })
         .collect();
@@ -5990,33 +5991,35 @@ impl PreparedCombatList<'_> {
     fn inspect(&self, _inspection: &mut CombatInspection<'_>) {
         #[cfg(feature = "agent")]
         if let Some(collector) = &mut _inspection.collector {
+            use radiance::ui::{UiTreeId, UiTreeInspection};
+
+            const BODY: UiTreeId = UiTreeId(1);
+            const SCROLLBAR: UiTreeId = UiTreeId(2);
             let mut rows = self.first_row..;
-            let mut nodes = self.tree.inspect_frame(&self.frame);
-            if let Some(controls) = &self.native_controls {
-                let first_control = nodes.len();
-                controls.tree.append_inspection(&controls.frame, &mut nodes);
-                for node in &mut nodes[first_control..] {
-                    if node.id == LIST_BODY {
-                        node.paint_order = None;
-                    } else {
-                        node.paint_order = node.paint_order.map(|order| order - 1);
-                        if node.id == LIST_THUMB {
-                            node.hovered = controls.thumb_hovered;
-                        }
-                    }
-                }
-            }
-            collector.add_indexed_screen_layer(
+            collector.add_screen_tree(
                 "selector_list",
-                nodes.into_iter().map(|mut node| {
+                UiTreeInspection::from_frame(BODY, &self.tree, &self.frame),
+                |node| {
                     let index = node.binding_key.map(|_| rows.next().unwrap() as i32);
                     if index.is_some() {
                         // The native cursor may rest on a disabled row without activating it.
                         node.hovered = self.hover_row == Some(node.id);
                     }
-                    (node, index)
-                }),
+                    index
+                },
             );
+            if let Some(controls) = &self.native_controls {
+                collector.add_screen_tree(
+                    "selector_list",
+                    UiTreeInspection::from_frame(SCROLLBAR, &controls.tree, &controls.frame),
+                    |node| {
+                        if node.id == LIST_THUMB {
+                            node.hovered = controls.thumb_hovered;
+                        }
+                        None
+                    },
+                );
+            }
         }
     }
 
@@ -8124,7 +8127,9 @@ mod tests {
                 assert!(
                     nodes
                         .iter()
-                        .any(|node| node.id == LIST_BODY && node.captured)
+                        .any(|node| node.id == LIST_BODY
+                            && node.captured
+                            && node.paint_order.is_none())
                 );
                 assert!(
                     nodes
@@ -8146,6 +8151,7 @@ mod tests {
                 let nodes = controls.tree.inspect_frame(&controls.frame);
                 let arrow = nodes.iter().find(|node| node.id == LIST_DOWN).unwrap();
                 assert!(arrow.interactive && arrow.hovered && arrow.captured && arrow.custom_paint);
+                assert!(arrow.paint_order.is_some());
                 assert!(arrow.bounds.contains(down_arrow[0], down_arrow[1]));
                 let thumb = nodes
                     .iter()

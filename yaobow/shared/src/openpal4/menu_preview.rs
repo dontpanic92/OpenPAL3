@@ -48,12 +48,8 @@ impl PreparedPreview {
         ui: &ComRc<radiance::comdef::IUiHost>,
         inspection: Option<&mut Vec<UiNodeInspection>>,
     ) {
-        self.tree.paint_frame(ui, &self.frame);
-        if self.texture != 0
-            && let Some(nodes) = inspection
-        {
-            self.tree.append_inspection(&self.frame, nodes);
-        }
+        let inspection = if self.texture != 0 { inspection } else { None };
+        self.tree.present_frame(ui, &self.frame, None, inspection);
     }
 }
 

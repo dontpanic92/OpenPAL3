@@ -1,11 +1,11 @@
 use std::cell::RefCell;
 
 #[cfg(feature = "agent")]
-use super::agent_ui_inspection::{BoundsSpace, InspectionCollector};
+use super::agent_ui_inspection::InspectionCollector;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{UiEvent, UiNodeInspection, UiPointer, UiRect, UiTree},
+    ui::{UiEvent, UiPainter, UiPointer, UiRect, UiTree, UiTreeId, UiTreeInspection},
 };
 use radiance_scripting::comdef::services::{IInputService, IUiLayoutHandle};
 
@@ -330,9 +330,10 @@ impl Pal4HelpWindow {
     ) {
         #[cfg(feature = "agent")]
         if let Some(inspection) = inspection {
-            let mut nodes = Vec::new();
-            self.paint_native(frame, Some(&mut nodes));
-            inspection.add_screen_layer("help", &nodes, BoundsSpace::Screen);
+            self.paint_native(
+                frame,
+                Some(&mut |tree| inspection.add_screen_tree("help", tree, |_| None)),
+            );
             return;
         }
         self.paint_native(frame, None);
@@ -341,14 +342,22 @@ impl Pal4HelpWindow {
     fn paint_native(
         &self,
         frame: MenuFrameContext<'_>,
-        mut inspection: Option<&mut Vec<UiNodeInspection>>,
+        mut inspection: Option<&mut dyn FnMut(UiTreeInspection)>,
     ) {
+        const SHADE: UiTreeId = UiTreeId(1);
+        const PANEL: UiTreeId = UiTreeId(2);
         let MenuFrameContext { ui, pointer, .. } = frame;
         let mut state = self.state.borrow_mut();
         if !state.active {
             return;
         }
-        self.shade.paint(ui, inspection.as_deref_mut());
+        if let Some(capture) = inspection.as_mut() {
+            let mut nodes = Vec::new();
+            self.shade.paint(ui, Some(&mut nodes));
+            capture(UiTreeInspection { id: SHADE, nodes });
+        } else {
+            self.shade.paint(ui, None);
+        }
         let mut tree_guard = self.tree.borrow_mut();
         let rows_guard = self.rows.borrow();
         let (Some(tree), Some([categories, tips])) = (tree_guard.as_mut(), rows_guard.as_ref())
@@ -529,7 +538,7 @@ impl Pal4HelpWindow {
             )
         });
         let scroll = state.info_scroll;
-        tree.paint_frame_with(ui, &resolved, &|_, ctx| match ctx.id {
+        let paint: &UiPainter<'_> = &|_, ctx| match ctx.id {
             id if id == categories.paint_node() => {
                 category_list.paint_rows(NativePainter::for_node(ui, ctx), &chrome);
             }
@@ -540,9 +549,17 @@ impl Pal4HelpWindow {
                 NativeTextBlock::paint_node(ui, ctx, HELP_FONT, HELP_LINE_SPACE, &text, scroll)
             }
             _ => {}
-        });
-        if let Some(nodes) = inspection {
-            tree.append_inspection(&resolved, nodes);
+        };
+        if let Some(capture) = inspection {
+            capture(UiTreeInspection::present(
+                PANEL,
+                ui,
+                tree,
+                &resolved,
+                Some(paint),
+            ));
+        } else {
+            tree.paint_frame_with(ui, &resolved, paint);
         }
         if close {
             drop(tree_guard);
@@ -670,7 +687,7 @@ mod tests {
         panel.open(0);
         let (recording, ui) = RecordingUiHost::create();
         recording.set_display_size(1200, 720);
-        let mut nodes = Vec::new();
+        let mut trees = Vec::new();
         panel.inner::<Pal4HelpWindow>().paint_native(
             MenuFrameContext {
                 ui: &ui,
@@ -679,7 +696,7 @@ mod tests {
                 clock: 0.,
                 pointer: UiPointer::disabled(),
             },
-            Some(&mut nodes),
+            Some(&mut |tree| trees.push(tree)),
         );
         assert!(matches!(
             recording.calls.borrow().as_slice(),
@@ -694,6 +711,8 @@ mod tests {
                 a: 0.45
             }]
         ));
+        assert_eq!(trees.len(), 1);
+        let nodes = &trees[0].nodes;
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].name, "HelpViewportShade");
         assert_eq!(nodes[0].bounds, UiRect::new(0., 0., 1200., 720.));
@@ -836,7 +855,7 @@ mod tests {
         let tip_point = [tips.x + 8., tips.y + 1.5 * HELP_ROW_HEIGHT];
         let frame = |[x, y]: [f32; 2], down, clicked, released, wheel| {
             recording.calls.borrow_mut().clear();
-            let mut nodes = Vec::new();
+            let mut trees = Vec::new();
             help.paint_native(
                 MenuFrameContext {
                     ui: &ui,
@@ -853,9 +872,9 @@ mod tests {
                         ..UiPointer::default()
                     },
                 },
-                Some(&mut nodes),
+                Some(&mut |tree| trees.push(tree)),
             );
-            nodes
+            trees
         };
         frame([edit.x + 8., edit.y + 12.], false, false, false, -1.);
         assert_eq!(help.state.borrow().info_scroll, 36.);
@@ -903,13 +922,16 @@ mod tests {
         frame(close_point, true, true, false, 0.);
         let outgoing = frame(close_point, false, false, true, 0.);
         assert!(!panel.active());
+        assert_eq!(outgoing.len(), 2);
         for name in ["HelpCategoryContent", "HelpTipContent", "HelpDescription"] {
             assert!(
-                outgoing
+                outgoing[1]
+                    .nodes
                     .iter()
                     .any(|node| node.name == name && node.visible && node.custom_paint)
             );
         }
+
         let calls = recording.calls.borrow();
         for label in ["Second", "B", "C"] {
             assert!(
@@ -920,6 +942,58 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "agent")]
+    #[test]
+    #[ignore = "requires original PAL4 UI assets; set PAL4_ASSET_ROOT"]
+    fn stock_help_collects_shade_and_panel_without_changing_draw_calls() {
+        use agent_server::{AgentCommand, AgentResponse};
+        use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+
+        use super::super::agent_ui_inspection::AgentUiInspection;
+
+        let (panel, _, _) = setup();
+        install_stock_layout(&panel);
+        panel.open(0);
+        let help = panel.inner::<Pal4HelpWindow>();
+        let (recording, ui) = RecordingUiHost::create();
+        recording.set_display_size(1200, 720);
+        let frame = MenuFrameContext {
+            ui: &ui,
+            origin: [120., 0.],
+            scale: 1.2,
+            pointer: UiPointer::disabled(),
+            clock: 0.,
+        };
+        help.paint_screen(frame, None);
+        let uninspected = std::mem::take(&mut *recording.calls.borrow_mut());
+        let mut collector = InspectionCollector::new(frame, 4, false, false);
+        help.paint_screen(frame, Some(&mut collector));
+        assert_eq!(*recording.calls.borrow(), uninspected);
+
+        let mut agent = AgentUiInspection::default();
+        collector.publish(&mut agent);
+        let AgentResponse::UiInspection(snapshot) =
+            agent.dispatch(AgentCommand::InspectUi, 4, false, false)
+        else {
+            panic!("expected the inspected Help screen");
+        };
+        let nodes = snapshot["nodes"].as_array().unwrap();
+        assert_eq!(nodes[0]["name"], "HelpViewportShade");
+        assert_eq!(nodes[0]["tree_index"], 0);
+        assert!(nodes[1..].iter().all(|node| node["tree_index"] == 1));
+        assert!(
+            nodes[1..]
+                .iter()
+                .any(|node| node["name"] == "HelpDescription")
+        );
+        for (order, node) in nodes
+            .iter()
+            .filter(|node| !node["paint_order"].is_null())
+            .enumerate()
+        {
+            assert_eq!(node["paint_order"], order);
+        }
+    }
     #[test]
     #[ignore = "requires original PAL4 UI assets; set PAL4_ASSET_ROOT"]
     fn stock_help_wheel_updates_detail_and_thumb_on_the_same_frame() {

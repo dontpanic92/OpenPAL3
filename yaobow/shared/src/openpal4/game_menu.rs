@@ -1435,13 +1435,18 @@ impl Pal4GameMenu {
                             if let Some(preview) = shell.prepare_preview(preview_frame, item, area)
                             {
                                 #[cfg(feature = "agent")]
-                                if let Some(collector) = collector.as_mut() {
-                                    collector.paint_preview(&preview);
-                                } else {
-                                    preview.paint(preview_frame.ui, None);
-                                }
+                                let mut nodes = collector.as_ref().map(|_| Vec::new());
                                 #[cfg(not(feature = "agent"))]
-                                preview.paint(preview_frame.ui, None);
+                                let mut nodes = None;
+                                preview.paint(preview_frame.ui, nodes.as_mut());
+                                #[cfg(feature = "agent")]
+                                if let (Some(collector), Some(nodes)) = (collector.as_mut(), nodes) {
+                                    collector.add_screen_layer(
+                                        "preview",
+                                        &nodes,
+                                        super::agent_ui_inspection::BoundsSpace::Screen,
+                                    );
+                                }
                             }
                         }
                         Some(MenuPreview::Reset) => self.shell.reset_preview(),

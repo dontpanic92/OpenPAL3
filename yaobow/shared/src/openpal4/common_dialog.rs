@@ -65,10 +65,12 @@ impl ViewportShade {
         let viewport = Rect::viewport(ui);
         tree.roots_mut()[0].rect = UiRect::new(0., 0., viewport.w, viewport.h);
         let frame = tree.artwork_frame([0.; 2], 1., None, None);
-        tree.paint_frame_with(ui, &frame, &|_, ctx| paint_shade(ui, ctx, self.opacity));
-        if let Some(nodes) = inspection {
-            tree.append_inspection(&frame, nodes);
-        }
+        tree.present_frame(
+            ui,
+            &frame,
+            Some(&|_, ctx| paint_shade(ui, ctx, self.opacity)),
+            inspection,
+        );
     }
 }
 

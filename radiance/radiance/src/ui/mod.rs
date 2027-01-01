@@ -12,6 +12,8 @@
 use std::sync::Arc;
 
 mod bound_list;
+mod inspection;
+mod inspector;
 mod list_box;
 mod navigation;
 mod scrollbar;
@@ -20,6 +22,12 @@ pub mod tree;
 pub mod widgets;
 
 pub use bound_list::{UiBoundList, UiBoundRow};
+pub use inspection::{
+    UiInspectionCollector, UiInspectionFrame, UiInspectionHighlight, UiInspectionPass,
+    UiInspectionSpace, UiInspectionTarget, UiLayerId, UiLayerInspection, UiScreenId, UiTreeId,
+    UiTreeInspection,
+};
+pub use inspector::UiInspector;
 pub use list_box::ListBoxRows;
 pub use navigation::{
     RoutedUiInput, UiButtonCommand, UiButtonFocus, UiFocusEntry, UiInputFrame, UiInputMode,
@@ -30,7 +38,7 @@ pub use scrollbar::ScrollBarPolicy;
 pub use surface::UiSurface;
 pub use tree::{
     CaptionStyle, ControlKind, ScrollBarPart, UiControlState, UiEvent, UiNode, UiNodeInspection,
-    UiPaintContext, UiPainter, UiPointer, UiTree, UiTreeFrame, UiTreeObject,
+    UiPaintContext, UiPainter, UiParticipation, UiPointer, UiTree, UiTreeFrame, UiTreeObject,
 };
 pub use widgets::{
     ListBoxRow, ListBoxStyle, PANEL_TEXT_COLOR, PANEL_TEXT_HIGHLIGHT_COLOR, PanelTextStyle,

@@ -1,8 +1,12 @@
 use agent_server::{AgentCommand, AgentError, AgentResponse, protocol::UiHighlightParams};
-use radiance::ui::{UiNodeInspection, UiRect, UiSurface};
-use serde::Serialize;
+use radiance::ui::{
+    UiInspectionFrame, UiInspectionHighlight, UiInspectionSpace, UiInspectionTarget, UiLayerId,
+    UiLayerInspection, UiNodeInspection, UiRect, UiScreenId, UiSurface, UiTreeId, UiTreeInspection,
+};
+use serde::{Serialize, ser::SerializeSeq};
+use std::collections::HashMap;
 
-use super::{menu_preview::PreparedPreview, native_ui::MenuFrameContext};
+use super::native_ui::{MenuFrameContext, Rect};
 
 pub(super) const COMBAT_TAB: i32 = -2;
 
@@ -17,7 +21,7 @@ struct Snapshot {
     field_save: bool,
     active_modal: Option<&'static str>,
     framebuffer_scale: Option<[f32; 2]>,
-    nodes: Vec<Node>,
+    nodes: SnapshotNodes,
     #[serde(flatten)]
     inventory: Option<InventoryDetails>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -36,10 +40,14 @@ pub(super) enum BoundsSpace {
 
 impl BoundsSpace {
     fn project(self, bounds: UiRect) -> UiRect {
-        match self {
-            Self::Local(origin, scale) => bounds.scaled(origin, scale),
-            Self::Screen => bounds,
-        }
+        let space = match self {
+            Self::Local(origin, scale) => UiInspectionSpace::Local {
+                origin,
+                scale: [scale; 2],
+            },
+            Self::Screen => UiInspectionSpace::Screen,
+        };
+        space.project(bounds)
     }
 
     pub(super) fn bounds(self, bounds: UiRect) -> [f32; 4] {
@@ -53,7 +61,7 @@ pub(super) struct InspectionCollector<'a> {
     portable_save: bool,
     field_save: bool,
     active_modal: Option<&'static str>,
-    nodes: Vec<Node>,
+    nodes: Vec<CollectedNode>,
     inventory: Option<InventoryDetails>,
     system: Option<SystemDetails>,
     trade: Option<TradeDetails>,
@@ -91,7 +99,7 @@ impl<'a> InspectionCollector<'a> {
     ) {
         for node in nodes {
             self.nodes
-                .push(Node::new(layer, node, space.project(node.bounds)));
+                .push(CollectedNode::new(layer, node.clone(), space));
         }
     }
 
@@ -105,17 +113,38 @@ impl<'a> InspectionCollector<'a> {
         self.add_layer(layer, nodes, space);
     }
 
-    pub(super) fn add_indexed_screen_layer(
+    /// Append an explicitly identified tree, assigning wire indices in presentation order.
+    /// Use this for every tree in the layer, with a distinct ID for each logical owner.
+    pub(super) fn add_screen_tree(
         &mut self,
         layer: &'static str,
-        nodes: impl IntoIterator<Item = (UiNodeInspection, Option<i32>)>,
+        tree: UiTreeInspection,
+        mut annotate: impl FnMut(&mut UiNodeInspection) -> Option<i32>,
     ) {
-        for (node, row_index) in nodes {
-            let mut out = Node::new(layer, &node, node.bounds);
-            out.row_index = row_index;
-            self.nodes.push(out);
-            self.has_screen = true;
+        if tree.nodes.is_empty() {
+            return;
         }
+        let mut previous = self.nodes.iter().rev().filter(|node| node.layer == layer);
+        let (tree_index, paint_offset) = previous.next().map_or((0, 0), |last| {
+            let last_paint = last
+                .node
+                .paint_order
+                .or_else(|| previous.find_map(|previous| previous.node.paint_order));
+            (
+                last.node.tree_index + 1,
+                last_paint.map_or(0, |order| order + 1),
+            )
+        });
+        for mut node in tree.nodes {
+            node.tree_index = tree_index;
+            node.paint_order = node.paint_order.map(|order| order + paint_offset);
+            let row_index = annotate(&mut node);
+            let mut out = CollectedNode::new(layer, node, BoundsSpace::Screen);
+            out.tree_id = tree.id;
+            out.details.row_index = row_index;
+            self.nodes.push(out);
+        }
+        self.has_screen = true;
     }
 
     pub(super) fn add_modal(
@@ -125,13 +154,11 @@ impl<'a> InspectionCollector<'a> {
         nodes: &[UiNodeInspection],
     ) {
         self.set_blocker(name);
-        self.add_layer(layer, nodes, BoundsSpace::Screen);
-    }
-
-    pub(super) fn paint_preview(&mut self, preview: &PreparedPreview) {
-        let mut nodes = Vec::new();
-        preview.paint(self.frame.ui, Some(&mut nodes));
-        self.add_screen_layer("preview", &nodes, BoundsSpace::Screen);
+        for node in nodes {
+            let mut out = CollectedNode::new(layer, node.clone(), BoundsSpace::Screen);
+            out.modal = true;
+            self.nodes.push(out);
+        }
     }
 
     pub(super) fn set_blocker(&mut self, name: &'static str) {
@@ -148,10 +175,10 @@ impl<'a> InspectionCollector<'a> {
         row: Option<(i32, UiRect)>,
         space: BoundsSpace,
     ) {
-        let mut out = Node::new("rows", node, space.project(node.bounds));
+        let mut out = CollectedNode::new("rows", node.clone(), space);
         if let Some((index, hover)) = row {
-            out.row_index = Some(index);
-            out.hover_bounds = Some(space.bounds(hover));
+            out.details.row_index = Some(index);
+            out.details.hover_bounds = Some(space.bounds(hover));
         }
         self.nodes.push(out);
     }
@@ -180,14 +207,40 @@ impl<'a> InspectionCollector<'a> {
             agent.clear_frame();
             return;
         }
+        let framebuffer_scale = radiance_scripting::services::ui_host::ui_framebuffer_scale();
+        let viewport = Rect::viewport(self.frame.ui);
+        agent.frame_id += 1;
+        let screen = agent
+            .latest
+            .as_ref()
+            .filter(|previous| {
+                previous.tab == self.tab
+                    && previous.portable_save == self.portable_save
+                    && previous.field_save == self.field_save
+                    && previous.trade.is_some() == self.trade.is_some()
+            })
+            .map_or(UiScreenId(agent.frame_id), |previous| {
+                previous.nodes.frame.screen
+            });
+        let nodes = SnapshotNodes::collect(
+            UiInspectionFrame {
+                screen,
+                frame_id: agent.frame_id,
+                viewport: UiRect::new(viewport.x, viewport.y, viewport.w, viewport.h),
+                framebuffer_scale: framebuffer_scale.unwrap_or([1.; 2]),
+                layers: Vec::new(),
+            },
+            self.nodes,
+            &mut agent.layer_ids,
+        );
         agent.publish(
             Snapshot {
                 tab: self.tab,
                 portable_save: self.portable_save,
                 field_save: self.field_save,
                 active_modal: self.active_modal,
-                framebuffer_scale: radiance_scripting::services::ui_host::ui_framebuffer_scale(),
-                nodes: self.nodes,
+                framebuffer_scale,
+                nodes,
                 inventory: self.inventory,
                 system: self.system,
                 trade: self.trade,
@@ -281,11 +334,145 @@ pub(super) struct InventoryDetails {
     pub events: Vec<String>,
 }
 
-#[derive(Serialize)]
-struct Node {
+#[derive(Default)]
+struct NodeDetails {
+    row_index: Option<i32>,
+    hover_bounds: Option<[f32; 4]>,
+}
+
+struct CollectedNode {
     layer: &'static str,
+    modal: bool,
+    tree_id: UiTreeId,
+    node: UiNodeInspection,
+    details: NodeDetails,
+}
+
+impl CollectedNode {
+    fn new(layer: &'static str, mut node: UiNodeInspection, space: BoundsSpace) -> Self {
+        node.bounds = space.project(node.bounds);
+        node.hit_bounds = node.hit_bounds.map(|bounds| space.project(bounds));
+        node.custom_paint_clip = node.custom_paint_clip.map(|bounds| space.project(bounds));
+        Self {
+            layer,
+            modal: false,
+            // Legacy producers still identify trees by the wire index.
+            tree_id: UiTreeId(node.tree_index as u64),
+            node,
+            details: NodeDetails::default(),
+        }
+    }
+}
+
+struct SnapshotNodes {
+    frame: UiInspectionFrame,
+    // The wire format keeps append order, even when a layer is visited twice.
+    entries: Vec<NodeEntry>,
+}
+
+struct NodeEntry {
+    layer: usize,
+    tree: usize,
+    node: usize,
+    details: NodeDetails,
+}
+
+impl NodeEntry {
+    fn node<'a>(&self, frame: &'a UiInspectionFrame) -> &'a UiNodeInspection {
+        &frame.layers[self.layer].trees[self.tree].nodes[self.node]
+    }
+
+    fn target(&self, frame: &UiInspectionFrame) -> UiInspectionTarget {
+        let layer = &frame.layers[self.layer];
+        let tree = &layer.trees[self.tree];
+        let node = &tree.nodes[self.node];
+        UiInspectionTarget {
+            screen: frame.screen,
+            layer: layer.id,
+            tree: tree.id,
+            node: node.id,
+            binding: node.binding_key,
+        }
+    }
+}
+
+impl SnapshotNodes {
+    fn collect(
+        mut frame: UiInspectionFrame,
+        nodes: Vec<CollectedNode>,
+        layer_ids: &mut HashMap<&'static str, UiLayerId>,
+    ) -> Self {
+        let mut entries = Vec::with_capacity(nodes.len());
+        for CollectedNode {
+            layer,
+            modal,
+            tree_id,
+            node,
+            details,
+        } in nodes
+        {
+            let next_id = UiLayerId(layer_ids.len() as u64);
+            let id = *layer_ids.entry(layer).or_insert(next_id);
+            let layer_index = frame
+                .layers
+                .iter()
+                .position(|existing| existing.id == id)
+                .unwrap_or_else(|| {
+                    let index = frame.layers.len();
+                    frame.layers.push(UiLayerInspection {
+                        id,
+                        name: layer.into(),
+                        modal,
+                        trees: Vec::new(),
+                    });
+                    index
+                });
+            let layer = &mut frame.layers[layer_index];
+            layer.modal |= modal;
+            let tree_index = layer
+                .trees
+                .iter()
+                .position(|existing| existing.id == tree_id)
+                .unwrap_or_else(|| {
+                    let index = layer.trees.len();
+                    layer.trees.push(UiTreeInspection {
+                        id: tree_id,
+                        nodes: Vec::new(),
+                    });
+                    index
+                });
+            let tree = &mut layer.trees[tree_index];
+            entries.push(NodeEntry {
+                layer: layer_index,
+                tree: tree_index,
+                node: tree.nodes.len(),
+                details,
+            });
+            tree.nodes.push(node);
+        }
+        Self { frame, entries }
+    }
+}
+
+impl Serialize for SnapshotNodes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(self.entries.len()))?;
+        for entry in &self.entries {
+            seq.serialize_element(&Node::new(
+                &self.frame.layers[entry.layer].name,
+                entry.node(&self.frame),
+                &entry.details,
+            ))?;
+        }
+        seq.end()
+    }
+}
+
+#[derive(Serialize)]
+struct Node<'a> {
+    layer: &'a str,
     id: u32,
-    name: String,
+    name: &'a str,
     parent: Option<u32>,
     tree_index: usize,
     bounds: [f32; 4],
@@ -305,15 +492,15 @@ struct Node {
     hover_bounds: Option<[f32; 4]>,
 }
 
-impl Node {
-    fn new(layer: &'static str, node: &UiNodeInspection, bounds: UiRect) -> Self {
+impl<'a> Node<'a> {
+    fn new(layer: &'a str, node: &'a UiNodeInspection, details: &NodeDetails) -> Self {
         Self {
             layer,
             id: node.id,
-            name: node.name.clone(),
+            name: &node.name,
             parent: node.parent,
             tree_index: node.tree_index,
-            bounds: rect_array(bounds),
+            bounds: rect_array(node.bounds),
             binding_key: node.binding_key,
             binding_key_text: node.binding_key,
             visible: node.visible,
@@ -325,8 +512,8 @@ impl Node {
             interactive: node.interactive,
             custom_paint: node.custom_paint,
             paint_order: node.paint_order,
-            row_index: None,
-            hover_bounds: None,
+            row_index: details.row_index,
+            hover_bounds: details.hover_bounds,
         }
     }
 
@@ -339,10 +526,6 @@ impl Node {
             None => serializer.serialize_none(),
         }
     }
-
-    fn highlightable(&self) -> bool {
-        self.visible && self.bounds[2] > 0. && self.bounds[3] > 0.
-    }
 }
 
 fn rect_array(rect: UiRect) -> [f32; 4] {
@@ -352,24 +535,16 @@ fn rect_array(rect: UiRect) -> [f32; 4] {
 #[derive(Default)]
 pub(in crate::openpal4) struct AgentUiInspection {
     latest: Option<Snapshot>,
-    highlight: Option<Highlight>,
-}
-
-struct Highlight {
-    layer: &'static str,
-    id: u32,
-    tree_index: usize,
-    binding_key: Option<u64>,
-    row_index: Option<i32>,
-    tab: i32,
-    portable: bool,
-    field_save: bool,
+    frame_id: u64,
+    layer_ids: HashMap<&'static str, UiLayerId>,
+    highlight: UiInspectionHighlight,
+    highlight_row: Option<i32>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::openpal4::{menu_preview::PreviewGesture, native_ui::Rect};
+    use crate::openpal4::menu_preview::PreviewGesture;
     use radiance::ui::UiPointer;
     use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
 
@@ -402,7 +577,12 @@ mod tests {
             let mut collector = InspectionCollector::new(frame, 4, false, false);
             collector.mark_screen();
             recording.calls.borrow_mut().clear();
-            collector.paint_preview(&preview);
+            preview.paint(&ui, None);
+            let uninspected = std::mem::take(&mut *recording.calls.borrow_mut());
+            let mut nodes = Vec::new();
+            preview.paint(&ui, Some(&mut nodes));
+            assert_eq!(*recording.calls.borrow(), uninspected);
+            collector.add_screen_layer("preview", &nodes, BoundsSpace::Screen);
             collector.publish(&mut agent);
             let AgentResponse::UiInspection(snapshot) =
                 agent.dispatch(AgentCommand::InspectUi, 4, false, false)
@@ -439,6 +619,9 @@ mod tests {
             tree_index: 0,
             name: "Button".into(),
             bounds: UiRect::new(4., 8., 10., 12.),
+            hit_bounds: Some(UiRect::new(4., 8., 10., 12.)),
+            custom_paint_clip: None,
+            participation: radiance::ui::UiParticipation::PaintAndInput,
             binding_key: Some((1 << 63) + 1),
             visible: true,
             enabled: true,
@@ -472,6 +655,7 @@ mod tests {
             BoundsSpace::Screen,
         );
         collector.add_modal("forging_dialog", "Forging confirmation", &[unbound]);
+        collector.add_layer("toolbar", nodes, BoundsSpace::Screen);
         collector.set_blocker("Help");
         collector.publish(&mut agent);
 
@@ -490,6 +674,7 @@ mod tests {
             serde_json::json!([4., 8., 10., 12.])
         );
         assert_eq!(snapshot["nodes"][2]["layer"], "forging_dialog");
+        assert_eq!(snapshot["nodes"][3]["layer"], "toolbar");
         assert_eq!(
             snapshot["nodes"][0]["binding_key_text"],
             "9223372036854775809"
@@ -528,9 +713,16 @@ mod tests {
             AgentResponse::Error(_)
         ));
 
-        let mut duplicate = Node::new("forging", &adjacent, adjacent.bounds);
-        duplicate.tree_index = 1;
-        agent.latest.as_mut().unwrap().nodes.push(duplicate);
+        let first = UiTreeId(10);
+        let second = UiTreeId(11);
+        let tree = |id| UiTreeInspection {
+            id,
+            nodes: vec![adjacent.clone()],
+        };
+        let mut collector = InspectionCollector::new(frame, 4, false, false);
+        collector.add_screen_tree("forging", tree(first), |_| None);
+        collector.add_screen_tree("forging", tree(second), |_| Some(4));
+        collector.publish(&mut agent);
         assert!(matches!(
             agent.dispatch(selection(None), 4, false, false),
             AgentResponse::Error(_)
@@ -539,11 +731,49 @@ mod tests {
             agent.dispatch(selection(Some(1)), 4, false, false),
             AgentResponse::Ok
         ));
-        assert_eq!(agent.highlight.as_ref().unwrap().tree_index, 1);
-        let mut next = agent.latest.take().unwrap();
-        next.nodes.pop();
-        agent.publish(next, frame.ui);
-        assert!(agent.highlight.is_none(), "must not fall back to tree 0");
+        assert_eq!(agent.highlight.target().unwrap().tree, second);
+
+        let mut collector = InspectionCollector::new(frame, 4, false, false);
+        collector.add_screen_tree("forging", tree(second), |_| Some(4));
+        collector.add_screen_tree("forging", tree(first), |_| None);
+        collector.publish(&mut agent);
+        assert_eq!(agent.highlight.target().unwrap().tree, second);
+        let AgentResponse::UiInspection(reordered) =
+            agent.dispatch(AgentCommand::InspectUi, 4, false, false)
+        else {
+            panic!("expected the reordered trees");
+        };
+        assert_eq!(reordered["nodes"][0]["row_index"], 4);
+        assert_eq!(reordered["nodes"][0]["tree_index"], 0);
+        assert_eq!(reordered["nodes"][1]["tree_index"], 1);
+        assert_eq!(reordered["nodes"][0]["paint_order"], 0);
+        assert_eq!(reordered["nodes"][1]["paint_order"], 1);
+
+        let mut collector = InspectionCollector::new(frame, 4, false, false);
+        collector.add_screen_tree("forging", tree(second), |_| Some(5));
+        collector.publish(&mut agent);
+        assert!(agent.highlight.target().is_none(), "row index changed");
+
+        assert!(matches!(
+            agent.dispatch(selection(Some(0)), 4, false, false),
+            AgentResponse::Ok
+        ));
+        let mut collector = InspectionCollector::new(frame, 4, false, false);
+        collector.add_screen_tree("forging", tree(first), |_| None);
+        collector.publish(&mut agent);
+        assert!(
+            agent.highlight.target().is_none(),
+            "must not fall back to the new tree at index 0"
+        );
+
+        assert!(matches!(
+            agent.dispatch(selection(Some(0)), 4, false, false),
+            AgentResponse::Ok
+        ));
+        let mut collector = InspectionCollector::new(frame, 4, true, false);
+        collector.add_screen_tree("forging", tree(first), |_| None);
+        collector.publish(&mut agent);
+        assert!(agent.highlight.target().is_none(), "screen mode changed");
 
         let mut collector = InspectionCollector::new(frame, 4, false, false);
         collector.add_layer(
@@ -562,26 +792,27 @@ mod tests {
 impl AgentUiInspection {
     pub(in crate::openpal4) fn clear_frame(&mut self) {
         self.latest = None;
-        self.highlight = None;
+        self.clear_highlight();
+    }
+
+    fn clear_highlight(&mut self) {
+        self.highlight.clear();
+        self.highlight_row = None;
     }
 
     fn publish(&mut self, snapshot: Snapshot, surface: &dyn UiSurface) {
-        if let Some(h) = &self.highlight {
-            if let Some(node) = snapshot.nodes.iter().find(|node| {
-                snapshot.tab == h.tab
-                    && snapshot.portable_save == h.portable
-                    && snapshot.field_save == h.field_save
-                    && node.layer == h.layer
-                    && node.id == h.id
-                    && node.tree_index == h.tree_index
-                    && node.binding_key == h.binding_key
-                    && node.row_index == h.row_index
-                    && node.highlightable()
-            }) {
-                let [x, y, w, h] = node.bounds;
-                surface.draw_outline(UiRect::new(x, y, w, h), 3., [1., 0.2, 0.8, 1.]);
+        if self.highlight.target().is_some() {
+            let frame = &snapshot.nodes.frame;
+            let node = self.highlight.update(frame).filter(|node| {
+                snapshot.nodes.entries.iter().any(|entry| {
+                    entry.details.row_index == self.highlight_row
+                        && std::ptr::eq(entry.node(frame), *node)
+                })
+            });
+            if let Some(node) = node {
+                surface.draw_outline(node.bounds, 3., [1., 0.2, 0.8, 1.]);
             } else {
-                self.highlight = None;
+                self.clear_highlight();
             }
         }
         self.latest = Some(snapshot);
@@ -610,7 +841,7 @@ impl AgentUiInspection {
         trade: bool,
     ) -> AgentResponse {
         if matches!(command, AgentCommand::HighlightUi(UiHighlightParams::Clear)) {
-            self.highlight = None;
+            self.clear_highlight();
             return AgentResponse::Ok;
         }
         let Some(snapshot) = self.latest.as_ref().filter(|frame| {
@@ -637,33 +868,28 @@ impl AgentUiInspection {
                 id,
                 tree_index,
             }) => {
-                let mut matches = snapshot.nodes.iter().filter(|node| {
-                    node.layer == layer
+                let frame = &snapshot.nodes.frame;
+                let mut matches = snapshot.nodes.entries.iter().filter(|entry| {
+                    let node = entry.node(frame);
+                    frame.layers[entry.layer].name == layer
                         && node.id == id
                         && tree_index.is_none_or(|index| node.tree_index == index)
-                        && node.highlightable()
+                        && UiInspectionHighlight::is_highlightable(node)
                 });
-                let node = matches.next();
+                let entry = matches.next();
                 if matches.next().is_some() {
                     return AgentResponse::err(AgentError::bad_request(
                         "layer/id is ambiguous; specify tree_index from the latest UI frame",
                     ));
                 }
-                let Some(node) = node else {
+                let Some(entry) =
+                    entry.filter(|entry| self.highlight.select(frame, entry.target(frame)))
+                else {
                     return AgentResponse::err(AgentError::bad_request(
                         "node identity is not a visible control in the latest UI frame",
                     ));
                 };
-                self.highlight = Some(Highlight {
-                    layer: node.layer,
-                    id,
-                    tree_index: node.tree_index,
-                    binding_key: node.binding_key,
-                    row_index: node.row_index,
-                    tab,
-                    portable,
-                    field_save,
-                });
+                self.highlight_row = entry.details.row_index;
                 AgentResponse::Ok
             }
             _ => AgentResponse::err(AgentError::not_implemented(
