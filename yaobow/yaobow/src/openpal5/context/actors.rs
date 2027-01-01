@@ -389,7 +389,7 @@ impl HeadTurn {
             Quaternion::from_axis_angle(&yaw_axis, self.angles[1].to_radians()).to_rotate_matrix();
         self.bone
             .inner::<HAnimBoneComponent>()
-            .set_local_rotation_offset(Mat44::multiplied(&pitch, &yaw));
+            .set_local_rotation_offset(Some(Mat44::multiplied(&pitch, &yaw)));
     }
 }
 

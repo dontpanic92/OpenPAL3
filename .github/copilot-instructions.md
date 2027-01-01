@@ -57,6 +57,26 @@ When reviewing a screen, flag loops that paint dynamic widget content after
 `tree.paint_frame_with(...)`. Move that drawing into the owning node's
 custom paint or an explicitly composed retained layer.
 
+Use these three reference screens when extending the runtime:
+
+| Reference | Pattern to follow | Acceptance criteria |
+| --- | --- | --- |
+| PAL3 System Save/Load and title Load (`yaobow/shared/src/openpal3/ui/save_load.rs`) | Retained geometry and capture with custom paint recorded by node ID | Moved rows carry artwork and hit bounds; reused rows invalidate stale highlights; pointer and keyboard dismissal present the outgoing modal before committing. Native click and scroll rules stay in PAL3. |
+| PAL4 Combat (`yaobow/shared/src/openpal4/combat/ui.rs`) | Dynamic prepared layers with the legacy inspection payload built in the adapter | Replay keeps draw order; dialogue blocks console picks; stock selectors rebind highlights; a held command cannot submit twice across turns. |
+| PAL5Q Music Gallery (`yaobow/yaobow/src/openpal5/start_menu/panels/music.rs`) | Authored retained controls with deferred gallery commands | Artwork and hit bounds move together; modal gestures cannot reach title buttons; tab switches invalidate list highlights; Return changes navigation and audio only after presentation. |
+
+Run the cross-game reference suite with local PAL4 assets:
+
+```sh
+PAL4_ASSET_ROOT="$HOME/data/PAL4" cargo test -p shared -p yaobow --lib \
+  --test pal3_start_menu_ui --no-default-features --features pal3,pal3a,pal4,pal5q,agent \
+  retained_ui_acceptance -- --include-ignored
+```
+
+Without PAL4 assets, omit `-- --include-ignored`; the stock selector and
+director cases are then skipped. See the [release baseline](../docs/retained_ui_performance.md)
+for the measurement boundaries to preserve when comparing performance.
+
 ## Build, test, lint
 
 * **Build everything:** `cargo build --workspace` (release: `--release`). CI runs `cargo build --workspace --release --verbose` on Windows/Linux/macOS.

@@ -24,7 +24,7 @@ const ROOT: &str = "ui/GameMainUI/System/";
 #[derive(Default)]
 struct BrowserLayer {
     tree: Option<Rc<UiTree>>,
-    paints: Vec<RecordedPaint>,
+    paints: Vec<(u32, RecordedPaint)>,
     selected: Option<u32>,
     hovered: Option<u32>,
     frame: Option<UiTreeFrame>,
@@ -33,13 +33,12 @@ struct BrowserLayer {
 impl BrowserLayer {
     fn layout<const N: usize>(
         cache: &mut Option<Rc<UiTree>>,
-        nodes: impl FnOnce() -> [(&'static str, [f64; 4], bool); N],
+        nodes: impl FnOnce() -> [(u32, &'static str, [f64; 4], bool); N],
     ) -> Self {
         cache.get_or_insert_with(|| {
             let roots = nodes()
                 .into_iter()
-                .enumerate()
-                .map(|(id, (name, bounds, button))| {
+                .map(|(id, name, bounds, button)| {
                     let [x, y, w, h] = bounds.map(|n| n as f32);
                     let kind = if button {
                         ControlKind::Button {
@@ -50,7 +49,7 @@ impl BrowserLayer {
                     } else {
                         ControlKind::Static
                     };
-                    let mut node = UiNode::new(id as u32, name, UiRect::new(x, y, w, h), kind);
+                    let mut node = UiNode::new(id, name, UiRect::new(x, y, w, h), kind);
                     node.custom_paint = true;
                     node
                 })
@@ -60,20 +59,33 @@ impl BrowserLayer {
         Self::reuse(cache)
     }
 
-    fn rect(&self, id: usize) -> [f64; 4] {
-        let rect = self.tree.as_ref().expect("browser layout").roots()[id].rect;
+    fn node_mut(&mut self, id: u32) -> &mut UiNode {
+        Rc::make_mut(self.tree.as_mut().expect("browser layout"))
+            .node_mut(id)
+            .expect("browser node")
+    }
+
+    fn rect(&self, id: u32) -> [f64; 4] {
+        let rect = self
+            .tree
+            .as_ref()
+            .expect("browser layout")
+            .node(id)
+            .expect("browser node")
+            .rect;
         [rect.x, rect.y, rect.width, rect.height].map(f64::from)
     }
 
-    fn over(&self, id: usize, pointer: Pointer) -> bool {
+    fn over(&self, id: u32, pointer: Pointer) -> bool {
         let [x, y, w, h] = self.rect(id);
         pointer.over(x, y, w, h)
     }
 
-    fn record(&mut self, canvas: &Canvas, paint: impl FnOnce(&Canvas, [f64; 4])) {
-        let bounds = self.rect(self.paints.len());
-        self.paints
-            .push(canvas.record_component([bounds[0], bounds[1]], |canvas| paint(canvas, bounds)));
+    fn record(&mut self, id: u32, canvas: &Canvas, paint: impl FnOnce(&Canvas, [f64; 4])) {
+        debug_assert!(!self.paints.iter().any(|(node, _)| *node == id));
+        let bounds = self.rect(id);
+        let paint = canvas.record_component([bounds[0], bounds[1]], |canvas| paint(canvas, bounds));
+        self.paints.push((id, paint));
     }
 
     fn advance(&mut self, canvas: &Canvas, pointer: Pointer, enabled: bool) -> Vec<UiEvent> {
@@ -146,7 +158,7 @@ impl BrowserLayer {
 struct PreparedBrowserLayer {
     tree: Rc<UiTree>,
     frame: UiTreeFrame,
-    paints: Vec<RecordedPaint>,
+    paints: Vec<(u32, RecordedPaint)>,
 }
 
 #[derive(Default)]
@@ -221,7 +233,12 @@ impl PreparedBrowserLayer {
         layer: (u64, &str, bool),
     ) {
         let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
-            self.paints[ctx.id as usize].submit(canvas, ctx);
+            let (_, paint) = self
+                .paints
+                .iter()
+                .find(|(id, _)| *id == ctx.id)
+                .expect("recorded browser node paint");
+            paint.submit(canvas, ctx);
         };
         if let Some(inspection) = inspection {
             inspection.layer(UiLayerId(layer.0), layer.1, layer.2, |layer| {
@@ -902,17 +919,8 @@ impl Browser {
         let mut action = 0;
         let mut consumed = false;
         let mut cues = Vec::new();
-        if !blocked {
-            if was_modal {
-                if self.notice {
-                    consumed = confirm_modal || keys.cancel;
-                    if confirm_modal {
-                        self.notice = false;
-                        self.feedback.clear();
-                        self.held = -1;
-                    }
-                }
-            } else if keys.cancel {
+        if !blocked && !was_modal {
+            if keys.cancel {
                 action = -1;
                 consumed = true;
             } else {
@@ -973,7 +981,7 @@ impl Browser {
             c,
             &slots,
             p,
-            was_modal && !blocked && !consumed,
+            was_modal && !blocked,
             shortcut(confirm_modal, keys.cancel),
         );
         PreparedSaveBrowser { body, modal }.present(c, inspection);
@@ -1015,30 +1023,35 @@ impl Browser {
         } else {
             [670., 38., 114., 504.]
         };
-        const SAVE: usize = 3;
-        const LOAD: usize = 4;
-        const THUMB: usize = 5;
-        const UP: usize = 6;
-        const DOWN: usize = 7;
+        const BACKDROP: u32 = 0;
+        const TOP_BAR: u32 = 1;
+        const BOTTOM_BAR: u32 = 2;
+        const SAVE: u32 = 3;
+        const LOAD: u32 = 4;
+        const THUMB: u32 = 5;
+        const UP: u32 = 6;
+        const DOWN: u32 = 7;
         let uy = if standalone { 62. } else { 38. };
         let dy = if standalone { 527. } else { 503. };
         let bar_y = if standalone { 46. } else { 23. };
         let mut chrome = BrowserLayer::layout(&mut self.trees.chrome, || {
             [
-                ("Save browser backdrop", backdrop, false),
-                ("Top bar", [40. + dx, bar_y, 584., 18.], false),
-                ("Bottom bar", [41. + dx, bottom, 583., 35.], false),
-                ("Save tab", [146., 5., 119., 32.], true),
-                ("Load tab", [398., 5., 119., 32.], true),
-                ("Scroll thumb", [634. + dx, uy + 28., 26., 28.], true),
-                ("Scroll up", [634. + dx, uy, 25., 28.], true),
-                ("Scroll down", [634. + dx, dy, 25., 28.], true),
+                (BACKDROP, "Save browser backdrop", backdrop, false),
+                (TOP_BAR, "Top bar", [40. + dx, bar_y, 584., 18.], false),
+                (
+                    BOTTOM_BAR,
+                    "Bottom bar",
+                    [41. + dx, bottom, 583., 35.],
+                    false,
+                ),
+                (SAVE, "Save tab", [146., 5., 119., 32.], true),
+                (LOAD, "Load tab", [398., 5., 119., 32.], true),
+                (THUMB, "Scroll thumb", [634. + dx, uy + 28., 26., 28.], true),
+                (UP, "Scroll up", [634. + dx, uy, 25., 28.], true),
+                (DOWN, "Scroll down", [634. + dx, dy, 25., 28.], true),
             ]
         });
-        let tree = Rc::make_mut(chrome.tree.as_mut().unwrap());
-        tree.roots_mut()[SAVE].set_visible(!standalone);
-        tree.roots_mut()[LOAD].set_visible(!standalone);
-        chrome.record(c, |c, [x, y, w, h]| {
+        chrome.record(BACKDROP, c, |c, [x, y, w, h]| {
             c.blit(
                 if standalone {
                     "ui/Menu/JDHY/background.tga"
@@ -1051,15 +1064,18 @@ impl Browser {
                 h,
             );
         });
-        chrome.record(c, |c, [x, y, w, h]| {
+        chrome.record(TOP_BAR, c, |c, [x, y, w, h]| {
             c.blit(&format!("{ROOT}TopBar.tga"), x, y, w, h);
         });
-        chrome.record(c, |c, [x, y, w, h]| {
+        chrome.record(BOTTOM_BAR, c, |c, [x, y, w, h]| {
             c.blit(&format!("{ROOT}BottomBar.tga"), x, y, w, h);
         });
         for (id, asset, selected) in [(SAVE, "Save", self.saving), (LOAD, "Load", !self.saving)] {
+            let node = chrome.node_mut(id);
+            node.set_visible(!standalone);
+            node.set_selected(!standalone && selected);
             let over = interactive && chrome.over(id, p);
-            chrome.record(c, |c, [x, y, w, h]| {
+            chrome.record(id, c, |c, [x, y, w, h]| {
                 if !standalone {
                     let suffix = if selected {
                         "on"
@@ -1094,9 +1110,7 @@ impl Browser {
         let thumb_top =
             |value| (track_top + f64::from(if ratio > 0. { value / ratio } else { 0. })).trunc();
         let initial_thumb_top = thumb_top(self.scroll_value);
-        Rc::make_mut(chrome.tree.as_mut().unwrap()).roots_mut()[THUMB]
-            .rect
-            .y = initial_thumb_top as f32;
+        chrome.node_mut(THUMB).rect.y = initial_thumb_top as f32;
         let thumb_press = p.press && chrome.over(THUMB, p);
         let routed = Pointer {
             press: p.press && (!thumb_press || self.click_cycle == 1),
@@ -1104,9 +1118,9 @@ impl Browser {
         };
         for event in chrome.advance(c, routed, interactive) {
             if let UiEvent::Clicked { id, .. } = event {
-                match id as usize {
+                match id {
                     SAVE | LOAD => {
-                        self.saving = id as usize == SAVE;
+                        self.saving = id == SAVE;
                         self.feedback.clear();
                     }
                     UP => self.scroll_rows(-1),
@@ -1120,7 +1134,7 @@ impl Browser {
             .frame
             .as_ref()
             .unwrap()
-            .root_control_state(&chrome.tree.as_ref().unwrap().roots()[THUMB])
+            .root_control_state(chrome.tree.as_ref().unwrap().node(THUMB).unwrap())
             .pressed;
         if dragging && p.down {
             if thumb_press {
@@ -1128,10 +1142,8 @@ impl Browser {
             }
             self.drag_scroll(((p.y - track_top - self.scroll_grab) as f32) * ratio);
         }
-        Rc::make_mut(chrome.tree.as_mut().unwrap()).roots_mut()[THUMB]
-            .rect
-            .y = thumb_top(self.scroll_value) as f32;
-        chrome.record(c, |c, [x, y, w, h]| {
+        chrome.node_mut(THUMB).rect.y = thumb_top(self.scroll_value) as f32;
+        chrome.record(THUMB, c, |c, [x, y, w, h]| {
             c.blit(&format!("{ROOT}hdt.tga"), x, y, w, h)
         });
         let tree = self.trees.bind_rows(
@@ -1153,7 +1165,7 @@ impl Browser {
         }
         for (id, asset) in [(UP, "pgup"), (DOWN, "pgdw")] {
             let over = interactive && chrome.over(id, p);
-            chrome.record(c, |c, [x, y, w, h]| {
+            chrome.record(id, c, |c, [x, y, w, h]| {
                 c.blit(
                     &format!("{ROOT}{asset}{}.tga", variant(over, p.down)),
                     x,
@@ -1171,7 +1183,7 @@ impl Browser {
             if slot == self.selected {
                 rows.selected = Some(row as u32);
             }
-            rows.record(c, |c, [x, y, ..]| {
+            rows.record(row as u32, c, |c, [x, y, ..]| {
                 if !visible {
                     return;
                 }
@@ -1242,20 +1254,25 @@ impl Browser {
         } else {
             self.feedback.clone()
         };
+        const FEEDBACK: u32 = 0;
+        const RETURN: u32 = 1;
         let mut footer = BrowserLayer::layout(&mut self.trees.footer, || {
             [
                 (
+                    FEEDBACK,
                     "Slot range or feedback",
                     [140. + dx, bottom + 7., 484., 18.],
                     false,
                 ),
-                ("Return", [745., 537., 56., 63.], true),
+                (RETURN, "Return", [745., 537., 56., 63.], true),
             ]
         });
-        Rc::make_mut(footer.tree.as_mut().unwrap()).roots_mut()[1].set_visible(standalone);
-        footer.record(c, |c, [x, y, ..]| c.system_text(x, y, &feedback, false));
-        let back = standalone && interactive && footer.over(1, p);
-        footer.record(c, |c, [x, y, w, h]| {
+        footer.node_mut(RETURN).set_visible(standalone);
+        footer.record(FEEDBACK, c, |c, [x, y, ..]| {
+            c.system_text(x, y, &feedback, false)
+        });
+        let back = standalone && interactive && footer.over(RETURN, p);
+        footer.record(RETURN, c, |c, [x, y, w, h]| {
             if standalone {
                 c.blit(
                     &format!("ui/Menu/Sub_Exit{}.tga", variant(back, p.down)),
@@ -1267,7 +1284,7 @@ impl Browser {
             }
         });
         if standalone {
-            if footer.click(c, p, interactive, 1) {
+            if footer.click(c, p, interactive, RETURN) {
                 cues.push(SaveBrowserSound::Select);
                 action = -1;
             }
@@ -1292,15 +1309,23 @@ impl Browser {
         key: Option<bool>,
     ) -> (Option<PreparedBrowserModal<'_>>, Option<ModalCommand>) {
         if self.notice {
+            const BACKGROUND: u32 = 0;
+            const ACKNOWLEDGE: u32 = 1;
+            const MESSAGE: u32 = 2;
             let mut notice = BrowserLayer::layout(&mut self.trees.notice, || {
                 [
-                    ("Notice background", [250., 200., 308., 109.], false),
-                    ("Acknowledge", [359., 277., 90., 26.], true),
-                    ("Notice message", [256., 206., 296., 65.], false),
+                    (
+                        BACKGROUND,
+                        "Notice background",
+                        [250., 200., 308., 109.],
+                        false,
+                    ),
+                    (ACKNOWLEDGE, "Acknowledge", [359., 277., 90., 26.], true),
+                    (MESSAGE, "Notice message", [256., 206., 296., 65.], false),
                 ]
             });
-            let over = notice.over(1, p);
-            notice.record(c, |c, [x, y, w, h]| {
+            let over = notice.over(ACKNOWLEDGE, p);
+            notice.record(BACKGROUND, c, |c, [x, y, w, h]| {
                 c.blit(
                     "ui/GameMainUI/MUIDialog/Normal/DlgBackground.tga",
                     x,
@@ -1309,7 +1334,7 @@ impl Browser {
                     h,
                 )
             });
-            notice.record(c, |c, [x, y, w, h]| {
+            notice.record(ACKNOWLEDGE, c, |c, [x, y, w, h]| {
                 c.blit(
                     &format!(
                         "ui/GameMainUI/MUIDialog/Normal/Yes{}.tga",
@@ -1321,7 +1346,7 @@ impl Browser {
                     h,
                 )
             });
-            notice.record(c, |c, [x, y, ..]| {
+            notice.record(MESSAGE, c, |c, [x, y, ..]| {
                 c.text(
                     x,
                     y,
@@ -1330,12 +1355,14 @@ impl Browser {
                     &format!("\n        {}", self.feedback),
                 )
             });
+            let pointer_ready = ready && key.is_none();
             let clicked = if self.pal3 {
-                notice.click(c, p, ready, 1)
+                notice.click(c, p, pointer_ready, ACKNOWLEDGE)
             } else {
-                ready && p.button(&mut self.held, 108, over)
+                pointer_ready && p.button(&mut self.held, 108, over)
             };
-            let command = clicked.then_some(ModalCommand::DismissNotice);
+            let command =
+                (clicked || (ready && key == Some(true))).then_some(ModalCommand::DismissNotice);
             (
                 Some(PreparedBrowserModal::Notice(
                     notice.prepare(c, &mut self.trees.notice),
@@ -1813,6 +1840,136 @@ mod tests {
         assert_eq!(Rc::as_ptr(&body.rows.tree), identity);
         assert_eq!(browser.selected, 1);
         assert_eq!(cues, [SaveBrowserSound::Select]);
+    }
+
+    #[test]
+    fn retained_ui_acceptance_pal3_records_paint_by_node_id() {
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(800, 600);
+        let canvas = Canvas::fitted(&ui, None).unwrap();
+        let mut cache = None;
+        let mut layer = BrowserLayer::layout(&mut cache, || {
+            [
+                (7, "First", [20., 40., 10., 10.], false),
+                (3, "Second", [80., 40., 10., 10.], false),
+            ]
+        });
+        layer.record(3, &canvas, |c, [x, y, w, h]| {
+            c.fill([x, y, x + w, y + h], [0., 1., 0., 1.]);
+        });
+        layer.record(7, &canvas, |c, [x, y, w, h]| {
+            c.fill([x, y, x + w, y + h], [1., 0., 0., 1.]);
+        });
+        layer.prepare(&canvas, &mut cache).present(
+            &canvas,
+            &mut None,
+            (1, "Reordered recording", false),
+        );
+        let fills: Vec<_> = recorder
+            .calls
+            .borrow()
+            .iter()
+            .filter_map(|call| match call {
+                UiCall::FillRect { x0, r, g, .. } => Some((*x0, *r, *g)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fills, [(20., 1., 0.), (80., 0., 1.)]);
+    }
+
+    #[test]
+    fn retained_ui_acceptance_pal3_inspection_tracks_save_load_tab_selection() {
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(800, 600);
+        let canvas = Canvas::fitted(&ui, None).unwrap();
+        let mut browser = Browser::default();
+        browser.begin(ComRc::from_object(Slots(36, 1)), true);
+        let frame = |browser: &mut Browser, standalone, press, release| {
+            let mut inspection = Some(UiInspectionCollector::new(
+                UiScreenId(1),
+                1,
+                UiRect::new(0., 0., 800., 600.),
+                [1.; 2],
+            ));
+            let pointer = Pointer {
+                x: 450.,
+                y: 20.,
+                press,
+                release,
+                down: press,
+            };
+            assert_eq!(
+                browser.paint_frame(&canvas, standalone, pointer, false, &mut inspection),
+                0
+            );
+            let snapshot = inspection.unwrap().finish();
+            snapshot.layers[0].trees[0]
+                .nodes
+                .iter()
+                .filter(|node| node.selected && node.visible)
+                .map(|node| node.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(frame(&mut browser, false, true, false), ["Save tab"]);
+        assert_eq!(frame(&mut browser, false, false, true), ["Save tab"]);
+        assert!(!browser.saving);
+        assert_eq!(frame(&mut browser, false, false, false), ["Load tab"]);
+        assert!(frame(&mut browser, true, false, false).is_empty());
+    }
+
+    #[test]
+    fn retained_ui_acceptance_pal3_keyboard_dismissal_presents_the_outgoing_notice() {
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(800, 600);
+        let canvas = Canvas::fitted(&ui, None).unwrap();
+        let mut browser = Browser::default();
+        browser.begin(ComRc::from_object(Slots(36, 1)), false);
+        assert_eq!(browser.activate(3), Some(SaveBrowserSound::Dialog));
+        let feedback = browser.feedback.clone();
+        let frame = |browser: &mut Browser, blocked| {
+            let mut inspection = Some(UiInspectionCollector::new(
+                UiScreenId(1),
+                1,
+                UiRect::new(0., 0., 800., 600.),
+                [1.; 2],
+            ));
+            let pointer = Pointer {
+                x: 40.,
+                y: 80.,
+                press: false,
+                release: false,
+                down: false,
+            };
+            assert_eq!(
+                browser.paint_frame(&canvas, false, pointer, blocked, &mut inspection),
+                0
+            );
+            inspection.unwrap().finish()
+        };
+        browser.keys.cancel = true;
+        frame(&mut browser, false);
+        assert!(browser.notice, "Escape leaves the notice open");
+        browser.keys.confirm = true;
+        frame(&mut browser, true);
+        assert!(browser.notice, "blocked Enter cannot dismiss the notice");
+        recorder.calls.borrow_mut().clear();
+        browser.keys.confirm = true;
+        let outgoing = frame(&mut browser, false);
+        assert!(outgoing.layers.last().unwrap().modal);
+        assert_eq!(outgoing.layers.last().unwrap().name, "Save notice");
+        assert!(
+            outgoing
+                .pick([40., 80.], UiInspectionSpace::Screen)
+                .is_none()
+        );
+        assert!(recorder.calls.borrow().iter().any(
+            |call| matches!(call, UiCall::TextAt { size: Some(18.), s, .. } if s.contains(&feedback))
+        ));
+        assert!(!browser.is_modal());
+        assert!(browser.feedback.is_empty());
+        let next = frame(&mut browser, false);
+        assert!(next.layers.iter().all(|layer| !layer.modal));
+        assert!(next.pick([40., 80.], UiInspectionSpace::Screen).is_some());
     }
 
     #[test]
