@@ -16,10 +16,11 @@ use fileformats::{
     rwbs::{clump::Clump, extension::Extension, frame::Frame, read_dff},
     swd5::{
         atp::{AtpEntry, AtpEntryData4, AtpFile},
-        fld::Fld,
+        fld::{Fld, FldStaticModel},
+        flf::FieldFog,
         gll::GllFile,
         gui::GuiLayout,
-        map::Map,
+        map::{Map, MapModel},
         mapsdat::{MapData, MapsData},
         msk::MskFile,
     },
@@ -28,9 +29,9 @@ use mini_fs::{MiniFs, StoreExt};
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene},
     components::mesh::skinned_mesh::AnimKeyFrame,
-    math::Vec3,
+    math::{Quaternion, Transform, Vec3},
     rendering::{ComponentFactory, ResolvedTexture, Sprite, TextureDef, TextureStore},
-    scene::CoreScene,
+    scene::{CoreScene, Fog},
     utils::SeekRead,
 };
 
@@ -57,7 +58,7 @@ pub struct AssetLoader {
     game: GameType,
     vfs: Rc<MiniFs>,
     component_factory: Rc<dyn ComponentFactory>,
-    index: Vec<Option<AtpEntry>>,
+    index: HashMap<i32, AtpEntry>,
     hair_index: Vec<Option<AtpEntry>>,
     face_index: Vec<Option<AtpEntry>>,
     maps: Vec<MapData>,
@@ -157,28 +158,56 @@ impl AssetLoader {
         ))
     }
 
-    pub fn load_scene_dff(
-        &self,
-        model_name: &str,
-        translation: [f32; 3],
-    ) -> anyhow::Result<ComRc<IScene>> {
-        let path = format!("/Map/{}", model_name);
-        println!("loading scene: {}", path);
-
-        let dff = self.load_swd_dff(&path, model_name.to_string())?;
-        let [x, y, z] = translation;
-        dff.transform().borrow_mut().translate(&Vec3::new(x, y, z));
-
+    pub fn load_map_scene(&self, map: &Map) -> anyhow::Result<ComRc<IScene>> {
         let scene = CoreScene::create();
-        scene.add_entity(dff);
+        for model in &map.models {
+            let name = model.model_file.to_string();
+            let path = format!("/Map/{name}");
+            log::debug!("Loading map model: {path}");
+            let dff = match self.load_swd_dff(&path, name) {
+                Ok(dff) => dff,
+                Err(error) => {
+                    log::warn!("Failed to load map model {path}: {error:#}");
+                    continue;
+                }
+            };
+            dff.transform()
+                .borrow_mut()
+                .set_matrix(map_model_transform(model, self.game).matrix().clone());
+            scene.add_entity(dff);
+        }
         Ok(scene)
     }
 
     fn atp_entry(&self, id: i32) -> Option<&AtpEntry> {
-        if id <= 0 {
-            return None;
+        self.index.get(&id)
+    }
+
+    pub(super) fn add_static_field_models(&self, scene: &ComRc<IScene>, fld: &Fld) {
+        if self.game != GameType::SWD5 {
+            return;
         }
-        self.index.get((id - 1) as usize)?.as_ref()
+        for (i, model) in fld.contents.static_models.iter().enumerate() {
+            let id = model.resource_id;
+            let Some(entry) = self.atp_entry(id) else {
+                log::warn!("Missing ATP resource {id} for static field model");
+                continue;
+            };
+            if !matches!(entry.data4, Some(AtpEntryData4::Data1(_))) {
+                continue;
+            }
+            let name = format!("field_model_{i}_{id}");
+            match self.load_atp_dff(entry, name) {
+                Ok(entity) => {
+                    entity
+                        .transform()
+                        .borrow_mut()
+                        .set_matrix(static_field_model_transform(model).matrix().clone());
+                    scene.add_entity(entity);
+                }
+                Err(error) => log::warn!("Failed to load static field model {id}: {error:#}"),
+            }
+        }
     }
 
     pub fn load_role_name(&self, role_id: i32) -> Option<String> {
@@ -569,6 +598,31 @@ impl AssetLoader {
         Ok(map)
     }
 
+    pub fn load_field_fog(&self, map_id: i32, camera_far: f32) -> Option<Fog> {
+        if self.game != GameType::SWD5 {
+            return None;
+        }
+        let map = self.maps.iter().find(|map| map.id as i32 == map_id)?;
+        if !map.fog_enabled() {
+            return None;
+        }
+        let name = Path::new(&map.file_name).with_extension("flf");
+        let path = format!("/Map/{}", name.display());
+        let fog = self
+            .vfs
+            .read_to_end(&path)
+            .map_err(anyhow::Error::from)
+            .and_then(|bytes| FieldFog::read(&mut Cursor::new(bytes)))
+            .and_then(|fog| field_fog_at_far_plane(fog, camera_far));
+        match fog {
+            Ok(fog) => Some(fog),
+            Err(error) => {
+                log::warn!("Failed to load field fog {path}: {error:#}");
+                None
+            }
+        }
+    }
+
     pub fn load_msk(&self, map_id: i32) -> Option<MskFile> {
         let map = self.maps.iter().find(|m| m.id as i32 == map_id)?;
         let msk_name = Path::new(&map.file_name).with_extension("msk");
@@ -592,8 +646,8 @@ impl AssetLoader {
         }
     }
 
-    pub fn load_index(vfs: &MiniFs) -> anyhow::Result<Vec<Option<AtpEntry>>> {
-        let mut entries = vec![];
+    fn load_index(vfs: &MiniFs) -> anyhow::Result<HashMap<i32, AtpEntry>> {
+        let mut entries = HashMap::new();
         for i in 1..99 {
             let path = format!("/ACT/{:0>8}.atp", i);
             if vfs.open(&path).is_err() {
@@ -602,7 +656,21 @@ impl AssetLoader {
 
             let content = vfs.read_to_end(&path)?;
             let atp = AtpFile::read(&content).with_context(|| format!("parsing {path}"))?;
-            entries.extend(atp.files);
+            let first = atp
+                .header
+                .first_resource_id()
+                .with_context(|| format!("missing starting ATP resource ID in {path}"))?;
+            for (offset, entry) in atp.files.into_iter().enumerate() {
+                if let Some(entry) = entry {
+                    let id = first
+                        .checked_add(i32::try_from(offset)?)
+                        .with_context(|| format!("ATP resource ID overflow in {path}"))?;
+                    anyhow::ensure!(
+                        entries.insert(id, entry).is_none(),
+                        "duplicate ATP resource ID {id} in {path}"
+                    );
+                }
+            }
         }
 
         Ok(entries)
@@ -737,6 +805,42 @@ fn extract_file_name(path: &str) -> Option<&str> {
     path.rsplit(['\\', '/']).next().filter(|s| !s.is_empty())
 }
 
+fn static_field_model_transform(model: &FldStaticModel) -> Transform {
+    let [x, y, z] = model.position;
+    let [sx, sy, sz] = model.scale_percent.map(|percent| percent * 0.01);
+    let mut transform = Transform::new();
+    // RenderWare rebuilds the X/Y basis, then restores scale and translation.
+    transform
+        .rotate_axis_angle(&Vec3::new(1., 0., 0.), model.pitch_deg.to_radians())
+        .rotate_axis_angle(&Vec3::UP, model.yaw_deg.to_radians())
+        .scale_local(&Vec3::new(sx, sy, sz))
+        .set_position(&Vec3::new(x, y, z));
+    transform
+}
+
+fn field_fog_at_far_plane(fog: FieldFog, camera_far: f32) -> anyhow::Result<Fog> {
+    let start = fog.start.min(camera_far * 0.5);
+    let end = fog.end.min(camera_far);
+    anyhow::ensure!(start < end, "invalid field fog range {start}..{end}");
+    Ok(Fog::new(fog.rgb.map(|c| f32::from(c) / 255.), start, end))
+}
+
+fn map_model_transform(model: &MapModel, game: GameType) -> Transform {
+    let mut transform = Transform::new();
+    if game == GameType::SWD5 {
+        let [x, y, z, w] = model.rotation;
+        // The retail matrix stores the transposed quaternion basis in RW right/up/at.
+        transform
+            .scale(&Vec3::new(model.scale, model.scale, model.scale))
+            .rotate_quaternion(&Quaternion::new(-x, -y, -z, w));
+    }
+    if matches!(game, GameType::SWD5 | GameType::SWDCF) {
+        let [x, y, z] = model.translation;
+        transform.set_position(&Vec3::new(x, y, z));
+    }
+    transform
+}
+
 fn decode_gll_string(raw: &[u8]) -> String {
     // SWDHC GLL string records end with `%Q\xff\xff` (4-byte control trailer).
     let trimmed = raw
@@ -754,6 +858,151 @@ fn decode_gll_string(raw: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_field_model_uses_local_percent_scale_and_pitch_before_yaw() {
+        let model = FldStaticModel {
+            resource_id: 15001,
+            position: [80., -20., 103.],
+            scale_percent: [125., 50., 75.],
+            pitch_deg: 90.,
+            yaw_deg: 90.,
+        };
+        let transform = static_field_model_transform(&model);
+        let matrix = transform.matrix();
+        let expected = [
+            [0., 0.5, 0., 80.],
+            [0., 0., -0.75, -20.],
+            [-1.25, 0., 0., 103.],
+        ];
+        for (row, entries) in expected.iter().enumerate() {
+            for (col, value) in entries.iter().enumerate() {
+                assert!((matrix[row][col] - value).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "vita"))]
+    #[test]
+    #[ignore = "requires original SWD5 assets and Vulkan; set SWD5_ASSET_ROOT"]
+    fn stock_swd5_opening_places_static_field_models() {
+        use radiance::{comdef::ISceneExt, rendering::HeadlessSceneRenderer};
+
+        let root = std::env::var("SWD5_ASSET_ROOT").unwrap();
+        let mut renderer = HeadlessSceneRenderer::try_new(320, 240).unwrap();
+        let loader = AssetLoader::new(
+            renderer.factory(),
+            Rc::new(packfs::init_virtual_fs(root, None)),
+            GameType::SWD5,
+        );
+        let gateway = loader
+            .atp_dff_path(loader.atp_entry(22008).unwrap(), "gateway")
+            .unwrap();
+        assert!(gateway.to_ascii_lowercase().ends_with("/s5_gateway_01.dff"));
+
+        let scene = super::super::scene::Swd5Scene::load(&loader, 14036).unwrap();
+        let roots = scene.scene.root_entities();
+        assert_eq!(
+            roots
+                .iter()
+                .filter(|e| e.name().starts_with("field_model_"))
+                .count(),
+            5
+        );
+        let starstone = roots
+            .iter()
+            .find(|e| e.name() == "field_model_0_10327")
+            .unwrap();
+        assert!(!starstone.children().is_empty());
+        let transform = starstone.transform();
+        let transform = transform.borrow();
+        let p = transform.position();
+        assert_eq!([p.x, p.y, p.z], [307.17377, -86.20774, 172.09425]);
+        assert_eq!(transform.matrix()[0][0], 0.25);
+        drop(transform);
+
+        scene
+            .scene
+            .camera_mut()
+            .transform_mut()
+            .set_position(&Vec3::new(72.705475, 79.743515, 35.52578))
+            .look_at(&Vec3::new(213.5, -17.1, -2.2));
+        scene.scene.load();
+        scene.scene.update(0.);
+        let clear = [0., 0., 0., 1.];
+        let with_props = renderer.render_scene_rgba(&scene.scene, clear);
+        for root in &roots {
+            if root.name().starts_with("field_model_") {
+                root.set_visible(false);
+            }
+        }
+        let without_props = renderer.render_scene_rgba(&scene.scene, clear);
+        let changed_pixels = with_props
+            .chunks_exact(4)
+            .zip(without_props.chunks_exact(4))
+            .filter(|(with, without)| with != without)
+            .count();
+        assert!(
+            changed_pixels > 0,
+            "static scenery should draw at the opening camera pose"
+        );
+    }
+
+    #[test]
+    fn field_fog_clamps_start_and_end_independently() {
+        use radiance::scene::FogFalloff::Linear;
+
+        let at_far = |camera_far| {
+            field_fog_at_far_plane(
+                FieldFog {
+                    rgb: [255, 0, 51],
+                    start: 700.,
+                    end: 1500.,
+                },
+                camera_far,
+            )
+            .unwrap()
+        };
+        assert_eq!(at_far(1000.).color, [1., 0., 0.2]);
+        assert_eq!(
+            at_far(1000.).falloff,
+            Linear {
+                start: 500.,
+                end: 1000.,
+            }
+        );
+        assert_eq!(
+            at_far(2000.).falloff,
+            Linear {
+                start: 700.,
+                end: 1500.,
+            }
+        );
+    }
+
+    #[test]
+    fn swd5_map_placement_scales_and_rotates_before_translating() {
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        let model = MapModel {
+            translation: [40., 5., -20.],
+            rotation: [0., half, 0., half],
+            scale: 2.,
+            unknown3: 0,
+            unknown4: [0.; 6],
+            unknown5: 0,
+            model_file: fileformats::swd5::Sized32Big5String {
+                len: 0,
+                data: vec![],
+            },
+        };
+        let transform = map_model_transform(&model, GameType::SWD5);
+        let p = transform.position();
+        assert_eq!([p.x, p.y, p.z], model.translation);
+        let m = transform.matrix();
+        assert!(m[0][0].abs() < 1e-5);
+        assert!((m[2][0] - 2.).abs() < 1e-5);
+        assert!((m[0][2] + 2.).abs() < 1e-5);
+    }
 
     #[test]
     #[ignore = "requires original SWD5 assets; set SWD5_ASSET_ROOT"]

@@ -188,13 +188,8 @@ impl Swd5Scene {
         let fld = asset_loader.load_fld(map_id)?;
         let map = asset_loader.load_map(fld.map_file.to_string())?;
         let swdcf = asset_loader.game() == GameType::SWDCF;
-        let translation = if swdcf {
-            map.model_chunk.translation
-        } else {
-            [0.; 3]
-        };
-        let scene =
-            asset_loader.load_scene_dff(&map.model_chunk.model_file.to_string(), translation)?;
+        let scene = asset_loader.load_map_scene(&map)?;
+        asset_loader.add_static_field_models(&scene, &fld);
         let walkmesh = asset_loader.load_msk(map_id);
         {
             let mut camera = scene.camera_mut();
@@ -206,8 +201,13 @@ impl Swd5Scene {
                 camera.set_fov43(60_f32.to_radians());
             }
         }
+        if let Some(fog) = asset_loader.load_field_fog(map_id, scene.camera().far_clip()) {
+            let mut lighting = scene.lighting().clone();
+            lighting.fog = Some(fog);
+            scene.set_lighting(lighting);
+        }
 
-        Ok(Self::new(scene, fld.triggers, walkmesh))
+        Ok(Self::new(scene, fld.contents.triggers, walkmesh))
     }
 
     fn new(scene: ComRc<IScene>, triggers: Vec<FldTrigger>, walkmesh: Option<MskFile>) -> Self {

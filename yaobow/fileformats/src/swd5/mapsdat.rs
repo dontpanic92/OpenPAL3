@@ -45,6 +45,10 @@ pub struct MapData {
 }
 
 impl MapData {
+    pub fn fog_enabled(&self) -> bool {
+        self.unknown[0] != 0
+    }
+
     pub fn read(reader: &mut dyn SeekRead) -> anyhow::Result<Option<Self>> {
         let id = reader.read_i16::<LittleEndian>()?;
         if id == -1 {

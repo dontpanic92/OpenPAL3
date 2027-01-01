@@ -1,4 +1,4 @@
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek};
 
 use binrw::{BinRead, BinResult, BinWrite};
 
@@ -42,30 +42,38 @@ fn ly_within(dy: f32, hy: f32) -> bool {
 pub struct Fld {
     pub name: Sized32Big5String,
     pub map_file: Sized32Big5String,
-    #[br(parse_with = parse_fld_triggers)]
+    #[br(parse_with = parse_fld_contents)]
     #[bw(ignore)]
+    pub contents: FldContents,
+}
+
+#[derive(Debug, Default)]
+pub struct FldContents {
+    pub static_models: Vec<FldStaticModel>,
     pub triggers: Vec<FldTrigger>,
 }
 
-/// Parse the trailing SWDHC `.fld` trigger volumes after `name` and `map_file`.
-///
-/// Layout verified across all 194 SWDHC `.fld` files:
-/// - `f32` unknown, `u32` u1, `u32` u2, `u32` object_count
-/// - `object_count` object records, each with a `u32` type at byte offset +33:
-///   types 10 and 30 are 101 bytes; type 20 is 109 bytes.
-/// - `u32` extra_count (0), `u32` trigger_count
-/// - `trigger_count` × 100-byte trigger records:
-///   `pos: [f32; 3]`, `rotation_deg: f32`, `extents: [f32; 3]`,
-///   `reserved: [u32; 2]`, `script_name: [u8; 64]` (null-terminated).
-///
-/// Falls back to an empty list if a file ends early or uses an unrecognized
-/// older SWD5 object layout, so map loading never fails.
-fn parse_fld_triggers<R: Read + Seek>(
+#[derive(Debug, PartialEq)]
+pub struct FldStaticModel {
+    pub resource_id: i32,
+    pub position: [f32; 3],
+    pub scale_percent: [f32; 3],
+    pub pitch_deg: f32,
+    pub yaw_deg: f32,
+}
+
+fn parse_fld_contents<R: Read + Seek>(
     reader: &mut R,
     _endian: binrw::Endian,
     _args: (),
-) -> BinResult<Vec<FldTrigger>> {
-    Ok(try_parse_fld_triggers(reader).unwrap_or_default())
+) -> BinResult<FldContents> {
+    match try_parse_fld_contents(reader) {
+        Ok(contents) => Ok(contents),
+        Err(error) => {
+            log::warn!("Could not parse SWD field objects and triggers: {error:#}");
+            Ok(FldContents::default())
+        }
+    }
 }
 
 fn read_u32_le<R: Read>(r: &mut R) -> std::io::Result<u32> {
@@ -80,37 +88,64 @@ fn read_f32_le<R: Read>(r: &mut R) -> std::io::Result<f32> {
     Ok(f32::from_le_bytes(buf))
 }
 
-fn try_parse_fld_triggers<R: Read + Seek>(reader: &mut R) -> std::io::Result<Vec<FldTrigger>> {
+fn try_parse_fld_contents<R: Read + Seek>(reader: &mut R) -> anyhow::Result<FldContents> {
     let _f0 = read_f32_le(reader)?;
-    let _u1 = read_u32_le(reader)?;
-    let _u2 = read_u32_le(reader)?;
+    let gameplay_count = read_u32_le(reader)?;
+    let static_offset = u64::from(read_u32_le(reader)?);
     let object_count = read_u32_le(reader)?;
-    if object_count > 10_000 {
-        return Ok(Vec::new());
-    }
+    anyhow::ensure!(
+        object_count <= 10_000,
+        "invalid field object count {object_count}"
+    );
 
-    for _ in 0..object_count {
-        let mut head = [0u8; 37];
-        reader.read_exact(&mut head)?;
-        let obj_type = u32::from_le_bytes([head[33], head[34], head[35], head[36]]);
-        let remaining: i64 = match obj_type {
-            10 | 30 => 101 - 37,
-            20 => 109 - 37,
-            _ => return Ok(Vec::new()),
+    let mut contents = FldContents::default();
+    let mut valid_static_boundary = gameplay_count == 0;
+    for i in 0..object_count {
+        if i == gameplay_count && gameplay_count != 0 {
+            valid_static_boundary = reader.stream_position()? == static_offset;
+        }
+        let mut record = [0u8; 109];
+        reader.read_exact(&mut record[..37])?;
+        let u32_at =
+            |offset: usize| u32::from_le_bytes(record[offset..offset + 4].try_into().unwrap());
+        let kind = u32_at(33);
+        let resource_id = u32_at(0) as i32;
+        let length = match kind {
+            10 | 30 => 101,
+            20 => 109,
+            _ => anyhow::bail!("unsupported field object type {kind}"),
         };
-        reader.seek(SeekFrom::Current(remaining))?;
+        reader.read_exact(&mut record[37..length])?;
+        if kind == 10 && i >= gameplay_count && valid_static_boundary {
+            let f32_at =
+                |offset| f32::from_le_bytes(record[offset..offset + 4].try_into().unwrap());
+            contents.static_models.push(FldStaticModel {
+                resource_id,
+                position: [f32_at(89), f32_at(93), f32_at(97)],
+                scale_percent: [f32_at(61), f32_at(65), f32_at(69)],
+                pitch_deg: f32_at(73),
+                yaw_deg: f32_at(77),
+            });
+        }
+    }
+    if gameplay_count > object_count || (gameplay_count < object_count && !valid_static_boundary) {
+        log::warn!(
+            "Invalid static model boundary in SWD field: {gameplay_count} at {static_offset}"
+        );
     }
 
     let extra_count = read_u32_le(reader)?;
     if extra_count != 0 {
-        return Ok(Vec::new());
+        log::warn!("Unsupported SWD field extra record count {extra_count}; skipping triggers");
+        return Ok(contents);
     }
     let trigger_count = read_u32_le(reader)?;
     if trigger_count > 2_000 {
-        return Ok(Vec::new());
+        log::warn!("Invalid SWD field trigger count {trigger_count}");
+        return Ok(contents);
     }
 
-    let mut triggers = Vec::with_capacity(trigger_count as usize);
+    contents.triggers.reserve(trigger_count as usize);
     for _ in 0..trigger_count {
         let px = read_f32_le(reader)?;
         let py = read_f32_le(reader)?;
@@ -136,7 +171,7 @@ fn try_parse_fld_triggers<R: Read + Seek>(reader: &mut R) -> std::io::Result<Vec
         let script_name = decoded.trim().to_string();
 
         if !script_name.is_empty() {
-            triggers.push(FldTrigger {
+            contents.triggers.push(FldTrigger {
                 position: [px, py, pz],
                 rotation_deg,
                 extents: [ex, ey, ez],
@@ -145,7 +180,7 @@ fn try_parse_fld_triggers<R: Read + Seek>(reader: &mut R) -> std::io::Result<Vec
         }
     }
 
-    Ok(triggers)
+    Ok(contents)
 }
 
 #[cfg(test)]
@@ -162,14 +197,15 @@ mod tests {
     }
 
     #[test]
-    fn parses_fld_triggers_after_mixed_object_types() {
+    fn separates_static_models_from_gameplay_objects_and_reads_triggers() {
         let mut buf = Vec::new();
         push_s32(&mut buf, "SuSwd_7");
         push_s32(&mut buf, "S5a_02b.map");
         buf.extend_from_slice(&0.75f32.to_le_bytes());
         buf.extend_from_slice(&1u32.to_le_bytes());
-        buf.extend_from_slice(&144u32.to_le_bytes());
-        buf.extend_from_slice(&2u32.to_le_bytes()); // 2 objects
+        let static_offset = (buf.len() + 8 + 101) as u32;
+        buf.extend_from_slice(&static_offset.to_le_bytes());
+        buf.extend_from_slice(&3u32.to_le_bytes());
 
         // Object 0: type 10 (101 bytes)
         let mut obj0 = vec![0u8; 101];
@@ -180,6 +216,24 @@ mod tests {
         let mut obj1 = vec![0u8; 109];
         obj1[33..37].copy_from_slice(&20u32.to_le_bytes());
         buf.extend_from_slice(&obj1);
+
+        let mut obj2 = [0u8; 101];
+        obj2[..4].copy_from_slice(&15001i32.to_le_bytes());
+        obj2[33..37].copy_from_slice(&10u32.to_le_bytes());
+        for (offset, value) in [
+            (49, 999.),
+            (61, 125.),
+            (65, 50.),
+            (69, 75.),
+            (73, 15.),
+            (77, 90.),
+            (89, 80.),
+            (93, -20.),
+            (97, 103.),
+        ] {
+            obj2[offset..offset + 4].copy_from_slice(&f32::to_le_bytes(value));
+        }
+        buf.extend_from_slice(&obj2);
 
         // extra_count = 0, trigger_count = 1
         buf.extend_from_slice(&0u32.to_le_bytes());
@@ -204,9 +258,20 @@ mod tests {
             fld.map_file.to_string().trim_end_matches('\0'),
             "S5a_02b.map"
         );
-        assert_eq!(fld.triggers.len(), 1);
-        assert_eq!(fld.triggers[0].script_name, "Transfer1501");
-        assert!(fld.triggers[0].contains_point([105.0, -6.0, 195.0]));
-        assert!(!fld.triggers[0].contains_point([115.0, -6.0, 200.0]));
+        assert_eq!(
+            fld.contents.static_models,
+            [FldStaticModel {
+                resource_id: 15001,
+                position: [80., -20., 103.],
+                scale_percent: [125., 50., 75.],
+                pitch_deg: 15.,
+                yaw_deg: 90.,
+            }]
+        );
+        assert_eq!(fld.contents.triggers.len(), 1);
+        let trigger = &fld.contents.triggers[0];
+        assert_eq!(trigger.script_name, "Transfer1501");
+        assert!(trigger.contains_point([105.0, -6.0, 195.0]));
+        assert!(!trigger.contains_point([115.0, -6.0, 200.0]));
     }
 }

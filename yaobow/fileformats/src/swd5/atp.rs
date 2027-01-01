@@ -63,6 +63,13 @@ impl AtpHeader {
             })
             .unwrap_or(0)
     }
+
+    pub fn first_resource_id(&self) -> Option<i32> {
+        match self.items.get(&1) {
+            Some(AtpHeaderItem::Dword(id)) => i32::try_from(*id).ok().filter(|id| *id > 0),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug)]

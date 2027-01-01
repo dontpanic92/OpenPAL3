@@ -9140,7 +9140,34 @@ advance while `dialog.open` is true. `script_running` can be false between
 Lua coroutine resumes; it does not by itself indicate that the cutscene
 has finished. Check the end-of-cutscene mission prompt and verify that
 the player's position responds to movement afterward. The native SWD5
-title menu, map props, and collision parity are outside this opening support.
+title menu, interactive props, and collision parity are outside this opening support.
+
+The SWD5 retail `TERRAFORM` loader reads a model count after the texture and
+terrain streams (`0x51fc30`). It reads each clump's position, quaternion,
+uniform scale, and filename (`0x51eb90`) and composes the placement onto the
+clump (`0x51f010`). Yaobow loads the full list and applies those transforms
+for SWD5; it does not bake an offset for the opening map. This covers the
+ground and scenery authored as map DFFs, not the separate terrain stream
+(`0x54c290`).
+
+SWD5's `.fld` header also gives the count of gameplay-owned records and the
+offset of the following scenery records. The native field loader skips the
+gameplay prefix before loading scenery (`0x4227cb`), so the scene does not
+instantiate scripted actors, traps, or effects a second time. Yaobow loads
+the type-10 DFF placements in the scenery suffix using ATP resources and
+the authored final position, pitch, yaw, and percent scale (`0x41ab40`,
+`0x41af50`, `0x4229fa`). ATP lookup uses the starting resource ID in each
+archive header; missing archives do not shift later IDs. Gameplay objects,
+non-DFF scenery, and other static prop behavior such as lighting, motion
+and collision are not covered by this pass.
+
+SWD5 field distance fog uses the first word after the map ID in `MAPS.DAT`
+as the enable flag (`0x40ff8f`, `0x422175`). The companion `FL2` `.flf` stores
+the fog color in RGB byte order at `0x28` and absolute start/end distances
+at `0xfc` and `0x100` (`0x4223c0`). The native renderer caps the start at
+half the camera far plane and the end at the far plane (`0x4f4291`).
+Yaobow applies those clamps against its active camera. This does not change
+the camera clip plane, other field lighting, or SWDHC/SWDCF's `FL3` setup.
 
 #### SWD opening prompt text
 
