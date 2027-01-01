@@ -1,6 +1,7 @@
 use crosscom::ComRc;
 use radiance::ui::{
-    CaptionStyle, ControlKind, UiEvent, UiNode, UiPointer, UiRect, UiSurface, UiTree,
+    CaptionStyle, ControlKind, UiEvent, UiLayerInspection, UiNode, UiPointer, UiRect, UiSurface,
+    UiTree, UiTreeId,
 };
 use radiance_scripting::comdef::services::ISprite;
 
@@ -133,8 +134,20 @@ impl ConfirmationDialog {
         pointer: Pointer,
         input: ConfirmationInput,
     ) -> Option<bool> {
+        self.standard_inspected(canvas, font, text, pointer, input, None)
+    }
+
+    pub fn standard_inspected(
+        &mut self,
+        canvas: &Canvas,
+        font: Option<&SaveFont>,
+        text: &str,
+        pointer: Pointer,
+        input: ConfirmationInput,
+        inspection: Option<&mut UiLayerInspection>,
+    ) -> Option<bool> {
         let inset = if font.is_some() { 8. } else { 6. };
-        self.render(
+        self.render_inspected(
             canvas,
             font,
             ConfirmationLayout {
@@ -149,6 +162,7 @@ impl ConfirmationDialog {
             pointer,
             input,
             || ConfirmationArt::load(|path| canvas.atlas.and_then(|atlas| atlas.sprite(path))),
+            inspection,
         )
     }
 
@@ -159,8 +173,22 @@ impl ConfirmationDialog {
         layout: ConfirmationLayout,
         text: &str,
         pointer: Pointer,
+        input: ConfirmationInput,
+        load: impl FnOnce() -> ConfirmationArt,
+    ) -> Option<bool> {
+        self.render_inspected(canvas, font, layout, text, pointer, input, load, None)
+    }
+
+    fn render_inspected(
+        &mut self,
+        canvas: &Canvas,
+        font: Option<&SaveFont>,
+        layout: ConfirmationLayout,
+        text: &str,
+        pointer: Pointer,
         ConfirmationInput(pointer_active, key): ConfirmationInput,
         load: impl FnOnce() -> ConfirmationArt,
+        mut inspection: Option<&mut UiLayerInspection>,
     ) -> Option<bool> {
         let (tree, _) = self.0.get_or_insert_with(|| {
             let art = load();
@@ -189,8 +217,19 @@ impl ConfirmationDialog {
         let clip = UiRect::new(origin[0], origin[1], 800. * scale, 600. * scale);
         let mut answer = None;
         surface.clip_rect(clip, &mut || {
-            answer = pick_button(tree, surface, origin, scale, pointer, key.map(answer_id))
-                .map(|id| id == YES);
+            let (frame, events) =
+                tree.update_frame(surface, origin, [scale; 2], pointer, key.map(answer_id));
+            for event in &events {
+                if let UiEvent::SoundRequested { sound_id } = event {
+                    surface.play_sound(*sound_id);
+                }
+            }
+            if let Some(layer) = inspection.take() {
+                layer.present_tree(UiTreeId(1), surface, tree, &frame, None);
+            } else {
+                tree.paint_frame(surface, &frame);
+            }
+            answer = clicked_button(events).map(|id| id == YES);
         });
         if answer.is_some() {
             tree.reset_pointer();
@@ -211,12 +250,14 @@ pub(super) fn pick_button(
     pointer: UiPointer,
     activate: Option<u32>,
 ) -> Option<u32> {
-    tree.render_with_button_activation(surface, origin, scale, pointer, activate)
-        .into_iter()
-        .find_map(|event| match event {
-            UiEvent::Clicked { id, .. } => Some(id),
-            _ => None,
-        })
+    clicked_button(tree.render_with_button_activation(surface, origin, scale, pointer, activate))
+}
+
+fn clicked_button(events: Vec<UiEvent>) -> Option<u32> {
+    events.into_iter().find_map(|event| match event {
+        UiEvent::Clicked { id, .. } => Some(id),
+        _ => None,
+    })
 }
 
 fn rect([x, y, right, bottom]: [f64; 4], [ox, oy]: [f64; 2]) -> UiRect {

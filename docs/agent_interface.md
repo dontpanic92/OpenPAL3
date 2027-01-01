@@ -1251,6 +1251,13 @@ PAL3 keeps its in-game Save/Load modes; PAL3A has separate Save, Load, and
 Delete buttons in System and only Load and Delete at the title screen.
 PAL3A's last slot (99) is reserved and cannot be changed through the browser.
 
+For local PAL3 UI debugging, launch with `YAOBOW_UI_INSPECTOR=1` and open
+title-screen **Load** or in-game **System → Save/Load**. The inspector shows
+the browser artwork, visible slots, and active save/load prompt or notice.
+**Pick widget** consumes the left-button gesture through release. A prompt
+blocks picks on the browser behind it. This does not require the agent
+server and does not inspect the surrounding System controls or PAL3A browser.
+
 `HY_Mode` (88) now retains the raw mode across save/load and applies native
 role-5 side effects in both titles: mode 0 clears presence and movement, mode 1
 sets presence 1 and movement 10 with texture `109` (PAL3) or `106` (PAL3A),

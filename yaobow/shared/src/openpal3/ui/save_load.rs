@@ -1,15 +1,80 @@
 use std::rc::Rc;
 
 use crosscom::ComRc;
-use radiance::input::Key;
-use radiance_scripting::comdef::services::IInputService;
+use radiance::{
+    input::Key,
+    ui::{
+        ControlKind, UiInspectionCollector, UiInspectionSpace, UiInspector, UiLayerId, UiNode,
+        UiPaintContext, UiRect, UiScreenId, UiSurface, UiTree, UiTreeId,
+    },
+};
+use radiance_scripting::{
+    comdef::services::IInputService,
+    services::ui_host::{ui_framebuffer_scale, with_ui_frame},
+};
 
-use super::canvas::{Canvas, Pointer, two, variant};
+use super::canvas::{Canvas, Pointer, RecordedPaint, two, variant};
 use super::confirmation::{ConfirmationDialog, ConfirmationInput, shortcut};
 use super::save_font::SaveFont;
 use crate::openpal3::comdef::{IPal3MenuState, IPal3SaveSlots};
 
 const ROOT: &str = "ui/GameMainUI/System/";
+
+#[derive(Default)]
+struct BrowserLayer {
+    nodes: Vec<UiNode>,
+    paints: Vec<RecordedPaint>,
+    selected: Option<u32>,
+}
+
+impl BrowserLayer {
+    fn add(
+        &mut self,
+        canvas: &Canvas,
+        name: &str,
+        [x, y, w, h]: [f64; 4],
+        slot: Option<i32>,
+        paint: impl FnOnce(&Canvas),
+    ) {
+        let mut node = UiNode::new(
+            self.nodes.len() as u32,
+            name,
+            UiRect::new(x as f32, y as f32, w as f32, h as f32),
+            ControlKind::Static,
+        );
+        node.custom_paint = true;
+        node.set_binding_key(slot.map(|slot| slot as u64));
+        self.nodes.push(node);
+        self.paints.push(canvas.record(paint));
+    }
+
+    fn present(
+        self,
+        canvas: &Canvas,
+        inspection: &mut Option<UiInspectionCollector>,
+        layer: (u64, &str, bool),
+    ) {
+        let tree = UiTree::from_roots(self.nodes);
+        let frame = tree
+            .artwork_frame(
+                [canvas.x as f32, canvas.y as f32],
+                canvas.scale as f32,
+                None,
+                None,
+            )
+            .with_visual_selection(self.selected);
+        let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+            self.paints[ctx.id as usize].submit(canvas);
+        };
+        if let Some(inspection) = inspection {
+            inspection.layer(UiLayerId(layer.0), layer.1, layer.2, |layer| {
+                layer.present_tree(UiTreeId(1), canvas.ui, &tree, &frame, Some(&painter));
+            });
+        } else {
+            tree.paint_frame_with(canvas.ui, &frame, &painter);
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveBrowserSound {
@@ -102,6 +167,9 @@ pub(super) struct Browser {
     pub font: Option<Rc<SaveFont>>,
     confirmation_dialog: ConfirmationDialog,
     sounds: Vec<SaveBrowserSound>,
+    inspector: Option<UiInspector>,
+    inspection_frame: u64,
+    inspector_press: bool,
 }
 
 impl Default for Browser {
@@ -134,11 +202,20 @@ impl Browser {
             font: None,
             confirmation_dialog: ConfirmationDialog::default(),
             sounds: Vec::new(),
+            inspector: std::env::var_os("YAOBOW_UI_INSPECTOR")
+                .is_some_and(|value| value == "1")
+                .then(UiInspector::default),
+            inspection_frame: 0,
+            inspector_press: false,
         }
     }
 
     pub fn begin(&mut self, slots: ComRc<IPal3SaveSlots>, saving: bool) {
         self.confirmation_dialog.reset();
+        if let Some(inspector) = &mut self.inspector {
+            *inspector = UiInspector::default();
+        }
+        self.inspector_press = false;
         let selected = slots.selected_slot().clamp(1, slots.slot_count().max(1));
         self.slots = Some(slots);
         self.saving = saving;
@@ -507,7 +584,79 @@ impl Browser {
         }
     }
 
+    fn route_pointer(&mut self, p: Pointer, captured: bool) -> Pointer {
+        let suppress = self.inspector_press || captured;
+        self.inspector_press = suppress && p.down;
+        if suppress {
+            self.held = -1;
+            self.reset_clicks();
+            Pointer {
+                x: -1.,
+                y: -1.,
+                press: false,
+                release: false,
+                down: false,
+            }
+        } else {
+            p
+        }
+    }
+
+    pub(super) fn inspector_pointer(&mut self, p: Pointer) -> Pointer {
+        if self.pal3
+            && let Some(inspector) = &self.inspector
+        {
+            let captured = inspector.blocks_pointer()
+                || with_ui_frame(|ui, _| ui.io().want_capture_mouse) == Some(true);
+            self.route_pointer(p, captured)
+        } else {
+            p
+        }
+    }
+
     pub fn paint(&mut self, c: &Canvas, standalone: bool, p: Pointer, blocked: bool) -> i32 {
+        let mut inspection = if self.pal3 && self.inspector.is_some() {
+            self.inspection_frame += 1;
+            Some(UiInspectionCollector::new(
+                UiScreenId(if standalone { 1 } else { 2 }),
+                self.inspection_frame,
+                UiRect::new(
+                    0.,
+                    0.,
+                    c.ui.display_size_x() as f32,
+                    c.ui.display_size_y() as f32,
+                ),
+                ui_framebuffer_scale().unwrap_or([1.; 2]),
+            ))
+        } else {
+            None
+        };
+        let action = self.paint_frame(c, standalone, p, blocked, &mut inspection);
+        if let Some(snapshot) = inspection.map(UiInspectionCollector::finish) {
+            with_ui_frame(|ui, _| {
+                if let Some(inspector) = &mut self.inspector {
+                    inspector.draw_in_space(
+                        ui,
+                        Some(&snapshot),
+                        UiInspectionSpace::Local {
+                            origin: [0.; 2],
+                            scale: [c.ui.dpi_scale(); 2],
+                        },
+                    );
+                }
+            });
+        }
+        action
+    }
+
+    fn paint_frame(
+        &mut self,
+        c: &Canvas,
+        standalone: bool,
+        p: Pointer,
+        blocked: bool,
+        inspection: &mut Option<UiInspectionCollector>,
+    ) -> i32 {
         let Some(slots) = self.slots.clone() else {
             return 0;
         };
@@ -579,54 +728,72 @@ impl Browser {
                 }
                 return;
             }
-            if standalone {
-                c.blit("ui/Menu/JDHY/background.tga", 0., 0., 800., 600.);
+            let mut chrome = BrowserLayer::default();
+            let backdrop = if standalone {
+                [0., 0., 800., 600.]
             } else {
-                c.blit(&format!("{ROOT}Frame.tga"), 670., 38., 114., 504.);
-            }
-            c.blit(
-                &format!("{ROOT}TopBar.tga"),
-                40. + dx,
-                if standalone { 46. } else { 23. },
-                584.,
-                18.,
-            );
-            c.blit(&format!("{ROOT}BottomBar.tga"), 41. + dx, bottom, 583., 35.);
+                [670., 38., 114., 504.]
+            };
+            chrome.add(c, "Save browser backdrop", backdrop, None, |c| {
+                let [x, y, w, h] = backdrop;
+                c.blit(
+                    if standalone {
+                        "ui/Menu/JDHY/background.tga"
+                    } else {
+                        "ui/GameMainUI/System/Frame.tga"
+                    },
+                    x,
+                    y,
+                    w,
+                    h,
+                );
+            });
+            let bar_y = if standalone { 46. } else { 23. };
+            chrome.add(c, "Top bar", [40. + dx, bar_y, 584., 18.], None, |c| {
+                c.blit(&format!("{ROOT}TopBar.tga"), 40. + dx, bar_y, 584., 18.);
+            });
+            chrome.add(c, "Bottom bar", [41. + dx, bottom, 583., 35.], None, |c| {
+                c.blit(&format!("{ROOT}BottomBar.tga"), 41. + dx, bottom, 583., 35.);
+            });
             if !standalone {
                 let save = interactive && p.over(146., 5., 119., 32.);
                 let load = interactive && p.over(398., 5., 119., 32.);
-                c.blit(
-                    &format!(
-                        "{ROOT}{}",
-                        if self.saving {
-                            "Saveon.tga"
-                        } else if save {
-                            "Save1.tga"
-                        } else {
-                            "Save0.tga"
-                        }
-                    ),
-                    146.,
-                    5.,
-                    119.,
-                    32.,
-                );
-                c.blit(
-                    &format!(
-                        "{ROOT}{}",
-                        if !self.saving {
-                            "Loadon.tga"
-                        } else if load {
-                            "Load1.tga"
-                        } else {
-                            "Load0.tga"
-                        }
-                    ),
-                    398.,
-                    5.,
-                    119.,
-                    32.,
-                );
+                chrome.add(c, "Save tab", [146., 5., 119., 32.], None, |c| {
+                    c.blit(
+                        &format!(
+                            "{ROOT}{}",
+                            if self.saving {
+                                "Saveon.tga"
+                            } else if save {
+                                "Save1.tga"
+                            } else {
+                                "Save0.tga"
+                            }
+                        ),
+                        146.,
+                        5.,
+                        119.,
+                        32.,
+                    )
+                });
+                chrome.add(c, "Load tab", [398., 5., 119., 32.], None, |c| {
+                    c.blit(
+                        &format!(
+                            "{ROOT}{}",
+                            if !self.saving {
+                                "Loadon.tga"
+                            } else if load {
+                                "Load1.tga"
+                            } else {
+                                "Load0.tga"
+                            }
+                        ),
+                        398.,
+                        5.,
+                        119.,
+                        32.,
+                    )
+                });
                 if interactive && p.button(&mut self.held, 100, save) {
                     self.saving = true;
                     self.feedback.clear();
@@ -686,7 +853,15 @@ impl Browser {
                         0.
                     }))
                 .trunc();
-                c.blit(&format!("{ROOT}hdt.tga"), 634. + dx, thumb_top, 26., 28.);
+                chrome.add(
+                    c,
+                    "Scroll thumb",
+                    [634. + dx, thumb_top, 26., 28.],
+                    None,
+                    |c| {
+                        c.blit(&format!("{ROOT}hdt.tga"), 634. + dx, thumb_top, 26., 28.);
+                    },
+                );
             }
             if self.pal3 && interactive && p.press && self.click_cycle == 1 {
                 let row = ((p.y - top) / 92.).floor() as i32;
@@ -699,21 +874,27 @@ impl Browser {
                     self.sounds.push(SaveBrowserSound::Select);
                 }
             }
-            c.blit(
-                &format!("{ROOT}pgup{}.tga", variant(up, p.down)),
-                634. + dx,
-                uy,
-                25.,
-                28.,
-            );
-            c.blit(
-                &format!("{ROOT}pgdw{}.tga", variant(down, p.down)),
-                634. + dx,
-                dy,
-                25.,
-                28.,
-            );
+            chrome.add(c, "Scroll up", [634. + dx, uy, 25., 28.], None, |c| {
+                c.blit(
+                    &format!("{ROOT}pgup{}.tga", variant(up, p.down)),
+                    634. + dx,
+                    uy,
+                    25.,
+                    28.,
+                )
+            });
+            chrome.add(c, "Scroll down", [634. + dx, dy, 25., 28.], None, |c| {
+                c.blit(
+                    &format!("{ROOT}pgdw{}.tga", variant(down, p.down)),
+                    634. + dx,
+                    dy,
+                    25.,
+                    28.,
+                )
+            });
+            chrome.present(c, inspection, (1, "Save browser", false));
             c.clip([12. + dx, top, 621. + dx, bottom], |c| {
+                let mut rows = BrowserLayer::default();
                 for row in 0..5 {
                     let slot = self.first + row + 1;
                     if slot > slots.slot_count() {
@@ -723,62 +904,74 @@ impl Browser {
                     let y = top + f64::from(row) * 92.;
                     let over =
                         interactive && self.held != 107 && p.over(x, y, 609., 92.) && p.y < bottom;
-                    let status = slots.status(slot);
-                    c.blit(
-                        &format!(
-                            "{ROOT}Note{}.tga",
-                            if self.selected == slot { "2" } else { "0" }
-                        ),
-                        x,
-                        y,
-                        609.,
-                        92.,
-                    );
-                    self.row_text(c, x + 29., y + 30., &slot.to_string());
-                    c.blit(
-                        &format!("{ROOT}{}.tga", if self.saving { "cc" } else { "dq" }),
-                        x + 62.,
-                        y + 12.,
-                        29.,
-                        64.,
-                    );
-                    if status == 1 {
-                        for i in 0..5 {
-                            let role = slots.member_role(slot, i);
-                            if (0..5).contains(&role) {
-                                let px = x + 96. + f64::from(i) * 58.;
-                                c.blit(
-                                    &format!(
-                                        "{ROOT}{}.tga",
-                                        ["jt", "xj", "lk", "zx", "cq"][role as usize]
-                                    ),
-                                    px,
-                                    y + 12.,
-                                    58.,
-                                    64.,
-                                );
-                                self.row_text(
-                                    c,
-                                    px + 10.,
-                                    y + 63.,
-                                    &slots.role_level(slot, role).to_string(),
-                                );
-                            }
-                        }
-                        self.row_details(c, &slots, slot, x + 312., y);
-                        if self.selected == slot {
-                            c.sprite(
-                                slots.thumbnail(slot).as_ref(),
-                                [x + 490., y + 12., x + 583., y + 81.],
-                            );
-                        }
-                    } else if status != 0 {
-                        self.row_text(c, x + 312., y + 29., "存档损坏或不完整");
+                    if slot == self.selected {
+                        rows.selected = Some(row as u32);
                     }
+                    rows.add(
+                        c,
+                        &format!("Slot {slot}"),
+                        [x, y, 609., (bottom - y).min(92.)],
+                        Some(slot),
+                        |c| {
+                            let status = slots.status(slot);
+                            c.blit(
+                                &format!(
+                                    "{ROOT}Note{}.tga",
+                                    if self.selected == slot { "2" } else { "0" }
+                                ),
+                                x,
+                                y,
+                                609.,
+                                92.,
+                            );
+                            self.row_text(c, x + 29., y + 30., &slot.to_string());
+                            c.blit(
+                                &format!("{ROOT}{}.tga", if self.saving { "cc" } else { "dq" }),
+                                x + 62.,
+                                y + 12.,
+                                29.,
+                                64.,
+                            );
+                            if status == 1 {
+                                for i in 0..5 {
+                                    let role = slots.member_role(slot, i);
+                                    if (0..5).contains(&role) {
+                                        let px = x + 96. + f64::from(i) * 58.;
+                                        c.blit(
+                                            &format!(
+                                                "{ROOT}{}.tga",
+                                                ["jt", "xj", "lk", "zx", "cq"][role as usize]
+                                            ),
+                                            px,
+                                            y + 12.,
+                                            58.,
+                                            64.,
+                                        );
+                                        self.row_text(
+                                            c,
+                                            px + 10.,
+                                            y + 63.,
+                                            &slots.role_level(slot, role).to_string(),
+                                        );
+                                    }
+                                }
+                                self.row_details(c, &slots, slot, x + 312., y);
+                                if self.selected == slot {
+                                    c.sprite(
+                                        slots.thumbnail(slot).as_ref(),
+                                        [x + 490., y + 12., x + 583., y + 81.],
+                                    );
+                                }
+                            } else if status != 0 {
+                                self.row_text(c, x + 312., y + 29., "存档损坏或不完整");
+                            }
+                        },
+                    );
                     if over && p.press && self.click_cycle == 2 {
                         self.activate(slot);
                     }
                 }
+                rows.present(c, inspection, (2, "Save slots", false));
             });
             let feedback = if self.feedback.is_empty() {
                 format!(
@@ -790,49 +983,75 @@ impl Browser {
             } else {
                 self.feedback.clone()
             };
-            c.system_text(140. + dx, bottom + 7., &feedback, false);
+            let mut footer = BrowserLayer::default();
+            footer.add(
+                c,
+                "Slot range or feedback",
+                [140. + dx, bottom + 7., 484., 18.],
+                None,
+                |c| {
+                    c.system_text(140. + dx, bottom + 7., &feedback, false);
+                },
+            );
             if standalone {
                 let back = interactive && p.over(745., 537., 56., 63.);
-                c.blit(
-                    &format!("ui/Menu/Sub_Exit{}.tga", variant(back, p.down)),
-                    745.,
-                    537.,
-                    56.,
-                    64.,
-                );
+                footer.add(c, "Return", [745., 537., 55., 63.], None, |c| {
+                    c.blit(
+                        &format!("ui/Menu/Sub_Exit{}.tga", variant(back, p.down)),
+                        745.,
+                        537.,
+                        56.,
+                        64.,
+                    )
+                });
                 if interactive && p.button(&mut self.held, 104, back) {
                     self.sounds.push(SaveBrowserSound::Select);
                     action = -1;
                 }
             }
+            footer.present(c, inspection, (3, "Save browser footer", false));
         });
         if self.notice {
             c.clip([0., 0., 800., 600.], |c| {
                 let over = p.over(359., 277., 90., 26.);
-                c.blit(
-                    "ui/GameMainUI/MUIDialog/Normal/DlgBackground.tga",
-                    250.,
-                    200.,
-                    308.,
-                    109.,
+                let mut notice = BrowserLayer::default();
+                notice.add(
+                    c,
+                    "Notice background",
+                    [250., 200., 308., 109.],
+                    None,
+                    |c| {
+                        c.blit(
+                            "ui/GameMainUI/MUIDialog/Normal/DlgBackground.tga",
+                            250.,
+                            200.,
+                            308.,
+                            109.,
+                        )
+                    },
                 );
-                c.blit(
-                    &format!(
-                        "ui/GameMainUI/MUIDialog/Normal/Yes{}.tga",
-                        variant(over, p.down)
-                    ),
-                    359.,
-                    277.,
-                    90.,
-                    26.,
-                );
-                c.text(
-                    256.,
-                    206.,
-                    18.,
-                    [219. / 255., 219. / 255., 0., 1.],
-                    &format!("\n        {}", self.feedback),
-                );
+                notice.add(c, "Acknowledge", [359., 277., 90., 26.], None, |c| {
+                    c.blit(
+                        &format!(
+                            "ui/GameMainUI/MUIDialog/Normal/Yes{}.tga",
+                            variant(over, p.down)
+                        ),
+                        359.,
+                        277.,
+                        90.,
+                        26.,
+                    )
+                });
+                notice.add(c, "Notice message", [256., 206., 296., 65.], None, |c| {
+                    c.text(
+                        256.,
+                        206.,
+                        18.,
+                        [219. / 255., 219. / 255., 0., 1.],
+                        &format!("\n        {}", self.feedback),
+                    )
+                });
+                notice.present(c, inspection, (4, "Save notice", true));
                 if was_modal && !blocked && !consumed && p.button(&mut self.held, 108, over) {
                     self.notice = false;
                     self.feedback.clear();
@@ -849,12 +1068,17 @@ impl Browser {
                 "覆盖存档"
             };
             let key = shortcut(confirm_modal, keys.cancel);
-            if let Some(yes) = self.confirmation_dialog.standard(
+            let confirmation_layer = inspection.as_mut().map(|capture| {
+                let index = capture.layer(UiLayerId(5), "Save confirmation", true, |_| {});
+                capture.layer_mut(index)
+            });
+            if let Some(yes) = self.confirmation_dialog.standard_inspected(
                 c,
                 self.font.as_deref(),
                 &format!("\n        {prompt} {}？", self.confirmation),
                 p,
                 ConfirmationInput::gated(was_modal && !blocked && !consumed, key),
+                confirmation_layer,
             ) {
                 if yes && self.confirmation_action == SlotAction::Delete {
                     self.delete_requested = self.confirmation;
@@ -1106,6 +1330,114 @@ mod tests {
             },
             false,
         )
+    }
+
+    #[test]
+    fn pal3_inspector_presents_the_same_draws_and_tracks_slot_rebinding_and_modals() {
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(1200, 720);
+        let canvas = Canvas::fitted(&ui, None).unwrap();
+        let mut browser = Browser::default();
+        browser.begin(ComRc::from_object(Slots(36, 1)), false);
+        let idle = Pointer {
+            x: -1.,
+            y: -1.,
+            press: false,
+            release: false,
+            down: false,
+        };
+        for standalone in [false, true] {
+            let render = |browser: &mut Browser, inspect: bool| {
+                let mut capture = inspect.then(|| {
+                    UiInspectionCollector::new(
+                        UiScreenId(1),
+                        1,
+                        UiRect::new(0., 0., 1200., 720.),
+                        [1.; 2],
+                    )
+                });
+                assert_eq!(
+                    browser.paint_frame(&canvas, standalone, idle, false, &mut capture),
+                    0
+                );
+                let draws = std::mem::take(&mut *recorder.calls.borrow_mut());
+                (draws, capture.map(UiInspectionCollector::finish))
+            };
+            browser.begin(ComRc::from_object(Slots(36, 1)), false);
+            let (normal, _) = render(&mut browser, false);
+            let (inspected, snapshot) = render(&mut browser, true);
+            assert_eq!(normal, inspected);
+            assert!(normal.iter().any(|call| matches!(
+                call,
+                UiCall::ImageRect {
+                    texture_com_id: -12345,
+                    ..
+                }
+            )));
+
+            let point = [
+                (canvas.x + (if standalone { 90. } else { 22. }) * canvas.scale) as f32,
+                (canvas.y + 80. * canvas.scale) as f32,
+            ];
+            let snapshot = snapshot.unwrap();
+            let target = snapshot.pick(point, UiInspectionSpace::Screen).unwrap();
+            assert_eq!(target.binding, Some(1));
+
+            browser.scroll_rows(1);
+            let shifted = render(&mut browser, true).1.unwrap();
+            assert!(shifted.node(target).is_none());
+            assert_eq!(
+                shifted
+                    .pick(point, UiInspectionSpace::Screen)
+                    .unwrap()
+                    .binding,
+                Some(2)
+            );
+
+            browser.activate(1);
+            let modal = render(&mut browser, true).1.unwrap();
+            assert!(modal.layers.last().unwrap().modal);
+            assert!(modal.pick(point, UiInspectionSpace::Screen).is_none());
+            assert!(
+                modal.layers.last().unwrap().trees[0]
+                    .nodes
+                    .iter()
+                    .any(|node| node.name == "yes")
+            );
+
+            browser.begin(ComRc::from_object(Slots(36, 1)), false);
+            browser.activate(3);
+            let notice = render(&mut browser, true).1.unwrap();
+            assert_eq!(notice.layers.last().unwrap().name, "Save notice");
+            assert!(notice.pick(point, UiInspectionSpace::Screen).is_none());
+        }
+    }
+
+    #[test]
+    fn pal3_inspector_cancels_the_scrollbar_gesture_through_release() {
+        let (_, ui) = RecordingUiHost::create();
+        let canvas = Canvas::screen(&ui, None);
+        let mut browser = Browser::default();
+        browser.begin(ComRc::from_object(Slots(36, 1)), false);
+        let mut step = |y, press, release, captured| {
+            let pointer = browser.route_pointer(
+                Pointer {
+                    x: 640.,
+                    y,
+                    press,
+                    release,
+                    down: !release,
+                },
+                captured,
+            );
+            browser.paint_frame(&canvas, false, pointer, false, &mut None);
+            browser.first
+        };
+        assert_eq!(step(510., true, false, false), 0);
+        assert_eq!(step(510., false, false, true), 0);
+        assert_eq!(step(510., false, true, false), 0);
+        assert_eq!(step(510., true, false, false), 0);
+        assert_eq!(step(510., false, true, false), 1);
     }
 
     #[test]

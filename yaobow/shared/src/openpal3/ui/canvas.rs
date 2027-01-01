@@ -1,4 +1,7 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use crosscom::{ComRc, IActionImpl};
 use radiance::{
@@ -269,6 +272,10 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    pub(super) fn record(&self, paint: impl FnOnce(&Self)) -> RecordedPaint {
+        RecordedPaint(Cell::new(self.capture(paint)))
+    }
+
     fn capture(&self, paint: impl FnOnce(&Self)) -> Vec<Draw> {
         let pending = Rc::new(RefCell::new(Vec::new()));
         let child = Self {
@@ -306,6 +313,16 @@ impl DeferredDraw<'_, '_> {
     pub(super) fn paint(self) {
         for command in self.commands {
             self.canvas.emit(command);
+        }
+    }
+}
+
+pub(super) struct RecordedPaint(Cell<Vec<Draw>>);
+
+impl RecordedPaint {
+    pub fn submit(&self, canvas: &Canvas) {
+        for draw in self.0.take() {
+            canvas.emit(draw);
         }
     }
 }
