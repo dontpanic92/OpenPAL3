@@ -277,3 +277,45 @@ cargo +nightly make vpk
 ```
 
 构建成功后，`yaobow.vpk` 将位于 `$CARGO_TARGET_DIR/armv7-sony-vita-newlibeabihf/vita-release/` 目录下。
+
+---
+
+## HarmonyOS (OHOS) 构建
+
+HarmonyOS 目标为 `aarch64-unknown-linux-ohos`（`target_env = "ohos"`），使用系统
+Vulkan（`libvulkan.so`）与 `VK_OHOS_surface` 扩展，不依赖 winit、cpal、gilrs 等
+桌面后端。引擎以 `cdylib`/`staticlib` 形式产出，由宿主（ArkTS + NAPI）加载并调用
+`yaobow_ohos_start`。
+
+### 1. 准备环境
+
+*   安装 DevEco Studio 及 OHOS Native SDK（提供 clang/llvm-ar、sysroot、`libvulkan.so`）。
+*   安装 Rust 目标：
+    ```bash
+    rustup target add aarch64-unknown-linux-ohos
+    ```
+
+### 2. 配置交叉编译
+
+在 `.cargo/config.toml` 中指向本机 SDK（路径按实际安装位置修改），例如：
+
+```toml
+[env]
+CC_aarch64_unknown_linux_ohos = "<sdk>/native/llvm/bin/clang"
+CXX_aarch64_unknown_linux_ohos = "<sdk>/native/llvm/bin/clang++"
+AR_aarch64_unknown_linux_ohos = "<sdk>/native/llvm/bin/llvm-ar"
+CFLAGS_aarch64_unknown_linux_ohos = "--target=aarch64-linux-ohos --sysroot=<sdk>/native/sysroot"
+CXXFLAGS_aarch64_unknown_linux_ohos = "--target=aarch64-linux-ohos --sysroot=<sdk>/native/sysroot -stdlib=libc++"
+
+[target.aarch64-unknown-linux-ohos]
+linker = "<sdk>/native/llvm/bin/clang"
+ar = "<sdk>/native/llvm/bin/llvm-ar"
+rustflags = [
+    "-C", "link-arg=--target=aarch64-linux-ohos",
+    "-C", "link-arg=--sysroot=<sdk>/native/sysroot",
+    "-C", "link-arg=-Wl,--as-needed",
+    "-C", "link-arg=-lvulkan",
+]
+```
+
+### 3. 构建引擎库
