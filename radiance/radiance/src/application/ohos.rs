@@ -84,7 +84,7 @@ impl log::Log for OhosLogger {
     }
 
     fn log(&self, record: &log::Record) {
-        let Ok(tag) = CString::new("PAL3/Engine") else {
+        let Ok(tag) = CString::new("Radiance/Engine") else {
             return;
         };
         let Ok(fmt) = CString::new("%{public}s") else {
@@ -209,7 +209,7 @@ mod ohos_crash {
     }
 
     fn crash_log(msg: &str) {
-        if let Ok(tag) = CString::new("PAL3/Crash") {
+        if let Ok(tag) = CString::new("Radiance/Crash") {
             let fmt = b"%{public}s\0";
             let mut buf: Vec<u8> = Vec::with_capacity(msg.len() + 1);
             buf.extend_from_slice(msg.as_bytes());
@@ -372,20 +372,12 @@ mod ohos_crash {
         libc::close(mem_fd);
     }
 
-    /// Writable directory for crash dumps. Inside the HarmonyOS sandbox the only
-    /// writable location is the app files dir, passed by the host via
-    /// `PAL3_DATA_DIR` or as the parent of `PAL3_ASSET_PATH`.
+    /// Writable directory for crash dumps. Inside the HarmonyOS sandbox the
+    /// host passes the app's writable data directory via `RADIANCE_DATA_DIR`.
     fn crash_dump_dir() -> PathBuf {
-        if let Some(dir) = std::env::var_os("PAL3_DATA_DIR") {
+        if let Some(dir) = std::env::var_os("RADIANCE_DATA_DIR") {
             if !dir.is_empty() {
                 return PathBuf::from(dir);
-            }
-        }
-        if let Some(asset) = std::env::var_os("PAL3_ASSET_PATH") {
-            if let Some(parent) = PathBuf::from(asset).parent() {
-                if !parent.as_os_str().is_empty() {
-                    return parent.to_path_buf();
-                }
             }
         }
         PathBuf::from("/data/storage/el2/base/haps/entry/files")
@@ -473,7 +465,7 @@ mod ohos_crash {
         }
         msg.buf[msg.len] = 0;
         unsafe {
-            let Ok(tag) = CString::new("PAL3/Crash") else {
+            let Ok(tag) = CString::new("Radiance/Crash") else {
                 return;
             };
             let fmt = b"%{public}s\0";

@@ -15,10 +15,9 @@ use ash::{
         Fence, Framebuffer, FramebufferCreateInfo, GraphicsPipelineCreateInfo, Image, ImageLayout,
         ImageMemoryBarrier, ImageView, ImageViewCreateInfo, IndexType, MemoryBarrier,
         PhysicalDevice, Pipeline, PipelineBindPoint, PipelineCache, PipelineLayout,
-        PipelineLayoutCreateInfo, PipelineShaderStageCreateInfo, PipelineStageFlags, Queue,
-        RenderPass, RenderPassBeginInfo, RenderPassCreateInfo, Sampler, SamplerCreateInfo,
-        Semaphore, SemaphoreCreateInfo, ShaderModule, ShaderModuleCreateInfo, SubmitInfo,
-        SubpassContents, WriteDescriptorSet,
+        PipelineLayoutCreateInfo, PipelineStageFlags, Queue, RenderPass, RenderPassBeginInfo,
+        RenderPassCreateInfo, Sampler, SamplerCreateInfo, Semaphore, SemaphoreCreateInfo,
+        ShaderModule, ShaderModuleCreateInfo, SubmitInfo, SubpassContents, WriteDescriptorSet,
     },
 };
 
@@ -447,51 +446,54 @@ impl Device {
         &self,
         create_infos: &[GraphicsPipelineCreateInfo],
     ) -> Result<Vec<Pipeline>, (Vec<Pipeline>, ash::vk::Result)> {
-        // Diagnostic: the OHOS GPU shader compiler (libbishenggpucompiler)
-        // can SIGSEGV while compiling a pipeline; log the pipeline state
-        // right before handing it to the driver so the crashing pipeline can
-        // be identified from the last log line before the crash.
-        for (index, info) in create_infos.iter().enumerate() {
-            unsafe {
-                let stages: &[PipelineShaderStageCreateInfo] =
-                    if info.p_stages.is_null() || info.stage_count == 0 {
-                        &[]
-                    } else {
-                        std::slice::from_raw_parts(info.p_stages, info.stage_count as usize)
-                    };
-                let modules: Vec<String> = stages
-                    .iter()
-                    .map(|stage| format!("{:?}", stage.module))
-                    .collect();
-                let kinds: Vec<String> = stages
-                    .iter()
-                    .map(|stage| format!("{:?}", stage.stage))
-                    .collect();
-                let raster = info.p_rasterization_state.as_ref();
-                let multisample = info.p_multisample_state.as_ref();
-                let depth = info.p_depth_stencil_state.as_ref();
-                let blend_attachments = info.p_color_blend_state.as_ref().map_or(0, |blend| {
-                    if blend.p_attachments.is_null() {
-                        0
-                    } else {
-                        blend.attachment_count
-                    }
-                });
-                log::debug!(
-                    "[PIPE] create_graphics_pipelines[{}/{}] stages={:?} modules={:?} render_pass={:?} subpass={} samples={:?} polygon={:?} cull={:?} depth_test={:?} depth_write={:?} blend_attachments={}",
-                    index,
-                    create_infos.len(),
-                    kinds,
-                    modules,
-                    info.render_pass,
-                    info.subpass,
-                    multisample.map(|m| m.rasterization_samples),
-                    raster.map(|r| r.polygon_mode),
-                    raster.map(|r| r.cull_mode),
-                    depth.map(|d| d.depth_test_enable),
-                    depth.map(|d| d.depth_write_enable),
-                    blend_attachments,
-                );
+        // Diagnostic (OHOS only): the BiSheng GPU shader compiler can SIGSEGV
+        // while compiling a pipeline; at debug log level record the pipeline
+        // state so the crashing pipeline can be identified from the last log
+        // line before the crash.
+        #[cfg(ohos)]
+        if log::log_enabled!(log::Level::Debug) {
+            for (index, info) in create_infos.iter().enumerate() {
+                unsafe {
+                    let stages: &[ash::vk::PipelineShaderStageCreateInfo] =
+                        if info.p_stages.is_null() || info.stage_count == 0 {
+                            &[]
+                        } else {
+                            std::slice::from_raw_parts(info.p_stages, info.stage_count as usize)
+                        };
+                    let modules: Vec<String> = stages
+                        .iter()
+                        .map(|stage| format!("{:?}", stage.module))
+                        .collect();
+                    let kinds: Vec<String> = stages
+                        .iter()
+                        .map(|stage| format!("{:?}", stage.stage))
+                        .collect();
+                    let raster = info.p_rasterization_state.as_ref();
+                    let multisample = info.p_multisample_state.as_ref();
+                    let depth = info.p_depth_stencil_state.as_ref();
+                    let blend_attachments = info.p_color_blend_state.as_ref().map_or(0, |blend| {
+                        if blend.p_attachments.is_null() {
+                            0
+                        } else {
+                            blend.attachment_count
+                        }
+                    });
+                    log::debug!(
+                        "[PIPE] create_graphics_pipelines[{}/{}] stages={:?} modules={:?} render_pass={:?} subpass={} samples={:?} polygon={:?} cull={:?} depth_test={:?} depth_write={:?} blend_attachments={}",
+                        index,
+                        create_infos.len(),
+                        kinds,
+                        modules,
+                        info.render_pass,
+                        info.subpass,
+                        multisample.map(|m| m.rasterization_samples),
+                        raster.map(|r| r.polygon_mode),
+                        raster.map(|r| r.cull_mode),
+                        depth.map(|d| d.depth_test_enable),
+                        depth.map(|d| d.depth_write_enable),
+                        blend_attachments,
+                    );
+                }
             }
         }
         // OHOS: drain all in-flight GPU work before handing the pipeline to
@@ -606,37 +608,41 @@ impl Device {
         &self,
         create_info: &ShaderModuleCreateInfo,
     ) -> VkResult<ShaderModule> {
-        // Diagnostic: log size + content hash + resulting handle so pipeline
-        // logs (which print module handles) can be mapped back to a shader.
-        let hash = unsafe {
-            let words: &[u32] = if create_info.p_code.is_null() || create_info.code_size == 0 {
-                &[]
-            } else {
-                std::slice::from_raw_parts(create_info.p_code, create_info.code_size / 4)
-            };
-            let mut h: u64 = 0xcbf29ce484222325;
-            for word in words {
-                for byte in word.to_le_bytes() {
-                    h ^= u64::from(byte);
-                    h = h.wrapping_mul(0x100000001b3);
+        let result = unsafe { self.device.create_shader_module(create_info, None) };
+        // Diagnostic (OHOS only): log the SPIR-V size, content hash and handle
+        // so pipeline logs (which print module handles) can be mapped back to
+        // a shader when the BiSheng compiler crashes.
+        #[cfg(ohos)]
+        if log::log_enabled!(log::Level::Debug) {
+            let hash = unsafe {
+                let words: &[u32] = if create_info.p_code.is_null() || create_info.code_size == 0 {
+                    &[]
+                } else {
+                    std::slice::from_raw_parts(create_info.p_code, create_info.code_size / 4)
+                };
+                let mut h: u64 = 0xcbf29ce484222325;
+                for word in words {
+                    for byte in word.to_le_bytes() {
+                        h ^= u64::from(byte);
+                        h = h.wrapping_mul(0x100000001b3);
+                    }
                 }
+                h
+            };
+            match &result {
+                Ok(module) => log::debug!(
+                    "[PIPE] create_shader_module size={} hash=0x{:016x} -> {:?}",
+                    create_info.code_size,
+                    hash,
+                    module
+                ),
+                Err(err) => log::warn!(
+                    "[PIPE] create_shader_module size={} hash=0x{:016x} failed: {:?}",
+                    create_info.code_size,
+                    hash,
+                    err
+                ),
             }
-            h
-        };
-        let result = unsafe { self.device.create_shader_module(&create_info, None) };
-        match &result {
-            Ok(module) => log::debug!(
-                "[PIPE] create_shader_module size={} hash=0x{:016x} -> {:?}",
-                create_info.code_size,
-                hash,
-                module
-            ),
-            Err(err) => log::warn!(
-                "[PIPE] create_shader_module size={} hash=0x{:016x} failed: {:?}",
-                create_info.code_size,
-                hash,
-                err
-            ),
         }
         result
     }
@@ -744,42 +750,24 @@ fn pipeline_cache_disk_path(namespace: &str) -> Option<PathBuf> {
         return Some(PathBuf::from(override_dir).join("pipeline_cache.bin"));
     }
 
-    // OHOS: `HOME`/XDG are not usable inside the app sandbox; use the app's
-    // writable files dir (parent of PAL3_ASSET_PATH, or PAL3_DATA_DIR).
-    #[cfg(ohos)]
-    {
-        if let Some(dir) = std::env::var_os("PAL3_DATA_DIR") {
-            return Some(
-                PathBuf::from(dir)
-                    .join(namespace)
-                    .join("pipeline_cache.bin"),
-            );
-        }
-        if let Some(asset) = std::env::var_os("PAL3_ASSET_PATH") {
-            let parent = PathBuf::from(asset).parent().map(PathBuf::from)?;
-            return Some(parent.join(namespace).join("pipeline_cache.bin"));
-        }
-        return None;
-    }
+    let base: PathBuf = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?
+    } else if cfg!(any(target_os = "macos", target_os = "ios")) {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)?
+            .join("Library")
+            .join("Caches")
+    } else if cfg!(ohos) {
+        // HarmonyOS apps are sandboxed: there is no usable HOME/XDG cache
+        // directory. The host passes a writable directory via RADIANCE_DATA_DIR.
+        PathBuf::from(std::env::var_os("RADIANCE_DATA_DIR")?)
+    } else if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME") {
+        PathBuf::from(xdg)
+    } else {
+        std::env::var_os("HOME").map(PathBuf::from)?.join(".cache")
+    };
 
-    #[cfg(not(ohos))]
-    {
-        let base: PathBuf = if cfg!(windows) {
-            std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?
-        } else if cfg!(any(target_os = "macos", target_os = "ios")) {
-            let home = std::env::var_os("HOME").map(PathBuf::from)?;
-            home.join("Library").join("Caches")
-        } else {
-            if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME") {
-                PathBuf::from(xdg)
-            } else {
-                let home = std::env::var_os("HOME").map(PathBuf::from)?;
-                home.join(".cache")
-            }
-        };
-
-        Some(base.join(namespace).join("pipeline_cache.bin"))
-    }
+    Some(base.join(namespace).join("pipeline_cache.bin"))
 }
 
 #[cfg(test)]

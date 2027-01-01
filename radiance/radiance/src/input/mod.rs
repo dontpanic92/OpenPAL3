@@ -6,6 +6,7 @@ mod engine;
 mod gamepad;
 mod keyboard;
 mod mouse;
+#[cfg(ohos)]
 pub mod ohos_input;
 mod synthetic;
 pub mod touch_controls;

@@ -1,15 +1,11 @@
-//! Global synthetic input state used by the HarmonyOS virtual gamepad and the
-//! "skip movie" button.
+//! Global synthetic input state for HarmonyOS virtual gamepads / keyboards.
 //!
 //! The ArkTS overlay calls into the NAPI bridge, which maps key names to
 //! [`Key`] / [`Axis`] and writes this process-global state. On HarmonyOS the
 //! keyboard/gamepad backends are no-ops, so [`CoreInputEngine`](super::CoreInputEngine)
 //! overlays the injected key/axis state on top of the (empty) platform state
-//! every frame.
-//!
-//! The movie playback flag is shared between the script command
-//! (`SceCommandMovie`) and the UI so the overlay can show a skip button only
-//! while a movie is actually playing.
+//! every frame. This module only models platform input; gameplay state such as
+//! movie playback lives in the game layer.
 
 use super::{Axis, Key, KeyState};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -23,8 +19,6 @@ static KEY_DOWN: [AtomicBool; KEY_COUNT] = [const { AtomicBool::new(false) }; KE
 /// off between two polls, so the edge is latched separately until consumed.
 static KEY_PULSE: [AtomicBool; KEY_COUNT] = [const { AtomicBool::new(false) }; KEY_COUNT];
 static AXIS_BITS: [AtomicU32; AXIS_COUNT] = [const { AtomicU32::new(0) }; AXIS_COUNT];
-static MOVIE_PLAYING: AtomicBool = AtomicBool::new(false);
-static MOVIE_SKIP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 /// Press or release an injected key. The state is held until changed again,
 /// mirroring a physically held key.
@@ -99,7 +93,14 @@ pub fn release_all() {
 pub(crate) fn apply_key_overlay(last: &mut [KeyState], current: &[KeyState]) {
     let n = KEY_COUNT.min(last.len()).min(current.len());
     for i in 0..n {
-        let want = KEY_DOWN[i].load(Ordering::SeqCst);
+        // A quick tap can press and release the key between two update ticks,
+        // leaving KEY_DOWN false but KEY_PULSE latched. Treat the latched pulse
+        // as a one-frame press so no input is lost. The ImGui adapter consumes
+        // the pulse later in this frame; on the next tick `want` is false and
+        // the normal held -> released transition fires.
+        let held = KEY_DOWN[i].load(Ordering::SeqCst);
+        let pulsed = KEY_PULSE[i].load(Ordering::SeqCst);
+        let want = held || pulsed;
         let was_down = current[i].is_down();
         if want && !was_down {
             last[i].set_down(true);
@@ -121,33 +122,4 @@ pub(crate) fn apply_axis_overlay(axes: &mut [super::AxisState]) {
         let value = f32::from_bits(AXIS_BITS[i].load(Ordering::SeqCst));
         axes[i].set_value(value);
     }
-}
-
-/// Called by `SceCommandMovie` when a movie starts / stops playing.
-pub fn set_movie_playing(playing: bool) {
-    MOVIE_PLAYING.store(playing, Ordering::SeqCst);
-    if !playing {
-        MOVIE_SKIP_REQUESTED.store(false, Ordering::SeqCst);
-    }
-}
-
-pub fn is_movie_playing() -> bool {
-    MOVIE_PLAYING.load(Ordering::SeqCst)
-}
-
-/// Request skipping the currently playing movie. Returns `false` (and records
-/// nothing) when no movie is playing so a stale request can never skip the
-/// next movie.
-pub fn request_movie_skip() -> bool {
-    if MOVIE_PLAYING.load(Ordering::SeqCst) {
-        MOVIE_SKIP_REQUESTED.store(true, Ordering::SeqCst);
-        true
-    } else {
-        false
-    }
-}
-
-/// One-shot consume of the skip request.
-pub fn take_movie_skip() -> bool {
-    MOVIE_SKIP_REQUESTED.swap(false, Ordering::SeqCst)
 }
