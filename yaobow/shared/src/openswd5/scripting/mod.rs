@@ -1,5 +1,6 @@
 mod commands;
 mod lua_vm;
+mod story;
 mod ui;
 
 pub use lua_vm::{RESERVED_GLOBAL_NAMES, create_lua_vm};
@@ -28,6 +29,7 @@ use super::{
     scene::Swd5Scene,
     system_ui::{Swd5SystemUi, SystemUiAction, SystemUiMode},
 };
+use story::StoryPresentation;
 use ui::{
     BIG_MAP_AREA_COUNT, BIG_MAP_DEST_CANCEL, BIG_MAP_DEST_PENDING, BigMapState, IntroPic,
     SelectMsg, StoryMsg, TalkMsg,
@@ -53,6 +55,7 @@ pub struct SWD5Context {
     /// Script-recorded `(map_id, position)` for roles placed via `chang_role_map`.
     role_locations: HashMap<i32, (i32, Vec3)>,
     player_locked: bool,
+    main_menu_allowed: bool,
     camera_mode: i32,
     vm_finished: bool,
     pending_script: Option<String>,
@@ -66,6 +69,7 @@ pub struct SWD5Context {
     sound_sources: HashMap<i32, RefCell<Box<dyn AudioMemorySource>>>,
     story_msg: Option<StoryMsg>,
     story_pic: Option<Sprite>,
+    story_presentation: StoryPresentation,
     /// Character name-card shown by `intromsg`. Unlike `story_pic`
     /// (a full-screen 4:3 backdrop) this is a small sprite blitted at
     /// a scripted position, and it is dismissed by the same keypress
@@ -121,6 +125,7 @@ impl SWD5Context {
             main_role_id: 1,
             role_locations: HashMap::new(),
             player_locked: false,
+            main_menu_allowed: true,
             camera_mode: 0,
             vm_finished: false,
             pending_script: None,
@@ -133,6 +138,7 @@ impl SWD5Context {
             sound_sources: HashMap::new(),
             story_msg: None,
             story_pic: None,
+            story_presentation: StoryPresentation::default(),
             intro_pic: None,
             talk_msg: None,
             mission_msg: None,
@@ -158,6 +164,11 @@ impl SWD5Context {
 
     pub fn system_ui_mode(&self) -> SystemUiMode {
         self.system_ui.mode()
+    }
+
+    fn script_owns_dialog_dismissal(&self) -> bool {
+        // SWDCF can show a line before its animation finishes and only poll anykey afterwards.
+        self.asset_loader.game() == crate::GameType::SWDCF && !self.vm_finished
     }
 
     pub fn refresh_save_slots(&mut self) {
@@ -195,6 +206,7 @@ impl SWD5Context {
             || self.player_locked
             || self.is_world_map_open()
             || self.story_pic.is_some()
+            || self.story_presentation.active()
             || self.scene.is_none()
     }
 
@@ -319,6 +331,7 @@ impl SWD5Context {
         self.flags.clear();
         self.role_locations.clear();
         self.player_locked = false;
+        self.main_menu_allowed = true;
         self.camera_mode = 0;
         self.vm_finished = false;
         self.pending_script = None;
@@ -327,6 +340,7 @@ impl SWD5Context {
         self.role_weapons.clear();
         self.story_msg = None;
         self.story_pic = None;
+        self.closeplaystory();
         self.intro_pic = None;
         self.talk_msg = None;
         self.mission_msg = None;
@@ -357,7 +371,13 @@ impl SWD5Context {
 
     pub fn sleep(&mut self, sleep_sec: f32) {
         self.sleep_sec = sleep_sec;
-        self.anykey_down = false;
+        // SWDCF can yield repeatedly for an animation while a line is already visible.
+        // Keep the advance press queued until Lua polls anykey or resets input.
+        if !(self.script_owns_dialog_dismissal()
+            && (self.talk_msg.is_some() || self.story_msg.is_some() || self.intro_pic.is_some()))
+        {
+            self.anykey_down = false;
+        }
     }
 
     pub fn is_sleeping(&self) -> bool {
@@ -465,7 +485,7 @@ impl SWD5Context {
                 input.get_key_state(Key::M).pressed(),
             )
         };
-        if esc_pressed {
+        if esc_pressed && self.main_menu_allowed {
             self.system_ui.open_main_menu();
             self.interact_prompt = None;
             return None;
@@ -853,8 +873,11 @@ impl SWD5Context {
             }
         }
 
-        if self.is_sleeping() {
+        let sleeping = self.is_sleeping();
+        if sleeping {
             self.sleep_sec -= delta_sec;
+        }
+        if sleeping || self.script_owns_dialog_dismissal() {
             self.anykey_down = self.anykey_down || self.anykey_down();
         }
 
@@ -862,9 +885,14 @@ impl SWD5Context {
             scene.update(&self.asset_loader, delta_sec);
         }
 
-        self.actdrop.update(self.ui.ui(), delta_sec);
+        self.actdrop.advance(delta_sec);
+        if !self.story_presentation.active() {
+            self.actdrop.draw(self.ui.ui());
+        }
 
         self.update_story_pic();
+        self.story_presentation.update(delta_sec);
+        self.story_presentation.paint(self.ui.ui());
         self.update_intro_pic();
         self.update_storymsg();
         self.update_talkmsg();

@@ -385,7 +385,7 @@ impl AtpEntryData41File {
             1 => data.path = Some(SizedBig5String::read(cursor)?),
             2 => data.unknown2 = Some(cursor.read_u32_le()?),
             3 => data.next_name = Some(AtpEntryData41FileNextName::read(cursor)?),
-            4 => data.unknown4 = Some(cursor.read_u8_vec(10)?),
+            4 => data.unknown4 = Some(cursor.read_u8_vec((_item_length - 2) as usize)?),
             5 => data.unknown5 = Some([cursor.read_f32_le()?, cursor.read_f32_le()?]),
             6 => data.names = Some(read_names(cursor)?),
         );
@@ -519,7 +519,7 @@ impl AtpEntryData42 {
 pub struct AtpEntryData42Unknown {
     pub path: Option<SizedBig5String>,
     pub unknown2: Option<u32>,
-    pub unknown4: Option<Vec<u8>>, // 10 bytes
+    pub unknown4: Option<Vec<u8>>,
     pub unknown5: Option<[f32; 2]>,
 }
 
@@ -540,7 +540,7 @@ impl AtpEntryData42Unknown {
             _item_length,
             1 => data.path = Some(SizedBig5String::read(cursor)?),
             2 => data.unknown2 = Some(cursor.read_u32_le()?),
-            4 => data.unknown4 = Some(cursor.read_u8_vec(10)?),
+            4 => data.unknown4 = Some(cursor.read_u8_vec((_item_length - 2) as usize)?),
             5 => data.unknown5 = Some([cursor.read_f32_le()?, cursor.read_f32_le()?]),
         );
 
@@ -627,4 +627,26 @@ fn read_file_path(cursor: &mut Cursor<&[u8]>) -> anyhow::Result<Vec<AtpEntryFile
     }
 
     Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_file_metadata_can_extend_past_ten_bytes() {
+        let metadata = [0x5c; 22];
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&((metadata.len() + 2) as u32).to_le_bytes());
+        bytes.extend_from_slice(&4u16.to_le_bytes());
+        bytes.extend_from_slice(&metadata);
+        bytes.extend_from_slice(&10u32.to_le_bytes());
+        bytes.extend_from_slice(&5u16.to_le_bytes());
+        bytes.extend_from_slice(&0.3f32.to_le_bytes());
+        bytes.extend_from_slice(&0.5f32.to_le_bytes());
+
+        let model = AtpEntryData41File::read(&mut Cursor::new(&bytes), bytes.len() as u32).unwrap();
+        assert_eq!(model.unknown4.as_deref(), Some(metadata.as_slice()));
+        assert_eq!(model.unknown5, Some([0.3, 0.5]));
+    }
 }

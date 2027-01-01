@@ -9133,6 +9133,32 @@ Files are stored as `<save_dir>/<app_name>/Save/<slot>.json`, separately for
 each title. Saves restore supported Lua booleans, finite numbers and strings,
 not a suspended Lua coroutine.
 
+#### SWDCF opening
+
+Select SWDCF in the Yaobow launcher (or launch with `yaobow --swdcf`),
+then choose **開始新遊戲** (New Game). The current title menu starts the
+offline main story directly; it does not offer online play or chapter selection.
+The Steam edition's
+offline main story starts at `Text/Off_Line/mainA/0000.C01`. The opening
+loads map 10, plays an illustrated narration, then plays `movie00.bik`
+before returning to the in-engine scene. The rest of the opening goes
+through map 310 and hands off to the next event on map 309. Advance the
+narration and dialogue with Space. A press during an animation on a
+visible line is queued until the script is ready to advance it.
+For automation, call `POST /v1/menu/new_game`, advance while `dialog.open`
+is true, and watch `movie_playing` go true and then false without using
+fast-forward. The illustrated backdrop transitions currently use a crossfade
+instead of the different retail transition styles. The post-movie trap `7201`
+is not rendered, and the opening's BGM cues `178` and `157` are not served
+by the current single-bank music loader.
+
+Use an optimized build for the 1280×1024 Bink movie. For a development
+build without a full release build:
+
+```shell
+cargo --config 'profile.dev.package.shared.opt-level=3' run -p yaobow --no-default-features --features swdcf,agent,video-bink -- --swdcf
+```
+
 <a id="swd5-teleport"></a>
 #### SWD5: `/v1/player/teleport` means "change map"
 

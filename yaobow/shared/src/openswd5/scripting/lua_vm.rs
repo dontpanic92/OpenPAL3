@@ -138,6 +138,22 @@ pub fn create_lua_vm(
     def_func!(vm, bigmap_close);
     def_func!(vm, bigmap_getdest -> number);
 
+    if asset_loader.game() == crate::GameType::SWDCF {
+        def_func!(vm, scene_music_off, fade: number);
+        def_func!(vm, isopenmainmenu, allowed: number);
+        def_func!(vm, resetkeypress);
+        def_func!(vm, setpicbg, id: number);
+        def_func!(vm, closeplaystory);
+        def_func!(vm, set2dpos, id: number, x: number, y: number);
+        def_func!(vm, set2dalpha, id: number, alpha: number);
+        def_func!(vm, setalph_pic, id: number, from: number, to: number, step: number, ticks: number);
+        def_func!(vm, play_pic, id: number);
+        def_func!(vm, isplayend, id: number -> number);
+        def_func!(vm, setchbg, id: number, kind: number, time: number, direction: number);
+        def_func!(vm, playchbg);
+        def_func!(vm, ischbgend -> number);
+    }
+
     Ok(vm)
 }
 
@@ -149,6 +165,19 @@ pub fn create_lua_vm(
 /// Keep in sync with the `def_func!` / `vm.register` calls above.
 pub const RESERVED_GLOBAL_NAMES: &[&str] = &[
     // Host functions registered by `create_lua_vm`.
+    "scene_music_off",
+    "isopenmainmenu",
+    "resetkeypress",
+    "setpicbg",
+    "closeplaystory",
+    "set2dpos",
+    "set2dalpha",
+    "setalph_pic",
+    "play_pic",
+    "isplayend",
+    "setchbg",
+    "playchbg",
+    "ischbgend",
     "isfon",
     "fon",
     "foff",

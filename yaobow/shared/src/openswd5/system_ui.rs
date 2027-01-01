@@ -4,6 +4,8 @@ use fileformats::swd5::gui::GuiLayout;
 use imgui::{Image, Ui};
 use radiance::{input::Key, rendering::Sprite};
 
+use crate::GameType;
+
 use super::{
     asset_loader::AssetLoader,
     save::{SWD5_SAVE_SLOT_COUNT, SaveSlotSummary, list_slots},
@@ -165,6 +167,7 @@ impl Default for StartMenuConfig {
 pub struct Swd5SystemUi {
     mode: SystemUiMode,
     start_layout: Option<GuiLayout>,
+    swdcf_opening_layout: Option<GuiLayout>,
     hud_layout: Option<GuiLayout>,
     main_bg_layout: Option<GuiLayout>,
     main_layout: Option<GuiLayout>,
@@ -203,6 +206,12 @@ const START_BUTTONS: [&str; 5] = [
     "btnFunction2",
     "btnFunction3",
     "btnFunction4",
+];
+const SWDCF_START_BUTTONS: [(usize, &str); 4] = [
+    (0, "讀取進度"),
+    (1, "開始新遊戲"),
+    (3, "環境設定"),
+    (4, "離開遊戲"),
 ];
 
 const START_DIVIDERS: [&str; 4] = [
@@ -305,6 +314,17 @@ const DEFAULT_MEMBER_PORTRAIT_ID: i32 = 9080;
 impl Swd5SystemUi {
     pub fn new(asset_loader: &AssetLoader) -> Self {
         let start_layout = asset_loader.load_gui_layout("StartMenu.txt").ok();
+        let swdcf_opening_layout = if asset_loader.game() == GameType::SWDCF {
+            match asset_loader.load_gui_layout("GuiOpening.txt") {
+                Ok(layout) => Some(layout),
+                Err(error) => {
+                    log::warn!("Failed to load SWDCF title artwork layout: {error:#}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let hud_layout = asset_loader.load_gui_layout("HUD.txt").ok();
         let main_bg_layout = asset_loader.load_gui_layout("MainUIBackground.txt").ok();
         let main_layout = asset_loader.load_gui_layout("GuiMain.txt").ok();
@@ -323,6 +343,7 @@ impl Swd5SystemUi {
         Self {
             mode,
             start_layout,
+            swdcf_opening_layout,
             hud_layout,
             main_bg_layout,
             main_layout,
@@ -603,6 +624,7 @@ impl Swd5SystemUi {
         let Some(layout) = self.start_layout.clone() else {
             return SystemUiAction::StartNewGame;
         };
+        let swdcf = asset_loader.game() == GameType::SWDCF;
 
         let left =
             input.get_key_state(Key::Left).pressed() || input.get_key_state(Key::A).pressed();
@@ -622,7 +644,19 @@ impl Swd5SystemUi {
         if !modal_open {
             match self.start_panel {
                 StartSubPanel::None => {
-                    if left {
+                    if swdcf {
+                        let count = SWDCF_START_BUTTONS.len();
+                        let index = SWDCF_START_BUTTONS
+                            .iter()
+                            .position(|(id, _)| *id == self.start_selected)
+                            .unwrap_or(1);
+                        if up || left {
+                            self.start_selected =
+                                SWDCF_START_BUTTONS[(index + count - 1) % count].0;
+                        } else if down || right {
+                            self.start_selected = SWDCF_START_BUTTONS[(index + 1) % count].0;
+                        }
+                    } else if left {
                         self.start_selected =
                             (self.start_selected + START_BUTTONS.len() - 1) % START_BUTTONS.len();
                     } else if right {
@@ -689,18 +723,34 @@ impl Swd5SystemUi {
             .scrollable(false)
             .build(|| {
                 let _disabled = ui.begin_disabled(modal_open);
-                // order 0: Background sky/mountain ink-wash painting (9700)
-                draw_plane(
-                    ui,
-                    &mut self.sprites,
-                    asset_loader,
-                    &layout,
-                    "plnRoot",
-                    sx,
-                    sy,
-                    1.0,
-                    [0.0, 0.0],
-                );
+                if swdcf {
+                    if let Some(opening) = &self.swdcf_opening_layout {
+                        draw_plane(
+                            ui,
+                            &mut self.sprites,
+                            asset_loader,
+                            opening,
+                            "plnRoot",
+                            sx,
+                            sy,
+                            1.,
+                            [0., 0.],
+                        );
+                    }
+                } else {
+                    // order 0: Background sky/mountain ink-wash painting (9700)
+                    draw_plane(
+                        ui,
+                        &mut self.sprites,
+                        asset_loader,
+                        &layout,
+                        "plnRoot",
+                        sx,
+                        sy,
+                        1.0,
+                        [0.0, 0.0],
+                    );
+                }
 
                 // order 3: Drifting bird flocks across the distant horizon (picBird0..9)
                 for (idx, bird_name) in START_BIRDS.iter().enumerate() {
@@ -777,7 +827,26 @@ impl Swd5SystemUi {
                     );
                 }
 
-                if self.start_panel == StartSubPanel::None {
+                if self.start_panel == StartSubPanel::None && swdcf {
+                    ui.set_cursor_pos([425. * sx, 245. * sy]);
+                    ui.text("軒轅劍外傳：雲之遙");
+                    for (row, (id, label)) in SWDCF_START_BUTTONS.into_iter().enumerate() {
+                        ui.set_cursor_pos([412. * sx, (320. + 48. * row as f32) * sy]);
+                        let color = (self.start_selected == id).then(|| {
+                            ui.push_style_color(
+                                imgui::StyleColor::Button,
+                                ui.style_color(imgui::StyleColor::ButtonHovered),
+                            )
+                        });
+                        if ui.button_with_size(label, [200. * sx, 38. * sy]) {
+                            clicked_btn = Some(id);
+                        }
+                        if ui.is_item_hovered() && ui.io().mouse_delta != [0., 0.] {
+                            self.start_selected = id;
+                        }
+                        drop(color);
+                    }
+                } else if self.start_panel == StartSubPanel::None {
                     // order 8: 4 decorative vertical dividers + 5 vertical function buttons
                     let btn_alpha = ((self.start_intro_time - 0.35) / 0.55).clamp(0.0, 1.0);
                     for div_name in START_DIVIDERS {

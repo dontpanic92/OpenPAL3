@@ -27,6 +27,10 @@ impl SWD5Context {
         self.player_locked = f != 0.;
     }
 
+    pub(super) fn isopenmainmenu(&mut self, allowed: f64) {
+        self.main_menu_allowed = allowed != 0.;
+    }
+
     pub(super) fn dark(&mut self, speed: f64) {
         self.actdrop
             .set_darkness(InterpValue::new(0., 1., 0.1 * speed as f32));
@@ -87,6 +91,10 @@ impl SWD5Context {
     pub(super) fn story_music_off(&mut self, _f1: f64, _f2: f64) {
         self.bgm_source.stop();
         self.current_music_id = None;
+    }
+
+    pub(super) fn scene_music_off(&mut self, fade: f64) {
+        self.story_music_off(fade, 0.);
     }
 
     pub(super) fn story_music(
@@ -471,8 +479,13 @@ impl SWD5Context {
     pub(super) fn storymsgpos(&mut self, text: *const c_char, x: f64, y: f64) {
         let text = strip_swd_tags(&decode_big5(text));
         let (start, size) = calc_43_box(self.ui.ui());
-        let x = x as f32 / 960. * size[0];
-        let y = y as f32 / 720. * size[1];
+        let [design_width, design_height] = if self.story_presentation.active() {
+            [1024., 768.]
+        } else {
+            [960., 720.]
+        };
+        let x = x as f32 / design_width * size[0];
+        let y = y as f32 / design_height * size[1];
 
         self.story_msg = Some(StoryMsg {
             text,
@@ -569,7 +582,20 @@ impl SWD5Context {
     }
 
     pub(super) fn anykey(&mut self) -> i32 {
+        if self.script_owns_dialog_dismissal() {
+            let pressed = std::mem::take(&mut self.anykey_down);
+            if pressed {
+                self.story_msg = None;
+                self.talk_msg = None;
+                self.intro_pic = None;
+            }
+            return pressed as i32;
+        }
         (self.anykey_down || self.anykey_down()) as i32
+    }
+
+    pub(super) fn resetkeypress(&mut self) {
+        self.anykey_down = false;
     }
 
     pub(super) fn bigmap_open(&mut self, origin: f64, raw_slots: [f64; BIG_MAP_AREA_COUNT]) {

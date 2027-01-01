@@ -34,7 +34,7 @@ impl SWD5Context {
     }
 
     pub(super) fn update_storymsg(&mut self) {
-        if self.anykey_down() {
+        if !self.script_owns_dialog_dismissal() && self.anykey_down() {
             self.story_msg = None;
         }
 
@@ -55,7 +55,7 @@ impl SWD5Context {
     }
 
     pub(super) fn update_talkmsg(&mut self) {
-        if self.anykey_down() {
+        if !self.script_owns_dialog_dismissal() && self.anykey_down() {
             self.talk_msg = None;
         }
 
@@ -271,7 +271,7 @@ impl SWD5Context {
     /// same any-key press that closes story / talk messages, so the
     /// card stays visible for exactly the line it introduces.
     pub(super) fn update_intro_pic(&mut self) {
-        if self.anykey_down() {
+        if !self.script_owns_dialog_dismissal() && self.anykey_down() {
             self.intro_pic = None;
         }
 

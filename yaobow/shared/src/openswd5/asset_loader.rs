@@ -100,7 +100,11 @@ impl AssetLoader {
     }
 
     pub fn load_main_script(&self) -> anyhow::Result<Vec<u8>> {
-        let content = self.vfs.read_to_end(self.main_script_path())?;
+        let path = self.main_script_path();
+        let content = self
+            .vfs
+            .read_to_end(path)
+            .with_context(|| format!("opening SWD main script {path}"))?;
         let mut reader = Cursor::new(content);
         let c00 = C00::read(&mut reader)?;
 
@@ -499,11 +503,11 @@ impl AssetLoader {
         }
     }
 
-    fn main_script_path(&self) -> String {
+    fn main_script_path(&self) -> &'static str {
         match self.game {
-            GameType::SWD5 => "/Script/0000.C01".to_string(),
-            GameType::SWDHC => "/Text/main/0000.C01".to_string(),
-            GameType::SWDCF => "/Text/Off_Line/main/0000.C01".to_string(),
+            GameType::SWD5 => "/Script/0000.C01",
+            GameType::SWDHC => "/Text/main/0000.C01",
+            GameType::SWDCF => "/Text/Off_Line/mainA/0000.C01",
             _ => panic!("Unsupported game type"),
         }
     }
@@ -516,8 +520,8 @@ impl AssetLoader {
                 continue;
             }
 
-            let content = vfs.read_to_end(path)?;
-            let atp = AtpFile::read(&content)?;
+            let content = vfs.read_to_end(&path)?;
+            let atp = AtpFile::read(&content).with_context(|| format!("parsing {path}"))?;
             entries.extend(atp.files);
         }
 
