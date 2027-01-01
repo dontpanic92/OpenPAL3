@@ -1,3 +1,4 @@
+use super::allocator::DeviceAllocator;
 use std::{collections::HashMap, error::Error, rc::Rc};
 
 use ash::vk;
@@ -35,7 +36,7 @@ impl Pal4ShadowMaskMesh {
     pub(super) fn upload_batches(
         batches: &[Pal4ShadowMaskBatch],
         device: &Rc<Device>,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         runner: &Rc<AdhocCommandRunner>,
     ) -> Result<Vec<Rc<Self>>, Box<dyn Error>> {
         let mut vertices = HashMap::new();
@@ -132,7 +133,7 @@ impl Pal4ShadowMask {
         device: Rc<Device>,
         instance: &ash::Instance,
         physical: vk::PhysicalDevice,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         meshes: Vec<Rc<Pal4ShadowMaskMesh>>,
         filter_address: vk::SamplerAddressMode,
         receiver: Pal4ShadowReceiver,

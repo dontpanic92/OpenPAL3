@@ -8,7 +8,10 @@ use crate::{
 
 use super::material::VitaGLMaterial;
 
+pub(in crate::rendering) struct VitaGlResourceOwner;
+
 pub struct VitaGLRenderObject {
+    owner: Rc<VitaGlResourceOwner>,
     buffers: [u32; 2],
     vertices: RefCell<VertexBuffer>,
     material: Rc<VitaGLMaterial>,
@@ -37,21 +40,30 @@ impl RenderObject for VitaGLRenderObject {
 }
 
 impl VitaGLRenderObject {
-    pub fn new(
+    pub(super) fn new(
+        owner: Rc<VitaGlResourceOwner>,
         vertices: VertexBuffer,
         indices: Vec<u32>,
         material: Rc<VitaGLMaterial>,
         host_dynamic: bool,
     ) -> anyhow::Result<Self> {
         let mut buffers = [0; 2];
+        let vertex_bytes = i32::try_from(vertices.data().len())?;
+        let index_bytes = i32::try_from(std::mem::size_of_val(indices.as_slice()))?;
 
         unsafe {
             use vitagl_sys::*;
+            let _ = glGetError();
             glGenBuffers(buffers.len() as i32, buffers.as_mut_ptr());
+            let error = glGetError();
+            if buffers.contains(&0) || error != GL_NO_ERROR {
+                glDeleteBuffers(buffers.len() as i32, buffers.as_ptr());
+                anyhow::bail!("allocate VitaGL mesh buffers: GL error {error:#x}");
+            }
             glBindBuffer(GL_ARRAY_BUFFER, buffers[0]);
             glBufferData(
                 GL_ARRAY_BUFFER,
-                vertices.data().len() as i32,
+                vertex_bytes,
                 vertices.data().as_ptr() as *const _,
                 if host_dynamic {
                     GL_DYNAMIC_DRAW
@@ -64,21 +76,31 @@ impl VitaGLRenderObject {
             glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffers[1]);
             glBufferData(
                 GL_ELEMENT_ARRAY_BUFFER,
-                (std::mem::size_of::<u32>() * indices.len()) as i32,
+                index_bytes,
                 indices.as_ptr() as *const _,
                 GL_STATIC_DRAW,
             );
             glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+            let error = glGetError();
+            if error != GL_NO_ERROR {
+                glDeleteBuffers(buffers.len() as i32, buffers.as_ptr());
+                anyhow::bail!("upload VitaGL mesh buffers: GL error {error:#x}");
+            }
         }
 
         let local_bounds = Cell::new(local_bounds(&vertices, &indices));
         Ok(Self {
+            owner,
             buffers,
             vertices: RefCell::new(vertices),
             material,
             indices,
             local_bounds,
         })
+    }
+
+    pub(in crate::rendering) fn resource_owner(&self) -> &Rc<VitaGlResourceOwner> {
+        &self.owner
     }
 
     pub fn material(&self) -> &VitaGLMaterial {

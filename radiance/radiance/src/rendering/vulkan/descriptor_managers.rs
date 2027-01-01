@@ -1,3 +1,4 @@
+use super::allocator::DeviceAllocator;
 use super::{
     adhoc_command_runner::AdhocCommandRunner, buffer::Buffer, descriptor_pool::DescriptorPool,
     descriptor_pool::DescriptorPoolCreateInfo, descriptor_set_layout::DescriptorSetLayout,
@@ -53,7 +54,7 @@ impl DescriptorManager {
         device: Rc<Device>,
         instance: &Instance,
         physical_device: vk::PhysicalDevice,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         command_runner: &AdhocCommandRunner,
     ) -> VkResult<Self> {
         let texture_pool = Self::create_texture_descriptor_pool(&device).unwrap();
@@ -190,22 +191,18 @@ impl DescriptorManager {
     }
 
     pub fn create_texture_descriptor_set(&self, texture: &VulkanTexture) -> vk::DescriptorSet {
-        let sampler = self.sampler_cache.ui_sampler();
-        let set = self.allocate_texture_descriptor_set().unwrap();
-        let image_info = [vk::DescriptorImageInfo {
-            sampler: sampler.vk_sampler(),
-            image_view: texture.image_view().vk_image_view(),
-            image_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-        }];
+        self.try_create_texture_descriptor_set(texture)
+            .expect("bind ImGui texture")
+    }
 
-        let writes = [vk::WriteDescriptorSet::default()
-            .dst_set(set)
-            .dst_binding(0)
-            .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-            .image_info(&image_info)];
-        self.device.update_descriptor_sets(&writes, &[]);
-
-        set
+    pub(super) fn try_create_texture_descriptor_set(
+        &self,
+        texture: &VulkanTexture,
+    ) -> Result<vk::DescriptorSet, Box<dyn std::error::Error>> {
+        if !texture.image_view().belongs_to(&self.device) {
+            return Err("cannot bind an ImGui texture from another Vulkan device".into());
+        }
+        Ok(self.create_image_view_descriptor_set(texture.image_view().vk_image_view())?)
     }
 
     pub fn allocate_texture_descriptor_set(&self) -> VkResult<vk::DescriptorSet> {
@@ -257,7 +254,7 @@ impl DescriptorManager {
     pub fn allocate_per_object_descriptor_set(
         &self,
         material: &VulkanMaterial,
-    ) -> VkResult<vk::DescriptorSet> {
+    ) -> Result<vk::DescriptorSet, Box<dyn std::error::Error>> {
         self.allocate_object_set_with_stage_zero(material, None)
     }
 
@@ -265,8 +262,22 @@ impl DescriptorManager {
         &self,
         material: &VulkanMaterial,
         stage_zero: Option<&super::sampler::Sampler>,
-    ) -> VkResult<vk::DescriptorSet> {
-        let layout = self.get_per_material_descriptor_layout(material);
+    ) -> Result<vk::DescriptorSet, Box<dyn std::error::Error>> {
+        if material
+            .textures()
+            .iter()
+            .any(|texture| !texture.image_view().belongs_to(&self.device))
+            || material
+                .samplers()
+                .iter()
+                .any(|sampler| !sampler.belongs_to(&self.device))
+            || stage_zero.is_some_and(|sampler| !sampler.belongs_to(&self.device))
+        {
+            return Err(
+                "cannot bind a material texture or sampler from another Vulkan device".into(),
+            );
+        }
+        let layout = self.try_get_per_material_descriptor_layout(material)?;
         let layouts = [layout];
         let create_info = vk::DescriptorSetAllocateInfo::default()
             .descriptor_pool(self.per_object_pool)
@@ -298,8 +309,10 @@ impl DescriptorManager {
             .dst_array_element(0)
             .image_info(&image_info);
         let write_descriptor_sets = [write_descriptor_set];
-        self.device
-            .update_descriptor_sets(&write_descriptor_sets, &[]);
+        if !image_info.is_empty() {
+            self.device
+                .update_descriptor_sets(&write_descriptor_sets, &[]);
+        }
 
         Ok(descriptor_sets[0])
     }
@@ -446,17 +459,17 @@ impl DescriptorManager {
             .unwrap();
     }
 
-    pub fn get_vk_descriptor_set_layouts(
+    pub(super) fn try_get_vk_descriptor_set_layouts(
         &self,
         material: &VulkanMaterial,
-    ) -> [vk::DescriptorSetLayout; 4] {
-        let per_material_layout = self.get_per_material_descriptor_layout(material);
-        [
+    ) -> VkResult<[vk::DescriptorSetLayout; 4]> {
+        let per_material_layout = self.try_get_per_material_descriptor_layout(material)?;
+        Ok([
             self.per_frame_layout,
             self.dub_descriptor_manager.layout().vk_layout(),
             per_material_layout,
             self.per_material_params_layout,
-        ]
+        ])
     }
 
     /// Allocate a descriptor set bound to a 1-binding UBO (set = 3,
@@ -609,24 +622,29 @@ impl DescriptorManager {
         device.create_descriptor_set_layout(&create_info)
     }
 
-    fn get_per_material_descriptor_layout(
+    fn try_get_per_material_descriptor_layout(
         &self,
         material: &VulkanMaterial,
-    ) -> vk::DescriptorSetLayout {
+    ) -> VkResult<vk::DescriptorSetLayout> {
         let key: PerMaterialLayoutKey = (material.key().program, material.textures().len() as u32);
         let mut per_material_layouts = self.per_material_layouts.lock().unwrap();
-        if !per_material_layouts.contains_key(&key) {
-            let layout = Self::create_descriptor_set_layout(
-                &self.device,
-                vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
-                vk::ShaderStageFlags::FRAGMENT,
-                key.1,
-            )
-            .unwrap();
-            per_material_layouts.insert(key, layout);
+        match per_material_layouts.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => Ok(*entry.get()),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let layout = if key.1 == 0 {
+                    self.device
+                        .create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default())
+                } else {
+                    Self::create_descriptor_set_layout(
+                        &self.device,
+                        vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+                        vk::ShaderStageFlags::FRAGMENT,
+                        key.1,
+                    )
+                }?;
+                Ok(*entry.insert(layout))
+            }
         }
-
-        *per_material_layouts.get(&key).unwrap()
     }
 }
 

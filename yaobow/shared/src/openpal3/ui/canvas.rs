@@ -258,14 +258,27 @@ impl<'a> Canvas<'a> {
     // Record only clipped subtrees, so callbacks own their data without
     // extending scoped Rust borrows across the COM boundary.
     pub fn clip(&self, rect: [f64; 4], paint: impl FnOnce(&Self)) {
+        let commands = self.capture(paint);
+        self.emit(Draw::Clip(self.rect(rect), commands.into()));
+    }
+
+    pub fn defer(&self, paint: impl FnOnce(&Self)) -> impl FnOnce() + '_ {
+        let commands = self.capture(paint);
+        move || {
+            for command in commands {
+                self.emit(command);
+            }
+        }
+    }
+
+    fn capture(&self, paint: impl FnOnce(&Self)) -> Vec<Draw> {
         let pending = Rc::new(RefCell::new(Vec::new()));
         let child = Self {
             pending: Some(pending.clone()),
             ..self.clone()
         };
         paint(&child);
-        let commands = std::mem::take(&mut *pending.borrow_mut()).into();
-        self.emit(Draw::Clip(self.rect(rect), commands));
+        std::mem::take(&mut *pending.borrow_mut())
     }
 
     fn rect(&self, [x0, y0, x1, y1]: [f64; 4]) -> [f32; 4] {

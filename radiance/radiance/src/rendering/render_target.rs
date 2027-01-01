@@ -23,6 +23,8 @@ pub enum RenderTargetError {
     },
     WrongBackend,
     WrongDevice,
+    WrongOwner,
+    DrawResource(super::DrawResourceError),
     SurfaceUnavailable,
     Backend {
         operation: &'static str,
@@ -39,6 +41,8 @@ impl std::fmt::Display for RenderTargetError {
             }
             Self::WrongBackend => f.write_str("render target belongs to another backend"),
             Self::WrongDevice => f.write_str("render target belongs to another device"),
+            Self::WrongOwner => f.write_str("render target belongs to another renderer"),
+            Self::DrawResource(error) => error.fmt(f),
             Self::SurfaceUnavailable => {
                 f.write_str("presentation surface is temporarily unavailable")
             }
@@ -50,6 +54,7 @@ impl std::fmt::Display for RenderTargetError {
 impl std::error::Error for RenderTargetError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::DrawResource(error) => Some(error),
             Self::Backend { source, .. } => Some(source.as_ref()),
             _ => None,
         }

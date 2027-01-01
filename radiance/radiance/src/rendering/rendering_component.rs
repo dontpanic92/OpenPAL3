@@ -22,6 +22,8 @@ pub struct RenderingComponent {
     #[cfg(vulkan)]
     vulkan_objects: Vec<std::rc::Rc<super::vulkan::VulkanRenderObject>>,
     #[cfg(vulkan)]
+    mixed_vulkan_owners: bool,
+    #[cfg(vulkan)]
     has_vulkan_water: bool,
     #[cfg(vulkan)]
     rigid_group: std::cell::OnceCell<Box<super::vulkan::rigid_group::RigidGroup>>,
@@ -29,6 +31,8 @@ pub struct RenderingComponent {
     pub(crate) draw_gated_skinning: bool,
     #[cfg(vitagl)]
     vitagl_objects: Vec<std::rc::Rc<super::vitagl::VitaGLRenderObject>>,
+    #[cfg(vitagl)]
+    mixed_vitagl_owners: bool,
 }
 
 impl RenderingComponent {
@@ -39,6 +43,8 @@ impl RenderingComponent {
             #[cfg(vulkan)]
             vulkan_objects: vec![],
             #[cfg(vulkan)]
+            mixed_vulkan_owners: false,
+            #[cfg(vulkan)]
             has_vulkan_water: false,
             #[cfg(vulkan)]
             rigid_group: Default::default(),
@@ -46,18 +52,27 @@ impl RenderingComponent {
             draw_gated_skinning: false,
             #[cfg(vitagl)]
             vitagl_objects: vec![],
+            #[cfg(vitagl)]
+            mixed_vitagl_owners: false,
         }
     }
 
     pub fn push_render_object(&mut self, handle: RenderObjectHandle) {
         #[cfg(vulkan)]
         if let Some(v) = handle.as_vulkan() {
+            self.mixed_vulkan_owners |= self
+                .vulkan_objects
+                .first()
+                .is_some_and(|first| !v.belongs_to(first.resource_owner()));
             self.has_vulkan_water |= v.is_water_surface();
             drop(self.rigid_group.take());
             self.vulkan_objects.push(v.clone());
         }
         #[cfg(vitagl)]
         if let Some(v) = handle.as_vitagl() {
+            self.mixed_vitagl_owners |= self.vitagl_objects.first().is_some_and(|first| {
+                !std::rc::Rc::ptr_eq(first.resource_owner(), v.resource_owner())
+            });
             self.vitagl_objects.push(v.clone());
         }
         self.objects.push(handle);
@@ -102,6 +117,27 @@ impl RenderingComponent {
     }
 
     #[cfg(vulkan)]
+    pub(super) fn check_vulkan_owner(
+        &self,
+        owner: &std::rc::Rc<super::vulkan::descriptor_managers::DescriptorManager>,
+        entity_index: usize,
+    ) -> Result<(), super::DrawResourceError> {
+        use super::DrawResourceError;
+        if self.vulkan_objects.len() != self.objects.len() {
+            return Err(DrawResourceError::WrongBackend { entity_index });
+        }
+        if self.mixed_vulkan_owners
+            || self
+                .vulkan_objects
+                .first()
+                .is_some_and(|object| !object.belongs_to(owner))
+        {
+            return Err(DrawResourceError::WrongOwner { entity_index });
+        }
+        Ok(())
+    }
+
+    #[cfg(vulkan)]
     pub(crate) fn has_vulkan_water(&self) -> bool {
         self.has_vulkan_water
     }
@@ -115,5 +151,26 @@ impl RenderingComponent {
     #[cfg(vitagl)]
     pub fn vitagl_render_objects(&self) -> &[std::rc::Rc<super::vitagl::VitaGLRenderObject>] {
         &self.vitagl_objects
+    }
+
+    #[cfg(vitagl)]
+    pub(super) fn check_vitagl_owner(
+        &self,
+        owner: &std::rc::Rc<super::vitagl::VitaGlResourceOwner>,
+        entity_index: usize,
+    ) -> Result<(), super::DrawResourceError> {
+        use super::DrawResourceError;
+        if self.vitagl_objects.len() != self.objects.len() {
+            return Err(DrawResourceError::WrongBackend { entity_index });
+        }
+        if self.mixed_vitagl_owners
+            || self
+                .vitagl_objects
+                .first()
+                .is_some_and(|object| !std::rc::Rc::ptr_eq(object.resource_owner(), owner))
+        {
+            return Err(DrawResourceError::WrongOwner { entity_index });
+        }
+        Ok(())
     }
 }

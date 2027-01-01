@@ -9,11 +9,14 @@ use crate::rendering::{
 };
 
 use super::{
-    material::VitaGLMaterial, render_object::VitaGLRenderObject, shader::VitaGLShader,
+    material::VitaGLMaterial,
+    render_object::{VitaGLRenderObject, VitaGlResourceOwner},
+    shader::VitaGLShader,
     texture::VitaGLTexture,
 };
 
 pub struct VitaGLComponentFactory {
+    owner: Rc<VitaGlResourceOwner>,
     shaders: RefCell<HashMap<ProgramKey, (ProgramSpec, Rc<VitaGLShader>)>>,
 }
 
@@ -60,14 +63,32 @@ impl ComponentFactory for VitaGLComponentFactory {
         material_def: &MaterialDef,
         host_dynamic: bool,
     ) -> RenderObjectHandle {
+        self.try_create_render_object(vertices, indices, material_def, host_dynamic)
+            .unwrap_or_else(|error| panic!("prepare mesh '{}': {error}", material_def.debug_name()))
+    }
+
+    fn try_create_render_object(
+        &self,
+        vertices: VertexBuffer,
+        indices: Vec<u32>,
+        material_def: &MaterialDef,
+        host_dynamic: bool,
+    ) -> Result<RenderObjectHandle, Box<dyn std::error::Error>> {
         let material = Rc::new(VitaGLMaterial::new(
             material_def,
-            self.create_shader(material_def.program_spec())
-                .unwrap_or_else(|error| panic!("{error}")),
+            self.create_shader(material_def.program_spec())?,
         ));
-        let vro =
-            Rc::new(VitaGLRenderObject::new(vertices, indices, material, host_dynamic).unwrap());
-        RenderObjectHandle::from_vitagl(vro)
+        let vro = Rc::new(
+            VitaGLRenderObject::new(
+                self.owner.clone(),
+                vertices,
+                indices,
+                material,
+                host_dynamic,
+            )
+            .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?,
+        );
+        Ok(RenderObjectHandle::from_vitagl(vro))
     }
 
     fn create_rendering_component(&self, objects: Vec<RenderObjectHandle>) -> RenderingComponent {
@@ -87,8 +108,13 @@ impl ComponentFactory for VitaGLComponentFactory {
 impl VitaGLComponentFactory {
     pub fn new() -> Self {
         Self {
+            owner: Rc::new(VitaGlResourceOwner),
             shaders: RefCell::new(HashMap::new()),
         }
+    }
+
+    pub(super) fn resource_owner(&self) -> &Rc<VitaGlResourceOwner> {
+        &self.owner
     }
 
     fn create_shader(&self, spec: ProgramSpec) -> Result<Rc<VitaGLShader>, ProgramError> {

@@ -1,3 +1,4 @@
+use super::allocator::DeviceAllocator;
 use std::{error::Error, rc::Rc};
 
 use ash::vk;
@@ -112,7 +113,7 @@ pub(super) struct LightScatterPass {
 impl LightScatterPass {
     pub fn new(
         device: Rc<Device>,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         descriptors: &Rc<DescriptorManager>,
         format: vk::Format,
         depth_format: vk::Format,
@@ -272,7 +273,7 @@ impl LightScatterPass {
         sun: &[Rc<VulkanRenderObject>],
         frame: &DrawFrame,
         clear: &[vk::ClearValue],
-    ) {
+    ) -> ash::prelude::VkResult<()> {
         let target = &self.targets[index];
         let set = self.camera_frames.write(index, camera);
         let depth_stages = vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
@@ -308,7 +309,7 @@ impl LightScatterPass {
         if let Some(first) = draws.clone().next() {
             let layout = self
                 .pipelines
-                .create_pipeline_if_not_exist(first.material())
+                .create_pipeline_if_not_exist(first.material())?
                 .pipeline_layout()
                 .vk_pipeline_layout();
             self.device.cmd_bind_descriptor_sets(
@@ -319,7 +320,7 @@ impl LightScatterPass {
                 &[set],
                 &[],
             );
-            SwapChain::draw_base_bucket(&self.device, &mut self.pipelines, cmd, draws, frame);
+            SwapChain::draw_base_bucket(&self.device, &mut self.pipelines, cmd, draws, frame)?;
         }
         self.device.cmd_end_render_pass(cmd);
         self.device.cmd_pipeline_barrier(
@@ -342,6 +343,7 @@ impl LightScatterPass {
         );
         self.fullscreen(cmd, self.radial, target.source_set, constants);
         self.device.cmd_end_render_pass(cmd);
+        Ok(())
     }
 
     pub fn composite(&self, cmd: vk::CommandBuffer, index: usize) {

@@ -5,6 +5,7 @@
 //! path as [`super::VulkanRenderingEngine`], without requiring a window or
 //! swapchain.
 
+use super::allocator::DeviceAllocator;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -62,7 +63,7 @@ pub struct HeadlessSceneRenderer {
     _depth: Image,
     readback: Buffer,
     runner: Rc<AdhocCommandRunner>,
-    _allocator: Rc<vk_mem::Allocator>,
+    _allocator: Rc<DeviceAllocator>,
     device: Rc<Device>,
     instance: Rc<Instance>,
     physical_device: vk::PhysicalDevice,
@@ -85,14 +86,7 @@ impl HeadlessSceneRenderer {
             as u32;
 
         let device = Rc::new(Device::new(instance.clone(), physical, family));
-        let allocator = Rc::new(unsafe {
-            vk_mem::Allocator::new(vk_mem::AllocatorCreateInfo::new(
-                instance.vk_instance(),
-                device.vk_device(),
-                physical,
-            ))
-            .ok()?
-        });
+        let allocator = DeviceAllocator::new(device.clone()).ok()?;
         let command_pool = Rc::new(OwnedCommandPool::new(device.clone(), family).ok()?);
         let runner = Rc::new(AdhocCommandRunner::new_with_owned_pool(
             device.clone(),
@@ -177,12 +171,12 @@ impl HeadlessSceneRenderer {
         Some(Self {
             extent,
             factory,
+            scratch: FrameScratch::for_owner(&descriptors),
             descriptors,
             frame_sets,
             ubo,
             pipelines,
             draw_frame,
-            scratch: FrameScratch::new(),
             pal4_world_shadows: Pal4WorldShadowCache::default(),
             framebuffer,
             render_pass,
@@ -343,8 +337,7 @@ impl HeadlessSceneRenderer {
 
     /// Renders `scene` once through the shared [`FrameScratch::prepare_view`] and
     /// [`super::swapchain::SwapChain::record_plan_main_draws`] execution path,
-    /// returning `Err(FramePlanError)` instead of falling back when the scene's
-    /// preparer emits an invalid plan.
+    /// reporting invalid plans and failed upload batches instead of drawing.
     pub fn try_render_scene_rgba(
         &mut self,
         scene: &ComRc<IScene>,
@@ -359,6 +352,9 @@ impl HeadlessSceneRenderer {
         clear_color: [f32; 4],
         shadow: Option<(&Pal4WorldShadowDraw, &Mat44)>,
     ) -> Result<Vec<u8>, FramePlanError> {
+        self.runner
+            .prepare_uploads_for_render()
+            .map_err(FramePlanError::UploadBatch)?;
         let core_scene = scene.inner::<CoreScene>();
         let preparer = core_scene.scene_preparer();
         let entities = scene.visible_entities();
@@ -374,6 +370,9 @@ impl HeadlessSceneRenderer {
                 scene.lighting().water_reflection_far_scale,
                 scene.lighting().water_reflection_scope,
             );
+            if let Some(error) = self.scratch.resource_error {
+                return Err(FramePlanError::DrawResource(error));
+            }
             (
                 crate::math::Mat44::inversed(camera.transform().matrix()),
                 *camera.projection_matrix(),
@@ -478,10 +477,11 @@ impl HeadlessSceneRenderer {
             self.physical_device,
             &self._allocator,
             &self.runner,
+            &self.descriptors,
         );
 
         self.runner
-            .run_commands_one_shot(|device, cb| {
+            .try_run_commands_one_shot(|device, cb| {
                 if let Some((shadow, actor_to_clip)) = shadow {
                     shadow.record_mask(*cb, actor_to_clip);
                 }
@@ -500,7 +500,7 @@ impl HeadlessSceneRenderer {
                     *cb,
                     frame_set,
                     [&draw_list, &[], &[]],
-                );
+                )?;
                 let record_receivers = || {
                     device.cmd_set_viewport(*cb, viewport);
                     self.pal4_world_shadows
@@ -523,7 +523,7 @@ impl HeadlessSceneRenderer {
                     )),
                     &mut super::material::StageZeroAddressState::default(),
                     (!projected.is_empty()).then_some(&projected),
-                );
+                )?;
                 if let Some((shadow, _)) = shadow {
                     device.cmd_set_viewport(*cb, viewport);
                     shadow.record_receivers(*cb, &world_to_clip, scissor);
@@ -560,8 +560,10 @@ impl HeadlessSceneRenderer {
                             })],
                     );
                 }
+                Ok(())
             })
-            .expect("headless scene draw failed");
+            .map_err(|error| FramePlanError::BackendRecording(error.to_string()))?;
+        self.draw_frame.commit_uv_draws();
 
         Ok(self
             .readback
@@ -752,6 +754,309 @@ mod tests {
     use super::*;
     use crate::rendering::vulkan::{pal4_shadow_filter::Pal4ShadowFilter, texture::VulkanTexture};
 
+    fn textured_quad(factory: &dyn ComponentFactory, name: &str) -> ComRc<IScene> {
+        use crate::math::Vec3;
+        use crate::rendering::{
+            BlendMode, CullMode, DepthMode, SimpleMaterialDef, TEXTURED_NO_LIGHT_PROGRAM,
+            VertexBuffer, VertexComponents,
+        };
+        use crate::scene::{CoreEntity, IEntityExt};
+
+        let scene = CoreScene::create();
+        {
+            let mut camera = scene.camera_mut();
+            camera.set_aspect(1.);
+            camera.set_orthographic(20.);
+            camera
+                .transform_mut()
+                .set_position(&Vec3::new(0., 0., 20.))
+                .look_at(&Vec3::new(0., 0., 0.));
+        }
+        let entity = CoreEntity::create(name.into(), true);
+        let mut vertices = VertexBuffer::new(TEXTURED_NO_LIGHT_PROGRAM.vertex_components, 4);
+        for (index, (position, texcoord)) in [
+            ([-9., -9., 0.], [0., 0.]),
+            ([9., -9., 0.], [1., 0.]),
+            ([9., 9., 0.], [1., 1.]),
+            ([-9., 9., 0.], [0., 1.]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            vertices.set_component(index, VertexComponents::POSITION, |p: &mut [f32; 3]| {
+                *p = position;
+            });
+            vertices.set_component(index, VertexComponents::TEXCOORD, |uv: &mut [f32; 2]| {
+                *uv = texcoord;
+            });
+        }
+        let material = SimpleMaterialDef::create_with_image(
+            name,
+            Some(image::RgbaImage::from_pixel(4, 4, image::Rgba([255; 4]))),
+        )
+        .with_blend(BlendMode::Opaque)
+        .with_depth(DepthMode::Disabled)
+        .with_cull(CullMode::None);
+        let object = factory
+            .try_create_render_object(vertices, vec![0, 1, 2, 0, 2, 3], &material, false)
+            .unwrap();
+        entity.set_rendering_component(Some(Rc::new(
+            factory.create_rendering_component(vec![object]),
+        )));
+        scene.add_entity(entity);
+        scene.update(0.);
+        scene
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn factory_reports_final_and_rollover_upload_failures() {
+        use crate::rendering::{UploadBatchError, UploadBatchGuard};
+
+        for rollover in [false, true] {
+            let mut renderer =
+                HeadlessSceneRenderer::try_new(4, 4).expect("Vulkan device required");
+            let factory = renderer.factory();
+            let outer = UploadBatchGuard::try_new(&factory).unwrap();
+            let inner = UploadBatchGuard::try_new(&factory).unwrap();
+            renderer
+                .runner
+                .fail_next_batch_submit(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+            if rollover {
+                renderer.runner.force_batch_rollover_on_next_upload();
+            }
+            let _buffer = Buffer::new_device_buffer_with_data(
+                &renderer._allocator,
+                super::super::buffer::BufferType::Vertex,
+                &[0u32; 4],
+                &renderer.runner,
+            )
+            .unwrap();
+            assert_eq!(inner.finish().is_err(), rollover);
+            let error =
+                UploadBatchError::Finish(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY.to_string());
+            assert_eq!(outer.finish(), Err(error.clone()));
+            assert!(matches!(
+                UploadBatchGuard::try_new(&factory),
+                Err(UploadBatchError::Begin(_))
+            ));
+            assert!(matches!(
+                renderer.try_render_scene_rgba(&CoreScene::create(), [0.; 4]),
+                Err(FramePlanError::UploadBatch(found)) if found == error
+            ));
+            let material = crate::rendering::MaterialDef::builder(
+                &crate::rendering::TEXTURED_NO_LIGHT_PROGRAM,
+            )
+            .build();
+            let result = renderer.factory.try_get_or_create_material(&material);
+            assert!(matches!(result, Err(found) if found.downcast_ref() == Some(&error)));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn rejected_final_upload_batch_can_resume_on_the_same_renderer() {
+        use crate::rendering::{UploadBatchError, UploadBatchGuard};
+
+        let mut renderer = HeadlessSceneRenderer::try_new(4, 4).unwrap();
+        let factory = renderer.factory();
+        let batch = UploadBatchGuard::try_new(&factory).unwrap();
+        let scene = textured_quad(factory.as_ref(), "upload retry");
+        assert!(matches!(
+            renderer.try_render_scene_rgba(&scene, [0.; 4]),
+            Err(FramePlanError::UploadBatch(UploadBatchError::StillOpen))
+        ));
+        renderer.runner.reject_next_batch_queue_submit();
+        assert!(matches!(batch.finish(), Err(UploadBatchError::Finish(_))));
+        assert_eq!(
+            renderer.runner.check_upload_batches(),
+            Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)
+        );
+        let pixels = renderer.try_render_scene_rgba(&scene, [0.; 4]).unwrap();
+        assert!(
+            pixels.chunks_exact(4).any(|pixel| pixel == [255; 4]),
+            "{pixels:?}"
+        );
+        assert!(renderer.runner.check_upload_batches().is_ok());
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn checked_material_reports_texture_upload_failure_without_losing_pixels() {
+        use crate::rendering::SimpleMaterialDef;
+
+        let renderer = HeadlessSceneRenderer::try_new(4, 4).expect("Vulkan device required");
+        let invalid = SimpleMaterialDef::create_with_image(
+            "test.material-invalid-texture",
+            Some(image::RgbaImage::new(0, 1)),
+        );
+        for _ in 0..2 {
+            let error = renderer
+                .factory
+                .try_get_or_create_material(&invalid)
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("texture extent must be nonzero"),
+                "{error}"
+            );
+        }
+        let valid = SimpleMaterialDef::create_with_image(
+            "test.material-valid-texture",
+            Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4]))),
+        );
+        assert!(renderer.factory.try_get_or_create_material(&valid).is_ok());
+        let vertices =
+            crate::rendering::VertexBuffer::new(invalid.program_spec().desc().vertex_components, 3);
+        let result =
+            renderer
+                .factory
+                .try_create_render_object(vertices, vec![0, 1, 2], &invalid, false);
+        assert!(
+            matches!(result, Err(error) if error.to_string().contains("texture extent must be nonzero"))
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn failed_pipeline_recording_is_reported_and_can_be_retried() {
+        let mut renderer = HeadlessSceneRenderer::try_new(4, 4).unwrap();
+        let scene = textured_quad(renderer.factory().as_ref(), "pipeline retry");
+        renderer
+            .pipelines
+            .fail_next_creation(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+        assert_eq!(
+            renderer
+                .try_render_scene_rgba(&scene, [0.; 4])
+                .expect_err("the visible quad must reach pipeline creation"),
+            FramePlanError::BackendRecording(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY.to_string())
+        );
+        let pixels = renderer.try_render_scene_rgba(&scene, [0.; 4]).unwrap();
+        assert!(
+            pixels.chunks_exact(4).any(|pixel| pixel == [255; 4]),
+            "{pixels:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn standalone_allocations_keep_the_vulkan_device_alive_after_renderer_drop() {
+        let renderer = HeadlessSceneRenderer::try_new(4, 4).expect("Vulkan device required");
+        let device = Rc::downgrade(&renderer.device);
+        let buffer_owner = Rc::downgrade(&renderer._allocator);
+        let mut buffer =
+            Buffer::new_staging_buffer_with_data(&renderer._allocator, &[1u8, 2, 3, 4]).unwrap();
+        let (image, image_owner) = {
+            let allocator = DeviceAllocator::new(renderer.device.clone()).unwrap();
+            (
+                Image::new_color_image(&allocator, 1, 1, 1).unwrap(),
+                Rc::downgrade(&allocator),
+            )
+        };
+
+        drop(renderer);
+        assert!(buffer_owner.upgrade().is_some());
+        assert_eq!(buffer.read_into_vec(4), [1, 2, 3, 4]);
+        drop(buffer);
+        assert!(buffer_owner.upgrade().is_none());
+        assert!(device.upgrade().is_some() && image_owner.upgrade().is_some());
+        drop(image);
+        assert!(image_owner.upgrade().is_none() && device.upgrade().is_none());
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn draw_lowering_rejects_foreign_meshes_and_texture_bindings() {
+        use crate::rendering::{
+            DrawResourceError, MaterialDef, RenderObjectHandle, TEXTURED_NO_LIGHT_PROGRAM,
+            VertexBuffer,
+        };
+        use crate::scene::{CoreEntity, IEntityExt};
+
+        let mut renderer = HeadlessSceneRenderer::try_new(4, 4).expect("Vulkan device required");
+        let foreign = HeadlessSceneRenderer::try_new(4, 4).expect("second Vulkan device required");
+        let factory = renderer.factory();
+        let material = MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM).build();
+        let mesh = |factory: &dyn ComponentFactory| {
+            factory.create_render_object(
+                VertexBuffer::new(TEXTURED_NO_LIGHT_PROGRAM.vertex_components, 3),
+                vec![0, 1, 2],
+                &material,
+                false,
+            )
+        };
+        let scene = CoreScene::create();
+        let entity = CoreEntity::create("mixed ownership".into(), true);
+        scene.add_entity(entity.clone());
+        let attach = |objects| {
+            entity.set_rendering_component(Some(Rc::new(
+                factory.create_rendering_component(objects),
+            )));
+            scene.update(0.);
+        };
+        attach(vec![
+            mesh(factory.as_ref()),
+            mesh(foreign.factory().as_ref()),
+        ]);
+        assert!(matches!(
+            renderer.try_render_scene_rgba(&scene, [0.; 4]),
+            Err(FramePlanError::DrawResource(
+                DrawResourceError::WrongOwner { entity_index: 0 }
+            ))
+        ));
+        let erased =
+            RenderObjectHandle::from_dyn(mesh(factory.as_ref()).as_vulkan().unwrap().clone());
+        attach(vec![erased]);
+        assert!(matches!(
+            renderer.try_render_scene_rgba(&scene, [0.; 4]),
+            Err(FramePlanError::DrawResource(
+                DrawResourceError::WrongBackend { entity_index: 0 }
+            ))
+        ));
+        attach(vec![mesh(factory.as_ref())]);
+        assert!(renderer.try_render_scene_rgba(&scene, [0.; 4]).is_ok());
+
+        let texture = VulkanTexture::from_buffer(
+            &[255; 4],
+            0,
+            1,
+            1,
+            &foreign.device,
+            &foreign._allocator,
+            &foreign.runner,
+        )
+        .unwrap();
+        let error = renderer
+            .descriptors
+            .try_create_texture_descriptor_set(&texture)
+            .unwrap_err();
+        assert!(error.to_string().contains("another Vulkan device"));
+        let set = foreign
+            .descriptors
+            .try_create_texture_descriptor_set(&texture)
+            .unwrap();
+        foreign.descriptors.free_texture_descriptor_set(set);
+
+        for (allocator, runner) in [
+            (&foreign._allocator, &renderer.runner),
+            (&renderer._allocator, &foreign.runner),
+        ] {
+            let result =
+                VulkanTexture::from_buffer(&[255; 4], 0, 1, 1, &renderer.device, allocator, runner);
+            assert!(
+                matches!(result, Err(error) if error.to_string().contains("another Vulkan device"))
+            );
+        }
+        let result = Buffer::new_device_buffer_with_data(
+            &foreign._allocator,
+            super::super::buffer::BufferType::Vertex,
+            &[0u32; 4],
+            &renderer.runner,
+        );
+        assert!(
+            matches!(result, Err(error) if error.to_string().contains("another Vulkan device"))
+        );
+    }
+
     #[test]
     #[ignore = "requires a Vulkan device"]
     fn preview_target_rejects_invalid_extents_and_preserves_its_ui_handle() {
@@ -806,8 +1111,20 @@ mod tests {
         let id = target.imgui_texture_id();
         let other = HeadlessSceneRenderer::try_new(4, 4).expect("second Vulkan device required");
         let vulkan_target = target.as_vulkan_mut().unwrap();
-        assert!(vulkan_target.belongs_to(&renderer.device));
-        assert!(!vulkan_target.belongs_to(&other.device));
+        assert!(vulkan_target.check_owner(&renderer.runner).is_ok());
+        assert!(matches!(
+            vulkan_target.check_owner(&other.runner),
+            Err(RenderTargetError::WrongDevice)
+        ));
+        let foreign_runner = Rc::new(AdhocCommandRunner::new(
+            renderer.device.clone(),
+            renderer.runner.command_pool(),
+            renderer.runner.queue(),
+        ));
+        assert!(matches!(
+            vulkan_target.check_owner(&foreign_runner),
+            Err(RenderTargetError::WrongOwner)
+        ));
         let image = vulkan_target.color_image();
 
         assert!(matches!(

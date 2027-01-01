@@ -129,6 +129,9 @@ impl BackendCapabilities {
 /// Validation failure returned by [`FramePlan::validate`] before command recording.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FramePlanError {
+    DrawResource(super::DrawResourceError),
+    UploadBatch(super::UploadBatchError),
+    BackendRecording(String),
     ReadBeforeWrite {
         pass_index: usize,
         label: &'static str,
@@ -175,6 +178,9 @@ pub enum FramePlanError {
 impl std::fmt::Display for FramePlanError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::DrawResource(error) => error.fmt(f),
+            Self::UploadBatch(error) => error.fmt(f),
+            Self::BackendRecording(error) => write!(f, "record frame: {error}"),
             Self::ReadBeforeWrite {
                 pass_index,
                 label,

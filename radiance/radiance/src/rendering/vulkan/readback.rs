@@ -1,3 +1,4 @@
+use super::allocator::DeviceAllocator;
 use std::rc::Rc;
 
 use ash::vk;
@@ -11,7 +12,7 @@ use crate::rendering::CapturedFrame;
 /// The caller must order this after rendering on the runner's queue.
 #[cfg(test)]
 pub(super) fn capture_shadow_depth(
-    allocator: &Rc<vk_mem::Allocator>,
+    allocator: &Rc<DeviceAllocator>,
     runner: &AdhocCommandRunner,
     image: &super::image::Image,
     tile_size: u32,
@@ -136,7 +137,7 @@ pub(super) fn capture_shadow_depth(
 /// or staging/command submission fails.
 pub(super) fn capture_swapchain_image(
     device: &Device,
-    allocator: &Rc<vk_mem::Allocator>,
+    allocator: &Rc<DeviceAllocator>,
     adhoc_command_runner: &AdhocCommandRunner,
     swapchain: &SwapChain,
     image_index: u32,
@@ -154,7 +155,7 @@ pub(super) fn capture_swapchain_image(
 
 pub(super) fn capture_color_image(
     device: &Device,
-    allocator: &Rc<vk_mem::Allocator>,
+    allocator: &Rc<DeviceAllocator>,
     adhoc_command_runner: &AdhocCommandRunner,
     image: vk::Image,
     extent: vk::Extent2D,

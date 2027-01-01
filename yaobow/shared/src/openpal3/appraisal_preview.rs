@@ -4,7 +4,7 @@ use radiance::{
     comdef::{IEntity, IScene, IStaticMeshComponent},
     components::mesh::StaticMeshComponent,
     math::{Transform, Vec3},
-    rendering::{RenderTarget, RenderingEngine},
+    rendering::{RenderTarget, RenderTargetError, RenderingEngine},
     scene::{CoreScene, IEntityExt, ISceneExt, SceneLighting},
 };
 
@@ -384,13 +384,27 @@ fn draw_preview_scene(
     size: [f32; 2],
     pos: [f32; 2],
 ) {
-    let target = target.get_or_insert_with(|| {
-        assets
+    if target.is_none() {
+        match assets
             .component_factory()
-            .create_render_target(size[0] as u32, size[1] as u32)
-    });
+            .try_create_preview_target(size[0] as u32, size[1] as u32)
+        {
+            Ok(new_target) => *target = Some(new_target),
+            Err(RenderTargetError::Unsupported) => return,
+            Err(error) => {
+                log::warn!("allocate appraisal preview: {error}");
+                return;
+            }
+        }
+    }
+    let target = target.as_mut().unwrap();
     target.set_clear_color([0.; 4]);
-    renderer.render_scene_to_target(scene.clone(), target.as_mut());
+    if let Err(error) = renderer.try_render_scene_to_target(scene.clone(), target.as_mut()) {
+        if !matches!(error, RenderTargetError::SurfaceUnavailable) {
+            log::warn!("render appraisal preview: {error}");
+        }
+        return;
+    }
     let end = [pos[0] + size[0], pos[1] + size[1]];
     let list = ui.get_window_draw_list();
     list.add_image(

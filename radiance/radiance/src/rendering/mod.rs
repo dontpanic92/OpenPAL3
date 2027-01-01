@@ -26,8 +26,10 @@ mod vitagl;
 
 #[cfg(not(vita))]
 pub use clip_quad::ClipSpaceQuadDraw;
-pub use engine::{CapturedFrame, RenderingEngine};
-pub use factory::{ComponentFactory, ProgramError, ProgramSupport, UploadBatchGuard};
+pub use engine::{CapturedFrame, FrameOutcome, RenderingEngine};
+pub use factory::{
+    ComponentFactory, ProgramError, ProgramSupport, UploadBatchError, UploadBatchGuard,
+};
 pub use frame_plan::{
     BackendCapabilities, DepthPolicy, DrawListKind, FramePass, FramePlan, FramePlanError,
     FullscreenEffect, LoadOp, RenderTargetId,
@@ -48,7 +50,7 @@ pub use program::{
     ShadowCasterPolicy, SurfaceRole, VitaGlProgramArtifacts, VulkanProgramArtifacts,
 };
 pub use render_object::{
-    CameraClipSample, RenderObject, RenderObjectHandle, SharedColorCameraClip,
+    CameraClipSample, DrawResourceError, RenderObject, RenderObjectHandle, SharedColorCameraClip,
     SharedColorClipDecision, SharedColorClipDepth, SharedColorClipEvaluator, SharedColorClipPolicy,
 };
 pub use render_target::{RenderTarget, RenderTargetError};

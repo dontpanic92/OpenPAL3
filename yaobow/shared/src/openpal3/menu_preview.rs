@@ -13,7 +13,7 @@ use radiance::{
     },
     components::mesh::StaticMeshComponent,
     math::{Transform, Vec3},
-    rendering::{RenderTarget, RenderingEngine, TextureStore},
+    rendering::{RenderTarget, RenderTargetError, RenderingEngine, TextureStore},
     scene::{CoreEntity, CoreScene, ISceneExt},
 };
 use radiance_scripting::{
@@ -352,7 +352,7 @@ impl FormationScene {
         scene.load();
         Self::configure_camera(&mut scene.camera_mut());
 
-        let mut target = assets.component_factory().create_render_target(800, 600);
+        let mut target = allocate_menu_target(assets)?;
         target.set_clear_color([0., 0., 0., 0.]);
         let (texture, target) = registrar.register(target);
 
@@ -563,6 +563,35 @@ struct ActivePreview {
     texture: ComRc<IRenderTarget>,
     target: Rc<RefCell<Box<dyn RenderTarget>>>,
     item_pitch: f32,
+    ready: bool,
+    failed: bool,
+}
+
+impl ActivePreview {
+    fn texture_id(&self) -> i32 {
+        if self.ready {
+            self.texture.texture_id()
+        } else {
+            0
+        }
+    }
+
+    fn render(&mut self, engine: &mut dyn RenderingEngine) {
+        if self.failed {
+            return;
+        }
+        match engine
+            .try_render_scene_to_target(self.scene.clone(), self.target.borrow_mut().as_mut())
+        {
+            Ok(()) => self.ready = true,
+            Err(RenderTargetError::SurfaceUnavailable) => {}
+            Err(error) => {
+                self.ready = false;
+                self.failed = true;
+                log::warn!("render PAL3 menu preview: {error}");
+            }
+        }
+    }
 }
 
 impl Drop for ActivePreview {
@@ -579,7 +608,7 @@ pub(crate) struct MenuPreview {
     active: Option<ActivePreview>,
     formation_registrar: RenderTargetRegistrar,
     formation_engine: Option<Weak<RefCell<dyn RenderingEngine>>>,
-    formation_submitted: bool,
+    formation_frame: Option<Option<i32>>,
     formation: Option<FormationScene>,
     requested_turn: Cell<Option<i32>>,
     book_turn: Option<ActivePreview>,
@@ -608,7 +637,7 @@ impl MenuPreview {
             active: None,
             formation_registrar,
             formation_engine,
-            formation_submitted: false,
+            formation_frame: None,
             formation: None,
             requested_turn: Cell::new(None),
             book_turn: None,
@@ -642,20 +671,17 @@ impl MenuPreview {
         self.request_selection(Selection::Page(page))
     }
 
-    pub(super) fn prepare_formation(&mut self, state: FormationPreviewState) -> i32 {
+    pub(super) fn prepare_formation(&mut self, state: FormationPreviewState) {
         if self
             .formation_engine
             .as_ref()
             .and_then(Weak::upgrade)
             .is_none()
         {
-            return 0;
+            return;
         }
-        if self.formation_submitted {
-            return self
-                .formation
-                .as_ref()
-                .map_or(0, |scene| scene.texture.texture_id());
+        if self.formation_frame.is_some() {
+            return;
         }
         if self
             .formation
@@ -672,25 +698,36 @@ impl MenuPreview {
                 },
             );
         }
-        self.formation
-            .as_ref()
-            .map_or(0, |scene| scene.texture.texture_id())
     }
 
-    pub(super) fn render_formation(&mut self, state: FormationPreviewState, dt: f32) {
-        if self.formation_submitted {
-            return;
+    pub(super) fn render_formation(
+        &mut self,
+        state: FormationPreviewState,
+        dt: f32,
+    ) -> Option<i32> {
+        if let Some(texture) = self.formation_frame {
+            return texture;
         }
         if let Some(scene) = &mut self.formation
             && let Some(engine) = self.formation_engine.as_ref().and_then(Weak::upgrade)
         {
             scene.sync(state, dt);
             scene.scene.update(dt);
-            engine
+            let texture = match engine
                 .borrow_mut()
-                .render_scene_to_target(scene.scene.clone(), &mut **scene.target.borrow_mut());
-            self.formation_submitted = true;
+                .try_render_scene_to_target(scene.scene.clone(), &mut **scene.target.borrow_mut())
+            {
+                Ok(()) => Some(scene.texture.texture_id()),
+                Err(radiance::rendering::RenderTargetError::SurfaceUnavailable) => None,
+                Err(error) => {
+                    log::warn!("render formation preview: {error}");
+                    None
+                }
+            };
+            self.formation_frame = Some(texture);
+            return texture;
         }
+        None
     }
 
     pub(super) fn formation_hits_stage(&self, mouse: [f32; 2]) -> bool {
@@ -726,9 +763,7 @@ impl MenuPreview {
         if self.book_turn.is_none() && self.requested_turn.get().is_none() {
             self.requested_turn.set(Some(0));
         }
-        self.book_turn
-            .as_ref()
-            .map_or(0, |preview| preview.texture.texture_id())
+        self.book_turn.as_ref().map_or(0, ActivePreview::texture_id)
     }
 
     pub(crate) fn request_justice_book_clip(&self, clip: BookClip) {
@@ -737,9 +772,7 @@ impl MenuPreview {
 
     pub(crate) fn justice_book_frame(&self) -> (i32, bool) {
         (
-            self.book_turn
-                .as_ref()
-                .map_or(0, |preview| preview.texture.texture_id()),
+            self.book_turn.as_ref().map_or(0, ActivePreview::texture_id),
             self.requested_book_clip
                 .get()
                 .is_some_and(|clip| clip != BookClip::Cover)
@@ -780,7 +813,7 @@ impl MenuPreview {
     fn request_selection(&self, selection: Selection) -> i32 {
         self.requested.set(Some(selection));
         if self.selected == Some(selection) {
-            self.active.as_ref().map_or(0, |p| p.texture.texture_id())
+            self.active.as_ref().map_or(0, ActivePreview::texture_id)
         } else {
             0
         }
@@ -793,7 +826,7 @@ impl MenuPreview {
         self.last_frame = now;
         let selection = self.requested.take().filter(|_| open);
         let turn = self.requested_turn.take().filter(|_| open);
-        if !std::mem::take(&mut self.formation_submitted) || !open {
+        if self.formation_frame.take().is_none() || !open {
             self.formation = None;
         }
         if self.assets.game() == crate::GameType::PAL3A {
@@ -812,7 +845,7 @@ impl MenuPreview {
         {
             let moving = matches!(self.book_turn_direction, Some(-1 | 1));
             turn.scene.update(if moving { dt } else { 0. });
-            engine.render_scene_to_target(turn.scene.clone(), &mut **turn.target.borrow_mut());
+            turn.render(engine);
         }
         if selection != self.selected {
             let shop_screen = selection.and_then(Selection::shop_screen);
@@ -856,7 +889,7 @@ impl MenuPreview {
             } else {
                 0.
             });
-        engine.render_scene_to_target(preview.scene.clone(), &mut **preview.target.borrow_mut());
+        preview.render(engine);
     }
 
     fn render_justice_book(&mut self, open: bool, dt: f32, engine: &mut dyn RenderingEngine) {
@@ -898,8 +931,7 @@ impl MenuPreview {
                     set_animation_time(&preview.entity, pose);
                 }
             }
-            engine
-                .render_scene_to_target(preview.scene.clone(), &mut **preview.target.borrow_mut());
+            preview.render(engine);
         }
     }
 
@@ -1082,10 +1114,7 @@ impl MenuPreview {
                     .look_at(&Vec3::new(x, y, 0.));
             }
         }
-        let mut target = self
-            .assets
-            .component_factory()
-            .create_render_target(800, 600);
+        let mut target = allocate_menu_target(&self.assets)?;
         target.set_clear_color([0., 0., 0., 0.]);
         let (texture, target) = ScriptedRenderTarget::create(target, self.cache.clone());
         Some(ActivePreview {
@@ -1094,7 +1123,23 @@ impl MenuPreview {
             texture,
             target,
             item_pitch: shop_frame.map_or(0., |frame| frame.item_pitch),
+            ready: false,
+            failed: false,
         })
+    }
+}
+
+fn allocate_menu_target(assets: &AssetManager) -> Option<Box<dyn RenderTarget>> {
+    match assets
+        .component_factory()
+        .try_create_preview_target(800, 600)
+    {
+        Ok(target) => Some(target),
+        Err(RenderTargetError::Unsupported) => None,
+        Err(error) => {
+            log::warn!("allocate PAL3 menu preview: {error}");
+            None
+        }
     }
 }
 
@@ -2082,7 +2127,7 @@ mod tests {
         }
 
         #[derive(Default)]
-        struct Sink(Vec<(Vec3, Vec3)>);
+        struct Sink(Vec<(Vec3, Vec3)>, bool);
         impl RenderingEngine for Sink {
             fn begin_frame(&mut self) {}
             fn end_frame(&mut self) {}
@@ -2100,15 +2145,19 @@ mod tests {
             fn component_factory(&self) -> Rc<dyn radiance::rendering::ComponentFactory> {
                 crate::openpal3::scene::alpha_test_factory()
             }
-            fn render_scene_to_target(
+            fn try_render_scene_to_target(
                 &mut self,
                 scene: ComRc<IScene>,
                 target: &mut dyn RenderTarget,
-            ) {
+            ) -> Result<(), radiance::rendering::RenderTargetError> {
                 assert_eq!(target.imgui_texture_id(), 42);
                 let eye = scene.camera().transform().position();
                 let role = scene.visible_entities()[0].transform().borrow().position();
                 self.0.push((eye, role));
+                if self.1 {
+                    return Err(radiance::rendering::RenderTargetError::SurfaceUnavailable);
+                }
+                Ok(())
             }
         }
 
@@ -2147,11 +2196,7 @@ mod tests {
             texture,
             target,
         });
-        let texture_id = preview.prepare_formation(before_input);
-        assert_eq!(
-            frame_cache.resolve(i64::from(texture_id)),
-            Some(imgui::TextureId::new(42))
-        );
+        preview.prepare_formation(before_input);
         assert!(sink.borrow().0.is_empty());
 
         let after_input = FormationPreviewState {
@@ -2159,11 +2204,20 @@ mod tests {
             selected_role: Some(0),
             ..before_input
         };
-        preview.render_formation(after_input, 0.1);
-        preview.render_formation(after_input, 0.1);
-        let frames = &sink.borrow().0;
-        assert_eq!(frames.len(), 1);
-        let (eye, role) = frames[0];
+        sink.borrow_mut().1 = true;
+        assert_eq!(preview.render_formation(after_input, 0.), None);
+        assert_eq!(preview.render_formation(after_input, 0.), None);
+        assert_eq!(sink.borrow().0.len(), 1);
+        preview.render(true, false, &mut *sink.borrow_mut());
+        sink.borrow_mut().1 = false;
+        let texture_id = preview.render_formation(after_input, 0.1).unwrap();
+        assert_eq!(preview.render_formation(after_input, 0.1), Some(texture_id));
+        assert_eq!(
+            frame_cache.resolve(i64::from(texture_id)),
+            Some(imgui::TextureId::new(42))
+        );
+        assert_eq!(sink.borrow().0.len(), 2);
+        let (eye, role) = sink.borrow().0[1];
         assert!((eye.y - (50. + 400. * 50_f32.to_radians().sin())).abs() < 0.001);
         let expected_role = FormationTurn::position(4, 351.).unwrap().0;
         assert!((role.x - expected_role.x).abs() < 0.001);

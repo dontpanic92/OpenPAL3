@@ -11,8 +11,8 @@ use crate::{
     math::{Mat44, Rect, Vec3},
     rendering::{
         BackendCapabilities, BlendMode, ComponentFactory, CullMode, DefaultScenePreparer,
-        DepthMode, DepthPolicy, FrameClocks, LoadOp, RenderCandidate, RenderingEngine,
-        ScenePrepareContext, VertexComponents, ViewPurpose,
+        DepthMode, DepthPolicy, FrameClocks, FrameOutcome, LoadOp, RenderCandidate,
+        RenderingEngine, ScenePrepareContext, VertexComponents, ViewPurpose,
         scene_preparer::{PrimaryViewTraversal, basic_main_order, prepare_main_view},
     },
     scene::{CoreScene, IEntityExt, ISceneExt, SceneLighting, Viewport},
@@ -40,6 +40,7 @@ pub struct VitaGLRenderingEngine {
     reported_baseline: bool,
     reported_unknown_transparency: bool,
     last_view_error: Option<String>,
+    frame_outcome: Option<FrameOutcome>,
 }
 
 impl VitaGLRenderingEngine {
@@ -63,6 +64,7 @@ impl VitaGLRenderingEngine {
             reported_baseline: false,
             reported_unknown_transparency: false,
             last_view_error: None,
+            frame_outcome: None,
         }
     }
 
@@ -113,6 +115,7 @@ impl VitaGLRenderingEngine {
                 let Some(component) = entity.get_rendering_component() else {
                     continue;
                 };
+                component.check_vitagl_owner(self.factory.resource_owner(), entity_index)?;
                 let mut model = *entity.world_transform().matrix();
                 if traversal.visit(entity_index, entity, &mut model) == Some(false) {
                     continue;
@@ -452,10 +455,19 @@ impl RenderingEngine for VitaGLRenderingEngine {
             self.imgui.render();
             vglSwapBuffers(GL_FALSE as u8);
         }
+        self.frame_outcome = Some(FrameOutcome::Presented);
+    }
+
+    fn frame_outcome(&self) -> Option<FrameOutcome> {
+        self.frame_outcome
     }
 
     fn view_extent(&self) -> (u32, u32) {
         (WIDTH as u32, HEIGHT as u32)
+    }
+
+    fn confirmed_scene_extent(&self) -> Option<(u32, u32)> {
+        Some(self.view_extent())
     }
 
     fn component_factory(&self) -> Rc<dyn ComponentFactory> {
@@ -463,6 +475,7 @@ impl RenderingEngine for VitaGLRenderingEngine {
     }
 
     fn begin_frame(&mut self) {
+        self.frame_outcome = None;
         self.imgui.new_frame();
     }
 

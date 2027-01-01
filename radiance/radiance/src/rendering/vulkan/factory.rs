@@ -1,3 +1,4 @@
+use super::allocator::DeviceAllocator;
 use imgui::TextureId;
 
 use super::imgui::ImguiRenderer;
@@ -11,7 +12,7 @@ use super::{
 use crate::rendering::VideoPlayer;
 use crate::rendering::{
     MaterialDef, MaterialKey, MaterialParams, RenderObjectHandle, RenderingComponent, Texture,
-    VertexBuffer, factory::ComponentFactory, texture::TextureDef,
+    UploadBatchError, VertexBuffer, factory::ComponentFactory, texture::TextureDef,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -173,23 +174,23 @@ pub struct VulkanComponentFactory {
     descriptor_manager: Rc<DescriptorManager>,
     dub_manager: Arc<DynamicUniformBufferManager>,
     command_runner: Rc<AdhocCommandRunner>,
-    allocator: Rc<vk_mem::Allocator>,
+    allocator: Rc<DeviceAllocator>,
     device: Rc<Device>,
     physical_device: ash::vk::PhysicalDevice,
     instance: Rc<super::instance::Instance>,
 }
 
 impl ComponentFactory for VulkanComponentFactory {
-    fn begin_upload_batch(&self) {
-        if let Err(err) = self.command_runner.begin_batch() {
-            log::warn!("VulkanComponentFactory: begin_upload_batch failed: {err:?}");
-        }
+    fn try_begin_upload_batch(&self) -> Result<(), UploadBatchError> {
+        self.command_runner
+            .begin_batch()
+            .map_err(|error| UploadBatchError::Begin(error.to_string()))
     }
 
-    fn end_upload_batch(&self) {
-        if let Err(err) = self.command_runner.end_batch() {
-            log::warn!("VulkanComponentFactory: end_upload_batch failed: {err:?}");
-        }
+    fn try_end_upload_batch(&self) -> Result<(), UploadBatchError> {
+        self.command_runner
+            .end_batch()
+            .map_err(|error| UploadBatchError::Finish(error.to_string()))
     }
 
     fn program_support(
@@ -284,7 +285,18 @@ impl ComponentFactory for VulkanComponentFactory {
         material_def: &MaterialDef,
         host_dynamic: bool,
     ) -> RenderObjectHandle {
-        let material = self.get_or_create_material(material_def);
+        self.try_create_render_object(vertices, indices, material_def, host_dynamic)
+            .unwrap_or_else(|error| panic!("prepare mesh '{}': {error}", material_def.debug_name()))
+    }
+
+    fn try_create_render_object(
+        &self,
+        vertices: VertexBuffer,
+        indices: Vec<u32>,
+        material_def: &MaterialDef,
+        host_dynamic: bool,
+    ) -> Result<RenderObjectHandle, Box<dyn std::error::Error>> {
+        let material = self.try_get_or_create_material(material_def)?;
         let vro = VulkanRenderObject::new(
             vertices,
             indices,
@@ -294,18 +306,16 @@ impl ComponentFactory for VulkanComponentFactory {
             &self.command_runner,
             &self.dub_manager,
             &self.descriptor_manager,
-        )
-        .unwrap();
+        )?;
         let vro = if let Some(follow_up) = material_def.follow_up() {
             vro.with_follow_up(
-                self.get_or_create_material(follow_up),
+                self.try_get_or_create_material(follow_up)?,
                 material_def.follow_up_requires_translucency(),
-            )
-            .expect("allocate ordered material pass")
+            )?
         } else {
             vro
         };
-        RenderObjectHandle::from_vulkan(Rc::new(vro))
+        Ok(RenderObjectHandle::from_vulkan(Rc::new(vro)))
     }
 
     fn create_rendering_component(&self, objects: Vec<RenderObjectHandle>) -> RenderingComponent {
@@ -366,7 +376,7 @@ impl VulkanComponentFactory {
         instance: Rc<super::instance::Instance>,
         physical_device: ash::vk::PhysicalDevice,
         device: Rc<Device>,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         descriptor_manager: &Rc<DescriptorManager>,
         dub_manager: &Arc<DynamicUniformBufferManager>,
         command_runner: &Rc<AdhocCommandRunner>,
@@ -388,7 +398,7 @@ impl VulkanComponentFactory {
         instance: Rc<super::instance::Instance>,
         physical_device: ash::vk::PhysicalDevice,
         device: Rc<Device>,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         descriptor_manager: &Rc<DescriptorManager>,
         dub_manager: &Arc<DynamicUniformBufferManager>,
         command_runner: &Rc<AdhocCommandRunner>,
@@ -410,7 +420,7 @@ impl VulkanComponentFactory {
         instance: Rc<super::instance::Instance>,
         physical_device: ash::vk::PhysicalDevice,
         device: Rc<Device>,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         descriptor_manager: &Rc<DescriptorManager>,
         dub_manager: &Arc<DynamicUniformBufferManager>,
         command_runner: &Rc<AdhocCommandRunner>,
@@ -432,51 +442,46 @@ impl VulkanComponentFactory {
         }
     }
 
-    pub(super) fn get_or_create_material(&self, def: &MaterialDef) -> Rc<VulkanMaterial> {
+    pub(super) fn try_get_or_create_material(
+        &self,
+        def: &MaterialDef,
+    ) -> Result<Rc<VulkanMaterial>, Box<dyn std::error::Error>> {
+        self.command_runner
+            .check_upload_creation()
+            .map_err(|error| UploadBatchError::Finish(error.to_string()))?;
         // Always validate the full ProgramDesc against the device-local shader
         // cache BEFORE consulting `material_cache`, since `MaterialIdentity`
         // keys only on `ProgramKey` and would otherwise mask conflicting
         // descriptors registered under the same key.
-        let _ = self.shader_cache.get_or_create(def.program_spec());
+        let program = self.shader_cache.try_get_or_create(def.program_spec())?;
 
         let identity = MaterialIdentity::from(def);
         if let Some(existing) = self.material_cache.borrow().get(&identity) {
-            return existing.clone();
+            return Ok(existing.clone());
         }
 
         let material = {
             let mut texture_store = self.texture_store.borrow_mut();
-            Rc::new(VulkanMaterial::new(
-                def,
-                &self.device,
-                &self.allocator,
-                &self.command_runner,
-                &mut texture_store,
-                &self.shader_cache,
-                &self.descriptor_manager,
-            ))
+            Rc::new(
+                VulkanMaterial::try_new(
+                    def,
+                    &self.device,
+                    &self.allocator,
+                    &self.command_runner,
+                    &mut texture_store,
+                    program,
+                    &self.descriptor_manager,
+                )
+                .map_err(|error| format!("prepare material '{}': {error}", def.debug_name()))?,
+            )
         };
         self.material_cache
             .borrow_mut()
             .insert(identity, material.clone());
-        material
+        Ok(material)
     }
 
     pub fn as_component_factory(self: &Rc<Self>) -> Rc<dyn ComponentFactory> {
         self.clone()
-    }
-
-    pub fn _create_vulkan_texture(&self, texture_def: &TextureDef) -> Rc<VulkanTexture> {
-        self.texture_store
-            .borrow_mut()
-            .get_or_update(texture_def.cache_key(), || {
-                VulkanTexture::new(
-                    texture_def,
-                    &self.device,
-                    &self.allocator,
-                    &self.command_runner,
-                )
-                .unwrap()
-            })
     }
 }

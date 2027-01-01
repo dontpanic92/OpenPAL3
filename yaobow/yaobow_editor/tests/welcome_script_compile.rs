@@ -186,7 +186,7 @@ impl IEditorHostContextImpl for TestHostContext {
         &self,
         _w: i32,
         _h: i32,
-    ) -> ComRc<radiance_scripting::comdef::services::IRenderTarget> {
+    ) -> Option<ComRc<radiance_scripting::comdef::services::IRenderTarget>> {
         panic!("not used by welcome_script_compile")
     }
     fn render_pending_previews(&self) {

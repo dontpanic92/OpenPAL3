@@ -21,6 +21,8 @@ pub struct PipelineManager {
     projected_pipelines: HashMap<(MaterialKey, ProgramKey, SkinAlphaPass, bool), Pipeline>,
     scatter_source: bool,
     water_mask: bool,
+    #[cfg(test)]
+    fail_next_creation: Option<vk::Result>,
 }
 
 impl PipelineManager {
@@ -61,6 +63,8 @@ impl PipelineManager {
             projected_pipelines: HashMap::new(),
             scatter_source: false,
             water_mask: false,
+            #[cfg(test)]
+            fail_next_creation: None,
         }
     }
 
@@ -120,7 +124,10 @@ impl PipelineManager {
         self.skin_alpha_split(material).is_some() && self.strict_alpha_coverage(material).is_none()
     }
 
-    pub fn create_pipeline_if_not_exist(&mut self, material: &VulkanMaterial) -> &Pipeline {
+    pub fn create_pipeline_if_not_exist(
+        &mut self,
+        material: &VulkanMaterial,
+    ) -> ash::prelude::VkResult<&Pipeline> {
         self.pipeline_for_draw(material, false, false, None)
     }
 
@@ -141,10 +148,14 @@ impl PipelineManager {
         split_tail: bool,
         weighted: bool,
         alpha_override: Option<SkinAlphaPass>,
-    ) -> &Pipeline {
+    ) -> ash::prelude::VkResult<&Pipeline> {
         let key = self.pipeline_key(material, split_tail, weighted, alpha_override);
         let (_, scatter_source, _, skin_alpha_pass, _) = key;
         if !self.pipelines.contains_key(&key) {
+            #[cfg(test)]
+            if let Some(error) = self.fail_next_creation.take() {
+                return Err(error);
+            }
             self.pipelines.insert(
                 key,
                 Pipeline::new(
@@ -158,11 +169,11 @@ impl PipelineManager {
                     skin_alpha_pass,
                     weighted,
                     None,
-                ),
+                )?,
             );
         }
 
-        self.pipelines.get(&key).unwrap()
+        Ok(&self.pipelines[&key])
     }
 
     pub(super) fn pipeline_for_projected_draw(
@@ -172,12 +183,15 @@ impl PipelineManager {
         weighted: bool,
         program: &'static ProgramDesc,
         layout: vk::DescriptorSetLayout,
-    ) -> &Pipeline {
+    ) -> ash::prelude::VkResult<&Pipeline> {
         let alpha = self.pipeline_key(material, split_tail, weighted, None).3;
-        self.projected_pipelines
-            .entry((*material.key(), program.key(), alpha, weighted))
-            .or_insert_with(|| {
-                Pipeline::new(
+        Ok(
+            match self
+                .projected_pipelines
+                .entry((*material.key(), program.key(), alpha, weighted))
+            {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => entry.insert(Pipeline::new(
                     self.device.clone(),
                     &self.descriptor_manager,
                     &self.render_pass,
@@ -188,12 +202,18 @@ impl PipelineManager {
                     alpha,
                     weighted,
                     Some((program, layout)),
-                )
-            })
+                )?),
+            },
+        )
     }
 
     pub fn render_pass(&self) -> &RenderPass {
         &self.render_pass
+    }
+
+    #[cfg(test)]
+    pub(super) fn fail_next_creation(&mut self, error: vk::Result) {
+        self.fail_next_creation = Some(error);
     }
 
     pub(super) fn set_extent(&mut self, extent: vk::Extent2D) {

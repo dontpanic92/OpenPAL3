@@ -77,6 +77,10 @@ impl ImageView {
         self.image_view
     }
 
+    pub(super) fn belongs_to(&self, device: &Rc<Device>) -> bool {
+        Rc::ptr_eq(&self.device, device)
+    }
+
     fn new(
         device: Rc<Device>,
         image: vk::Image,

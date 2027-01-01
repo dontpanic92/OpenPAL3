@@ -1,3 +1,4 @@
+use super::allocator::DeviceAllocator;
 use std::{cell::RefCell, rc::Rc};
 
 use ash::vk;
@@ -57,7 +58,7 @@ impl FrameHistoryPass {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         device: Rc<Device>,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         format: vk::Format,
         extent: vk::Extent2D,
         output_extent: vk::Extent2D,

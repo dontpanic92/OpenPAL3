@@ -26,7 +26,8 @@ use crate::math::Rect;
 use super::{creation_helpers, instance::Instance};
 
 pub struct Device {
-    _instance: Rc<Instance>,
+    instance: Rc<Instance>,
+    physical_device: PhysicalDevice,
     device: ash::Device,
     pipeline_cache: Cell<PipelineCache>,
     pipeline_cache_path: Option<PathBuf>,
@@ -84,7 +85,8 @@ impl Device {
         };
 
         Self {
-            _instance: instance,
+            instance,
+            physical_device,
             device,
             pipeline_cache: Cell::new(pipeline_cache),
             pipeline_cache_path,
@@ -93,6 +95,14 @@ impl Device {
 
     pub fn vk_device(&self) -> &ash::Device {
         &self.device
+    }
+
+    pub(super) fn instance(&self) -> &Instance {
+        &self.instance
+    }
+
+    pub(super) fn physical_device(&self) -> PhysicalDevice {
+        self.physical_device
     }
 
     pub fn get_device_queue(&self, queue_family_index: u32, queue_index: u32) -> Queue {

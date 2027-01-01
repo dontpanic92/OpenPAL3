@@ -15,14 +15,16 @@ use radiance::comdef::{IEntity, IEntityExt, IScene, ISceneExt};
 use radiance::math::{Vec3, transform_aabb};
 use radiance::rendering::ComponentFactory;
 use radiance_scripting::comdef::services::IRenderTarget;
-use radiance_scripting::services::{ImguiTextureCache, ScriptedRenderTarget};
+use radiance_scripting::services::render_target::RenderTargetRegistrar;
 
 use crate::comdef::editor_services::{
     IInspectorView, IInspectorViewImpl, ISceneHandle, ISceneHandleImpl, IScenePreviewSession,
     IScenePreviewSessionImpl,
 };
 use crate::services::gizmo::Gizmo;
-use crate::services::preview_registry::{OrbitState, PreviewRegistry, PreviewState, tick_orbit};
+use crate::services::preview_registry::{
+    OrbitState, PreviewRegistry, PreviewState, allocate_preview, tick_orbit,
+};
 use shared::openpal4::asset_loader::AssetLoader as Pal4AssetLoader;
 
 /// Flat-node-tree representation of the loaded scene. `nodes[i].parent`
@@ -38,7 +40,7 @@ pub struct SceneHandle {
     nodes: RefCell<Vec<SceneNode>>,
     scene: RefCell<Option<ComRc<IScene>>>,
     factory: Rc<dyn ComponentFactory>,
-    cache: Rc<RefCell<ImguiTextureCache>>,
+    targets: RenderTargetRegistrar,
     registry: Rc<PreviewRegistry>,
     last_string: RefCell<String>,
 }
@@ -59,7 +61,7 @@ impl SceneHandle {
         loader: &Rc<Pal4AssetLoader>,
         input: Rc<RefCell<dyn radiance::input::InputEngine>>,
         factory: Rc<dyn ComponentFactory>,
-        cache: Rc<RefCell<ImguiTextureCache>>,
+        targets: RenderTargetRegistrar,
         registry: Rc<PreviewRegistry>,
     ) -> Option<ComRc<ISceneHandle>> {
         let (scene_name, block_name) = parse_pal4_scene_path(vfs_path)?;
@@ -104,7 +106,7 @@ impl SceneHandle {
             nodes: RefCell::new(nodes),
             scene: RefCell::new(Some(scene)),
             factory,
-            cache,
+            targets,
             registry,
             last_string: RefCell::new(String::new()),
         }))
@@ -303,19 +305,16 @@ fn accumulate_entity_aabb(
 }
 
 impl ISceneHandleImpl for SceneHandle {
-    fn open_preview(&self) -> ComRc<IScenePreviewSession> {
-        let scene = self
-            .scene
-            .borrow_mut()
-            .take()
-            .expect("SceneHandle::open_preview can only be called once");
+    fn open_preview(&self) -> Option<ComRc<IScenePreviewSession>> {
+        let mut scene = self.scene.borrow_mut();
+        scene.as_ref()?;
+        let target_box = allocate_preview(self.factory.as_ref(), 640, 480)?;
+        let scene = scene.take()?;
 
         // Offscreen target — the script will resize() it to the
         // viewport's available region every frame, just like the
         // single-model preview does.
-        let target_box = self.factory.create_render_target(640, 480);
-        let (target_com, target_shared) =
-            ScriptedRenderTarget::create(target_box, self.cache.clone());
+        let (target_com, target_shared) = self.targets.register(target_box);
 
         // Spawn the selection gizmo before the scene goes into the
         // preview state — Gizmo::create attaches its entities to the
@@ -336,6 +335,8 @@ impl ISceneHandleImpl for SceneHandle {
             target: target_shared,
             orbit: RefCell::new(orbit),
             closed: Cell::new(false),
+            rendered_extent: Default::default(),
+            last_error: Default::default(),
         });
         // Bump near/far so a far-framed scene doesn't get clipped.
         // `Camera::new_with_params` defaults are `near=10, far=100000`;
@@ -345,12 +346,12 @@ impl ISceneHandleImpl for SceneHandle {
         state.apply_camera();
         self.registry.register(&state);
 
-        ScenePreviewSession::create(
+        Some(ScenePreviewSession::create(
             state,
             target_com,
             self.nodes.borrow().clone_for_view(),
             gizmo,
-        )
+        ))
     }
 
     fn node_count(&self) -> i32 {
@@ -477,6 +478,10 @@ impl IScenePreviewSessionImpl for ScenePreviewSession {
 
     fn target(&self) -> ComRc<IRenderTarget> {
         self.target_com.clone()
+    }
+
+    fn preview_texture_id(&self) -> i32 {
+        self.state.preview_texture_id(self.target_com.texture_id())
     }
 
     fn tick_camera(&self, dx: f32, dy: f32, wheel: f32, buttons: i32) {

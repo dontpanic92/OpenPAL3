@@ -17,6 +17,18 @@ pub struct CapturedFrame {
     pub rgba: Vec<u8>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameOutcome {
+    /// The backend accepted the frame for presentation, including UI-only frames.
+    Presented,
+    /// No frame was presented because the drawable surface was unavailable.
+    SurfaceUnavailable,
+    /// The drawable target was recreated without presenting a frame.
+    TargetRecreated,
+    /// The presentation attempt failed.
+    Failed,
+}
+
 pub trait RenderingEngine {
     /// Enable or clear a custom fullscreen post-process fragment pass for the next frame.
     fn set_custom_fullscreen_effect(&mut self, effect: Option<super::CustomFullscreenEffect>) {
@@ -66,6 +78,13 @@ pub trait RenderingEngine {
     /// `None`, backends should clear and present an imgui-only frame
     /// using `viewport` (which the caller derives from `view_extent()`).
     fn render(&mut self, scene: Option<ComRc<IScene>>, viewport: Viewport, ui_frame: ImguiFrame);
+
+    /// Outcome of this frame's presentation attempt, if the backend reports
+    /// it. Cleared by `begin_frame`; offscreen rendering does not change it.
+    fn frame_outcome(&self) -> Option<FrameOutcome> {
+        None
+    }
+
     fn view_extent(&self) -> (u32, u32);
 
     /// Confirmed allocated scene raster extent `(width, height)`, or `None`

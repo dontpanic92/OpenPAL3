@@ -6,7 +6,7 @@ use mini_fs::StoreExt;
 use radiance::{
     comdef::{IEntity, IScene},
     math::{Mat44, Transform, Vec3},
-    rendering::{RenderTarget, RenderingEngine},
+    rendering::{RenderTarget, RenderTargetError, RenderingEngine},
     scene::{Camera, CoreScene, IEntityExt, ISceneExt, SceneLighting},
 };
 
@@ -449,16 +449,28 @@ impl CarouselScene {
         let width = (size[0].round() as u32).max(1);
         let height = (size[1].round() as u32).max(1);
         if self.target.is_none() || self.target_size != (width, height) {
-            self.target = Some(
-                assets
-                    .component_factory()
-                    .create_render_target(width, height),
-            );
+            match assets
+                .component_factory()
+                .try_create_preview_target(width, height)
+            {
+                Ok(target) => self.target = Some(target),
+                Err(RenderTargetError::Unsupported) => return,
+                Err(error) => {
+                    log::warn!("allocate donation carousel preview: {error}");
+                    return;
+                }
+            }
             self.target_size = (width, height);
         }
         let target = self.target.as_mut().unwrap();
         target.set_clear_color([0.; 4]);
-        renderer.render_scene_to_target(self.scene.clone(), target.as_mut());
+        if let Err(error) = renderer.try_render_scene_to_target(self.scene.clone(), target.as_mut())
+        {
+            if !matches!(error, RenderTargetError::SurfaceUnavailable) {
+                log::warn!("render donation carousel preview: {error}");
+            }
+            return;
+        }
         ui.get_background_draw_list()
             .add_image(
                 imgui::TextureId::new(target.imgui_texture_id() as usize),

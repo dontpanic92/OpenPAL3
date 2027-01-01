@@ -1,3 +1,4 @@
+use super::allocator::DeviceAllocator;
 use super::bloom::BloomPass;
 use super::creation_helpers;
 use super::descriptor_managers::DescriptorManager;
@@ -50,7 +51,7 @@ pub struct SwapChain {
     instance: Rc<Instance>,
     physical_device: vk::PhysicalDevice,
     pub(super) device: Rc<Device>,
-    allocator: Rc<vk_mem::Allocator>,
+    allocator: Rc<DeviceAllocator>,
     command_runner: Rc<AdhocCommandRunner>,
     pal4_world_shadows: Pal4WorldShadowCache,
     pub(super) descriptor_manager: Rc<DescriptorManager>,
@@ -194,7 +195,7 @@ impl SwapChain {
     pub fn new(
         instance: &Rc<Instance>,
         device: Rc<Device>,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         command_pool: vk::CommandPool,
         physical_device: vk::PhysicalDevice,
         queue: vk::Queue,
@@ -828,7 +829,7 @@ impl SwapChain {
                                 &casters[range.clone()],
                                 dub_manager,
                                 tile_size,
-                            );
+                            )?;
                             if let Some(timestamps) = timestamps.as_deref_mut() {
                                 timestamps.end_interval(command_buffer, "vulkan.gpu.shadow_ns");
                             }
@@ -957,7 +958,7 @@ impl SwapChain {
                                     command_buffer,
                                     set,
                                     bindings,
-                                );
+                                )?;
                                 let mut captured = planar_draw_capture
                                     .as_deref_mut()
                                     .filter(|_| !cameras.harbor);
@@ -986,7 +987,7 @@ impl SwapChain {
                                                 });
                                             }
                                         },
-                                    );
+                                    )?;
                                 } else {
                                     Self::draw_bucket(
                                         &self.device,
@@ -994,7 +995,7 @@ impl SwapChain {
                                         command_buffer,
                                         slice.iter(),
                                         dub_manager,
-                                    );
+                                    )?;
                                 }
                                 if draw.list == ReflectionListKind::ReflectionDeferredSkin {
                                     let metric = if harbor_reflection_active {
@@ -1104,7 +1105,7 @@ impl SwapChain {
                 compiled,
                 dub_manager,
                 &clear_values,
-            );
+            )?;
         }
         let mut color_visibility_recorded = false;
         if let (Some(compiled_probe), Some(probe), Some(target)) = (
@@ -1124,8 +1125,8 @@ impl SwapChain {
                     &compiled_probe.ops,
                     dub_manager,
                     &clear_values,
-                );
-            });
+                )
+            })?;
             color_visibility_recorded = true;
         }
 
@@ -1171,7 +1172,7 @@ impl SwapChain {
                 dub_manager,
                 snapshot,
                 pal4_shadows,
-            );
+            )?;
             self.device.cmd_end_render_pass(command_buffer);
             self.record_scatter_source(
                 command_buffer,
@@ -1182,7 +1183,7 @@ impl SwapChain {
                 reflection_lists.sun,
                 dub_manager,
                 &clear_values,
-            );
+            )?;
 
             let ui_frame =
                 route_fullscreen_ui(custom_fullscreen_effect.as_ref(), ui_frame, |ui_frame| {
@@ -1273,7 +1274,7 @@ impl SwapChain {
                 dub_manager,
                 snapshot,
                 pal4_shadows,
-            );
+            )?;
 
             if native_scatter {
                 crate::perf::count("vulkan.harbor_scatter_native_in_place", 1);
@@ -1287,7 +1288,7 @@ impl SwapChain {
                     reflection_lists.sun,
                     dub_manager,
                     &clear_values,
-                );
+                )?;
                 self.native_scatter_passes
                     .as_ref()
                     .unwrap()
@@ -1326,15 +1327,16 @@ impl SwapChain {
         sun: &[Rc<VulkanRenderObject>],
         draws: &DrawFrame,
         clear: &[vk::ClearValue],
-    ) {
+    ) -> ash::prelude::VkResult<()> {
         if let Some((constants, camera)) = scatter
             && let Some(pass) = &mut self.light_scatter
         {
             let (Viewport::CustomViewport(rect) | Viewport::FullExtent(rect)) = viewport;
             pass.record(
                 command, image, rect, constants, camera, opaque, sun, draws, clear,
-            );
+            )?;
         }
+        Ok(())
     }
 
     fn composite_light_scatter(&self, command: vk::CommandBuffer, image: usize, active: bool) {
@@ -1579,7 +1581,7 @@ impl SwapChain {
         draws: &DrawFrame,
         snapshot: Option<(usize, vk::DescriptorSet)>,
         pal4_shadows: Option<(&[Pal4WorldShadow], &Mat44)>,
-    ) {
+    ) -> ash::prelude::VkResult<()> {
         let (Viewport::CustomViewport(rect) | Viewport::FullExtent(rect)) = viewport;
         let device = self.device.as_ref();
         let shadow_pass = snapshot.map_or(target.render_pass, |(index, _)| {
@@ -1597,6 +1599,7 @@ impl SwapChain {
             self.physical_device,
             &self.allocator,
             &self.command_runner,
+            &self.descriptor_manager,
         );
         self.pal4_world_shadows.record_masks(image, command);
         let projected = self.pal4_world_shadows.projected_bindings(image);
@@ -1641,7 +1644,7 @@ impl SwapChain {
                 command,
                 frame_set,
                 [main_draw_list, &[], &[]],
-            );
+            )?;
             Self::record_main_ops(
                 device,
                 pipelines,
@@ -1663,9 +1666,9 @@ impl SwapChain {
                 }),
                 &mut addressing,
                 projected,
-            );
-            draws.record_quads(device, command, pipelines);
-            return;
+            )?;
+            draws.record_quads(device, command, pipelines)?;
+            return Ok(());
         };
         crate::perf::count("vulkan.harbor_refraction_snapshot", 1);
         let harbor = self.harbor_refraction.as_mut().unwrap();
@@ -1677,7 +1680,7 @@ impl SwapChain {
             command,
             frame_set,
             [main_draw_list, &[], &[]],
-        );
+        )?;
         Self::record_main_ops(
             device,
             &mut capture.scene,
@@ -1691,7 +1694,7 @@ impl SwapChain {
             None,
             &mut addressing,
             projected,
-        );
+        )?;
         if record_receivers() {
             addressing.clamp();
         }
@@ -1702,7 +1705,7 @@ impl SwapChain {
             command,
             mask_set,
             [main_draw_list, &[], &[]],
-        );
+        )?;
         Self::draw_base_bucket(
             device,
             &mut capture.mask,
@@ -1716,7 +1719,7 @@ impl SwapChain {
                 }
             }),
             draws,
-        );
+        )?;
         device.cmd_end_render_pass(command);
 
         harbor
@@ -1731,7 +1734,7 @@ impl SwapChain {
             command,
             frame_set,
             [main_draw_list, &[], &[]],
-        );
+        )?;
         Self::record_main_ops(
             device,
             &mut capture.scene,
@@ -1745,8 +1748,9 @@ impl SwapChain {
             None,
             &mut addressing,
             projected,
-        );
-        draws.record_quads(device, command, &mut capture.scene);
+        )?;
+        draws.record_quads(device, command, &mut capture.scene)?;
+        Ok(())
     }
 
     /// Shared authoritative executor for compiled main-scene operations
@@ -1765,7 +1769,7 @@ impl SwapChain {
         draws: &DrawFrame,
         viewport: crate::math::Rect,
         clear_values: &[vk::ClearValue],
-    ) {
+    ) -> ash::prelude::VkResult<()> {
         Self::record_main_ops(
             device,
             pipelines,
@@ -1779,7 +1783,8 @@ impl SwapChain {
             None,
             &mut StageZeroAddressState::default(),
             None,
-        );
+        )?;
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1796,7 +1801,7 @@ impl SwapChain {
         mut receiver: Option<(usize, &dyn Fn() -> bool)>,
         addressing: &mut StageZeroAddressState,
         projected: Option<&ProjectedBindings<'_>>,
-    ) {
+    ) -> ash::prelude::VkResult<()> {
         let clear_rect = vk::ClearRect {
             rect: vk::Rect2D {
                 offset: vk::Offset2D {
@@ -1855,7 +1860,7 @@ impl SwapChain {
                             command,
                             frame_set,
                             [main_draw_list, &[], &[]],
-                        );
+                        )?;
                     }
                 }
                 CompiledMainOp::DrawRange(range) => {
@@ -1873,7 +1878,7 @@ impl SwapChain {
                             draws,
                             addressing,
                             projected,
-                        );
+                        )?;
                         if record() {
                             addressing.clamp();
                         }
@@ -1885,7 +1890,7 @@ impl SwapChain {
                             command,
                             frame_set,
                             [main_draw_list, &[], &[]],
-                        );
+                        )?;
                     }
                     Self::draw_main_bucket(
                         device,
@@ -1895,7 +1900,7 @@ impl SwapChain {
                         draws,
                         addressing,
                         projected,
-                    );
+                    )?;
                 }
             }
         }
@@ -1904,6 +1909,7 @@ impl SwapChain {
         {
             addressing.clamp();
         }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1916,7 +1922,7 @@ impl SwapChain {
         compiled: &CompiledFramePlan,
         draws: &DrawFrame,
         clear_values: &[vk::ClearValue],
-    ) {
+    ) -> ash::prelude::VkResult<()> {
         let pass = self.harbor_refraction.as_mut().unwrap();
         let target = &mut pass.refraction;
         let per_frame = target.update_ubo(image, ubo);
@@ -1936,7 +1942,7 @@ impl SwapChain {
             command,
             per_frame,
             [main_draw_list, &[], &[]],
-        );
+        )?;
         Self::record_compiled_main_ops(
             &self.device,
             &mut pass.scene_pipelines,
@@ -1947,7 +1953,7 @@ impl SwapChain {
             draws,
             rect,
             clear_values,
-        );
+        )?;
         let after_draws = compiled.collect_after_refraction_draws(main_draw_list);
         Self::draw_base_bucket(
             &self.device,
@@ -1957,8 +1963,9 @@ impl SwapChain {
                 .into_iter()
                 .filter(|obj| writes_water_refraction_mask(obj)),
             draws,
-        );
+        )?;
         self.device.cmd_end_render_pass(command);
+        Ok(())
     }
 
     /// Record a command buffer that renders `opaque`/`cutout`/`transparent`
@@ -2021,7 +2028,7 @@ impl SwapChain {
             dub_manager,
             snapshot,
             pal4_shadows,
-        );
+        )?;
 
         self.device.cmd_end_render_pass(command_buffer);
         self.record_scatter_source(
@@ -2033,7 +2040,7 @@ impl SwapChain {
             scatter_sun,
             dub_manager,
             clear_values,
-        );
+        )?;
         // Offscreen color is now in TRANSFER_SRC_OPTIMAL (RP final layout).
 
         let color_subresource = vk::ImageSubresourceRange::default()
@@ -2351,7 +2358,7 @@ impl SwapChain {
             command_buffer,
             per_frame_descriptor_set,
             [draw_list, &[], &[]],
-        );
+        )?;
         Self::record_compiled_main_ops(
             &self.device,
             pipelines,
@@ -2362,7 +2369,7 @@ impl SwapChain {
             dub_manager,
             rect,
             &clear_values,
-        );
+        )?;
 
         self.device.cmd_end_render_pass(command_buffer);
         self.device.end_command_buffer(command_buffer)?;
@@ -2435,14 +2442,7 @@ mod fullscreen_ui_tests {
         .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
         .unwrap() as u32;
         let device = Rc::new(Device::new(instance.clone(), physical, family));
-        let allocator = Rc::new(unsafe {
-            vk_mem::Allocator::new(vk_mem::AllocatorCreateInfo::new(
-                instance.vk_instance(),
-                device.vk_device(),
-                physical,
-            ))
-            .unwrap()
-        });
+        let allocator = DeviceAllocator::new(device.clone()).unwrap();
         let pool = device
             .create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(family))
             .unwrap();

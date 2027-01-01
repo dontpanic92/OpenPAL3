@@ -103,8 +103,9 @@ pub struct[radiance.IUiLayer, radiance.IDirector] MainEditorDirector(
 
         // Route scene assets into the main scene view and switch layout.
         for c in self.scene_open_intents {
-            open_scene_in_view(self.preview, self.scene_tab, c);
-            self.layout = editor_consts.EditorLayout.Scene;
+            if open_scene_in_view(self.preview, self.scene_tab, c) {
+                self.layout = editor_consts.EditorLayout.Scene;
+            }
         }
         self.scene_open_intents.clear();
 
@@ -380,7 +381,9 @@ fn open_model_preview(slot: box<array<content_tabs.ContentTab>>, close_cmd: int)
         if slot[i].close_cmd == close_cmd {
             if slot[i].model_handle != null {
                 let h = slot[i].model_handle!;
-                slot[i].preview_session = h.open_preview();
+                let session = h.open_preview();
+                slot[i].preview_session = session;
+                slot[i].preview_unavailable = session == null;
             }
             return;
         }
@@ -394,22 +397,28 @@ fn open_scene_in_view(
     preview: box<array<content_tabs.ContentTab>>,
     scene_slot: box<array<content_tabs.ContentTab>>,
     close_cmd: int,
-) {
+) -> bool {
     for i, t in preview {
         if preview[i].close_cmd == close_cmd {
             if preview[i].scene_handle != null {
                 let handle = preview[i].scene_handle!;
                 let sess = handle.open_preview();
+                preview[i].preview_unavailable = sess == null;
+                if sess == null {
+                    return false;
+                }
                 let label = preview[i].label;
                 close_slot_sessions(scene_slot);
                 scene_slot.clear();
                 let new_tab = content_tabs.make_scene_tab(label, close_cmd, handle);
                 scene_slot.push(new_tab);
                 scene_slot[0].scene_session = sess;
+                return true;
             }
-            return;
+            return false;
         }
     }
+    return false;
 }
 
 fn scene_slot_session(

@@ -1,3 +1,4 @@
+use super::allocator::DeviceAllocator;
 use std::{error::Error, rc::Rc};
 
 use ash::vk;
@@ -73,7 +74,7 @@ pub(super) struct Pal4ShadowFilter {
 impl Pal4ShadowFilter {
     pub(super) fn new(
         device: Rc<Device>,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         source: vk::ImageView,
         address: vk::SamplerAddressMode,
         receiver: Pal4ShadowReceiver,

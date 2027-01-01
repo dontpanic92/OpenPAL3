@@ -1,10 +1,11 @@
 mod adhoc_command_runner;
+mod allocator;
 mod bloom;
 mod buffer;
 mod color_visibility;
 mod creation_helpers;
 mod culling;
-mod descriptor_managers;
+pub(super) mod descriptor_managers;
 mod descriptor_pool;
 mod descriptor_set_layout;
 mod device;

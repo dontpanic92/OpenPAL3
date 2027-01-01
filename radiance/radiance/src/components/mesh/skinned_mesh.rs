@@ -394,12 +394,12 @@ impl SkinnedMeshComponent {
             .enumerate()
             .map(|(index, geometry)| {
                 let material = material_overrides.get(&index).unwrap_or(&geometry.material);
-                let ro = self.component_factory.create_render_object(
+                let ro = self.component_factory.try_create_render_object(
                     geometry.vertices.clone(),
                     geometry.indices.clone(),
                     material,
                     true,
-                );
+                )?;
                 if !ro.as_dyn().set_color_override(self.color_override.get()) {
                     log::warn!("Skinned mesh backend rejected model color");
                 }
@@ -407,9 +407,16 @@ impl SkinnedMeshComponent {
                     ro.as_dyn()
                         .set_camera_clip(Some((self.model_sphere().unwrap().center, distance)));
                 }
-                ro
+                Ok(ro)
             })
-            .collect();
+            .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>();
+        let objects = match objects {
+            Ok(objects) => objects,
+            Err(error) => {
+                log::warn!("load skinned mesh: {error}");
+                return;
+            }
+        };
 
         let component = self.component_factory.create_rendering_component(objects);
         #[cfg(vulkan)]

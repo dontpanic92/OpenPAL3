@@ -1,3 +1,4 @@
+use super::super::allocator::DeviceAllocator;
 use super::super::{
     adhoc_command_runner::AdhocCommandRunner, device::Device, instance::Instance,
     shader_cache::VulkanShaderCache, texture::VulkanTextureStore,
@@ -50,14 +51,7 @@ fn first_joint_shadow_matches_cpu_depth_for_opaque_and_cutout_casters() {
     .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
     .unwrap() as u32;
     let device = Rc::new(Device::new(instance.clone(), physical, queue));
-    let allocator = Rc::new(unsafe {
-        vk_mem::Allocator::new(vk_mem::AllocatorCreateInfo::new(
-            instance.vk_instance(),
-            device.vk_device(),
-            physical,
-        ))
-        .unwrap()
-    });
+    let allocator = DeviceAllocator::new(device.clone()).unwrap();
     let pool = Rc::new(
         super::super::adhoc_command_runner::OwnedCommandPool::new(device.clone(), queue).unwrap(),
     );
@@ -123,7 +117,8 @@ fn first_joint_shadow_matches_cpu_depth_for_opaque_and_cutout_casters() {
                         casters,
                         frame,
                         TILE,
-                    );
+                    )
+                    .unwrap();
                 }
             })
             .unwrap();
@@ -250,14 +245,7 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
     .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
     .unwrap() as u32;
     let device = Rc::new(Device::new(instance.clone(), physical_device, queue_family));
-    let allocator = Rc::new(unsafe {
-        vk_mem::Allocator::new(vk_mem::AllocatorCreateInfo::new(
-            instance.vk_instance(),
-            device.vk_device(),
-            physical_device,
-        ))
-        .unwrap()
-    });
+    let allocator = DeviceAllocator::new(device.clone()).unwrap();
     let command_pool = device
         .create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(queue_family))
         .unwrap();

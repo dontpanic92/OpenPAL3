@@ -34,10 +34,11 @@ class AudioHandle: IAudioHandle {}
 interface IPreviewSession: IUnknown {
     void close();
 
-    // Offscreen target the editor's content tab samples via
-    // `ui.image(target.texture_id(), w, h)`. Stays valid for the
-    // session's lifetime; `target.resize(w, h)` reuses the same com_id.
+    // Offscreen target for sizing. The editor samples it through
+    // `preview_texture_id()` after rendering has succeeded at that size.
     IRenderTarget target();
+    // Zero until the current target has rendered successfully.
+    int preview_texture_id();
 
     // Per-frame camera controller for orbit/pan/zoom previews.
     //   dx, dy: pointer-pixel deltas (positive right / down).
@@ -55,7 +56,7 @@ class PreviewSession: IPreviewSession {}
 interface IModelHandle: IUnknown {
     &str text_dump();
 
-    IPreviewSession open_preview();
+    IPreviewSession? open_preview();
 
     // Export the model as a single-file glTF binary (`.glb`) at
     // `output_path`. Returns true on success. Implementations may
@@ -131,7 +132,7 @@ class ResourceManager: IResourceManager {}
 // viewport samples like the existing `IPreviewSession`.
 [uuid(da12dcb1-4f74-4f51-9bff-1d5d3d3e1c12)]
 interface ISceneHandle: IUnknown {
-    IScenePreviewSession open_preview();
+    IScenePreviewSession? open_preview();
 
     int node_count();
     int node_parent(int id);
@@ -148,6 +149,7 @@ class SceneHandle: ISceneHandle {}
 interface IScenePreviewSession: IUnknown {
     void close();
     IRenderTarget target();
+    int preview_texture_id();
     void tick_camera(float dx, float dy, float wheel, int buttons);
 
     void set_selection(int node_id);
@@ -467,11 +469,10 @@ interface IEditorHostContext: IHostContext {
 
     // Allocate a fresh offscreen render target. Used by `PreviewSession`
     // to render a private preview scene into an imgui-sampleable texture.
-    IRenderTarget new_render_target(int w, int h);
+    IRenderTarget? new_render_target(int w, int h);
 
-    // Drive any active preview sessions' offscreen passes BEFORE the
-    // current imgui frame is built. Called from the editor director's
-    // `update`; idempotent if no sessions are active.
+    // Drive active preview passes before the current ImGui frame is
+    // submitted. The editor director calls this from `update`.
     void render_pending_previews();
 
     // Authoring-side asset project lifecycle for the currently opened

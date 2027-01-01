@@ -1,3 +1,4 @@
+use super::allocator::DeviceAllocator;
 use super::{descriptor_managers::DescriptorManager, device::Device, instance::Instance};
 use crate::imgui::{ImguiContext, ImguiFrame};
 use ash::vk::{self, DescriptorSet};
@@ -89,14 +90,7 @@ impl ImguiRenderer {
             .unwrap()
         };
 
-        let allocator = Rc::new(unsafe {
-            Allocator::new(AllocatorCreateInfo::new(
-                instance.vk_instance(),
-                device.vk_device(),
-                physical_device,
-            ))
-            .unwrap()
-        });
+        let allocator = DeviceAllocator::new(device.clone()).unwrap();
         let additive = ui_additive::AdditiveUi::new(device.clone(), allocator, render_pass);
         Self {
             renderer,

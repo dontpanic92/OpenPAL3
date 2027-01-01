@@ -34,6 +34,7 @@ pub struct ContentTab(
     pub scene_handle: ?&yaobow_editor_services.ISceneHandle = null,
     pub scene_session: ?&yaobow_editor_services.IScenePreviewSession = null,
     pub ui_layout_handle: ?&scripting_services.IUiLayoutHandle = null,
+    pub preview_unavailable: bool = false,
 );
 
 fn make_text_tab(label: string, close_cmd: int, content: string, kind: editor_consts.ContentKind) -> ContentTab {
@@ -182,7 +183,12 @@ pub fn render_scene_offscreen_im(
     let target_w = if avail_w >= 1 { avail_w } else { 1 };
     let target_h = if avail_h >= 1 { avail_h } else { 1 };
     t.resize(target_w, target_h);
-    ui.image(t.texture_id(), target_w as float, target_h as float);
+    let texture = s.preview_texture_id();
+    if texture == 0 {
+        ui.text("Preview unavailable");
+        return;
+    }
+    ui.image(texture, target_w as float, target_h as float);
 
     let hovered = ui.is_item_hovered();
     let left = ui.mouse_down(0);
@@ -327,7 +333,12 @@ pub fn render_tab_body_im(
                 let target_w = if avail_w >= 1 { avail_w } else { 1 };
                 let target_h = if avail_h >= 1 { avail_h } else { 1 };
                 t.resize(target_w, target_h);
-                ui.image(t.texture_id(), target_w as float, target_h as float);
+                let texture = s.preview_texture_id();
+                if texture == 0 {
+                    ui.text("Preview unavailable");
+                    return;
+                }
+                ui.image(texture, target_w as float, target_h as float);
 
                 // Orbit/pan/zoom: cumulative drag deltas come from imgui, so
                 // read + reset every frame to get incremental motion. We
@@ -386,6 +397,9 @@ pub fn render_tab_body_im(
                     ui.copy_text_buffer(tab.close_cmd);
                 }
 
+                if tab.preview_unavailable {
+                    ui.text("Preview unavailable");
+                }
                 if !ui.show_text_buffer(tab.close_cmd, -1.0, -1.0) {
                     ui.set_text_buffer(tab.close_cmd, tab.text_content);
                     ui.show_text_buffer(tab.close_cmd, -1.0, -1.0);
@@ -403,6 +417,9 @@ pub fn render_tab_body_im(
             ui.text(f"场景: {tab.label}");
             if ui.button("在场景视图中打开", 200.0, 24.0) {
                 scene_open_intents.push(tab.close_cmd);
+            }
+            if tab.preview_unavailable {
+                ui.text("Preview unavailable");
             }
             return;
         },

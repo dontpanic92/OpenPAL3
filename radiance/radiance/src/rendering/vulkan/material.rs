@@ -1,5 +1,7 @@
+use super::allocator::DeviceAllocator;
 use super::descriptor_managers::DescriptorManager;
 use super::sampler::Sampler;
+#[cfg(test)]
 use super::shader_cache::VulkanShaderCache;
 use super::texture::VulkanTextureStore;
 use super::{device::Device, shader::VulkanShader, texture::VulkanTexture};
@@ -237,18 +239,52 @@ impl VulkanMaterial {
         }
     }
 
-    pub fn new(
+    #[cfg(test)]
+    pub(super) fn new(
         def: &MaterialDef,
         device: &Rc<Device>,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         command_runner: &Rc<AdhocCommandRunner>,
         texture_store: &mut VulkanTextureStore,
         shader_cache: &VulkanShaderCache,
         descriptor_manager: &Rc<DescriptorManager>,
     ) -> Self {
-        let _ = device;
+        let program = shader_cache.try_get_or_create(def.program_spec()).unwrap();
+        Self::try_new(
+            def,
+            device,
+            allocator,
+            command_runner,
+            texture_store,
+            program,
+            descriptor_manager,
+        )
+        .unwrap()
+    }
+
+    pub(super) fn try_new(
+        def: &MaterialDef,
+        device: &Rc<Device>,
+        allocator: &Rc<DeviceAllocator>,
+        command_runner: &Rc<AdhocCommandRunner>,
+        texture_store: &mut VulkanTextureStore,
+        (program_handle, shader): (ProgramHandle, Rc<VulkanShader>),
+        descriptor_manager: &Rc<DescriptorManager>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let program_spec = def.program_spec();
-        let (program_handle, shader) = shader_cache.get_or_create(program_spec);
+        let stage_zero_addressing = def.stage_zero_addressing();
+        if stage_zero_addressing == StageZeroAddressing::Inherited
+            && (def.textures().is_empty() || def.texture_animation().is_some())
+        {
+            return Err("inherited stage-zero addressing requires a static texture binding".into());
+        }
+        let mut load_texture = |texture: &crate::rendering::texture::TextureDef| {
+            texture_store
+                .try_get_or_update(texture.cache_key(), || {
+                    VulkanTexture::new(texture, device, allocator, command_runner)
+                })
+                .map_err(|error| format!("upload texture '{}': {error}", texture.name()))
+        };
         let texture_names: Vec<String> = def
             .textures()
             .iter()
@@ -257,12 +293,8 @@ impl VulkanMaterial {
         let textures: Vec<Rc<VulkanTexture>> = def
             .textures()
             .iter()
-            .map(|t| {
-                texture_store.get_or_update(t.cache_key(), || {
-                    VulkanTexture::new(t, device, allocator, command_runner).unwrap()
-                })
-            })
-            .collect();
+            .map(|t| load_texture(t))
+            .collect::<Result<_, _>>()?;
         // Pair each sampler with its bound texture's mip count so
         // `max_lod = mip_levels - 1` covers the chain generated in
         // `VulkanTexture::from_buffer`. Falls back to `mip_levels = 1`
@@ -276,16 +308,12 @@ impl VulkanMaterial {
                 let mips = textures.get(i).map(|t| t.mip_levels()).unwrap_or(1);
                 descriptor_manager
                     .sampler_cache()
-                    .get_or_create_for(s, mips)
+                    .try_get_or_create_for(s, mips)
+                    .map_err(|error| format!("create sampler for texture slot {i}: {error}"))
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
 
-        let stage_zero_addressing = def.stage_zero_addressing();
         let inherited_sets = (stage_zero_addressing == StageZeroAddressing::Inherited).then(|| {
-            assert!(
-                !textures.is_empty() && def.texture_animation().is_none(),
-                "inherited stage-zero addressing requires a static texture binding"
-            );
             Rc::new(InheritedAddressBindings {
                 sets: RefCell::new(HashMap::new()),
                 descriptors: descriptor_manager.clone(),
@@ -316,28 +344,21 @@ impl VulkanMaterial {
             };
             let mut binding_material = material.clone();
             for frame in animation.frames.iter() {
-                let texture = texture_store.get_or_update(frame.cache_key(), || {
-                    VulkanTexture::new(frame, device, allocator, command_runner).unwrap()
-                });
+                let texture = load_texture(frame)?;
                 let sampler = descriptor_manager
                     .sampler_cache()
-                    .get_or_create_for(&def.samplers()[animation.slot], texture.mip_levels());
+                    .try_get_or_create_for(&def.samplers()[animation.slot], texture.mip_levels())
+                    .map_err(|error| format!("create animated texture sampler: {error}"))?;
                 binding_material.textures[animation.slot] = texture.clone();
                 binding_material.samplers[animation.slot] = sampler.clone();
-                match descriptor_manager.allocate_per_object_descriptor_set(&binding_material) {
-                    Ok(set) => bindings.frames.push((set, texture, sampler)),
-                    Err(error) => {
-                        log::warn!(
-                            "Unable to allocate animated texture frames for {}: {error}",
-                            def.debug_name()
-                        );
-                        return material;
-                    }
-                }
+                let set = descriptor_manager
+                    .allocate_per_object_descriptor_set(&binding_material)
+                    .map_err(|error| format!("bind animated texture frame: {error}"))?;
+                bindings.frames.push((set, texture, sampler));
             }
             material.texture_animation = Some(Rc::new(bindings));
         }
-        material
+        Ok(material)
     }
 
     pub(super) fn resolve_stage_zero_set(
@@ -362,7 +383,17 @@ impl VulkanMaterial {
                 let sampler = bindings
                     .descriptors
                     .sampler_cache()
-                    .get_or_create_for(&sampler, self.textures[0].mip_levels());
+                    .try_get_or_create_for(&sampler, self.textures[0].mip_levels());
+                let sampler = match sampler {
+                    Ok(sampler) => sampler,
+                    Err(error) => {
+                        log::error!(
+                            "Could not create inherited sampler for {}: {error}",
+                            self.debug_name
+                        );
+                        return authored_set;
+                    }
+                };
                 match bindings
                     .descriptors
                     .allocate_object_set_with_stage_zero(self, Some(&sampler))
@@ -469,6 +500,10 @@ impl VulkanMaterial {
         let elapsed = clock.advance(delta);
         self.uv_draw_clock.set(Some(clock));
         elapsed
+    }
+
+    pub(super) fn has_uv_draw_clock(&self) -> bool {
+        self.uv_draw_clock.get().is_some()
     }
 
     pub(super) fn mark_uv_drawn(&self) {

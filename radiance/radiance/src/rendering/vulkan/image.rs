@@ -1,4 +1,5 @@
 use super::adhoc_command_runner::AdhocCommandRunner;
+use super::allocator::DeviceAllocator;
 use super::buffer::Buffer;
 use super::error::VulkanBackendError;
 use ash::prelude::VkResult;
@@ -8,9 +9,8 @@ use std::rc::Rc;
 use vk_mem::Alloc;
 
 pub struct Image {
-    allocator: Rc<vk_mem::Allocator>,
+    native: Rc<ImageAllocation>,
     image: vk::Image,
-    allocation: vk_mem::Allocation,
     format: vk::Format,
     width: u32,
     height: u32,
@@ -18,7 +18,19 @@ pub struct Image {
     array_layers: u32,
 }
 
+pub(super) struct ImageAllocation {
+    allocator: Rc<DeviceAllocator>,
+    image: vk::Image,
+    allocation: vk_mem::Allocation,
+}
+
 impl Image {
+    pub(super) fn upload_destination(&self) -> super::adhoc_command_runner::UploadDestination {
+        super::adhoc_command_runner::UploadDestination::Image {
+            _owner: self.native.clone(),
+        }
+    }
+
     /// Compute a full mipmap chain length for a 2D image. `floor(log2(max(w, h))) + 1`.
     pub fn full_mip_levels(width: u32, height: u32) -> u32 {
         let m = width.max(height).max(1);
@@ -31,7 +43,7 @@ impl Image {
     /// `VulkanTexture::from_buffer` can blit between levels to generate
     /// the chain inside its existing one-shot command buffer.
     pub fn new_color_image(
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         tex_width: u32,
         tex_height: u32,
         mip_levels: u32,
@@ -52,7 +64,7 @@ impl Image {
     /// `COLOR_ATTACHMENT` and as a `SAMPLED` texture in subsequent passes
     /// (e.g. imgui sampling the result inside the editor preview).
     pub fn new_color_attachment_image(
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         tex_width: u32,
         tex_height: u32,
     ) -> Result<Self, Box<dyn Error>> {
@@ -72,7 +84,7 @@ impl Image {
     /// (a) match the swapchain's format so `vkCmdBlitImage` does not have
     /// to format-convert, and (b) be usable as a transfer source.
     pub fn new_color_attachment_image_with(
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         tex_width: u32,
         tex_height: u32,
         format: vk::Format,
@@ -84,7 +96,7 @@ impl Image {
     pub fn new_depth_image(
         instance: &Instance,
         physical_device: vk::PhysicalDevice,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         tex_width: u32,
         tex_height: u32,
     ) -> Result<Self, Box<dyn Error>> {
@@ -120,7 +132,7 @@ impl Image {
     pub fn new_depth_sampled_image(
         instance: &Instance,
         physical_device: vk::PhysicalDevice,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         tex_width: u32,
         tex_height: u32,
     ) -> Result<Self, Box<dyn Error>> {
@@ -154,7 +166,7 @@ impl Image {
     pub fn new_depth_array_sampled_image(
         instance: &Instance,
         physical_device: vk::PhysicalDevice,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         tex_width: u32,
         tex_height: u32,
         array_layers: u32,
@@ -455,7 +467,7 @@ impl Image {
     }
 
     fn new(
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         tex_width: u32,
         tex_height: u32,
         format: vk::Format,
@@ -468,7 +480,7 @@ impl Image {
     }
 
     fn new_layered(
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         tex_width: u32,
         tex_height: u32,
         format: vk::Format,
@@ -500,12 +512,15 @@ impl Image {
             ..Default::default()
         };
         let (image, allocation) =
-            unsafe { allocator.create_image(&create_info, &allcation_create_info) }.unwrap();
+            unsafe { allocator.create_image(&create_info, &allcation_create_info) }?;
 
         Ok(Self {
-            allocator: allocator.clone(),
+            native: Rc::new(ImageAllocation {
+                allocator: allocator.clone(),
+                image,
+                allocation,
+            }),
             image,
-            allocation,
             format,
             width: tex_width,
             height: tex_height,
@@ -539,7 +554,7 @@ impl Image {
     }
 }
 
-impl Drop for Image {
+impl Drop for ImageAllocation {
     fn drop(&mut self) {
         unsafe {
             self.allocator

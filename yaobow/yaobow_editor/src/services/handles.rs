@@ -16,13 +16,15 @@ use radiance::scene::CoreScene;
 
 use radiance_scripting::comdef::services::IRenderTarget;
 use radiance_scripting::services::texture_cache::next_handle_com_id;
-use radiance_scripting::services::{ImguiTextureCache, ScriptedRenderTarget};
+use radiance_scripting::services::{ImguiTextureCache, render_target::RenderTargetRegistrar};
 
 use crate::comdef::editor_services::{
     IAudioHandle, IAudioHandleImpl, IImageHandle, IImageHandleImpl, IModelHandle, IModelHandleImpl,
     IPreviewSession, IPreviewSessionImpl,
 };
-use crate::services::preview_registry::{OrbitState, PreviewRegistry, PreviewState, tick_orbit};
+use crate::services::preview_registry::{
+    OrbitState, PreviewRegistry, PreviewState, allocate_preview, tick_orbit,
+};
 
 // ---------------------------------------------------------------------------
 // Image
@@ -172,6 +174,10 @@ impl IPreviewSessionImpl for PreviewSession {
         self.target_com.clone()
     }
 
+    fn preview_texture_id(&self) -> i32 {
+        self.state.preview_texture_id(self.target_com.texture_id())
+    }
+
     fn tick_camera(&self, dx: f32, dy: f32, wheel: f32, buttons: i32) {
         if self.state.closed.get() {
             return;
@@ -185,7 +191,7 @@ pub struct ModelHandle {
     text_dump: String,
     entity: RefCell<Option<ComRc<IEntity>>>,
     factory: Rc<dyn ComponentFactory>,
-    cache: Rc<RefCell<ImguiTextureCache>>,
+    targets: RenderTargetRegistrar,
     registry: Rc<PreviewRegistry>,
     last_string: RefCell<String>,
     glb_exporter: Option<Box<dyn Fn() -> anyhow::Result<Vec<u8>>>>,
@@ -198,7 +204,7 @@ impl ModelHandle {
         text_dump: String,
         entity: ComRc<IEntity>,
         factory: Rc<dyn ComponentFactory>,
-        cache: Rc<RefCell<ImguiTextureCache>>,
+        targets: RenderTargetRegistrar,
         registry: Rc<PreviewRegistry>,
         glb_exporter: Option<Box<dyn Fn() -> anyhow::Result<Vec<u8>>>>,
     ) -> ComRc<IModelHandle> {
@@ -206,7 +212,7 @@ impl ModelHandle {
             text_dump,
             entity: RefCell::new(Some(entity)),
             factory,
-            cache,
+            targets,
             registry,
             last_string: RefCell::new(String::new()),
             glb_exporter,
@@ -222,12 +228,11 @@ impl IModelHandleImpl for ModelHandle {
         unsafe { (*self.last_string.as_ptr()).as_str() }
     }
 
-    fn open_preview(&self) -> ComRc<IPreviewSession> {
-        let entity = self
-            .entity
-            .borrow_mut()
-            .take()
-            .expect("model handle preview can only be opened once");
+    fn open_preview(&self) -> Option<ComRc<IPreviewSession>> {
+        let mut entity = self.entity.borrow_mut();
+        entity.as_ref()?;
+        let target_box = allocate_preview(self.factory.as_ref(), 512, 512)?;
+        let entity = entity.take()?;
         let scene = CoreScene::create();
 
         entity.load();
@@ -236,9 +241,7 @@ impl IModelHandleImpl for ModelHandle {
         // Allocate the offscreen target. 512x512 is a reasonable initial
         // size for an editor tab; the script can call `target.resize(w,h)`
         // once it knows the imgui child window dimensions.
-        let target_box = self.factory.create_render_target(512, 512);
-        let (target_com, target_shared) =
-            ScriptedRenderTarget::create(target_box, self.cache.clone());
+        let (target_com, target_shared) = self.targets.register(target_box);
 
         let orbit = OrbitState::new(Vec3::new(0., 0., 0.), 0., 0.3, 200.);
         let state = Rc::new(PreviewState {
@@ -246,11 +249,13 @@ impl IModelHandleImpl for ModelHandle {
             target: target_shared,
             orbit: RefCell::new(orbit),
             closed: std::cell::Cell::new(false),
+            rendered_extent: Default::default(),
+            last_error: Default::default(),
         });
         state.apply_camera();
         self.registry.register(&state);
 
-        PreviewSession::create(state, target_com)
+        Some(PreviewSession::create(state, target_com))
     }
 
     fn export_glb(&self, output_path: &str) -> bool {

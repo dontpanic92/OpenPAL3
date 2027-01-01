@@ -6,6 +6,7 @@
 //! scene actually draws a reflective water plane, so non-water
 //! scenes and other games pay zero memory and zero GPU cost.
 
+use super::allocator::DeviceAllocator;
 use std::rc::Rc;
 
 use ash::vk;
@@ -129,7 +130,7 @@ pub(super) struct WaterCameraFrames {
 
 impl WaterCameraFrames {
     pub(super) fn new(
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         descriptor_manager: Rc<DescriptorManager>,
         shadow_map: &ShadowMap,
         image_count: usize,
@@ -204,7 +205,7 @@ impl HarborReflectionPass {
         instance: &Instance,
         physical_device: vk::PhysicalDevice,
         device: Rc<Device>,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         descriptors: &Rc<DescriptorManager>,
         shadow_map: &ShadowMap,
         color_format: vk::Format,
@@ -251,7 +252,7 @@ impl HarborRefractionPass {
         instance: &Instance,
         physical_device: vk::PhysicalDevice,
         device: Rc<Device>,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         descriptors: &Rc<DescriptorManager>,
         shadow_map: &ShadowMap,
         color_format: vk::Format,
@@ -428,7 +429,7 @@ impl WaterReflectionPass {
         instance: &Instance,
         physical_device: vk::PhysicalDevice,
         device: Rc<Device>,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         descriptor_manager: Rc<DescriptorManager>,
         shadow_map: &ShadowMap,
         color_format: vk::Format,
@@ -456,7 +457,7 @@ impl WaterReflectionPass {
         instance: &Instance,
         physical_device: vk::PhysicalDevice,
         device: Rc<Device>,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         descriptor_manager: Rc<DescriptorManager>,
         shadow_map: &ShadowMap,
         color_format: vk::Format,

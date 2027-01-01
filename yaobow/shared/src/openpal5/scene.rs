@@ -250,8 +250,8 @@ impl Pal5Scene {
         scene_name: &str,
         options: SceneLoadOptions,
     ) -> anyhow::Result<Self> {
-        let _upload_batch =
-            radiance::rendering::UploadBatchGuard::new(&asset_loader.component_factory());
+        let upload_batch =
+            radiance::rendering::UploadBatchGuard::try_new(&asset_loader.component_factory())?;
         let scene = CoreScene::create();
         let map_lighting = asset_loader.load_map_lighting(scene_name);
         let use_fog = asset_loader.game != crate::GameType::PAL5Q
@@ -928,6 +928,7 @@ impl Pal5Scene {
                 this.set_weather(asset_loader, kind, 215.0, 30.0, Vec3::new(0.0, 0.0, 0.0));
             }
         }
+        upload_batch.finish()?;
         Ok(this)
     }
 
@@ -937,9 +938,9 @@ impl Pal5Scene {
         asset_loader: &AssetLoader,
         scene_name: &str,
         fallback_skybox: Option<u32>,
-    ) -> Self {
-        let _upload_batch =
-            radiance::rendering::UploadBatchGuard::new(&asset_loader.component_factory());
+    ) -> anyhow::Result<Self> {
+        let upload_batch =
+            radiance::rendering::UploadBatchGuard::try_new(&asset_loader.component_factory())?;
         let scene = CoreScene::create();
         super::presentation::Pal5ScenePreparer::install(&scene, false, asset_loader.game, None);
         let map_lighting = asset_loader.load_map_lighting(scene_name);
@@ -1046,7 +1047,8 @@ impl Pal5Scene {
             .unwrap_or(2);
         let map_pre_lit = map_lighting.as_ref().map_or(1.0, |map| map.pre_lit);
 
-        Self {
+        upload_batch.finish()?;
+        Ok(Self {
             scene,
             skybox,
             sky_rotation,
@@ -1068,7 +1070,7 @@ impl Pal5Scene {
             prequel_light_scales: None,
             prelight_enabled_mix: asset_loader.skin_ambient_mix(map_pre_lit),
             scene_lit: map_scene_lit(map_lighting.as_ref()),
-        }
+        })
     }
 
     pub fn advance_sky(&self, delta_sec: f32) {

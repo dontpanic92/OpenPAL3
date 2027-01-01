@@ -31,11 +31,6 @@ impl VulkanShaderCache {
         }
     }
 
-    pub fn get_or_create(&self, spec: impl Into<ProgramSpec>) -> (ProgramHandle, Rc<VulkanShader>) {
-        self.try_get_or_create(spec.into())
-            .unwrap_or_else(|error| panic!("{error}"))
-    }
-
     pub(super) fn try_get_or_create(
         &self,
         spec: ProgramSpec,

@@ -20,7 +20,7 @@ use radiance::audio::{AudioEngine, Codec as AudioCodec};
 use radiance::comdef::{IEntity, ISceneManager};
 use radiance::rendering::ComponentFactory;
 use radiance::video::Codec as VideoCodec;
-use radiance_scripting::services::ImguiTextureCache;
+use radiance_scripting::services::{ImguiTextureCache, render_target::RenderTargetRegistrar};
 use shared::GameType;
 use shared::loaders::anm::load_anm;
 use shared::loaders::smp::load_smp;
@@ -69,6 +69,7 @@ pub struct PreviewerHub {
     scene_manager: ComRc<ISceneManager>,
     input: Rc<RefCell<dyn radiance::input::InputEngine>>,
     cache: Rc<RefCell<ImguiTextureCache>>,
+    targets: RenderTargetRegistrar,
     preview_registry: Rc<crate::services::preview_registry::PreviewRegistry>,
     resources: RefCell<Option<ComRc<IResourceManager>>>,
     last_string: RefCell<String>,
@@ -88,6 +89,7 @@ impl PreviewerHub {
         cache: Rc<RefCell<ImguiTextureCache>>,
         preview_registry: Rc<crate::services::preview_registry::PreviewRegistry>,
     ) -> ComRc<IPreviewerHub> {
+        let targets = RenderTargetRegistrar::new(&cache.borrow());
         ComRc::from_object(Self {
             vfs,
             asset_loader,
@@ -97,6 +99,7 @@ impl PreviewerHub {
             scene_manager,
             input,
             cache,
+            targets,
             preview_registry,
             resources: RefCell::new(None),
             last_string: RefCell::new(String::new()),
@@ -343,7 +346,7 @@ impl IPreviewerHubImpl for PreviewerHub {
             text,
             entity,
             self.factory.clone(),
-            self.cache.clone(),
+            self.targets.clone(),
             self.preview_registry.clone(),
             glb_exporter,
         ))
@@ -359,7 +362,7 @@ impl IPreviewerHubImpl for PreviewerHub {
             &pal4,
             self.input.clone(),
             self.factory.clone(),
-            self.cache.clone(),
+            self.targets.clone(),
             self.preview_registry.clone(),
         )
     }

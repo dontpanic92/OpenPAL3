@@ -36,17 +36,40 @@ impl std::fmt::Display for ProgramError {
 
 impl std::error::Error for ProgramError {}
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UploadBatchError {
+    Begin(String),
+    Finish(String),
+    StillOpen,
+}
+
+impl std::fmt::Display for UploadBatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Begin(reason) => write!(f, "begin upload batch: {reason}"),
+            Self::Finish(reason) => write!(f, "finish upload batch: {reason}"),
+            Self::StillOpen => f.write_str("cannot render while an upload batch is open"),
+        }
+    }
+}
+
+impl std::error::Error for UploadBatchError {}
+
 pub trait ComponentFactory {
     /// Begin batching GPU buffer/texture upload commands into a single
     /// submission. Calls may nest; the batch flushes when the outermost
-    /// [`end_upload_batch`](Self::end_upload_batch) runs (or earlier if staged
+    /// [`try_end_upload_batch`](Self::try_end_upload_batch) runs (or earlier if staged
     /// upload memory exceeds the backend's cap). Backends without batching
     /// ignore these calls.
-    fn begin_upload_batch(&self) {}
+    fn try_begin_upload_batch(&self) -> Result<(), UploadBatchError> {
+        Ok(())
+    }
 
-    /// Finish a batched upload scope started by
-    /// [`begin_upload_batch`](Self::begin_upload_batch).
-    fn end_upload_batch(&self) {}
+    /// Close a successfully opened scope. Only a successful outermost finish
+    /// makes the batch's resources ready to render.
+    fn try_end_upload_batch(&self) -> Result<(), UploadBatchError> {
+        Ok(())
+    }
 
     /// Reports the declared implementation, not whether native compilation succeeded.
     fn program_support(&self, _desc: &ProgramDesc) -> ProgramSupport {
@@ -100,6 +123,16 @@ pub trait ComponentFactory {
         host_dynamic: bool,
     ) -> RenderObjectHandle;
 
+    fn try_create_render_object(
+        &self,
+        vertices: VertexBuffer,
+        indices: Vec<u32>,
+        material_def: &MaterialDef,
+        host_dynamic: bool,
+    ) -> Result<RenderObjectHandle, Box<dyn std::error::Error>> {
+        Ok(self.create_render_object(vertices, indices, material_def, host_dynamic))
+    }
+
     fn create_rendering_component(&self, objects: Vec<RenderObjectHandle>) -> RenderingComponent;
 
     fn create_video_player(&self) -> Box<VideoPlayer>;
@@ -127,23 +160,32 @@ pub trait ComponentFactory {
     }
 }
 
-/// RAII scope guard that calls `begin_upload_batch` on creation and
-/// `end_upload_batch` on drop, ensuring batches flush even on early `?` returns.
+/// An upload scope that closes on early returns. Call [`Self::finish`] before
+/// exposing its results; `Drop` can only log a failure.
+#[must_use = "finish the batch to observe upload errors"]
 pub struct UploadBatchGuard {
-    factory: Rc<dyn ComponentFactory>,
+    factory: Option<Rc<dyn ComponentFactory>>,
 }
 
 impl UploadBatchGuard {
-    pub fn new(factory: &Rc<dyn ComponentFactory>) -> Self {
-        factory.begin_upload_batch();
-        Self {
-            factory: factory.clone(),
-        }
+    pub fn try_new(factory: &Rc<dyn ComponentFactory>) -> Result<Self, UploadBatchError> {
+        factory.try_begin_upload_batch()?;
+        Ok(Self {
+            factory: Some(factory.clone()),
+        })
+    }
+
+    pub fn finish(mut self) -> Result<(), UploadBatchError> {
+        self.factory.take().unwrap().try_end_upload_batch()
     }
 }
 
 impl Drop for UploadBatchGuard {
     fn drop(&mut self) {
-        self.factory.end_upload_batch();
+        if let Some(factory) = self.factory.take()
+            && let Err(error) = factory.try_end_upload_batch()
+        {
+            log::warn!("{error}");
+        }
     }
 }

@@ -93,8 +93,8 @@ pub fn create_radiance_engine(
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                     let physical = window_cb.inner_size();
                     let scale = (window_cb.scale_factor() as f64).max(0.0001);
-                    let lw = (((physical.width as f64) / scale).round() as u32).max(1);
-                    let lh = (((physical.height as f64) / scale).round() as u32).max(1);
+                    let lw = ((physical.width as f64) / scale).round() as u32;
+                    let lh = ((physical.height as f64) / scale).round() as u32;
                     rendering_engine_clone.borrow_mut().notify_resized((lw, lh));
                 }
                 _ => {}

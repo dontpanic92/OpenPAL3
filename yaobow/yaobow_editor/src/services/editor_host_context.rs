@@ -19,8 +19,8 @@ use radiance_scripting::comdef::services::{
     IRandomService, IRenderTarget, ITextureService, IVfsService,
 };
 use radiance_scripting::services::{
-    AudioService, ImguiTextureCache, InputService, RandomService, ScriptedRenderTarget,
-    TextureService, VfsService,
+    AudioService, ImguiTextureCache, InputService, RandomService, TextureService, VfsService,
+    render_target::RenderTargetRegistrar,
 };
 
 use crate::comdef::editor_services::{
@@ -50,7 +50,7 @@ pub struct EditorHostContext {
     imports: ComRc<IImportService>,
 
     factory: Rc<dyn ComponentFactory>,
-    texture_cache: Rc<RefCell<ImguiTextureCache>>,
+    targets: RenderTargetRegistrar,
     rendering_engine: Rc<RefCell<dyn RenderingEngine>>,
     preview_registry: Rc<PreviewRegistry>,
 }
@@ -216,7 +216,7 @@ impl EditorHostContext {
             project,
             imports,
             factory,
-            texture_cache: cache,
+            targets: RenderTargetRegistrar::new(&cache.borrow()),
             rendering_engine,
             preview_registry,
         })
@@ -266,16 +266,18 @@ impl IEditorHostContextImpl for EditorHostContext {
         self.imports.clone()
     }
 
-    fn new_render_target(&self, w: i32, h: i32) -> ComRc<IRenderTarget> {
-        let w = w.max(1) as u32;
-        let h = h.max(1) as u32;
-        let target_box = self.factory.create_render_target(w, h);
+    fn new_render_target(&self, w: i32, h: i32) -> Option<ComRc<IRenderTarget>> {
+        let target_box = super::preview_registry::allocate_preview(
+            self.factory.as_ref(),
+            u32::try_from(w).unwrap_or_default(),
+            u32::try_from(h).unwrap_or_default(),
+        )?;
         // We discard the shared `Rc<RefCell<Box<...>>>` here because the
         // caller is the script side, which routes through the IDL
         // wrapper for all subsequent access. Scenes-to-render are
         // associated with their target inside `PreviewState`, which
         // holds its own shared handle.
-        ScriptedRenderTarget::create(target_box, self.texture_cache.clone()).0
+        Some(self.targets.register(target_box).0)
     }
 
     fn render_pending_previews(&self) {

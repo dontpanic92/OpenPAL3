@@ -2339,7 +2339,7 @@ impl Menu {
         interactive: bool,
     ) {
         let host = game.inner::<Pal3MenuState>();
-        let texture = host.prepare_formation(self.lineup_camera.pitch);
+        host.prepare_formation(self.lineup_camera.pitch);
         let favor_rows = host.lineup_favor_rows();
         let [x, y, w, h] = LINEUP_FAVOR_PANEL;
         let over_favor = favor_rows.is_some() && p.over(x, y, w, h);
@@ -2412,30 +2412,29 @@ impl Menu {
         } else {
             c.blit(&format!("{ROOT}Lineup/zhenlie.tga"), 100., 95., 42., 223.);
         }
-        if texture != 0 {
-            c.image(texture, [0., 0., 800., 600.], [0., 0., 1., 1.]);
-        }
-        over_control |= over_favor;
-        self.paint_lineup_favor(c, host, p, interactive, favor_rows);
-        over_control |= self.paint_lineup_strategies(c, game, p);
-        if self.role >= 0 {
-            let leader = game.controlled_role() == self.role;
-            let over = p.over(156., 492., 126., 30.);
-            over_control |= over;
-            c.menu_text(
-                156.,
-                498.,
-                if leader {
-                    "当前领队"
-                } else {
-                    "设为领队"
-                },
-                leader || over,
-            );
-            if !leader && self.button(490, over, p) {
-                self.change_lineup_leader(game);
+        let paint_overlay = c.defer(|c| {
+            over_control |= over_favor;
+            self.paint_lineup_favor(c, host, p, interactive, favor_rows);
+            over_control |= self.paint_lineup_strategies(c, game, p);
+            if self.role >= 0 {
+                let leader = game.controlled_role() == self.role;
+                let over = p.over(156., 492., 126., 30.);
+                over_control |= over;
+                c.menu_text(
+                    156.,
+                    498.,
+                    if leader {
+                        "当前领队"
+                    } else {
+                        "设为领队"
+                    },
+                    leader || over,
+                );
+                if !leader && self.button(490, over, p) {
+                    self.change_lineup_leader(game);
+                }
             }
-        }
+        });
         if interactive
             && p.press
             && !over_control
@@ -2448,7 +2447,12 @@ impl Menu {
             Some(LineupHit::Role(role)) => Some(role),
             _ => None,
         };
-        host.render_formation(self.lineup_camera.pitch, selected_role, c.ui.delta_time());
+        if let Some(texture) =
+            host.render_formation(self.lineup_camera.pitch, selected_role, c.ui.delta_time())
+        {
+            c.image(texture, [0., 0., 800., 600.], [0., 0., 1., 1.]);
+        }
+        paint_overlay();
     }
 
     fn paint_lineup_favor(

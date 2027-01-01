@@ -206,6 +206,33 @@ pub struct RenderObjectHandle {
     vitagl: Option<Rc<super::vitagl::VitaGLRenderObject>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawResourceError {
+    WrongBackend { entity_index: usize },
+    WrongOwner { entity_index: usize },
+}
+
+impl std::fmt::Display for DrawResourceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::WrongBackend { entity_index } => {
+                write!(
+                    f,
+                    "entity {entity_index} has a draw resource from another backend"
+                )
+            }
+            Self::WrongOwner { entity_index } => {
+                write!(
+                    f,
+                    "entity {entity_index} has a draw resource from another GPU resource owner"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for DrawResourceError {}
+
 impl RenderObjectHandle {
     /// Construct a handle from a backend-erased `Rc<dyn RenderObject>`.
     /// Backends that don't have a typed-handle pathway (test doubles)

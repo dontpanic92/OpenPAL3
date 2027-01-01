@@ -20,7 +20,7 @@ impl SwapChain {
         casters: &[Rc<VulkanRenderObject>],
         dub_manager: &DrawFrame,
         tile_size: u32,
-    ) {
+    ) -> ash::prelude::VkResult<()> {
         Self::record_directional_shadow(
             &self.device,
             &self.shadow_map,
@@ -31,7 +31,7 @@ impl SwapChain {
             casters,
             dub_manager,
             tile_size,
-        );
+        )
     }
 
     pub(super) fn record_directional_shadow(
@@ -44,7 +44,7 @@ impl SwapChain {
         casters: &[Rc<VulkanRenderObject>],
         dub_manager: &DrawFrame,
         tile_size: u32,
-    ) {
+    ) -> ash::prelude::VkResult<()> {
         let clear_values = [vk::ClearValue {
             depth_stencil: vk::ClearDepthStencilValue {
                 depth: 1.0,
@@ -85,9 +85,18 @@ impl SwapChain {
                 || last_first_joint != first_joint
             {
                 let texture_layout = texture_count
-                    .map(|_| descriptor_manager.get_vk_descriptor_set_layouts(material)[2]);
-                let pipeline =
-                    shadow.pipeline_for(program, texture_layout, descriptor_manager, first_joint);
+                    .map(|_| {
+                        descriptor_manager
+                            .try_get_vk_descriptor_set_layouts(material)
+                            .map(|layouts| layouts[2])
+                    })
+                    .transpose()?;
+                let pipeline = shadow.pipeline_for(
+                    program,
+                    texture_layout,
+                    descriptor_manager,
+                    first_joint,
+                )?;
                 device.cmd_bind_pipeline(
                     command_buffer,
                     vk::PipelineBindPoint::GRAPHICS,
@@ -172,6 +181,7 @@ impl SwapChain {
         }
 
         device.cmd_end_render_pass(command_buffer);
+        Ok(())
     }
 
     /// Bind the per-frame descriptor set (set = 0) exactly once for the
@@ -190,17 +200,17 @@ impl SwapChain {
         command_buffer: vk::CommandBuffer,
         per_frame_descriptor_set: vk::DescriptorSet,
         [opaque, cutout, transparent]: [&[Rc<VulkanRenderObject>]; 3],
-    ) {
+    ) -> ash::prelude::VkResult<()> {
         let first = opaque
             .first()
             .or_else(|| cutout.first())
             .or_else(|| transparent.first());
         let Some(obj) = first else {
-            return;
+            return Ok(());
         };
         // Make sure the pipeline (and therefore its pipeline_layout)
         // exists before we borrow its layout for the set-0 bind.
-        let pipeline = pipelines.create_pipeline_if_not_exist(obj.material());
+        let pipeline = pipelines.create_pipeline_if_not_exist(obj.material())?;
         let layout = pipeline.pipeline_layout().vk_pipeline_layout();
         device.cmd_bind_descriptor_sets(
             command_buffer,
@@ -210,6 +220,7 @@ impl SwapChain {
             &[per_frame_descriptor_set],
             &[],
         );
+        Ok(())
     }
 
     /// Draw helper. Assumes set 0 (per-frame) has
@@ -231,7 +242,7 @@ impl SwapChain {
         command_buffer: vk::CommandBuffer,
         objects: impl Iterator<Item = &'a Rc<VulkanRenderObject>>,
         dub_manager: &DrawFrame,
-    ) {
+    ) -> ash::prelude::VkResult<()> {
         Self::draw_bucket_impl(
             device,
             pipelines,
@@ -243,7 +254,8 @@ impl SwapChain {
             None,
             |_| None,
             |_, _, _, _| {},
-        );
+        )?;
+        Ok(())
     }
 
     pub(super) fn draw_reflection_bucket<'a>(
@@ -253,7 +265,7 @@ impl SwapChain {
         objects: impl Iterator<Item = &'a Rc<VulkanRenderObject>>,
         dub_manager: &DrawFrame,
         on_draw: impl FnMut(&'a Rc<VulkanRenderObject>, &super::material::VulkanMaterial, bool, u32),
-    ) {
+    ) -> ash::prelude::VkResult<()> {
         Self::draw_bucket_impl(
             device,
             pipelines,
@@ -276,7 +288,8 @@ impl SwapChain {
                     })
             },
             on_draw,
-        );
+        )?;
+        Ok(())
     }
 
     pub(super) fn draw_main_bucket<'a>(
@@ -287,7 +300,7 @@ impl SwapChain {
         dub_manager: &DrawFrame,
         addressing: &mut StageZeroAddressState,
         projected: Option<&ProjectedBindings<'_>>,
-    ) {
+    ) -> ash::prelude::VkResult<()> {
         Self::draw_bucket_impl(
             device,
             pipelines,
@@ -312,7 +325,8 @@ impl SwapChain {
                     })
             },
             |_, _, _, _| {},
-        );
+        )?;
+        Ok(())
     }
 
     pub(super) fn draw_base_bucket<'a>(
@@ -321,7 +335,7 @@ impl SwapChain {
         command_buffer: vk::CommandBuffer,
         objects: impl Iterator<Item = &'a Rc<VulkanRenderObject>>,
         dub_manager: &DrawFrame,
-    ) {
+    ) -> ash::prelude::VkResult<()> {
         Self::draw_bucket_impl(
             device,
             pipelines,
@@ -333,7 +347,8 @@ impl SwapChain {
             None,
             |_| None,
             |_, _, _, _| {},
-        );
+        )?;
+        Ok(())
     }
 
     fn draw_bucket_impl<'a>(
@@ -347,7 +362,7 @@ impl SwapChain {
         projected: Option<&ProjectedBindings<'_>>,
         alpha_override: impl Fn(*const VulkanRenderObject) -> Option<SkinAlphaPass>,
         mut on_draw: impl FnMut(&'a Rc<VulkanRenderObject>, &super::material::VulkanMaterial, bool, u32),
-    ) {
+    ) -> ash::prelude::VkResult<()> {
         let mut last_key = None;
         let mut pipeline_layout = vk::PipelineLayout::null();
         let mut last_material_ptr: *const super::material::VulkanMaterial = std::ptr::null();
@@ -359,7 +374,8 @@ impl SwapChain {
                         object: &'a Rc<VulkanRenderObject>,
                         object_material: &'a super::material::VulkanMaterial,
                         texture_set: vk::DescriptorSet,
-                        split_tail: bool| {
+                        split_tail: bool|
+         -> ash::prelude::VkResult<()> {
             let texture_set = match addressing.as_deref_mut() {
                 Some(state) => object_material.resolve_stage_zero_set(state, texture_set),
                 None => texture_set,
@@ -386,14 +402,14 @@ impl SwapChain {
                         weighted,
                         program,
                         binding.layout,
-                    )
+                    )?
                 } else {
                     pipelines.pipeline_for_draw(
                         object_material,
                         split_tail,
                         weighted,
                         alpha_override,
-                    )
+                    )?
                 };
                 pipeline_layout = pipeline.pipeline_layout().vk_pipeline_layout();
                 device.cmd_bind_pipeline(
@@ -456,6 +472,7 @@ impl SwapChain {
                 *draws += 1;
             }
             on_draw(object, object_material, split_tail, index_count);
+            Ok(())
         };
 
         use super::material::VulkanMaterial;
@@ -474,13 +491,15 @@ impl SwapChain {
             &'a super::material::VulkanMaterial,
             vk::DescriptorSet,
             bool,
-        ),
+        ) -> ash::prelude::VkResult<()>,
                       pipelines: &mut super::pipeline_manager::PipelineManager,
-                      object: &'a Rc<VulkanRenderObject>| {
+                      object: &'a Rc<VulkanRenderObject>|
+         -> ash::prelude::VkResult<()> {
             if let Some((material, set)) = object.follow_up().filter(|_| color) {
-                draw(pipelines, object, material.as_ref(), *set, false);
+                draw(pipelines, object, material.as_ref(), *set, false)?;
             }
-            object.mark_uv_drawn();
+            dub_manager.record_uv_draw(object.material_rc());
+            Ok(())
         };
         let flush = |draw: &mut dyn FnMut(
             &mut PipelineManager,
@@ -488,18 +507,20 @@ impl SwapChain {
             &'a VulkanMaterial,
             vk::DescriptorSet,
             bool,
-        ),
+        ) -> ash::prelude::VkResult<()>,
                      pipelines: &mut PipelineManager,
-                     batches: &mut Vec<EffectBatch<'a>>| {
+                     batches: &mut Vec<EffectBatch<'a>>|
+         -> ash::prelude::VkResult<()> {
             for (_, batch) in batches.drain(..) {
                 for &(object, material, set) in &batch {
-                    draw(pipelines, object, material, set, false);
+                    draw(pipelines, object, material, set, false)?;
                 }
                 for (object, material, set) in batch {
-                    draw(pipelines, object, material, set, true);
-                    finish(draw, pipelines, object);
+                    draw(pipelines, object, material, set, true)?;
+                    finish(draw, pipelines, object)?;
                 }
             }
+            Ok(())
         };
         for object in objects {
             let base = object.material();
@@ -516,17 +537,18 @@ impl SwapChain {
                 }
                 continue;
             }
-            flush(&mut draw, pipelines, &mut batches);
-            draw(pipelines, object, base, texture_set, false);
+            flush(&mut draw, pipelines, &mut batches)?;
+            draw(pipelines, object, base, texture_set, false)?;
             if pipelines.has_inline_alpha_tail(base) {
-                draw(pipelines, object, base, texture_set, true);
+                draw(pipelines, object, base, texture_set, true)?;
             }
-            finish(&mut draw, pipelines, object);
+            finish(&mut draw, pipelines, object)?;
         }
-        flush(&mut draw, pipelines, &mut batches);
+        flush(&mut draw, pipelines, &mut batches)?;
         if let Some((draws, binds)) = perf_counts {
             crate::perf::count("vulkan.bucket_record.indexed_draws", draws);
             crate::perf::count("vulkan.bucket_record.pipeline_binds", binds);
         }
+        Ok(())
     }
 }

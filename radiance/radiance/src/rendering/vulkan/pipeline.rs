@@ -5,7 +5,6 @@ use crate::rendering::vulkan::descriptor_managers::DescriptorManager;
 use crate::rendering::vulkan::material::VulkanMaterial;
 use crate::rendering::{BlendMode, CullMode, DepthMode, MaterialKey, ProgramDesc, ProgramSpec};
 use ash::vk;
-use std::error::Error;
 use std::ffi::CString;
 use std::rc::Rc;
 
@@ -40,29 +39,40 @@ impl Pipeline {
         skin_alpha_pass: SkinAlphaPass,
         weighted: bool,
         projected: Option<(&'static ProgramDesc, vk::DescriptorSetLayout)>,
-    ) -> Self {
-        let mut base_layouts = descriptor_manager.get_vk_descriptor_set_layouts(material);
+    ) -> ash::prelude::VkResult<Self> {
+        let mut base_layouts = descriptor_manager.try_get_vk_descriptor_set_layouts(material)?;
         if weighted {
             base_layouts[1] = descriptor_manager.dub_descriptor_manager().shadow_layout();
         }
         let mut projected_layouts = [vk::DescriptorSetLayout::null(); 5];
-        let projected_shader = projected.map(|(program, layout)| {
-            assert_eq!(
-                program.vertex_components,
-                material.program_spec().desc().vertex_components,
-                "PAL4 projected receiver must reuse the BSP vertex layout"
-            );
+        let projected_shader = if let Some((program, layout)) = projected {
+            if program.vertex_components != material.program_spec().desc().vertex_components {
+                log::error!(
+                    "projected receiver '{}' does not match the mesh vertex layout",
+                    program.id
+                );
+                return Err(vk::Result::ERROR_INITIALIZATION_FAILED);
+            }
             projected_layouts[..4].copy_from_slice(&base_layouts);
             projected_layouts[4] = layout;
-            VulkanShader::from_desc(program, device.clone())
-                .expect("PAL4 projected receiver shader")
-        });
+            Some(
+                VulkanShader::from_desc(program, device.clone()).map_err(|error| {
+                    log::error!("create projected receiver shader '{}': {error}", program.id);
+                    error
+                        .downcast_ref::<vk::Result>()
+                        .copied()
+                        .unwrap_or(vk::Result::ERROR_INITIALIZATION_FAILED)
+                })?,
+            )
+        } else {
+            None
+        };
         let layouts = if projected.is_some() {
             &projected_layouts[..]
         } else {
             &base_layouts[..]
         };
-        let pipeline_layout = PipelineLayout::new(device.clone(), layouts);
+        let pipeline_layout = PipelineLayout::new(device.clone(), layouts)?;
         let mut key = *material.key();
         key.depth = match skin_alpha_pass {
             SkinAlphaPass::Unsplit => key.depth,
@@ -80,47 +90,50 @@ impl Pipeline {
         } else if matches!(skin_alpha_pass, SkinAlphaPass::Immediate(_)) {
             key.blend = BlendMode::AlphaBlend;
         }
-        let pipeline = {
-            log::debug!(
-                "[PIPE] Pipeline::new material='{}' program='{}' vertex={:?} key={:?} alpha_pass={:?} scatter={} water_mask={} weighted={}",
-                material.debug_name(),
-                projected
-                    .map(|(program, _)| program.id)
-                    .unwrap_or_else(|| material.program_spec().desc().id),
-                material.program_spec().desc().vertex_components,
-                key,
-                skin_alpha_pass,
-                scatter_source,
-                water_mask,
-                weighted,
+        let program = projected.map_or_else(
+            || material.program_spec(),
+            |(program, _)| ProgramSpec(program),
+        );
+        log::debug!(
+            "[PIPE] Pipeline::new material='{}' program='{}' vertex={:?} key={:?} alpha_pass={:?} scatter={} water_mask={} weighted={}",
+            material.debug_name(),
+            program.desc().id,
+            program.desc().vertex_components,
+            key,
+            skin_alpha_pass,
+            scatter_source,
+            water_mask,
+            weighted,
+        );
+        let pipeline = Self::create_pipeline(
+            &device,
+            render_pass.vk_render_pass(),
+            pipeline_layout.vk_pipeline_layout(),
+            &extent,
+            projected_shader
+                .as_ref()
+                .unwrap_or_else(|| material.shader()),
+            &key,
+            program,
+            scatter_source,
+            water_mask,
+            super::water_reflection::is_harbor_water(material),
+            skin_alpha_pass,
+            weighted,
+        )
+        .map_err(|error| {
+            log::error!(
+                "create graphics pipeline for '{}': {error}",
+                program.desc().id
             );
-            Self::create_pipeline(
-                &device,
-                render_pass.vk_render_pass(),
-                pipeline_layout.vk_pipeline_layout(),
-                &extent,
-                projected_shader
-                    .as_ref()
-                    .unwrap_or_else(|| material.shader()),
-                &key,
-                projected.map_or_else(
-                    || material.program_spec(),
-                    |(program, _)| ProgramSpec(program),
-                ),
-                scatter_source,
-                water_mask,
-                super::water_reflection::is_harbor_water(material),
-                skin_alpha_pass,
-                weighted,
-            )
-            .unwrap()[0]
-        };
+            error
+        })?;
 
-        Self {
+        Ok(Self {
             device,
-            pipeline,
+            pipeline: pipeline[0],
             pipeline_layout,
-        }
+        })
     }
 
     pub fn pipeline_layout(&self) -> &PipelineLayout {
@@ -144,7 +157,7 @@ impl Pipeline {
         harbor_water: bool,
         skin_alpha_pass: SkinAlphaPass,
         weighted: bool,
-    ) -> Result<Vec<vk::Pipeline>, Box<dyn Error>> {
+    ) -> ash::prelude::VkResult<Vec<vk::Pipeline>> {
         let entry_point = CString::new("main").unwrap();
 
         // Engine-owned specialization IDs:
@@ -218,7 +231,7 @@ impl Pipeline {
             .name(&entry_point)
             .stage(vk::ShaderStageFlags::VERTEX)
             .module(if weighted {
-                shader.weighted_vertex_module()
+                shader.weighted_vertex_module()?
             } else {
                 shader.vk_vert_shader_module()
             });
@@ -513,7 +526,7 @@ impl Pipeline {
                     device.destroy_pipeline(x);
                 }
 
-                Err(Box::new(e) as Box<dyn Error>)
+                Err(e)
             }
         };
 

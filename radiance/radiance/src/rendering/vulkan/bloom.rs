@@ -8,6 +8,7 @@
 //!
 //! Lazily allocated when a scene requests fullscreen post-processing.
 
+use super::allocator::DeviceAllocator;
 use std::ffi::CString;
 use std::rc::Rc;
 
@@ -121,7 +122,7 @@ impl BloomPass {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         device: Rc<Device>,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         descriptors: &Rc<DescriptorManager>,
         color_format: vk::Format,
         depth_format: vk::Format,
@@ -582,7 +583,7 @@ impl BloomPass {
     pub(super) fn prepare_history(
         &mut self,
         requested: Option<&FullscreenHistory>,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         format: vk::Format,
         extent: vk::Extent2D,
     ) -> bool {
@@ -799,7 +800,7 @@ impl BloomPass {
 
     fn create_bloom_target(
         device: &Rc<Device>,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         color_format: vk::Format,
         render_pass: vk::RenderPass,
     ) -> Result<(Image, ImageView, vk::Framebuffer), Box<dyn std::error::Error>> {

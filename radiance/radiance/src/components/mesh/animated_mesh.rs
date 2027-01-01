@@ -519,12 +519,18 @@ impl AnimatedMeshComponent {
             } else {
                 geometry.material.clone()
             };
-            let ro = self.component_factory.create_render_object(
+            let ro = match self.component_factory.try_create_render_object(
                 geometry.vertices.clone(),
                 geometry.indices.clone(),
                 &material,
                 true,
-            );
+            ) {
+                Ok(object) => object,
+                Err(error) => {
+                    log::warn!("load animated mesh '{}': {error}", material.debug_name());
+                    return;
+                }
+            };
             if !ro.as_dyn().set_alpha_override(self.alpha_override.get()) {
                 log::warn!("Animated mesh backend rejected model alpha");
             }

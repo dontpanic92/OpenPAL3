@@ -300,12 +300,19 @@ impl IComponentImpl for CvdModelComponent {
         for mesh in &self.meshes {
             for material in &mesh.materials {
                 let material = self.material_for_render(material);
-                objects.push(self.component_factory.create_render_object(
+                let object = match self.component_factory.try_create_render_object(
                     mesh.sampled_vertices(frame),
                     mesh.indices.clone(),
                     &material,
                     mesh.frames.len() > 1,
-                ));
+                ) {
+                    Ok(object) => object,
+                    Err(error) => {
+                        log::warn!("load CVD mesh '{}': {error}", material.debug_name());
+                        return;
+                    }
+                };
+                objects.push(object);
             }
         }
 

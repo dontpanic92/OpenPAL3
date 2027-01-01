@@ -1,3 +1,4 @@
+use super::allocator::DeviceAllocator;
 use std::{
     collections::HashMap,
     error::Error,
@@ -49,7 +50,7 @@ pub(super) struct Pal4WorldShadowDraw {
 impl Pal4WorldShadowDraw {
     pub(super) fn new(
         device: Rc<Device>,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         render_pass: vk::RenderPass,
         mask: Pal4ShadowMask,
         vertices: &[Pal4ShadowReceiverVertex],
@@ -139,7 +140,7 @@ impl Pal4WorldShadowDraw {
 
     fn update_vertices(
         &mut self,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         vertices: &[Pal4ShadowReceiverVertex],
     ) -> Result<(), Box<dyn Error>> {
         let count = receiver_vertex_count(vertices)?;
@@ -228,7 +229,7 @@ struct ProjectedDraw {
 impl ProjectedDraw {
     fn new(
         device: &Rc<Device>,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         source: ProxySource,
         projection: &Pal4WorldShadow,
         projected: &Pal4ProjectedShadow,
@@ -353,8 +354,9 @@ impl Pal4WorldShadowCache {
         device: &Rc<Device>,
         instance: &ash::Instance,
         physical: vk::PhysicalDevice,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         runner: &Rc<AdhocCommandRunner>,
+        owner: &Rc<super::descriptor_managers::DescriptorManager>,
     ) {
         self.meshes.retain(|(source, _)| source.strong_count() != 0);
         if image >= self.projected.len() && projections.iter().any(|p| p.projected.is_some()) {
@@ -417,17 +419,26 @@ impl Pal4WorldShadowCache {
                 match result {
                     Ok(mut draw) => {
                         draw.objects.clear();
-                        for sector in &projected.sectors {
-                            if let Some(rendering) = sector.get_rendering_component() {
-                                draw.objects.extend(
-                                    rendering
-                                        .render_objects()
-                                        .iter()
-                                        .filter_map(|o| o.as_vulkan().cloned()),
-                                );
+                        let result =
+                            projected
+                                .sectors
+                                .iter()
+                                .enumerate()
+                                .try_for_each(|(index, sector)| {
+                                    if let Some(rendering) = sector.get_rendering_component() {
+                                        rendering.check_vulkan_owner(owner, index)?;
+                                        draw.objects.extend(
+                                            rendering.vulkan_render_objects().iter().cloned(),
+                                        );
+                                    }
+                                    Ok::<_, crate::rendering::DrawResourceError>(())
+                                });
+                        match result {
+                            Ok(()) => current.push(draw),
+                            Err(error) => {
+                                log::warn!("skip Vulkan projected shadow receivers: {error}")
                             }
                         }
-                        current.push(draw);
                     }
                     Err(error) => log::error!("PAL4 projected shadow preparation failed: {error}"),
                 }
@@ -547,7 +558,7 @@ fn cached_proxy_meshes(
     projection: &Pal4WorldShadow,
     source: &ProxySource,
     device: &Rc<Device>,
-    allocator: &Rc<vk_mem::Allocator>,
+    allocator: &Rc<DeviceAllocator>,
     runner: &Rc<AdhocCommandRunner>,
 ) -> Result<Vec<Rc<Pal4ShadowMaskMesh>>, Box<dyn Error>> {
     if let Some((_, meshes)) = cache.iter().find(|(cached, _)| source.ptr_eq(cached)) {

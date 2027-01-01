@@ -1,3 +1,4 @@
+use super::super::allocator::DeviceAllocator;
 use crate::rendering::{
     BlendMode, ClipSpaceQuadDraw, CullMode, DepthMode, MaterialDef, ProgramDesc, RenderObject,
     RenderObjectHandle, RenderingComponent, TEXTURED_DUAL_UV_PROGRAM, TEXTURED_DYNAMIC_LIT_PROGRAM,
@@ -162,14 +163,7 @@ fn check_quad_gpu_with_weighted(
     .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
     .unwrap() as u32;
     let device = Rc::new(Device::new(instance.clone(), physical, family));
-    let allocator = Rc::new(unsafe {
-        vk_mem::Allocator::new(vk_mem::AllocatorCreateInfo::new(
-            instance.vk_instance(),
-            device.vk_device(),
-            physical,
-        ))
-        .unwrap()
-    });
+    let allocator = DeviceAllocator::new(device.clone()).unwrap();
     let pool = device
         .create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(family))
         .unwrap();
@@ -434,8 +428,10 @@ fn check_quad_gpu_with_weighted(
                             cb,
                             set,
                             [std::slice::from_ref(&object), &[], &[]],
-                        );
-                        SwapChain::draw_bucket(dev, pipelines, cb, [&object].into_iter(), frame);
+                        )
+                        .unwrap();
+                        SwapChain::draw_bucket(dev, pipelines, cb, [&object].into_iter(), frame)
+                            .unwrap();
                     })
                 };
                 object.update_vertices(&pose);
@@ -738,14 +734,7 @@ fn color_visibility_gpu_detects_translucent_occlusion_but_ignores_overlays() {
     .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
     .unwrap() as u32;
     let device = Rc::new(Device::new(instance.clone(), physical, family));
-    let allocator = Rc::new(unsafe {
-        vk_mem::Allocator::new(vk_mem::AllocatorCreateInfo::new(
-            instance.vk_instance(),
-            device.vk_device(),
-            physical,
-        ))
-        .unwrap()
-    });
+    let allocator = DeviceAllocator::new(device.clone()).unwrap();
     let pool = device
         .create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(family))
         .unwrap();
@@ -782,7 +771,7 @@ fn check_color_visibility(
     instance: &super::super::instance::Instance,
     physical_device: vk::PhysicalDevice,
     device: &Rc<Device>,
-    allocator: &Rc<vk_mem::Allocator>,
+    allocator: &Rc<DeviceAllocator>,
     runner: &Rc<AdhocCommandRunner>,
     descriptors: &Rc<DescriptorManager>,
     manager: &Arc<DynamicUniformBufferManager>,
@@ -928,17 +917,19 @@ fn check_color_visibility(
         ];
         runner
             .run_commands_one_shot(|_, cb| {
-                target.record(
-                    *cb,
-                    viewport,
-                    &probe,
-                    probe.center,
-                    sets[0],
-                    &buckets,
-                    &ops,
-                    &frame,
-                    &clear,
-                )
+                target
+                    .record(
+                        *cb,
+                        viewport,
+                        &probe,
+                        probe.center,
+                        sets[0],
+                        &buckets,
+                        &ops,
+                        &frame,
+                        &clear,
+                    )
+                    .unwrap()
             })
             .unwrap();
         assert_eq!(result.get(), None);
@@ -970,17 +961,19 @@ fn check_color_visibility(
         };
         runner
             .run_commands_one_shot(|_, cb| {
-                target.record(
-                    *cb,
-                    viewport,
-                    &probe,
-                    probe.center,
-                    sets[0],
-                    &buckets,
-                    &ops,
-                    &frame,
-                    &clear,
-                )
+                target
+                    .record(
+                        *cb,
+                        viewport,
+                        &probe,
+                        probe.center,
+                        sets[0],
+                        &buckets,
+                        &ops,
+                        &frame,
+                        &clear,
+                    )
+                    .unwrap()
             })
             .unwrap();
         frame.mark_color_visibility_submitted(probe.result);
@@ -997,7 +990,7 @@ fn check_color_visibility(
 
 fn check_scatter_retained_depth(
     device: &Rc<Device>,
-    allocator: &Rc<vk_mem::Allocator>,
+    allocator: &Rc<DeviceAllocator>,
     runner: &Rc<AdhocCommandRunner>,
     descriptors: &Rc<DescriptorManager>,
     manager: &Arc<DynamicUniformBufferManager>,
@@ -1130,12 +1123,12 @@ fn check_scatter_retained_depth(
     for (depth, expected_red) in [(0.9, 20u8), (1.0, 96u8)] {
         target.render_with(depth, |_, _, _| {});
         runner
-            .run_commands_one_shot(|_, cb| record_scatter(&mut scatter, *cb))
+            .try_run_commands_one_shot(|_, cb| record_scatter(&mut scatter, *cb))
             .unwrap();
         let pixels = target.render_with(1., |_, cb, _| scatter.composite(cb, 0));
         let in_place = target.render_with_pass(depth, capture.vk_render_pass(), |dev, cb, _| {
             unsafe { dev.vk_device().cmd_end_render_pass(cb) };
-            record_scatter(&mut scatter, cb);
+            record_scatter(&mut scatter, cb).unwrap();
             composite.begin_scene_composite(cb, framebuffer, extent);
             scatter.composite(cb, 0);
         });
@@ -1171,7 +1164,9 @@ impl QuadReadback<'_> {
     fn render(&mut self, frame: &DrawFrame, depth: f32) -> Vec<u8> {
         let frame_set = self.frame_sets[usize::from(self.fog)];
         self.render_with(depth, |device, cb, pipelines| {
-            frame.record_quads_with_frame_set(device, cb, pipelines, Some(frame_set));
+            frame
+                .record_quads_with_frame_set(device, cb, pipelines, Some(frame_set))
+                .unwrap();
         })
     }
 
@@ -1261,7 +1256,7 @@ impl QuadReadback<'_> {
 
 fn check_dual_uv(
     device: &Rc<Device>,
-    allocator: &Rc<vk_mem::Allocator>,
+    allocator: &Rc<DeviceAllocator>,
     runner: &Rc<AdhocCommandRunner>,
     descriptors: &Rc<DescriptorManager>,
     manager: &Arc<DynamicUniformBufferManager>,
@@ -1359,7 +1354,7 @@ fn check_dual_uv(
         let mut frame = DrawFrame::new(allocator, descriptors, manager);
         frame.prepare(&[entity]);
         let pixels = target.render_with(clear_depth, |device, cb, pipelines| {
-            let pipeline = pipelines.create_pipeline_if_not_exist(&material);
+            let pipeline = pipelines.create_pipeline_if_not_exist(&material).unwrap();
             device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline.vk_pipeline());
             device.cmd_bind_vertex_buffers(cb, 0, &[frame.vertex_buffer(&object)], &[0]);
             device.cmd_bind_descriptor_sets(
@@ -1411,7 +1406,7 @@ fn check_dual_uv(
 
 fn check_vertex_lighting(
     device: &Rc<Device>,
-    allocator: &Rc<vk_mem::Allocator>,
+    allocator: &Rc<DeviceAllocator>,
     runner: &Rc<AdhocCommandRunner>,
     descriptors: &Rc<DescriptorManager>,
     manager: &Arc<DynamicUniformBufferManager>,
@@ -1652,8 +1647,10 @@ fn check_vertex_lighting(
             }) as u8;
             for count in [1, 2] {
                 let pixels = target.render_with(1., |device, cb, pipelines| {
-                    SwapChain::bind_scene_set(device, pipelines, cb, sets[0], [&[], &[], &objects]);
-                    SwapChain::draw_bucket(device, pipelines, cb, objects[..count].iter(), &frame);
+                    SwapChain::bind_scene_set(device, pipelines, cb, sets[0], [&[], &[], &objects])
+                        .unwrap();
+                    SwapChain::draw_bucket(device, pipelines, cb, objects[..count].iter(), &frame)
+                        .unwrap();
                 });
                 let expected = if count == 2 && reference < 250 {
                     255
@@ -1845,7 +1842,7 @@ fn check_vertex_lighting(
         descriptors.write_shadow_map_binding(&sets, shadow_map.image_view(), shadow_map.sampler());
         let draw = |target: &mut QuadReadback<'_>, frame: &DrawFrame| {
             target.render_with(1., |device, cb, pipelines| {
-                let pipeline = pipelines.create_pipeline_if_not_exist(&material);
+                let pipeline = pipelines.create_pipeline_if_not_exist(&material).unwrap();
                 device.cmd_bind_pipeline(
                     cb,
                     vk::PipelineBindPoint::GRAPHICS,
@@ -2170,7 +2167,7 @@ fn check_vertex_lighting(
 
 fn check_actor_alpha(
     device: &Rc<Device>,
-    allocator: &Rc<vk_mem::Allocator>,
+    allocator: &Rc<DeviceAllocator>,
     runner: &Rc<AdhocCommandRunner>,
     descriptors: &Rc<DescriptorManager>,
     manager: &Arc<DynamicUniformBufferManager>,
@@ -2547,7 +2544,7 @@ fn check_actor_alpha(
                     (&fading, selected),
                     (&sibling, &material),
                 ] {
-                    let pipeline = pipelines.create_pipeline_if_not_exist(material);
+                    let pipeline = pipelines.create_pipeline_if_not_exist(material).unwrap();
                     device.cmd_bind_pipeline(
                         cb,
                         vk::PipelineBindPoint::GRAPHICS,

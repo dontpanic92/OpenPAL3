@@ -312,17 +312,33 @@ impl IComponentImpl for StaticMeshComponent {
             .iter()
             .filter(|g| !g.indices.is_empty())
             .peekable();
-        let batch = drawable
-            .peek()
-            .is_some()
-            .then(|| UploadBatchGuard::new(&self.component_factory));
+        let batch = if drawable.peek().is_some() {
+            match UploadBatchGuard::try_new(&self.component_factory) {
+                Ok(batch) => Some(batch),
+                Err(error) => {
+                    log::warn!("load static mesh: {error}");
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         for geometry in drawable {
-            let ro = self.component_factory.create_render_object(
+            let ro = match self.component_factory.try_create_render_object(
                 geometry.vertices.clone(),
                 geometry.indices.clone(),
                 &geometry.material,
                 false,
-            );
+            ) {
+                Ok(object) => object,
+                Err(error) => {
+                    log::warn!(
+                        "load static mesh '{}': {error}",
+                        geometry.material.debug_name()
+                    );
+                    return;
+                }
+            };
             if !ro.as_dyn().set_alpha_override(self.alpha_override.get()) {
                 log::warn!("Static mesh backend rejected model alpha");
             }
@@ -346,8 +362,12 @@ impl IComponentImpl for StaticMeshComponent {
         }
 
         drop(geometries);
-        // Keep the destination buffers alive through the flush.
-        drop(batch);
+        if let Some(batch) = batch
+            && let Err(error) = batch.finish()
+        {
+            log::warn!("load static mesh: {error}");
+            return;
+        }
         let component = self.component_factory.create_rendering_component(objects);
         self.entity
             .set_rendering_component(Some(Rc::new(component)));
@@ -385,8 +405,8 @@ pub(super) mod tests {
     use super::*;
     use crate::rendering::{
         BlendMode, RenderObject, RenderObjectHandle, RenderTarget, RenderingComponent,
-        TEXTURED_NO_LIGHT_PROGRAM, Texture, TextureDef, VertexBuffer, VertexComponents,
-        VideoPlayer,
+        TEXTURED_NO_LIGHT_PROGRAM, Texture, TextureDef, UploadBatchError, VertexBuffer,
+        VertexComponents, VideoPlayer,
     };
 
     type BlendCalls = Rc<RefCell<Vec<(BlendMode, f32)>>>;
@@ -396,6 +416,7 @@ pub(super) mod tests {
         calls: Rc<RefCell<Vec<Option<([f32; 3], f32)>>>>,
         blend_calls: Option<BlendCalls>,
         uploads: RefCell<Vec<&'static str>>,
+        fail_upload: Cell<Option<&'static str>>,
     }
 
     struct ClipObject {
@@ -420,11 +441,19 @@ pub(super) mod tests {
     }
 
     impl ComponentFactory for ClipFactory {
-        fn begin_upload_batch(&self) {
+        fn try_begin_upload_batch(&self) -> Result<(), UploadBatchError> {
             self.uploads.borrow_mut().push("begin");
+            if self.fail_upload.get() == Some("begin") {
+                return Err(UploadBatchError::Begin("test failure".into()));
+            }
+            Ok(())
         }
-        fn end_upload_batch(&self) {
+        fn try_end_upload_batch(&self) -> Result<(), UploadBatchError> {
             self.uploads.borrow_mut().push("flush");
+            if self.fail_upload.get() == Some("flush") {
+                return Err(UploadBatchError::Finish("test failure".into()));
+            }
+            Ok(())
         }
         fn supports_camera_clip(&self) -> bool {
             true
@@ -504,6 +533,38 @@ pub(super) mod tests {
             factory.uploads.take(),
             ["begin", "upload", "upload", "flush", "install"]
         );
+    }
+
+    #[test]
+    fn static_mesh_does_not_publish_after_batch_failure() {
+        for (phase, calls) in [
+            ("begin", &["begin"][..]),
+            ("flush", &["begin", "upload", "flush"]),
+        ] {
+            let entity = crate::scene::CoreEntity::create("static upload failure".into(), true);
+            let factory = Rc::new(ClipFactory::default());
+            factory.fail_upload.set(Some(phase));
+            let mesh = StaticMeshComponent::new(
+                entity.clone(),
+                vec![Geometry {
+                    vertices: VertexBuffer::new(VertexComponents::POSITION, 1),
+                    indices: vec![0],
+                    material: MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM).build(),
+                }],
+                factory.clone(),
+            );
+            mesh.on_loading();
+            assert_eq!(factory.uploads.take(), calls);
+            assert!(entity.get_rendering_component().is_none());
+        }
+    }
+
+    #[test]
+    fn upload_guard_flushes_once_when_dropped_without_finish() {
+        let mock = Rc::new(ClipFactory::default());
+        let factory: Rc<dyn ComponentFactory> = mock.clone();
+        drop(UploadBatchGuard::try_new(&factory).unwrap());
+        assert_eq!(mock.uploads.take(), ["begin", "flush"]);
     }
 
     #[test]

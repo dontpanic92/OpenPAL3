@@ -1,3 +1,4 @@
+use super::allocator::DeviceAllocator;
 use std::rc::Rc;
 
 use ash::vk;
@@ -58,7 +59,7 @@ impl LogicalRenderPath {
         instance: &Rc<Instance>,
         device: Rc<Device>,
         descriptor_manager: &Rc<DescriptorManager>,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         physical_device: vk::PhysicalDevice,
         swapchain_format: vk::Format,
         swapchain_image_views: &Vec<ImageView>,

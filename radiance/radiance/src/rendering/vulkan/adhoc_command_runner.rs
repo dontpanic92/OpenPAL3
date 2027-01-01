@@ -1,10 +1,13 @@
 use ash::prelude::VkResult;
 use ash::vk;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use super::buffer::Buffer;
+use crate::rendering::UploadBatchError;
+
+use super::buffer::{Buffer, BufferAllocation};
 use super::device::Device;
+use super::image::ImageAllocation;
 
 /// Flush an active upload batch automatically once staged host memory reaches
 /// this threshold so loading a huge scene never exhausts host-visible memory.
@@ -12,9 +15,14 @@ const BATCH_STAGING_FLUSH_BYTES: u64 = 128 * 1024 * 1024;
 
 struct UploadBatch {
     command_buffer: vk::CommandBuffer,
-    staging_buffers: Vec<Buffer>,
+    uploads: Vec<(Buffer, UploadDestination)>,
     staged_bytes: u64,
     depth: usize,
+}
+
+pub(super) enum UploadDestination {
+    Buffer { _owner: Rc<BufferAllocation> },
+    Image { _owner: Rc<ImageAllocation> },
 }
 
 /// RAII owner for a Vulkan command pool shared by every dependent
@@ -62,6 +70,12 @@ impl Drop for OwnedCommandPool {
 
 pub struct AdhocCommandRunner {
     batch: RefCell<Option<UploadBatch>>,
+    retryable_batch: RefCell<Option<UploadBatch>>,
+    failed_batch: Cell<Option<vk::Result>>,
+    #[cfg(test)]
+    fail_next_batch_submit: Cell<Option<vk::Result>>,
+    #[cfg(test)]
+    reject_next_batch_queue_submit: Cell<Option<vk::Result>>,
     queue: vk::Queue,
     command_pool: vk::CommandPool,
     _owned_pool: Option<Rc<OwnedCommandPool>>,
@@ -76,6 +90,12 @@ impl AdhocCommandRunner {
             _owned_pool: None,
             queue,
             batch: RefCell::new(None),
+            retryable_batch: RefCell::new(None),
+            failed_batch: Cell::new(None),
+            #[cfg(test)]
+            fail_next_batch_submit: Cell::new(None),
+            #[cfg(test)]
+            reject_next_batch_queue_submit: Cell::new(None),
         }
     }
 
@@ -91,6 +111,12 @@ impl AdhocCommandRunner {
             _owned_pool: Some(owned_pool),
             queue,
             batch: RefCell::new(None),
+            retryable_batch: RefCell::new(None),
+            failed_batch: Cell::new(None),
+            #[cfg(test)]
+            fail_next_batch_submit: Cell::new(None),
+            #[cfg(test)]
+            reject_next_batch_queue_submit: Cell::new(None),
         }
     }
 
@@ -103,26 +129,53 @@ impl AdhocCommandRunner {
         let cb = command_buffers[0];
         let begin_info = vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-        self.device.begin_command_buffer(cb, &begin_info)?;
+        if let Err(error) = self.device.begin_command_buffer(cb, &begin_info) {
+            self.device.free_command_buffers(self.command_pool, &[cb]);
+            return Err(error);
+        }
         Ok(cb)
     }
 
     fn submit_and_free(&self, cb: vk::CommandBuffer) -> VkResult<()> {
-        self.device.end_command_buffer(cb)?;
         let command_buffers = [cb];
         let submit_info = vk::SubmitInfo::default().command_buffers(&command_buffers);
-        self.device
-            .queue_submit(self.queue, &[submit_info], vk::Fence::default())?;
-        self.device.queue_wait_idle(self.queue)?;
+        let result = (|| {
+            self.device.end_command_buffer(cb)?;
+            let fence = self.device.create_fence(false)?;
+            let result = self
+                .device
+                .queue_submit(self.queue, &[submit_info], fence)
+                .and_then(|()| self.wait_for_submission(fence));
+            self.device.destroy_fence(fence);
+            result
+        })();
         self.device
             .free_command_buffers(self.command_pool, &command_buffers);
-        Ok(())
+        result
+    }
+
+    fn wait_for_submission(&self, fence: vk::Fence) -> VkResult<()> {
+        let result = self.device.wait_for_fences(&[fence], true, u64::MAX);
+        if matches!(result, Ok(()) | Err(vk::Result::ERROR_DEVICE_LOST)) {
+            return result;
+        }
+
+        // A failed wait does not retire a submission. Poll without allocating
+        // until its fence signals or device loss permits resource teardown.
+        loop {
+            match unsafe { self.device.vk_device().get_fence_status(fence) } {
+                Ok(true) => return result,
+                Err(vk::Result::ERROR_DEVICE_LOST) => return Err(vk::Result::ERROR_DEVICE_LOST),
+                _ => std::thread::sleep(std::time::Duration::from_millis(1)),
+            }
+        }
     }
 
     /// Begin a batched upload scope. Calls may nest; the command buffer is
-    /// submitted and staging buffers freed when the matching outermost
+    /// submitted and upload resources released when the matching outermost
     /// [`end_batch`](Self::end_batch) runs.
     pub fn begin_batch(&self) -> VkResult<()> {
+        self.recover_upload_batches()?;
         let mut slot = self.batch.borrow_mut();
         if let Some(batch) = slot.as_mut() {
             batch.depth += 1;
@@ -131,7 +184,7 @@ impl AdhocCommandRunner {
         let cb = self.allocate_and_begin_primary()?;
         *slot = Some(UploadBatch {
             command_buffer: cb,
-            staging_buffers: Vec::new(),
+            uploads: Vec::new(),
             staged_bytes: 0,
             depth: 1,
         });
@@ -143,21 +196,121 @@ impl AdhocCommandRunner {
         let finished = {
             let mut slot = self.batch.borrow_mut();
             let Some(batch) = slot.as_mut() else {
-                return Ok(());
+                return self.check_upload_batches();
             };
             batch.depth -= 1;
             if batch.depth > 0 {
-                return Ok(());
+                return self.check_upload_batches();
             }
-            slot.take()
+            slot.take().unwrap()
         };
-        if let Some(batch) = finished {
-            let res = self.submit_and_free(batch.command_buffer);
-            // Staging buffers drop here, strictly after queue_wait_idle.
-            drop(batch.staging_buffers);
-            return res;
+        self.flush_batch(finished, true)
+    }
+
+    pub(super) fn check_upload_batches(&self) -> VkResult<()> {
+        self.failed_batch.get().map_or(Ok(()), Err)
+    }
+
+    fn recover_upload_batches(&self) -> VkResult<()> {
+        let retry = self.retryable_batch.borrow_mut().take();
+        if let Some(batch) = retry {
+            return self.submit_closed_batch(batch, true);
         }
-        Ok(())
+        self.check_upload_batches()
+    }
+
+    pub(super) fn prepare_uploads_for_render(&self) -> Result<(), UploadBatchError> {
+        if self.batch.borrow().is_some() {
+            return Err(UploadBatchError::StillOpen);
+        }
+        self.recover_upload_batches()
+            .map_err(|error| UploadBatchError::Finish(error.to_string()))
+    }
+
+    pub(super) fn check_upload_creation(&self) -> VkResult<()> {
+        self.check_upload_batches().or_else(|error| {
+            if self.batch.borrow().is_some() {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn fail_next_batch_submit(&self, error: vk::Result) {
+        self.fail_next_batch_submit.set(Some(error));
+    }
+
+    #[cfg(test)]
+    pub(super) fn reject_next_batch_queue_submit(&self) {
+        self.reject_next_batch_queue_submit
+            .set(Some(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY));
+    }
+
+    #[cfg(test)]
+    pub(super) fn force_batch_rollover_on_next_upload(&self) {
+        self.batch.borrow_mut().as_mut().unwrap().staged_bytes = BATCH_STAGING_FLUSH_BYTES - 1;
+    }
+
+    fn flush_batch(&self, batch: UploadBatch, allow_retry: bool) -> VkResult<()> {
+        let result = self.check_upload_batches();
+        if batch.uploads.is_empty() {
+            self.device
+                .free_command_buffers(self.command_pool, &[batch.command_buffer]);
+            return result;
+        }
+        #[cfg(test)]
+        let result = result.and_then(|()| self.fail_next_batch_submit.take().map_or(Ok(()), Err));
+        if let Err(error) =
+            result.and_then(|()| self.device.end_command_buffer(batch.command_buffer))
+        {
+            self.device
+                .free_command_buffers(self.command_pool, &[batch.command_buffer]);
+            self.failed_batch.set(Some(error));
+            return Err(error);
+        }
+        self.submit_closed_batch(batch, allow_retry)
+    }
+
+    fn submit_closed_batch(&self, batch: UploadBatch, allow_retry: bool) -> VkResult<()> {
+        let commands = [batch.command_buffer];
+        let submit = vk::SubmitInfo::default().command_buffers(&commands);
+        let mut rejected = true;
+        let result = (|| {
+            let fence = self.device.create_fence(false)?;
+            #[cfg(test)]
+            let injected = self.reject_next_batch_queue_submit.take();
+            #[cfg(not(test))]
+            let injected = None;
+            let result = injected
+                .map_or_else(
+                    || self.device.queue_submit(self.queue, &[submit], fence),
+                    Err,
+                )
+                .and_then(|()| {
+                    rejected = false;
+                    self.wait_for_submission(fence)
+                });
+            self.device.destroy_fence(fence);
+            result
+        })();
+        self.failed_batch.set(result.err());
+        // Vulkan guarantees an OOM-rejected submit leaves the command buffer
+        // and its resources unaffected. Only retry a complete outer batch.
+        if allow_retry
+            && rejected
+            && matches!(
+                result,
+                Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)
+            )
+        {
+            *self.retryable_batch.borrow_mut() = Some(batch);
+        } else {
+            self.device
+                .free_command_buffers(self.command_pool, &commands);
+        }
+        result
     }
 
     /// Record a synchronous one-shot command buffer (submits and waits
@@ -167,41 +320,70 @@ impl AdhocCommandRunner {
         &self,
         record_command: F,
     ) -> VkResult<()> {
+        self.try_run_commands_one_shot(|device, cb| {
+            record_command(device, cb);
+            Ok(())
+        })
+    }
+
+    pub(super) fn try_run_commands_one_shot(
+        &self,
+        record_command: impl FnOnce(&Rc<Device>, &vk::CommandBuffer) -> VkResult<()>,
+    ) -> VkResult<()> {
         let cb = self.allocate_and_begin_primary()?;
-        record_command(&self.device, &cb);
+        if let Err(error) = record_command(&self.device, &cb) {
+            self.device.free_command_buffers(self.command_pool, &[cb]);
+            return Err(error);
+        }
         self.submit_and_free(cb)
     }
 
     /// Record an upload command that consumes an owned staging `Buffer`.
     /// When inside a [`begin_batch`](Self::begin_batch) scope, commands are
-    /// appended to the active batch command buffer and `staging` is retained
-    /// until the batch flushes (avoiding per-upload `vkQueueWaitIdle` stalls).
+    /// appended to the active batch command buffer. Both allocations stay
+    /// alive until the batch flushes (avoiding per-upload queue waits).
     /// Outside a batch scope, executes as a synchronous one-shot submission.
-    pub fn run_commands_batched_with_staging<
+    pub(super) fn run_commands_batched_with_staging<
         F: FnOnce(&Rc<Device>, &vk::CommandBuffer, &Buffer),
     >(
         &self,
         staging: Buffer,
+        destination: UploadDestination,
         record_command: F,
     ) -> VkResult<()> {
-        let flush_batch = {
+        let old = {
             let mut slot = self.batch.borrow_mut();
             if let Some(batch) = slot.as_mut() {
-                record_command(&self.device, &batch.command_buffer, &staging);
-                batch.staged_bytes += staging.size();
-                batch.staging_buffers.push(staging);
-                if batch.staged_bytes >= BATCH_STAGING_FLUSH_BYTES {
+                if self.failed_batch.get().is_some() {
+                    // Resources are provisional until the outer scope finishes.
+                    return Ok(());
+                }
+                let staged_bytes = batch.staged_bytes + staging.size();
+                if staged_bytes >= BATCH_STAGING_FLUSH_BYTES {
                     let depth = batch.depth;
-                    let old = slot.take().unwrap();
-                    let next_cb = self.allocate_and_begin_primary()?;
-                    *slot = Some(UploadBatch {
-                        command_buffer: next_cb,
-                        staging_buffers: Vec::new(),
-                        staged_bytes: 0,
-                        depth,
-                    });
-                    Some(old)
+                    let next_cb = match self.allocate_and_begin_primary() {
+                        Ok(cb) => cb,
+                        Err(error) => {
+                            self.failed_batch.set(Some(error));
+                            return Ok(());
+                        }
+                    };
+                    record_command(&self.device, &batch.command_buffer, &staging);
+                    batch.uploads.push((staging, destination));
+                    std::mem::replace(
+                        batch,
+                        UploadBatch {
+                            command_buffer: next_cb,
+                            uploads: Vec::new(),
+                            staged_bytes: 0,
+                            depth,
+                        },
+                    )
                 } else {
+                    self.check_upload_batches()?;
+                    record_command(&self.device, &batch.command_buffer, &staging);
+                    batch.staged_bytes = staged_bytes;
+                    batch.uploads.push((staging, destination));
                     return Ok(());
                 }
             } else {
@@ -209,16 +391,14 @@ impl AdhocCommandRunner {
                 let cb = self.allocate_and_begin_primary()?;
                 record_command(&self.device, &cb, &staging);
                 let res = self.submit_and_free(cb);
-                drop(staging);
+                drop((staging, destination));
                 return res;
             }
         };
 
-        if let Some(old) = flush_batch {
-            let res = self.submit_and_free(old.command_buffer);
-            drop(old.staging_buffers);
-            return res;
-        }
+        // Report rollover failures when the scope closes, just like the final
+        // submit, even if the caller uses an infallible mesh creation API.
+        let _ = self.flush_batch(old, false);
         Ok(())
     }
 
@@ -232,5 +412,118 @@ impl AdhocCommandRunner {
 
     pub fn queue(&self) -> vk::Queue {
         self.queue
+    }
+}
+
+impl Drop for AdhocCommandRunner {
+    fn drop(&mut self) {
+        for batch in [
+            self.batch.get_mut().take(),
+            self.retryable_batch.get_mut().take(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            self.device
+                .free_command_buffers(self.command_pool, &[batch.command_buffer]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rendering::texture::TextureStore;
+    use crate::rendering::vulkan::{
+        allocator::DeviceAllocator, buffer::BufferType, creation_helpers, instance::Instance,
+        texture::VulkanTexture,
+    };
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn upload_batch_retains_dropped_destinations_until_flush_or_discard() {
+        enum Finish {
+            EndBatch,
+            Rollover,
+            Discard,
+        }
+
+        let entry = Rc::new(unsafe { ash::Entry::load().unwrap() });
+        let instance = Rc::new(Instance::new(entry));
+        let physical = creation_helpers::get_physical_device(instance.vk_instance()).unwrap();
+        let family = unsafe {
+            instance
+                .vk_instance()
+                .get_physical_device_queue_family_properties(physical)
+        }
+        .iter()
+        .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
+        .unwrap() as u32;
+        let device = Rc::new(Device::new(instance.clone(), physical, family));
+        let allocator = DeviceAllocator::new(device.clone()).unwrap();
+        let pool = Rc::new(OwnedCommandPool::new(device.clone(), family).unwrap());
+        let queue = device.get_device_queue(family, 0);
+        for finish in [Finish::EndBatch, Finish::Rollover, Finish::Discard] {
+            let runner = Rc::new(AdhocCommandRunner::new_with_owned_pool(
+                device.clone(),
+                pool.clone(),
+                queue,
+            ));
+            runner.begin_batch().unwrap();
+            runner.begin_batch().unwrap();
+            let buffer = Buffer::new_device_buffer_with_data(
+                &allocator,
+                BufferType::Vertex,
+                &[0u32; 4],
+                &runner,
+            )
+            .unwrap();
+            let texture = if matches!(finish, Finish::Rollover) {
+                let definition =
+                    TextureStore::get_or_create_raw_mip_chain("upload-batch-retention", || {
+                        Ok(vec![
+                            image::RgbaImage::new(2, 2),
+                            image::RgbaImage::new(1, 1),
+                        ])
+                    })
+                    .unwrap();
+                VulkanTexture::new(&definition, &device, &allocator, &runner).unwrap()
+            } else {
+                VulkanTexture::from_buffer(&[255; 16], 0, 2, 2, &device, &allocator, &runner)
+                    .unwrap()
+            };
+            let (buffer_owner, image_owner) = {
+                let batch = runner.batch.borrow();
+                let uploads = &batch.as_ref().unwrap().uploads;
+                let UploadDestination::Buffer { _owner: buffer } = &uploads[0].1 else {
+                    unreachable!()
+                };
+                let UploadDestination::Image { _owner: image } = &uploads[1].1 else {
+                    unreachable!()
+                };
+                (Rc::downgrade(buffer), Rc::downgrade(image))
+            };
+            drop((texture, buffer));
+            runner.end_batch().unwrap();
+            assert!(buffer_owner.upgrade().is_some() && image_owner.upgrade().is_some());
+            match finish {
+                Finish::EndBatch => runner.end_batch().unwrap(),
+                Finish::Rollover => {
+                    // Exercise the rollover path without allocating 128 MiB.
+                    runner.force_batch_rollover_on_next_upload();
+                    Buffer::new_device_buffer_with_data(
+                        &allocator,
+                        BufferType::Vertex,
+                        &[0u32; 4],
+                        &runner,
+                    )
+                    .unwrap();
+                    assert!(buffer_owner.upgrade().is_none() && image_owner.upgrade().is_none());
+                    runner.end_batch().unwrap();
+                }
+                Finish::Discard => drop(runner),
+            }
+            assert!(buffer_owner.upgrade().is_none() && image_owner.upgrade().is_none());
+        }
     }
 }

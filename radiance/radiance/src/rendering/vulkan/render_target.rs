@@ -8,6 +8,7 @@
 //! Offscreen pipelines use this target's render pass and extent, since the
 //! swapchain can have a different color format or scissor.
 
+use super::allocator::DeviceAllocator;
 use std::cell::RefCell;
 use std::error::Error;
 use std::rc::Rc;
@@ -52,7 +53,7 @@ struct Attachments {
 pub struct VulkanRenderTarget {
     device: Rc<Device>,
     descriptor_manager: Rc<DescriptorManager>,
-    allocator: Rc<vk_mem::Allocator>,
+    allocator: Rc<DeviceAllocator>,
     _dub_manager: Arc<DynamicUniformBufferManager>,
     _command_runner: Rc<AdhocCommandRunner>,
     command_pool: vk::CommandPool,
@@ -125,7 +126,7 @@ impl VulkanRenderTarget {
         instance: &Rc<Instance>,
         physical_device: vk::PhysicalDevice,
         device: Rc<Device>,
-        allocator: Rc<vk_mem::Allocator>,
+        allocator: Rc<DeviceAllocator>,
         descriptor_manager: Rc<DescriptorManager>,
         dub_manager: Arc<DynamicUniformBufferManager>,
         command_runner: Rc<AdhocCommandRunner>,
@@ -214,8 +215,17 @@ impl VulkanRenderTarget {
         )
     }
 
-    pub(super) fn belongs_to(&self, device: &Rc<Device>) -> bool {
-        Rc::ptr_eq(&self.device, device)
+    pub(super) fn check_owner(
+        &self,
+        runner: &Rc<AdhocCommandRunner>,
+    ) -> Result<(), RenderTargetError> {
+        if !Rc::ptr_eq(&self.device, runner.device()) {
+            return Err(RenderTargetError::WrongDevice);
+        }
+        if !Rc::ptr_eq(&self._command_runner, runner) {
+            return Err(RenderTargetError::WrongOwner);
+        }
+        Ok(())
     }
 
     pub(super) fn submission_error(&self) -> Option<vk::Result> {
@@ -369,7 +379,7 @@ impl Drop for VulkanRenderTarget {
 fn probe_depth_format(
     instance: &ash::Instance,
     physical_device: vk::PhysicalDevice,
-    allocator: &Rc<vk_mem::Allocator>,
+    allocator: &Rc<DeviceAllocator>,
 ) -> Result<vk::Format, Box<dyn Error>> {
     // One-shot 1x1 probe to reuse the swapchain's depth-format selection
     // table inside `Image::new_depth_image` without duplicating it.
@@ -380,7 +390,7 @@ fn probe_depth_format(
 #[allow(clippy::too_many_arguments)]
 fn build_attachments(
     device: &Rc<Device>,
-    allocator: &Rc<vk_mem::Allocator>,
+    allocator: &Rc<DeviceAllocator>,
     instance: &ash::Instance,
     physical_device: vk::PhysicalDevice,
     render_pass: &RenderPass,

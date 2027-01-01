@@ -632,16 +632,22 @@ impl Pal3MenuState {
         }
     }
 
-    pub(super) fn prepare_formation(&self, pitch: f32) -> i32 {
-        self.preview.borrow_mut().as_mut().map_or(0, |preview| {
-            preview.prepare_formation(self.formation_state(pitch, None))
-        })
+    pub(super) fn prepare_formation(&self, pitch: f32) {
+        if let Some(preview) = self.preview.borrow_mut().as_mut() {
+            preview.prepare_formation(self.formation_state(pitch, None));
+        }
     }
 
-    pub(super) fn render_formation(&self, pitch: f32, selected_role: Option<i32>, dt: f32) {
-        if let Some(preview) = self.preview.borrow_mut().as_mut() {
-            preview.render_formation(self.formation_state(pitch, selected_role), dt);
-        }
+    pub(super) fn render_formation(
+        &self,
+        pitch: f32,
+        selected_role: Option<i32>,
+        dt: f32,
+    ) -> Option<i32> {
+        self.preview
+            .borrow_mut()
+            .as_mut()?
+            .render_formation(self.formation_state(pitch, selected_role), dt)
     }
 }
 
@@ -663,9 +669,8 @@ impl IPal3MenuStateImpl for Pal3MenuState {
         }
         if page == 4 || (400..405).contains(&page) {
             let pitch = super::menu_preview::LINEUP_INITIAL_PITCH;
-            let texture = self.prepare_formation(pitch);
-            self.render_formation(pitch, None, 0.);
-            return texture;
+            self.prepare_formation(pitch);
+            return self.render_formation(pitch, None, 0.).unwrap_or(0);
         }
         self.preview
             .borrow()

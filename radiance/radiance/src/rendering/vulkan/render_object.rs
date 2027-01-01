@@ -1,3 +1,4 @@
+use super::allocator::DeviceAllocator;
 use super::buffer::{Buffer, BufferType};
 use super::material::VulkanMaterial;
 use super::uniform_buffers::DynamicUniformBufferManager;
@@ -575,6 +576,14 @@ impl RenderObject for VulkanRenderObject {
 }
 
 impl VulkanRenderObject {
+    pub(in crate::rendering) fn resource_owner(&self) -> &Rc<DescriptorManager> {
+        &self.descriptor_manager
+    }
+
+    pub(in crate::rendering) fn belongs_to(&self, owner: &Rc<DescriptorManager>) -> bool {
+        Rc::ptr_eq(self.resource_owner(), owner)
+    }
+
     fn configure_camera_clip(
         &self,
         clip: Option<([f32; 3], f32)>,
@@ -649,7 +658,7 @@ impl VulkanRenderObject {
         indices: Vec<u32>,
         material: Rc<VulkanMaterial>,
         host_dynamic: bool,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         command_runner: &Rc<AdhocCommandRunner>,
         dub_manager: &Arc<DynamicUniformBufferManager>,
         descriptor_manager: &Rc<DescriptorManager>,
@@ -982,7 +991,7 @@ impl VulkanRenderObject {
         self.weighted_bounds_pending.get()
     }
 
-    pub(super) fn weighted_skin_buffer(&self, allocator: &Rc<vk_mem::Allocator>) -> vk::Buffer {
+    pub(super) fn weighted_skin_buffer(&self, allocator: &Rc<DeviceAllocator>) -> vk::Buffer {
         self.weighted_skin_buffer
             .get_or_init(|| {
                 Buffer::new_dynamic_buffer_with_data(
@@ -995,10 +1004,7 @@ impl VulkanRenderObject {
             .vk_buffer()
     }
 
-    pub(super) fn first_joint_vertex_buffer(
-        &self,
-        allocator: &Rc<vk_mem::Allocator>,
-    ) -> vk::Buffer {
+    pub(super) fn first_joint_vertex_buffer(&self, allocator: &Rc<DeviceAllocator>) -> vk::Buffer {
         let shadow = self.first_joint_shadow.get().expect("first-joint caster");
         shadow
             .buffer
@@ -1210,10 +1216,6 @@ impl VulkanRenderObject {
 
     pub fn material(&self) -> &VulkanMaterial {
         self.material_rc()
-    }
-
-    pub(super) fn mark_uv_drawn(&self) {
-        self.material.mark_uv_drawn();
     }
 
     pub fn vk_descriptor_set(&self) -> vk::DescriptorSet {

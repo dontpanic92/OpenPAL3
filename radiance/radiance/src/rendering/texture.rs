@@ -152,6 +152,12 @@ impl TextureDef {
         self.authored_mips.lock().unwrap().take()
     }
 
+    #[cfg(vulkan)]
+    pub(crate) fn restore_failed_upload(&self, image: RgbaImage, mips: Option<Vec<RgbaImage>>) {
+        *self.authored_mips.lock().unwrap() = mips;
+        *self.image.lock().unwrap() = Some(image);
+    }
+
     pub fn alpha_kind(&self) -> AlphaKind {
         self.alpha_kind
     }

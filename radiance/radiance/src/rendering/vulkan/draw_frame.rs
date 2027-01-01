@@ -1,3 +1,4 @@
+use super::allocator::DeviceAllocator;
 use super::buffer::{Buffer, BufferType};
 use super::descriptor_managers::DescriptorManager;
 use super::descriptor_pool::DescriptorPool;
@@ -18,7 +19,10 @@ use ash::vk;
 use crosscom::ComRc;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 #[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,7 +104,7 @@ pub(super) struct DrawFrame {
     visibility_submitted: bool,
     color_visibility_buffer: Option<Buffer>,
     color_visibility_result: Option<Rc<Cell<Option<bool>>>>,
-    allocator: Rc<vk_mem::Allocator>,
+    allocator: Rc<DeviceAllocator>,
     descriptor_manager: Rc<DescriptorManager>,
     material_pool: Rc<DescriptorPool>,
     descriptor_set: vk::DescriptorSet,
@@ -109,6 +113,7 @@ pub(super) struct DrawFrame {
     used_materials: HashSet<usize>,
     instances: Vec<(usize, PerInstanceUniformBuffer)>,
     elapsed_ms: u64,
+    recorded_uv_draws: RefCell<Vec<Rc<VulkanMaterial>>>,
     pub(super) untested_alpha_heads: Vec<*const VulkanRenderObject>,
     pub(super) main_immediate_alpha: Vec<(*const VulkanRenderObject, Option<u8>)>,
     pub(super) mirror_untested_alpha_heads: Vec<*const VulkanRenderObject>,
@@ -119,7 +124,7 @@ pub(super) struct DrawFrame {
 
 impl DrawFrame {
     pub fn new(
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         descriptor_manager: &Rc<DescriptorManager>,
         manager: &DynamicUniformBufferManager,
     ) -> Self {
@@ -127,7 +132,7 @@ impl DrawFrame {
     }
 
     pub(super) fn try_new(
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         descriptor_manager: &Rc<DescriptorManager>,
         manager: &DynamicUniformBufferManager,
     ) -> Result<Self, Box<dyn std::error::Error>> {
@@ -165,6 +170,7 @@ impl DrawFrame {
             used_materials: HashSet::new(),
             instances: Vec::new(),
             elapsed_ms: 0,
+            recorded_uv_draws: RefCell::new(Vec::new()),
             untested_alpha_heads: Vec::new(),
             main_immediate_alpha: Vec::new(),
             mirror_untested_alpha_heads: Vec::new(),
@@ -176,6 +182,18 @@ impl DrawFrame {
 
     pub(super) fn set_elapsed_ms(&mut self, elapsed_ms: u64) {
         self.elapsed_ms = elapsed_ms;
+    }
+
+    pub(super) fn record_uv_draw(&self, material: &Rc<VulkanMaterial>) {
+        if material.has_uv_draw_clock() {
+            self.recorded_uv_draws.borrow_mut().push(material.clone());
+        }
+    }
+
+    pub(super) fn commit_uv_draws(&self) {
+        for material in self.recorded_uv_draws.borrow_mut().drain(..) {
+            material.mark_uv_drawn();
+        }
     }
 
     pub(super) fn texture_set(&self, object: &VulkanRenderObject) -> vk::DescriptorSet {
@@ -201,6 +219,7 @@ impl DrawFrame {
         scene_lights: &[SceneLightShading],
         preparer: &dyn ScenePreparer,
     ) -> u64 {
+        self.recorded_uv_draws.get_mut().clear();
         self.used_objects.clear();
         self.untested_alpha_heads.clear();
         self.main_immediate_alpha.clear();
@@ -537,8 +556,9 @@ impl DrawFrame {
         device: &super::device::Device,
         command_buffer: vk::CommandBuffer,
         pipelines: &mut PipelineManager,
-    ) {
-        self.record_quads_with_frame_set(device, command_buffer, pipelines, None);
+    ) -> ash::prelude::VkResult<()> {
+        self.record_quads_with_frame_set(device, command_buffer, pipelines, None)?;
+        Ok(())
     }
 
     pub(super) fn record_quads_with_frame_set(
@@ -547,16 +567,16 @@ impl DrawFrame {
         command_buffer: vk::CommandBuffer,
         pipelines: &mut PipelineManager,
         frame_set: Option<vk::DescriptorSet>,
-    ) {
+    ) -> ash::prelude::VkResult<()> {
         if self.quads.is_empty() {
-            return;
+            return Ok(());
         }
         let Some(vertices) = &self.quad_vertices else {
-            return;
+            return Ok(());
         };
         device.cmd_bind_vertex_buffers(command_buffer, 0, &[vertices.vk_buffer()], &[0]);
         for (index, quad) in self.quads.iter().enumerate() {
-            let pipeline = pipelines.create_pipeline_if_not_exist(&quad.material);
+            let pipeline = pipelines.create_pipeline_if_not_exist(&quad.material)?;
             device.cmd_bind_pipeline(
                 command_buffer,
                 vk::PipelineBindPoint::GRAPHICS,
@@ -616,6 +636,7 @@ impl DrawFrame {
                 }
             }
         }
+        Ok(())
     }
 
     fn ensure_model_capacity(&mut self, required: usize) {

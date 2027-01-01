@@ -1,3 +1,4 @@
+use super::allocator::DeviceAllocator;
 use super::culling::CullSource;
 use super::descriptor_managers::DescriptorManager;
 use super::helpers;
@@ -18,7 +19,7 @@ use crate::math::{Mat44, Vec3};
 use crate::scene::{Camera, CoreScene, SceneLightShading, Viewport};
 use crate::{
     imgui::{ImguiContext, ImguiFrame},
-    rendering::{ComponentFactory, RenderingEngine, Window},
+    rendering::{ComponentFactory, FrameOutcome, RenderingEngine, Window},
 };
 use ash::ext::debug_utils::Instance as DebugUtils;
 use ash::{Entry, vk};
@@ -30,12 +31,48 @@ use std::sync::Arc;
 use std::{cell::RefCell, error::Error};
 
 /// Maximum number of frames the CPU is allowed to record ahead of the
-/// GPU. Each frame owns its own semaphores + fence; `current_frame`
+/// GPU. Each frame owns an acquire semaphore and a submit fence; `current_frame`
 /// cycles through `[0, MAX_FRAMES_IN_FLIGHT)`. This is independent of
 /// the swapchain image count — the two are tied together with the
 /// per-image `images_in_flight` map so a slow swapchain doesn't let two
 /// in-flight CPU frames write to the same image's command buffer.
 pub const MAX_FRAMES_IN_FLIGHT: usize = 2;
+
+#[derive(Clone, Copy)]
+enum InterruptedFrame {
+    Acquired,
+    Submitted,
+}
+
+struct PresentSemaphores {
+    device: Rc<Device>,
+    handles: Vec<vk::Semaphore>,
+}
+
+impl PresentSemaphores {
+    fn new(device: Rc<Device>, count: usize) -> Result<Self, vk::Result> {
+        let mut semaphores = Self {
+            device,
+            handles: Vec::with_capacity(count),
+        };
+        for _ in 0..count {
+            semaphores.handles.push(
+                semaphores
+                    .device
+                    .create_semaphore(&vk::SemaphoreCreateInfo::default())?,
+            );
+        }
+        Ok(semaphores)
+    }
+}
+
+impl Drop for PresentSemaphores {
+    fn drop(&mut self) {
+        for &semaphore in &self.handles {
+            self.device.destroy_semaphore(semaphore);
+        }
+    }
+}
 
 /// Elapsed seconds since the first call (engine start), used to phase
 /// time-driven vertex shaders (e.g. the PAL5 grass-wind shader). Wrapped to a
@@ -82,8 +119,10 @@ pub struct VulkanRenderingEngine {
     instance: Rc<Instance>,
     physical_device: vk::PhysicalDevice,
     device: Rc<Device>,
-    allocator: Option<Rc<vk_mem::Allocator>>,
+    allocator: Option<Rc<DeviceAllocator>>,
     surface: Option<vk::SurfaceKHR>,
+    minimized: bool,
+    frame_outcome: Option<FrameOutcome>,
     format: vk::SurfaceFormatKHR,
     present_mode: vk::PresentModeKHR,
     queue: vk::Queue,
@@ -119,9 +158,11 @@ pub struct VulkanRenderingEngine {
     /// Per-in-flight-frame semaphores signaled by `acquire_next_image`
     /// (consumed by the matching submit's `wait_semaphores`).
     image_available_semaphores: [vk::Semaphore; MAX_FRAMES_IN_FLIGHT],
-    /// Per-in-flight-frame semaphores signaled by the main submit
-    /// (consumed by `present`).
-    render_finished_semaphores: [vk::Semaphore; MAX_FRAMES_IN_FLIGHT],
+    // Reacquiring an image guarantees its prior present consumed this semaphore.
+    present_semaphores: PresentSemaphores,
+    interrupted_frame: Option<InterruptedFrame>,
+    #[cfg(test)]
+    fail_submit_once: bool,
     /// Per-in-flight-frame submit fences. Created in the signaled
     /// state so the very first frame's `wait_for_fences` returns
     /// immediately.
@@ -157,6 +198,13 @@ impl RenderingEngine for VulkanRenderingEngine {
         &mut self,
         draws: Vec<crate::rendering::ClipSpaceQuadDraw>,
     ) -> Result<(), Vec<crate::rendering::ClipSpaceQuadDraw>> {
+        if draws.iter().any(|draw| {
+            !self
+                .component_factory
+                .supports_program(draw.material.program_spec().desc())
+        }) {
+            return Err(draws);
+        }
         self.pending_quads.extend(draws);
         Ok(())
     }
@@ -187,19 +235,40 @@ impl RenderingEngine for VulkanRenderingEngine {
     }
 
     fn render(&mut self, scene: Option<ComRc<IScene>>, viewport: Viewport, ui_frame: ImguiFrame) {
-        if self.surface.is_none() {
+        if let Err(error) = self.recover_interrupted_frame() {
+            log::warn!("recover Vulkan frame: {error}");
             self.end_frame();
+            self.frame_outcome = Some(FrameOutcome::Failed);
+            return;
+        }
+        if let Err(error) = self.adhoc_command_runner.prepare_uploads_for_render() {
+            log::warn!("prepare Vulkan frame uploads: {error}");
+            self.end_frame();
+            self.frame_outcome = Some(FrameOutcome::Failed);
+            return;
+        }
+        if self.surface.is_none() || self.minimized {
+            self.end_frame();
+            self.frame_outcome = Some(FrameOutcome::SurfaceUnavailable);
             return;
         }
         if self.swapchain.is_none() {
             self.end_frame();
-            if let Err(error) = self.recreate_swapchain() {
-                if error.downcast_ref::<vk::Result>() == Some(&vk::Result::ERROR_SURFACE_LOST_KHR) {
+            self.frame_outcome = Some(match self.recreate_swapchain() {
+                Ok(()) if self.swapchain.is_some() => FrameOutcome::TargetRecreated,
+                Ok(()) => FrameOutcome::SurfaceUnavailable,
+                Err(error)
+                    if error.downcast_ref::<vk::Result>()
+                        == Some(&vk::Result::ERROR_SURFACE_LOST_KHR) =>
+                {
                     self.drop_surface();
-                } else {
-                    log::warn!("recreate Vulkan swapchain: {error}");
+                    FrameOutcome::SurfaceUnavailable
                 }
-            }
+                Err(error) => {
+                    log::warn!("recreate Vulkan swapchain: {error}");
+                    FrameOutcome::Failed
+                }
+            });
             return;
         }
 
@@ -268,16 +337,33 @@ impl RenderingEngine for VulkanRenderingEngine {
                 ui_frame,
             )
         });
-        if let Err(err) = result {
-            println!("{}", err);
-        }
+        self.end_frame();
+        self.frame_outcome = Some(match result {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                log::warn!("render Vulkan frame: {error}");
+                if self.interrupted_frame.is_some() {
+                    self.last_presented_image_index = None;
+                    if let Err(error) = self.recover_interrupted_frame() {
+                        log::warn!("recover Vulkan frame: {error}");
+                    }
+                }
+                FrameOutcome::Failed
+            }
+        });
+    }
+
+    fn frame_outcome(&self) -> Option<FrameOutcome> {
+        self.frame_outcome
     }
 
     fn view_extent(&self) -> (u32, u32) {
         // In Logical mode the camera viewport / aspect must derive
         // from the offscreen scene target, not the (HiDPI) swapchain.
         if let Some(ext) = self.logical_extent.as_ref() {
-            return (ext.width, ext.height);
+            return self
+                .confirmed_scene_extent()
+                .unwrap_or((ext.width, ext.height));
         }
         self.get_capabilities()
             .map(|caps| (caps.current_extent.width, caps.current_extent.height))
@@ -314,10 +400,11 @@ impl RenderingEngine for VulkanRenderingEngine {
     }
 
     fn notify_resized(&mut self, logical_size: (u32, u32)) {
-        // Nothing to rebuild without a surface, and ignore zero-size
-        // (minimized) windows — the next non-zero resize will retrigger
-        // us, and recreating a zero-extent target would just fail.
-        if self.surface.is_none() || logical_size.0 == 0 || logical_size.1 == 0 {
+        self.minimized = logical_size.0 == 0 || logical_size.1 == 0;
+        if self.minimized {
+            if self.swapchain.is_some() {
+                self.drop_swapchain();
+            }
             return;
         }
 
@@ -340,10 +427,13 @@ impl RenderingEngine for VulkanRenderingEngine {
         // here applies the updated `logical_extent` deterministically
         // rather than waiting for the present path to report a suboptimal
         // swapchain.
-        self.drop_swapchain();
+        if self.swapchain.is_some() {
+            self.drop_swapchain();
+        }
     }
 
     fn begin_frame(&mut self) {
+        self.frame_outcome = None;
         self.pending_quads.clear();
         self.pending_color_visibility = None;
     }
@@ -480,10 +570,15 @@ impl VulkanRenderingEngine {
         view_purpose: crate::rendering::ViewPurpose,
     ) -> Result<(), crate::rendering::RenderTargetError> {
         use crate::rendering::RenderTargetError;
-        if !target.belongs_to(&self.device) {
-            return Err(RenderTargetError::WrongDevice);
-        }
-        if self.surface.is_none() || self.swapchain.is_none() {
+        target.check_owner(&self.adhoc_command_runner)?;
+        self.adhoc_command_runner
+            .prepare_uploads_for_render()
+            .map_err(|error| RenderTargetError::backend("prepare Vulkan uploads", error))?;
+        if self.surface.is_none()
+            || self.minimized
+            || self.swapchain.is_none()
+            || self.interrupted_frame.is_some()
+        {
             // No swapchain yet means no command pool / pipeline cache
             // wired up; defer until the first `render` call recreates
             // the swapchain. The script-level previewer will retry on
@@ -522,6 +617,9 @@ impl VulkanRenderingEngine {
             scene.lighting().water_reflection_far_scale,
             scene.lighting().water_reflection_scope,
         );
+        if let Some(error) = self.scratch.resource_error {
+            return Err(RenderTargetError::DrawResource(error));
+        }
         let (
             ambient,
             gpu_lights,
@@ -630,6 +728,7 @@ impl VulkanRenderingEngine {
             return Err(RenderTargetError::backend("submit offscreen target", e));
         }
 
+        draw_frame.commit_uv_draws();
         Ok(())
     }
 
@@ -676,15 +775,7 @@ impl VulkanRenderingEngine {
             options.pipeline_cache_namespace,
         ));
 
-        let allocator = Rc::new({
-            let create_info = vk_mem::AllocatorCreateInfo::new(
-                instance.vk_instance(),
-                device.vk_device(),
-                physical_device,
-            );
-
-            unsafe { vk_mem::Allocator::new(create_info).unwrap() }
-        });
+        let allocator = DeviceAllocator::new(device.clone())?;
 
         let format =
             creation_helpers::get_surface_format(physical_device, &surface_entry, surface)?;
@@ -787,13 +878,7 @@ impl VulkanRenderingEngine {
             }
             sems
         };
-        let render_finished_semaphores = {
-            let mut sems = [vk::Semaphore::null(); MAX_FRAMES_IN_FLIGHT];
-            for s in sems.iter_mut() {
-                *s = device.create_semaphore(&semaphore_create_info)?;
-            }
-            sems
-        };
+        let present_semaphores = PresentSemaphores::new(device.clone(), swapchain.images_len())?;
         let in_flight_fences = {
             let mut fences = [vk::Fence::null(); MAX_FRAMES_IN_FLIGHT];
             for f in fences.iter_mut() {
@@ -881,12 +966,15 @@ impl VulkanRenderingEngine {
             device,
             allocator: Some(allocator),
             surface: Some(surface),
+            minimized: false,
+            frame_outcome: None,
             format,
             present_mode,
             queue,
             command_pool,
             swapchain: Some(swapchain),
             debug_callback,
+            scratch: super::culling::FrameScratch::for_owner(&descriptor_manager),
             descriptor_manager: Some(descriptor_manager),
             dub_manager: Some(dub_manager),
             draw_frames,
@@ -900,20 +988,22 @@ impl VulkanRenderingEngine {
             surface_entry,
             debug_entry,
             image_available_semaphores,
-            render_finished_semaphores,
+            present_semaphores,
+            interrupted_frame: None,
+            #[cfg(test)]
+            fail_submit_once: false,
             in_flight_fences,
             images_in_flight,
             current_frame: 0,
             imgui,
             last_presented_image_index: None,
-            scratch: super::culling::FrameScratch::new(),
             logical_extent,
         };
 
         return Ok(vulkan);
     }
 
-    pub fn allocator(&self) -> &Rc<vk_mem::Allocator> {
+    fn allocator(&self) -> &Rc<DeviceAllocator> {
         self.allocator.as_ref().unwrap()
     }
 
@@ -968,6 +1058,10 @@ impl VulkanRenderingEngine {
     }
 
     fn recreate_swapchain(&mut self) -> Result<(), Box<dyn Error>> {
+        self.recover_interrupted_frame()?;
+        if self.minimized {
+            return Ok(());
+        }
         let surface = self.surface.ok_or(vk::Result::ERROR_SURFACE_LOST_KHR)?;
         let capabilities = self.get_capabilities()?;
         if capabilities.current_extent.width == 0 || capabilities.current_extent.height == 0 {
@@ -992,6 +1086,8 @@ impl VulkanRenderingEngine {
             self.logical_extent,
             self.shadow_map.clone(),
         )?;
+        let present_semaphores =
+            PresentSemaphores::new(self.device.clone(), swapchain.images_len())?;
         self.imgui
             .as_ref()
             .borrow_mut()
@@ -1004,6 +1100,7 @@ impl VulkanRenderingEngine {
         // frame is still referencing the previous map, so reseating
         // the vector here is safe even when the count changes.
         self.images_in_flight = vec![vk::Fence::null(); swapchain.images_len()];
+        self.present_semaphores = present_semaphores;
         // Reset the in-flight cursor so the next frame starts from a
         // known slot.
         self.current_frame = 0;
@@ -1065,7 +1162,7 @@ impl VulkanRenderingEngine {
         scene: Option<&CoreScene>,
         viewport: Viewport,
         ui_frame: ImguiFrame,
-    ) -> Result<(), Box<dyn Error>> {
+    ) -> Result<FrameOutcome, Box<dyn Error>> {
         macro_rules! swapchain {
             ( ) => {
                 self.swapchain.as_mut().unwrap()
@@ -1156,6 +1253,10 @@ impl VulkanRenderingEngine {
                 water_reflection_scope,
                 Some(shadow_volumes),
             );
+            self.scratch.producer_admission = default_admission;
+            if let Some(error) = self.scratch.resource_error {
+                return Err(error.into());
+            }
             if capture_scene.is_some()
                 && let Some(preparer) = preparer.as_deref()
             {
@@ -1172,7 +1273,6 @@ impl VulkanRenderingEngine {
                     );
                 }
             }
-            self.scratch.producer_admission = default_admission;
         } else {
             self.scratch.clear_scene();
         }
@@ -1260,10 +1360,10 @@ impl VulkanRenderingEngine {
             .map(|draw| {
                 let material = self
                     .component_factory
-                    .get_or_create_material(&draw.material);
-                (draw, material)
+                    .try_get_or_create_material(&draw.material)?;
+                Ok((draw, material))
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
         let elapsed = scene
             .and_then(CoreScene::capture_elapsed)
             .unwrap_or_else(engine_elapsed);
@@ -1297,7 +1397,7 @@ impl VulkanRenderingEngine {
 
         let acquired = crate::perf::time("vulkan.render.acquire_ns", || {
             swapchain!().acquire_next_image(
-                u64::max_value(),
+                u64::MAX,
                 self.image_available_semaphores[frame],
                 vk::Fence::default(),
             )
@@ -1306,15 +1406,16 @@ impl VulkanRenderingEngine {
             Ok(res) => res,
             Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
                 self.drop_surface();
-                return Ok(());
+                return Ok(FrameOutcome::SurfaceUnavailable);
             }
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                 log::info!("Swapchain out of date; recreating after resize");
                 self.drop_swapchain();
-                return Ok(());
+                return Ok(FrameOutcome::SurfaceUnavailable);
             }
             Err(e) => return Err(e.into()),
         };
+        self.interrupted_frame = Some(InterruptedFrame::Acquired);
 
         // If a previous in-flight frame is still using this swapchain
         // image's resources (command buffer / uniform buffer indexed
@@ -1519,33 +1620,31 @@ impl VulkanRenderingEngine {
             });
         let record_timer = crate::perf::timer("vulkan.render.record_ns");
         let mut planar_draw_capture = capture_scene.map(|_| Vec::new());
-        let (command_buffer, color_visibility_recorded) = swapchain!()
-            .record_command_buffers(
-                image_index as usize,
-                &self.scratch.opaque,
-                &self.scratch.cutout,
-                &self.scratch.transparent_ordered,
-                &execution.main_draws,
-                &execution.compiled,
-                &self.scratch.shadow_casters,
-                &self.draw_frames[frame],
-                viewport,
-                ui_frame,
-                shadow_data.filter(|_| shadows_active).map(|_| tile_size),
-                lighting.5,
-                water_reflection_ubo.as_ref(),
-                &reflection_lists,
-                &ubo,
-                color_visibility.as_ref(),
-                camera.zip(lighting.11),
-                pal4_shadows
-                    .as_deref()
-                    .map(Vec::as_slice)
-                    .zip(pal4_world_to_clip.as_ref()),
-                self.frame_timestamps[frame].as_mut(),
-                planar_draw_capture.as_mut(),
-            )
-            .unwrap();
+        let (command_buffer, color_visibility_recorded) = swapchain!().record_command_buffers(
+            image_index as usize,
+            &self.scratch.opaque,
+            &self.scratch.cutout,
+            &self.scratch.transparent_ordered,
+            &execution.main_draws,
+            &execution.compiled,
+            &self.scratch.shadow_casters,
+            &self.draw_frames[frame],
+            viewport,
+            ui_frame,
+            shadow_data.filter(|_| shadows_active).map(|_| tile_size),
+            lighting.5,
+            water_reflection_ubo.as_ref(),
+            &reflection_lists,
+            &ubo,
+            color_visibility.as_ref(),
+            camera.zip(lighting.11),
+            pal4_shadows
+                .as_deref()
+                .map(Vec::as_slice)
+                .zip(pal4_world_to_clip.as_ref()),
+            self.frame_timestamps[frame].as_mut(),
+            planar_draw_capture.as_mut(),
+        )?;
         drop(record_timer);
 
         swapchain!().update_ubo(image_index as usize, std::slice::from_ref(&ubo));
@@ -1558,7 +1657,7 @@ impl VulkanRenderingEngine {
             let wait_semaphores = [self.image_available_semaphores[frame]];
             let stage_mask = [vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
 
-            let signal_semaphores = [self.render_finished_semaphores[frame]];
+            let signal_semaphores = [self.present_semaphores.handles[image_index as usize]];
             let submit_info = vk::SubmitInfo::default()
                 .wait_semaphores(&wait_semaphores)
                 .wait_dst_stage_mask(&stage_mask)
@@ -1572,8 +1671,14 @@ impl VulkanRenderingEngine {
             // returns before reaching this submit, so we don't deadlock
             // a future frame that waits on an unsignaled fence.
             self.device.reset_fences(&[self.in_flight_fences[frame]])?;
+            #[cfg(test)]
+            if std::mem::take(&mut self.fail_submit_once) {
+                return Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY.into());
+            }
             self.device
                 .queue_submit(self.queue, &[submit_info], self.in_flight_fences[frame])?;
+            self.interrupted_frame = Some(InterruptedFrame::Submitted);
+            self.draw_frames[frame].commit_uv_draws();
             self.draw_frames[frame].mark_visibility_submitted();
             if let Some(timestamps) = &mut self.frame_timestamps[frame] {
                 timestamps.mark_submitted();
@@ -1601,7 +1706,7 @@ impl VulkanRenderingEngine {
         // Present
         {
             let _timer = crate::perf::timer("vulkan.render.present_ns");
-            let wait_semaphores = [self.render_finished_semaphores[frame]];
+            let wait_semaphores = [self.present_semaphores.handles[image_index as usize]];
             let ret = swapchain!().present(image_index, self.queue, &wait_semaphores);
 
             match ret {
@@ -1613,11 +1718,19 @@ impl VulkanRenderingEngine {
                     self.last_presented_image_index = Some(image_index);
                 }
                 Ok(true) => self.drop_swapchain(),
-                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => self.drop_swapchain(),
-                Err(vk::Result::ERROR_SURFACE_LOST_KHR) => self.drop_surface(),
+                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
+                    self.recover_interrupted_frame()?;
+                    return Ok(FrameOutcome::SurfaceUnavailable);
+                }
+                Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
+                    self.recover_interrupted_frame()?;
+                    self.drop_surface();
+                    return Ok(FrameOutcome::SurfaceUnavailable);
+                }
                 Err(x) => return Err(Box::new(x) as Box<dyn Error>),
             };
         }
+        self.interrupted_frame = None;
 
         // Advance to the next in-flight slot. The previous slot's GPU
         // work proceeds asynchronously; we no longer block on it via
@@ -1626,6 +1739,33 @@ impl VulkanRenderingEngine {
         // buffers safe.
         self.current_frame = (self.current_frame + 1) % MAX_FRAMES_IN_FLIGHT;
 
+        Ok(FrameOutcome::Presented)
+    }
+
+    fn recover_interrupted_frame(&mut self) -> Result<(), vk::Result> {
+        let Some(interrupted) = self.interrupted_frame else {
+            return Ok(());
+        };
+        let frame = self.current_frame;
+        if matches!(interrupted, InterruptedFrame::Acquired) {
+            // Consume the WSI acquire signal even when no draw was submitted.
+            let wait = [self.image_available_semaphores[frame]];
+            let stages = [vk::PipelineStageFlags::TOP_OF_PIPE];
+            let drain = vk::SubmitInfo::default()
+                .wait_semaphores(&wait)
+                .wait_dst_stage_mask(&stages);
+            self.device
+                .queue_submit(self.queue, &[drain], vk::Fence::null())?;
+            self.interrupted_frame = Some(InterruptedFrame::Submitted);
+        }
+        unsafe { self.device.vk_device().device_wait_idle()? };
+        self.swapchain = None;
+        self.last_presented_image_index = None;
+        let fence = self.device.create_fence(true)?;
+        self.device.destroy_fence(self.in_flight_fences[frame]);
+        self.in_flight_fences[frame] = fence;
+        self.images_in_flight.clear();
+        self.interrupted_frame = None;
         Ok(())
     }
 
@@ -1649,6 +1789,7 @@ impl VulkanRenderingEngine {
 
 impl Drop for VulkanRenderingEngine {
     fn drop(&mut self) {
+        let _ = self.recover_interrupted_frame();
         self.drop_surface();
         self.descriptor_manager = None;
         self.dub_manager = None;
@@ -1662,11 +1803,114 @@ impl Drop for VulkanRenderingEngine {
         for s in self.image_available_semaphores.iter() {
             self.device.destroy_semaphore(*s);
         }
-        for s in self.render_finished_semaphores.iter() {
-            self.device.destroy_semaphore(*s);
-        }
         for f in self.in_flight_fences.iter() {
             self.device.destroy_fence(*f);
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod lifecycle_tests {
+    use super::*;
+    use crate::{
+        radiance::UiManager,
+        rendering::{
+            CullMode, RenderingEngineOptions, SceneScaleMode, SimpleMaterialDef,
+            TEXTURED_NO_LIGHT_PROGRAM, VertexBuffer, VertexComponents,
+        },
+        scene::{CoreEntity, IEntityExt},
+    };
+    use winit::{event_loop::EventLoop, platform::x11::EventLoopBuilderExtX11};
+
+    #[test]
+    #[ignore = "requires X11 and a Vulkan device"]
+    fn failed_submit_after_acquire_recovers_without_advancing_draw_clocks() {
+        let event_loop = EventLoop::builder()
+            .with_x11()
+            .with_any_thread(true)
+            .build()
+            .unwrap();
+        #[allow(deprecated)]
+        let window = event_loop
+            .create_window(
+                Window::default_attributes()
+                    .with_inner_size(winit::dpi::PhysicalSize::new(64, 64))
+                    .with_visible(false),
+            )
+            .unwrap();
+        let context = UiManager::new_headless().imgui_context();
+        context.context_mut().io_mut().display_size = [64., 64.];
+        let mut engine = VulkanRenderingEngine::new(
+            &window,
+            &context,
+            RenderingEngineOptions {
+                scene_scale_mode: SceneScaleMode::Logical,
+                logical_extent: Some((32, 32)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let scene = CoreScene::create();
+        scene
+            .camera_mut()
+            .transform_mut()
+            .set_position(&Vec3::new(0., 0., 20.))
+            .look_at(&Vec3::new(0., 0., 0.));
+        let entity = CoreEntity::create("draw clock".into(), true);
+        scene.add_entity(entity.clone());
+        let material = SimpleMaterialDef::create_with_image(
+            "test.draw_clock",
+            Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4]))),
+        )
+        .with_cull(CullMode::None);
+        let mut vertices = VertexBuffer::new(TEXTURED_NO_LIGHT_PROGRAM.vertex_components, 3);
+        for (index, position) in [[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]]
+            .into_iter()
+            .enumerate()
+        {
+            vertices.set_component(index, VertexComponents::POSITION, |p: &mut [f32; 3]| {
+                *p = position;
+            });
+        }
+        let factory = engine.component_factory();
+        let mesh = factory.create_render_object(vertices, vec![0, 1, 2], &material, false);
+        mesh.as_dyn().reset_uv_draw_clock();
+        let clock_owner = mesh.as_vulkan().unwrap().material_rc().clone();
+        entity.set_rendering_component(Some(Rc::new(
+            factory.create_rendering_component(vec![mesh]),
+        )));
+        scene.update(0.);
+
+        let render = |engine: &mut VulkanRenderingEngine| {
+            engine.begin_frame();
+            scene
+                .camera_mut()
+                .update_viewport_extent(engine.view_extent());
+            let viewport = scene.camera().viewport();
+            engine.render(
+                Some(scene.clone()),
+                viewport,
+                context.draw_ui(1. / 60., |_| {}),
+            );
+            engine.frame_outcome()
+        };
+
+        assert_eq!(engine.confirmed_scene_extent(), Some((32, 32)));
+        assert_eq!(render(&mut engine), Some(FrameOutcome::Presented));
+        let captured = engine.capture_last_frame().unwrap();
+        assert_eq!((captured.width, captured.height), (64, 64));
+        assert_eq!(clock_owner.advance_uv_draw_clock(0.25), Some(0.25));
+        engine.fail_submit_once = true;
+        assert_eq!(render(&mut engine), Some(FrameOutcome::Failed));
+        assert!(engine.capture_last_frame().is_none());
+        assert_eq!(clock_owner.advance_uv_draw_clock(0.25), None);
+        engine.notify_resized((24, 24));
+        assert_eq!(render(&mut engine), Some(FrameOutcome::TargetRecreated));
+        assert_eq!(engine.confirmed_scene_extent(), Some((24, 24)));
+        assert_eq!(clock_owner.advance_uv_draw_clock(0.25), None);
+        for _ in 0..=MAX_FRAMES_IN_FLIGHT {
+            assert_eq!(render(&mut engine), Some(FrameOutcome::Presented));
+            assert!(clock_owner.advance_uv_draw_clock(0.25).is_some());
         }
     }
 }

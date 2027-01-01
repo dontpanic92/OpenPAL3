@@ -11,6 +11,7 @@
 //! shared by both the depth pass (`shadow_depth.vert`) and the sampling
 //! shaders so the projection stays consistent.
 
+use super::allocator::DeviceAllocator;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -132,7 +133,7 @@ impl ShadowMap {
         device: Rc<Device>,
         instance: &Instance,
         physical_device: vk::PhysicalDevice,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let depth_image = Image::new_depth_array_sampled_image(
             &instance.vk_instance(),
@@ -242,7 +243,7 @@ impl ShadowMap {
         texture_layout: Option<vk::DescriptorSetLayout>,
         descriptor_manager: &DescriptorManager,
         first_joint: bool,
-    ) -> Rc<ShadowPipeline> {
+    ) -> ash::prelude::VkResult<Rc<ShadowPipeline>> {
         let program = program.into();
         let stride = if first_joint {
             size_of::<super::render_object::FirstJointVertex>() as u32
@@ -252,7 +253,7 @@ impl ShadowMap {
         if let Some(layout) = texture_layout {
             let key = (program.key(), layout, first_joint);
             if let Some(p) = self.cutout_pipelines.borrow().get(&key) {
-                return p.clone();
+                return Ok(p.clone());
             }
             let pipeline = Rc::new(self.create_pipeline(
                 program,
@@ -260,20 +261,25 @@ impl ShadowMap {
                 texture_layout,
                 descriptor_manager,
                 first_joint,
-            ));
+            )?);
             self.cutout_pipelines
                 .borrow_mut()
                 .insert(key, pipeline.clone());
-            return pipeline;
+            return Ok(pipeline);
         }
         let key = (stride, first_joint);
         if let Some(p) = self.pipelines.borrow().get(&key) {
-            return p.clone();
+            return Ok(p.clone());
         }
-        let pipeline =
-            Rc::new(self.create_pipeline(program, stride, None, descriptor_manager, first_joint));
+        let pipeline = Rc::new(self.create_pipeline(
+            program,
+            stride,
+            None,
+            descriptor_manager,
+            first_joint,
+        )?);
         self.pipelines.borrow_mut().insert(key, pipeline.clone());
-        pipeline
+        Ok(pipeline)
     }
 
     fn create_pipeline(
@@ -283,7 +289,7 @@ impl ShadowMap {
         texture_layout: Option<vk::DescriptorSetLayout>,
         descriptor_manager: &DescriptorManager,
         first_joint: bool,
-    ) -> ShadowPipeline {
+    ) -> ash::prelude::VkResult<ShadowPipeline> {
         // Cutout casters also bind the per-material texture (set 2) and params
         // (set 3) so the fragment stage can sample alpha and read `alpha_ref`.
         let cutout = texture_layout.is_some();
@@ -310,7 +316,7 @@ impl ShadowMap {
         let layout_info = vk::PipelineLayoutCreateInfo::default()
             .set_layouts(&set_layouts)
             .push_constant_ranges(&push_constant_ranges);
-        let layout = self.device.create_pipeline_layout(&layout_info).unwrap();
+        let layout = self.device.create_pipeline_layout(&layout_info)?;
 
         let entry = std::ffi::CString::new("main").unwrap();
         let grass = cutout && program.surface_role() == crate::rendering::SurfaceRole::GrassWind;
@@ -479,17 +485,24 @@ impl ShadowMap {
             .render_pass(self.render_pass)
             .subpass(0);
 
-        let pipeline = self
-            .device
-            .create_graphics_pipelines(&[create_info])
-            .map_err(|(_, e)| e)
-            .expect("failed to create shadow depth pipeline")[0];
+        let pipeline = match self.device.create_graphics_pipelines(&[create_info]) {
+            Ok(pipelines) => pipelines[0],
+            Err((pipelines, error)) => {
+                for pipeline in pipelines {
+                    if pipeline != vk::Pipeline::null() {
+                        self.device.destroy_pipeline(pipeline);
+                    }
+                }
+                self.device.destroy_pipeline_layout(layout);
+                return Err(error);
+            }
+        };
 
-        ShadowPipeline {
+        Ok(ShadowPipeline {
             device: self.device.clone(),
             pipeline,
             layout,
-        }
+        })
     }
 }
 

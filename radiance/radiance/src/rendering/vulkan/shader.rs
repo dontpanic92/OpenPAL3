@@ -243,14 +243,23 @@ impl VulkanShader {
         self.vert_shader
     }
 
-    pub(super) fn weighted_vertex_module(&self) -> vk::ShaderModule {
-        *self.weighted_module.get_or_init(|| {
-            Self::create_shader_module_from_memory(
-                &self.device,
-                self.weighted_vert.expect("weighted skin shader artifact"),
-            )
-            .expect("create weighted skin vertex shader module")
-        })
+    pub(super) fn weighted_vertex_module(&self) -> ash::prelude::VkResult<vk::ShaderModule> {
+        if let Some(&module) = self.weighted_module.get() {
+            return Ok(module);
+        }
+        let artifact = self
+            .weighted_vert
+            .ok_or(vk::Result::ERROR_INITIALIZATION_FAILED)?;
+        let module =
+            Self::create_shader_module_from_memory(&self.device, artifact).map_err(|error| {
+                log::error!("create weighted skin vertex shader module: {error}");
+                error
+                    .downcast_ref::<vk::Result>()
+                    .copied()
+                    .unwrap_or(vk::Result::ERROR_INITIALIZATION_FAILED)
+            })?;
+        let _ = self.weighted_module.set(module);
+        Ok(module)
     }
 
     pub fn vk_frag_shader_module(&self) -> vk::ShaderModule {

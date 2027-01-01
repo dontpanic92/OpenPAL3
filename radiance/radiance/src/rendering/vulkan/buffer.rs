@@ -1,4 +1,5 @@
 use super::adhoc_command_runner::AdhocCommandRunner;
+use super::allocator::DeviceAllocator;
 use ash::prelude::VkResult;
 use ash::vk;
 use std::error::Error;
@@ -26,18 +27,23 @@ impl BufferType {
 }
 
 pub struct Buffer {
-    allocator: Rc<vk_mem::Allocator>,
+    native: Rc<BufferAllocation>,
     buffer: vk::Buffer,
-    allocation: vk_mem::Allocation,
     mapped: Option<(NonNull<u8>, bool)>,
     buffer_size: u64,
     element_size: usize,
     element_count: u32,
 }
 
+pub(super) struct BufferAllocation {
+    allocator: Rc<DeviceAllocator>,
+    buffer: vk::Buffer,
+    allocation: std::cell::RefCell<vk_mem::Allocation>,
+}
+
 impl Buffer {
     pub fn new_staging_buffer_with_data<T>(
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         data: &[T],
     ) -> Result<Self, Box<dyn Error>> {
         let mut staging_buffer = Buffer::new_buffer(
@@ -48,7 +54,7 @@ impl Buffer {
             vk_mem::MemoryUsage::AutoPreferHost,
         )?;
 
-        staging_buffer.copy_memory_from(data);
+        staging_buffer.try_copy_memory_from(data)?;
         Ok(staging_buffer)
     }
 
@@ -56,7 +62,7 @@ impl Buffer {
     /// — the GPU writes into it (e.g. `vkCmdCopyImageToBuffer` for
     /// framebuffer readback) and the CPU reads via [`Self::read_into_vec`].
     pub fn new_staging_dst(
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         byte_count: usize,
     ) -> Result<Self, Box<dyn Error>> {
         Self::new_buffer(
@@ -69,7 +75,7 @@ impl Buffer {
     }
 
     pub fn new_dynamic_buffer_with_data<T>(
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         buffer_type: BufferType,
         data: &[T],
     ) -> Result<Self, Box<dyn Error>> {
@@ -86,7 +92,7 @@ impl Buffer {
     }
 
     pub fn new_dynamic_buffer(
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         buffer_type: BufferType,
         element_size: usize,
         element_count: usize,
@@ -101,11 +107,14 @@ impl Buffer {
     }
 
     pub fn new_device_buffer_with_data<T>(
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         buffer_type: BufferType,
         data: &[T],
         command_runner: &AdhocCommandRunner,
     ) -> Result<Self, Box<dyn Error>> {
+        if !allocator.belongs_to(command_runner.device()) {
+            return Err("buffer allocator belongs to another Vulkan device".into());
+        }
         let staging_buffer = Buffer::new_staging_buffer_with_data(allocator, data)?;
 
         let flags = buffer_type.to_buffer_usage();
@@ -121,6 +130,9 @@ impl Buffer {
         let dst_vk_buffer = buffer.buffer;
         command_runner.run_commands_batched_with_staging(
             staging_buffer,
+            super::adhoc_command_runner::UploadDestination::Buffer {
+                _owner: buffer.native.clone(),
+            },
             |device, &command_buffer, src_buffer| {
                 let copy_region = vk::BufferCopy::default().size(src_buffer.buffer_size);
                 device.cmd_copy_buffer(
@@ -151,7 +163,7 @@ impl Buffer {
     }
 
     fn new_buffer(
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         element_size: usize,
         element_count: usize,
         buffer_usage: vk::BufferUsageFlags,
@@ -201,9 +213,12 @@ impl Buffer {
         };
 
         Ok(Self {
-            allocator: allocator.clone(),
+            native: Rc::new(BufferAllocation {
+                allocator: allocator.clone(),
+                buffer,
+                allocation: std::cell::RefCell::new(allocation),
+            }),
             buffer,
-            allocation,
             mapped,
             buffer_size,
             element_size,
@@ -250,29 +265,32 @@ impl Buffer {
         &mut self,
         mut action: F,
     ) -> Result<(), Box<dyn Error>> {
+        let allocator = &self.native.allocator;
         if let Some((ptr, coherent)) = self.mapped {
             action(ptr.as_ptr());
             if !coherent {
-                self.allocator
-                    .flush_allocation(&self.allocation, 0, self.buffer_size)?;
+                allocator.flush_allocation(
+                    &self.native.allocation.borrow(),
+                    0,
+                    self.buffer_size,
+                )?;
             }
             return Ok(());
         }
 
-        let dst = unsafe { self.allocator.map_memory(&mut self.allocation) }?;
+        let mut allocation = self.native.allocation.borrow_mut();
+        let dst = unsafe { allocator.map_memory(&mut allocation) }?;
 
         if dst.is_null() {
-            unsafe { self.allocator.unmap_memory(&mut self.allocation) };
+            unsafe { allocator.unmap_memory(&mut allocation) };
             return Err(vk::Result::ERROR_MEMORY_MAP_FAILED.into());
         }
 
         action(dst);
 
-        let result = self
-            .allocator
-            .flush_allocation(&self.allocation, 0, self.buffer_size);
+        let result = allocator.flush_allocation(&allocation, 0, self.buffer_size);
         unsafe {
-            self.allocator.unmap_memory(&mut self.allocation);
+            allocator.unmap_memory(&mut allocation);
         }
         result?;
         Ok(())
@@ -284,25 +302,27 @@ impl Buffer {
     /// by routing through `AdhocCommandRunner` or waiting on the
     /// device) before calling.
     pub fn read_into_vec(&mut self, size: usize) -> Vec<u8> {
-        let src = unsafe { self.allocator.map_memory(&mut self.allocation).unwrap() };
+        let allocator = &self.native.allocator;
+        let mut allocation = self.native.allocation.borrow_mut();
+        let src = unsafe { allocator.map_memory(&mut allocation).unwrap() };
         assert!(!src.is_null());
-        self.allocator
-            .invalidate_allocation(&self.allocation, 0, self.buffer_size)
+        allocator
+            .invalidate_allocation(&allocation, 0, self.buffer_size)
             .expect("invalidate readback buffer");
         let mut out = vec![0u8; size];
         unsafe {
             std::ptr::copy_nonoverlapping(src, out.as_mut_ptr(), size);
-            self.allocator.unmap_memory(&mut self.allocation);
+            allocator.unmap_memory(&mut allocation);
         }
         out
     }
 }
 
-impl Drop for Buffer {
+impl Drop for BufferAllocation {
     fn drop(&mut self) {
         unsafe {
             self.allocator
-                .destroy_buffer(self.buffer, &mut self.allocation);
+                .destroy_buffer(self.buffer, self.allocation.get_mut());
         }
     }
 }

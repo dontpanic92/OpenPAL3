@@ -10,7 +10,7 @@ use crosscom::ComRc;
 use radiance::{
     comdef::{IEntity, IEntityExt},
     components::mesh::StaticMeshComponent,
-    rendering::{BlendMode, MaterialParams, RenderingComponent},
+    rendering::{BlendMode, MaterialParams, RenderingComponent, UploadBatchGuard},
 };
 
 use super::programs::{PAL3_GEOM_PROGRAM, PAL3_LIGHTMAP_PROGRAM};
@@ -56,13 +56,19 @@ impl Pal3NodeBlend {
         }) {
             return false;
         }
-        self.opacity = opacity.map(|value| value.clamp(0., 1.));
-        let Some(opacity) = self.opacity else {
+        let Some(opacity) = opacity.map(|value| value.clamp(0., 1.)) else {
+            self.opacity = None;
             mesh.set_draw_override(None);
             return true;
         };
-        let overridden = self.overridden.get_or_insert_with(|| {
-            factory.begin_upload_batch();
+        if self.overridden.is_none() {
+            let batch = match UploadBatchGuard::try_new(factory) {
+                Ok(batch) => batch,
+                Err(error) => {
+                    log::warn!("prepare PAL3 node blend: {error}");
+                    return false;
+                }
+            };
             let mut objects = vec![];
             for geometry in mesh.get_geometries().iter() {
                 // In authored POL geometry AlphaBlend is already the second
@@ -80,21 +86,33 @@ impl Pal3NodeBlend {
                         };
                         material = material.with_params(params);
                     }
-                    objects.push(factory.create_render_object(
+                    let object = match factory.try_create_render_object(
                         geometry.vertices.clone(),
                         geometry.indices.clone(),
                         &material,
                         false,
-                    ));
+                    ) {
+                        Ok(object) => object,
+                        Err(error) => {
+                            log::warn!("prepare PAL3 node blend: {error}");
+                            return false;
+                        }
+                    };
+                    objects.push(object);
                 }
             }
-            factory.end_upload_batch();
-            Rc::new(factory.create_rendering_component(objects))
-        });
+            if let Err(error) = batch.finish() {
+                log::warn!("prepare PAL3 node blend: {error}");
+                return false;
+            }
+            self.overridden = Some(Rc::new(factory.create_rendering_component(objects)));
+        }
+        let overridden = self.overridden.as_ref().unwrap();
         for object in overridden.render_objects() {
             object.as_dyn().set_custom_material_flag_y(opacity);
         }
         mesh.set_draw_override(Some(overridden.clone()));
+        self.opacity = Some(opacity);
         true
     }
 }

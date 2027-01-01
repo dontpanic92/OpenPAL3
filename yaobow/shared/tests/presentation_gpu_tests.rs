@@ -560,12 +560,12 @@ fn gpu_headless_factory_outlives_renderer_safely() {
     };
     // Renderer is dropped here; factory's OwnedCommandPool + Device + Allocator
     // must remain valid for subsequent upload batches and resource creation.
-    factory.begin_upload_batch();
+    let batch = radiance::rendering::UploadBatchGuard::try_new(&factory).unwrap();
     let (vb, idx) = make_quad_pos_norm_uv(0.0);
     let mat =
         SimpleMaterialDef::create_with_image("post_drop_mat", Some(solid_rgba(12, 34, 56, 255)));
     let _ro = factory.create_render_object(vb, idx, &mat, false);
-    factory.end_upload_batch();
+    batch.finish().unwrap();
 }
 
 #[test]

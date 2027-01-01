@@ -105,7 +105,7 @@ impl TitleScene {
         }
 
         let map_name = loader.map_name(9999).unwrap_or("jiemian");
-        let pal5_scene = Pal5Scene::load_environment(&loader, map_name, Some(PAL5_TITLE_SKY));
+        let pal5_scene = Pal5Scene::load_environment(&loader, map_name, Some(PAL5_TITLE_SKY))?;
         let scene = pal5_scene.scene.clone();
         let model_effects = load_pal5_model_effects(
             &loader,

@@ -3,9 +3,10 @@ use std::rc::Rc;
 
 use imgui::TextureId;
 use radiance::rendering::{
-    ComponentFactory, MaterialDef, RenderObjectHandle, RenderingComponent, Texture, TextureDef,
-    VertexBuffer, VideoPlayer,
+    ComponentFactory, MaterialDef, RenderObjectHandle, RenderTarget, RenderTargetError,
+    RenderingComponent, Texture, TextureDef, VertexBuffer, VideoPlayer,
 };
+use radiance_scripting::services::render_target::RenderTargetRegistrar;
 use radiance_scripting::services::sprite::SpriteUploader;
 use radiance_scripting::services::{ImguiTextureCache, Texture as ScriptTexture};
 
@@ -90,6 +91,43 @@ fn resolve_is_idempotent_after_upload() {
     assert_eq!(first.id(), second.id());
     assert_eq!(Some(first.id()), cache.resolve(42).map(|id| id.id()));
     assert_eq!(factory.uploads.get(), 1);
+}
+
+#[test]
+fn checked_target_resize_preserves_old_mapping_on_failure_and_updates_it_on_success() {
+    struct Target(u32);
+    impl RenderTarget for Target {
+        fn extent(&self) -> (u32, u32) {
+            (self.0, 1)
+        }
+        fn imgui_texture_id(&self) -> u64 {
+            u64::from(self.0)
+        }
+        fn resize(&mut self, _: u32, _: u32) {
+            panic!("the script must use checked resize")
+        }
+        fn try_resize(&mut self, width: u32, height: u32) -> Result<(), RenderTargetError> {
+            if width > 10 {
+                return Err(RenderTargetError::InvalidExtent { width, height });
+            }
+            self.0 = width;
+            Ok(())
+        }
+    }
+
+    let mut cache = ImguiTextureCache::new(Rc::new(MockFactory {
+        uploads: Cell::new(0),
+    }));
+    let registrar = RenderTargetRegistrar::new(&cache);
+    let (target, _) = registrar.register(Box::new(Target(2)));
+    let id = i64::from(target.texture_id());
+    assert_eq!(cache.resolve(id), Some(TextureId::new(2)));
+    target.resize(11, 1);
+    assert_eq!(target.width(), 2);
+    assert_eq!(cache.resolve(id), Some(TextureId::new(2)));
+    target.resize(3, 1);
+    assert_eq!(i64::from(target.texture_id()), id);
+    assert_eq!(cache.resolve(id), Some(TextureId::new(3)));
 }
 
 #[test]

@@ -1,3 +1,4 @@
+use super::super::allocator::DeviceAllocator;
 use std::{io::Cursor, rc::Rc};
 
 use ash::vk;
@@ -19,7 +20,7 @@ struct Vertex {
 }
 
 pub(super) struct AdditiveUi {
-    allocator: Rc<vk_mem::Allocator>,
+    allocator: Rc<DeviceAllocator>,
     layout: vk::PipelineLayout,
     descriptor_layout: vk::DescriptorSetLayout,
     pipelines: [vk::Pipeline; 2],
@@ -32,7 +33,7 @@ pub(super) struct AdditiveUi {
 impl AdditiveUi {
     pub fn new(
         device: Rc<Device>,
-        allocator: Rc<vk_mem::Allocator>,
+        allocator: Rc<DeviceAllocator>,
         render_pass: vk::RenderPass,
     ) -> Self {
         let binding = [vk::DescriptorSetLayoutBinding::default()

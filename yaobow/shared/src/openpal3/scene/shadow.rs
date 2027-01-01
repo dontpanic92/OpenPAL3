@@ -129,11 +129,14 @@ impl Pal3aShadowFrames {
             })
             .collect::<Option<Vec<_>>>()?;
 
-        let _batch = UploadBatchGuard::new(factory);
-        let draws = std::array::from_fn(|frame| {
+        let batch = UploadBatchGuard::try_new(factory)
+            .map_err(|error| log::warn!("prepare PAL3A shadow effect: {error}"))
+            .ok()?;
+        let mut draws = Vec::with_capacity(textures.len());
+        for texture in textures {
             let material =
                 MaterialDef::builder(&crate::openpal3::presentation::PAL3A_SHADOW_PROGRAM)
-                    .textures(vec![textures[frame].clone()])
+                    .textures(vec![texture])
                     .blend(BlendMode::AlphaBlend)
                     .cull(CullMode::None)
                     .params(MaterialParams {
@@ -141,14 +144,17 @@ impl Pal3aShadowFrames {
                         ..Default::default()
                     })
                     .build();
-            let object = factory.create_render_object(
-                quad.vertices.clone(),
-                indices.to_vec(),
-                &material,
-                false,
-            );
-            Rc::new(factory.create_rendering_component(vec![object]))
-        });
+            let object = factory
+                .try_create_render_object(quad.vertices.clone(), indices.to_vec(), &material, false)
+                .map_err(|error| log::warn!("prepare PAL3A shadow mesh: {error}"))
+                .ok()?;
+            draws.push(Rc::new(factory.create_rendering_component(vec![object])));
+        }
+        let draws: [_; 8] = draws.try_into().ok()?;
+        batch
+            .finish()
+            .map_err(|error| log::warn!("prepare PAL3A shadow effect: {error}"))
+            .ok()?;
         shadow.set_rendering_component(Some(draws[0].clone()));
         Some(Self {
             shadow,

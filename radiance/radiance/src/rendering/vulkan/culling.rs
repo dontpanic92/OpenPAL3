@@ -742,6 +742,8 @@ pub(super) struct PreparedViewExecution {
 /// reuses the prior frame's capacity instead of allocating fresh `Vec`s every
 /// frame.
 pub(super) struct FrameScratch {
+    resource_owner: Option<Rc<super::descriptor_managers::DescriptorManager>>,
+    pub(super) resource_error: Option<crate::rendering::DrawResourceError>,
     pub(super) early_shadow_admission: bool,
     pub(super) rigid_group_admission: bool,
     pub(super) producer_admission: bool,
@@ -794,6 +796,13 @@ impl Drop for CameraClipViewColors {
 }
 
 impl FrameScratch {
+    pub(super) fn for_owner(owner: &Rc<super::descriptor_managers::DescriptorManager>) -> Self {
+        Self {
+            resource_owner: Some(owner.clone()),
+            ..Self::new()
+        }
+    }
+
     pub(super) fn record_capture_draw_signatures(&self) {
         use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -858,6 +867,8 @@ impl FrameScratch {
 
     pub(super) fn new() -> Self {
         Self {
+            resource_owner: None,
+            resource_error: None,
             early_shadow_admission: std::env::var_os("RADIANCE_EARLY_SHADOW_ADMISSION")
                 .is_some_and(|v| v == "1"),
             rigid_group_admission: std::env::var_os("RADIANCE_RIGID_GROUP_PREFILTER")
@@ -903,6 +914,7 @@ impl FrameScratch {
     }
 
     pub(super) fn clear_scene(&mut self) {
+        self.resource_error = None;
         self.opaque.clear();
         self.opaque_meta.clear();
         self.opaque_entries.clear();
@@ -1099,6 +1111,17 @@ impl FrameScratch {
         };
         let (cull_entities, visible_count) =
             crate::perf::time("vulkan.bucket.discovery_ns", || source.collect());
+        self.resource_error = self.resource_owner.as_ref().and_then(|owner| {
+            cull_entities.iter().find_map(|entity| {
+                entity
+                    .rendering
+                    .check_vulkan_owner(owner, entity.index)
+                    .err()
+            })
+        });
+        if self.resource_error.is_some() {
+            return;
+        }
         let index_timer = crate::perf::timer("vulkan.bucket.static_index_ns");
         self.static_props.update(
             &cull_entities,

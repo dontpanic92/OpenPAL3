@@ -1,3 +1,4 @@
+use super::allocator::DeviceAllocator;
 use std::{cell::Cell, error::Error, rc::Rc};
 
 use ash::vk;
@@ -35,7 +36,7 @@ impl ColorVisibilityTarget {
         instance: &Instance,
         physical_device: vk::PhysicalDevice,
         device: Rc<Device>,
-        allocator: &Rc<vk_mem::Allocator>,
+        allocator: &Rc<DeviceAllocator>,
         descriptors: &Rc<DescriptorManager>,
         format: vk::Format,
     ) -> Result<Self, Box<dyn Error>> {
@@ -93,7 +94,7 @@ impl ColorVisibilityTarget {
         ops: &[super::frame_plan_compiler::CompiledMainOp],
         frame: &DrawFrame,
         clear: &[vk::ClearValue],
-    ) {
+    ) -> ash::prelude::VkResult<()> {
         let viewport = pixel_viewport(viewport, ndc_center);
         for background_only in [true, false] {
             self.device.cmd_begin_render_pass(
@@ -155,7 +156,7 @@ impl ColorVisibilityTarget {
                             if !set_bound {
                                 let layout = self
                                     .pipelines
-                                    .create_pipeline_if_not_exist(first.material())
+                                    .create_pipeline_if_not_exist(first.material())?
                                     .pipeline_layout()
                                     .vk_pipeline_layout();
                                 self.device.cmd_set_viewport(command, viewport);
@@ -175,7 +176,7 @@ impl ColorVisibilityTarget {
                                 command,
                                 draws,
                                 frame,
-                            );
+                            )?;
                         }
                     }
                 }
@@ -203,6 +204,7 @@ impl ColorVisibilityTarget {
                 );
             }
         }
+        Ok(())
     }
 }
 

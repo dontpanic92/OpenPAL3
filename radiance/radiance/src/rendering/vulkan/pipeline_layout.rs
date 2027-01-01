@@ -9,14 +9,16 @@ pub struct PipelineLayout {
 }
 
 impl PipelineLayout {
-    pub fn new(device: Rc<Device>, descriptor_set_layouts: &[vk::DescriptorSetLayout]) -> Self {
-        let pipeline_layout =
-            Self::create_pipeline_layout(&device, descriptor_set_layouts).unwrap();
+    pub fn new(
+        device: Rc<Device>,
+        descriptor_set_layouts: &[vk::DescriptorSetLayout],
+    ) -> VkResult<Self> {
+        let pipeline_layout = Self::create_pipeline_layout(&device, descriptor_set_layouts)?;
 
-        Self {
+        Ok(Self {
             device,
             pipeline_layout,
-        }
+        })
     }
 
     pub fn vk_pipeline_layout(&self) -> vk::PipelineLayout {
