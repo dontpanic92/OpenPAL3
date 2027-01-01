@@ -44,7 +44,11 @@ pub struct GuiWidget {
     pub bar_image: i32,
     pub label_text: String,
     pub font_size: f32,
+    pub font_id: Option<u32>,
     pub font_color_normal: [f32; 4],
+    pub font_border_color: [f32; 4],
+    pub line_spacing: f32,
+    pub text_view: [Option<f32>; 4],
 }
 
 impl GuiWidget {
@@ -69,12 +73,16 @@ impl GuiWidget {
             bar_image: 0,
             label_text: String::new(),
             font_size: 16.0,
+            font_id: None,
             font_color_normal: [1.0, 1.0, 1.0, 1.0],
+            font_border_color: [0.0; 4],
+            line_spacing: 0.0,
+            text_view: [None; 4],
         }
     }
 }
 
-/// Declarative 1024×768 UI layout parsed from SWD5/SWDHC `GUI/*.txt` files.
+/// Declarative UI layout parsed from the SWD5 family's `GUI/*.txt` files.
 #[derive(Debug, Clone)]
 pub struct GuiLayout {
     pub widgets: Vec<GuiWidget>,
@@ -125,7 +133,22 @@ impl GuiLayout {
                 "barImage" => cur.bar_image = val.parse().unwrap_or(0),
                 "labelText" => cur.label_text = val.to_string(),
                 "fontSize" => cur.font_size = val.parse().unwrap_or(16.0),
-                "fontColorNormal" => cur.font_color_normal = parse_argb_hex(val),
+                "fontID" => cur.font_id = val.parse().ok(),
+                "fontColorNormal" | "fontNormalColor" => {
+                    cur.font_color_normal = parse_argb_hex(val)
+                }
+                "fontBorderColorNormal" => {
+                    cur.font_border_color = if val == "0" {
+                        [0.0; 4]
+                    } else {
+                        parse_argb_hex(val)
+                    };
+                }
+                "colspacing" => cur.line_spacing = val.parse().unwrap_or(0.0),
+                "viewLeft" => cur.text_view[0] = val.parse().ok(),
+                "viewTop" => cur.text_view[1] = val.parse().ok(),
+                "viewRight" => cur.text_view[2] = val.parse().ok(),
+                "viewBottom" => cur.text_view[3] = val.parse().ok(),
                 _ => {}
             }
         }
@@ -141,7 +164,7 @@ impl GuiLayout {
         self.widgets.get(idx)
     }
 
-    /// Resolve a widget's `[x, y, width, height]` in root 1024×768 space by
+    /// Resolve a widget's `[x, y, width, height]` in root design space by
     /// walking its `parent` chain up to `GuiRoot`.
     pub fn abs_rect(&self, name: &str) -> Option<[f32; 4]> {
         let w = self.get(name)?;
@@ -159,6 +182,18 @@ impl GuiLayout {
             depth += 1;
         }
         Some([x, y, w.width, w.height])
+    }
+
+    pub fn canvas_size(&self, name: &str) -> Option<[f32; 2]> {
+        let mut widget = self.get(name)?;
+        for _ in 0..32 {
+            if widget.parent == "GuiRoot" {
+                return (widget.width > 0.0 && widget.height > 0.0)
+                    .then_some([widget.width, widget.height]);
+            }
+            widget = self.get(&widget.parent)?;
+        }
+        None
     }
 
     pub fn is_effectively_visible(&self, name: &str) -> bool {
@@ -255,5 +290,29 @@ borderImagePress = 9717
 
         let root = layout.get("plnRoot").unwrap();
         assert!((root.color[3] - (0xf0 as f32 / 255.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn reads_text_styles_and_canvas_from_both_gui_schemas() {
+        let layout = GuiLayout::parse(
+            "[root]\nparent=GuiRoot\nwidth=800\nheight=600\n\
+             [panel]\nparent=root\nx=10\ny=20\n\
+             [memo]\nparent=panel\ntype=Memo\nx=4\ny=8\nwidth=200\nheight=100\n\
+             fontSize=20\nfontNormalColor=ffe8ebeb\nviewLeft=2\nviewBottom=98\ncolspacing=5\n\
+             [label]\nparent=root\ntype=Label\nfontID=4\nfontBorderColorNormal=ff000000\n",
+        );
+        assert_eq!(layout.canvas_size("memo"), Some([800.0, 600.0]));
+        assert_eq!(layout.abs_rect("memo"), Some([14.0, 28.0, 200.0, 100.0]));
+        let memo = layout.get("memo").unwrap();
+        assert_eq!(memo.font_size, 20.0);
+        assert_eq!(
+            memo.font_color_normal,
+            [232.0 / 255.0, 235.0 / 255.0, 235.0 / 255.0, 1.0]
+        );
+        assert_eq!(memo.text_view, [Some(2.0), None, None, Some(98.0)]);
+        assert_eq!(memo.line_spacing, 5.0);
+        let label = layout.get("label").unwrap();
+        assert_eq!(label.font_id, Some(4));
+        assert_eq!(label.font_border_color, [0.0, 0.0, 0.0, 1.0]);
     }
 }

@@ -128,7 +128,14 @@ pub fn create_lua_vm(
     def_func!(vm, bigmap_close);
     def_func!(vm, bigmap_getdest -> number);
 
+    if asset_loader.game() == crate::GameType::SWD5 {
+        def_func!(vm, set_role_face, role: number, face: number);
+        def_func!(vm, chang_camera_pos, x: number, y: number, z: number, time: number);
+        def_func!(vm, camera_return);
+    }
+
     if asset_loader.game() == crate::GameType::SWDCF {
+        def_func!(vm, storymsganypos, text: string, x: number, y: number);
         def_func!(vm, scene_music_off, fade: number);
         def_func!(vm, isopenmainmenu, allowed: number);
         def_func!(vm, resetkeypress);
@@ -233,6 +240,7 @@ pub const RESERVED_GLOBAL_NAMES: &[&str] = &[
     "play_sound",
     "storymsg",
     "storymsgpos",
+    "storymsganypos",
     "talkmsg",
     "missionmsg",
     "anykey",
@@ -247,6 +255,9 @@ pub const RESERVED_GLOBAL_NAMES: &[&str] = &[
     "chang_camera_view",
     "chang_camera_rot",
     "set_role_face_motion",
+    "set_role_face",
+    "chang_camera_pos",
+    "camera_return",
     "bigmap_open",
     "bigmap_close",
     "bigmap_getdest",

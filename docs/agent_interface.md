@@ -9024,9 +9024,9 @@ Differences from PAL4:
 The PAL5 (`yaobow --pal5` / `--pal5q`) and SWD5 (`yaobow --swd5` /
 `--swdhc` / `--swdcf`)
 binaries speak the same wire protocol, but both are early **single-script
-bootstrap** runtimes (one Lua VM, one hardcoded intro scene, no start
-menu / save-load / battle). Endpoints with no counterpart in those
-runtimes return HTTP 501
+bootstrap** runtimes. SWDHC and SWDCF have title menus, and the SWD5
+family implements field actors and save/load, but not combat. Endpoints
+with no counterpart in those runtimes return HTTP 501
 `{"error":{"kind":"not_implemented", …}}`, so external drivers can probe
 and fall back.
 
@@ -9061,7 +9061,7 @@ query from Y=30,000 in PAL5 and Y=20,000 in PAL5Q.
 The SWD5 column applies identically to `--swd5`, `--swdhc` and
 `--swdcf`: all three share one Lua game layer
 (`OpenSWD5Director` + `SWD5Context`) and therefore one dispatcher
-(`shared::openswd5::agent`). Only the asset loader differs.
+(`shared::openswd5::agent`). The title assets and some Lua host functions differ.
 
 | Endpoint                              | Status        | Notes |
 | ------------------------------------- | ------------- | ----- |
@@ -9080,10 +9080,10 @@ The SWD5 column applies identically to `--swd5`, `--swdhc` and
 | `POST /v1/script/eval`                | **SWD5 only** | Narrow host-function allow-list — see [SWD5 script eval](#swd5-script-eval) |
 | `POST /v1/player/teleport`            | **SWD5 only** | Reinterpreted as a **map change** — see [SWD5 teleport](#swd5-teleport) |
 | `POST /v1/save`, `/v1/load`           | **SWD5 only** | JSON save slots `1..=99`; restores game state and supported Lua scalar globals |
-| `POST /v1/menu/new_game`, `/v1/menu/exit` | **SWD5 only** | Starts the game / returns to the title menu |
-| `/v1/dialog/choose`, `/v1/world_map/choose` | **not_implemented** | No structured choice / world-map prompt |
-| `/v1/scene/triggers` / `fire_trigger` | **not_implemented** | SWD5 maps carry no EVF-equivalent trigger volumes; the Lua script drives all transitions |
-| `/v1/scene/objects`, `/v1/object/interact` | **not_implemented** | SWD5 has **no role/actor entities** (see below) |
+| `POST /v1/menu/new_game`, `/v1/menu/exit` | **SWD5 only** | Starts the game / returns to the title menu where the title has one |
+| `/v1/dialog/choose`, `/v1/world_map/choose` | **SWD5 only** | Selects an active choice or destination |
+| `/v1/scene/triggers` / `fire_trigger` | **SWD5 only** | Lists decoded `.fld` triggers and starts a named Lua event |
+| `/v1/scene/objects`, `/v1/object/interact` | **SWD5 only** | Lists loaded roles and dispatches their interaction scripts |
 | `/v1/script/trace/*`                  | **not_implemented** | No trace adapter for the Lua VM yet |
 
 For PAL5/PAL5Q shadow comparisons, the retail asset install's `[video] ShadowQuality=0`
@@ -9109,17 +9109,9 @@ occlusion fade is separate from projection selection. Yaobow does not yet
 replicate retail's region refresh cadence or separate static and moving
 casters into their retail passes.
 
-> **Why SWD5 has no role endpoints.** The SWD5-family game layer never
-> creates actor entities: `chang_role_map`, `set_motion`, `set_walks`
-> and `set_role_face_motion` are empty stubs in
-> `shared/src/openswd5/scripting.rs`, and `Swd5Scene` holds only the map
-> DFF plus a camera. There is consequently no player position to report
-> or teleport to and no NPC list to enumerate. These endpoints are
-> blocked on game-layer role loading, not on the agent surface.
-
 #### SWD5-family save UI
 
-SWD5, SWDHC and SWDCF share the native Rust system UI, including the
+SWDHC and SWDCF share the native Rust system UI, including the
 original talk/choice artwork. Title-menu Load and in-game System Save/Load
 browse 99 slots, three at a time: use Up/Down, the mouse wheel, or the
 scrollbar arrows/track. Enter/Space or a row click activates the selected
@@ -9132,6 +9124,65 @@ routes use the same persistence directly, without opening confirmation UI.
 Files are stored as `<save_dir>/<app_name>/Save/<slot>.json`, separately for
 each title. Saves restore supported Lua booleans, finite numbers and strings,
 not a suspended Lua coroutine.
+
+#### SWD5 opening
+
+Launch with `yaobow --swd5` and a build that enables `swd5` and `video-bink`.
+The installed base game uses `GUI/Start.txt` rather than `StartMenu.txt`,
+so Yaobow starts the retail script directly. The script plays `movie00.bik`
+and then runs `mainevent001` on map `14036`. Advance the narration, dialogue,
+and mission prompt with Space. After the mission prompt, the script returns
+the camera and movement controls to the player. SWD5 uses ATP face textures
+on the actor's body material, not SWDHC's separate face animation.
+
+For automation, poll `movie_playing` for the movie's start and end, then
+advance while `dialog.open` is true. `script_running` can be false between
+Lua coroutine resumes; it does not by itself indicate that the cutscene
+has finished. Check the end-of-cutscene mission prompt and verify that
+the player's position responds to movement afterward. The native SWD5
+title menu, map props, and collision parity are outside this opening support.
+
+#### SWD opening prompt text
+
+The retail SWD5 opening uses `GUI/MainTalk.txt`; SWDHC and SWDCF use
+`GUI/HUD.txt`. Yaobow reads the canvas, box art, label rectangles, colors,
+spacing, and memo insets from those files. In the legacy layout, `StoryMsg`
+uses the authored anchor and `StoryMsgPos` moves the label to the supplied
+coordinates. The HUD implementation centers the narration panel with a
+vertical lift for `StoryMsg`; `StoryMsgPos` docks it at the bottom center
+instead of using its two numeric arguments. SWDCF's `StoryMsgAnyPos` uses
+the supplied coordinates relative to the HUD canvas. These are command and
+layout behaviors, not opening-scene overrides.
+
+All three retail executables create GUI fonts through Windows GDI. Their
+GUI initialization requests `宋体` (SimSun); the font-creation code can
+retry with `細明體` / MingLiU. No font files were found loose or in the
+IMD/FMB pack indexes of the inspected Steam installations, nor in the
+executables' PE resources. SWD5 does ship static lettering textures for UI
+art. SWDCF's additional named PE resources are `LUA_MAIN` and `LUA_FIGHT`.
+Yaobow still uses its existing UI font, so glyph shapes and exact advances
+differ from Windows GDI.
+Sizing comes from authored `fontSize`, or the retail `fontID` table
+(`12, 16, 18, 20, 22`) for HUD labels that use it.
+
+Opening talk and narration, and the SWD5 mission memo, share a text
+parser. Mission IDs select one-based GLL records. `~[Crgb]` and `~[Brgb]`
+change the text and border colors:
+each channel is the square of its digit (`F` becomes 225, `G` becomes
+255). `~[R]` resets the style, `~[L]` starts a new line, and `~[[`
+prints `~[`. Unrecognized or incomplete escapes remain visible.
+Agent dialog snapshots contain plain text, including line breaks.
+Story illustrations and narration are drawn in the same layer, with the
+caption above the picture even when the script changes the image mid-story.
+The desktop UI font atlas includes box-drawing and geometric symbols used
+by the original text, such as U+2500 and U+25CB.
+The legacy SWD5 mission memo uses a separate retail mode tint, which this
+layer does not apply. Other native escape effects (such as icons and timing)
+and modern mission notices are outside this prompt layer.
+
+Reference entry points in the inspected builds: `StoryMsg` at
+`0x413870` / `0x416850` / `0x428e40` and color-channel conversion at
+`0x537a60` / `0x5a96a0` / `0x5c93a0` (SWD5 / SWDHC / SWDCF).
 
 #### SWDCF opening
 

@@ -309,8 +309,8 @@ pub(crate) fn create_pal4_actor_entity_from_dff_chunks(
             DffHooks::Pal4
         },
         &[
-            face.as_ref().map(|(index, _)| (*index, &face_draw)),
-            legs.as_ref().map(|(index, _)| (*index, &legs_draw)),
+            face.as_ref().map(|(index, _)| (*index, (0, &face_draw))),
+            legs.as_ref().map(|(index, _)| (*index, (0, &legs_draw))),
         ],
     );
     let bind = |marker: Option<(usize, String)>, draw: Cell<Option<DffMaterialDraw>>| {
@@ -331,7 +331,33 @@ pub(crate) struct Pal4ActorMaterialBindings {
     pub(crate) legs: Option<(String, DffMaterialDraw)>,
 }
 
-type AtomicMaterialCapture<'a> = Option<(usize, &'a Cell<Option<DffMaterialDraw>>)>;
+type MaterialCapture<'a> = (u16, &'a Cell<Option<DffMaterialDraw>>);
+type AtomicMaterialCapture<'a> = Option<(usize, MaterialCapture<'a>)>;
+
+#[cfg(feature = "swd5-runtime")]
+pub(crate) fn create_entity_with_material_draw(
+    component_factory: &Rc<dyn ComponentFactory>,
+    vfs: &MiniFs,
+    path: &Path,
+    name: String,
+    config: &DffLoaderConfig,
+    chunks: &[Clump],
+    slot: Option<(usize, u16)>,
+) -> (ComRc<IEntity>, Option<DffMaterialDraw>) {
+    let draw = Cell::new(None);
+    let entity = create_dff_entity(
+        component_factory,
+        vfs,
+        path,
+        name,
+        true,
+        config,
+        chunks,
+        DffHooks::None,
+        &[slot.map(|(atomic, material)| (atomic, (material, &draw)))],
+    );
+    (entity, draw.into_inner())
+}
 
 #[cfg(feature = "pal4")]
 fn pal4_face_atomic(chunks: &[Clump]) -> Option<(usize, String)> {
@@ -388,7 +414,7 @@ pub(crate) struct DffMaterialDraw {
 }
 
 impl DffMaterialDraw {
-    #[cfg(feature = "pal4")]
+    #[cfg(any(feature = "pal4", feature = "swd5-runtime"))]
     pub(crate) fn set_base_texture(&self, texture: Arc<TextureDef>) {
         let material = self.material.clone().with_texture(0, texture);
         if self.skinned {
@@ -1518,7 +1544,9 @@ fn load_clump(
             reflection.as_ref().filter(|_| !is_skinned),
             hooks.uses_pal4_ordinary_prop() && !is_skinned && !atomic.matfx_enabled(),
             hooks.uses_pal4_field_skin_lighting() && is_skinned && !atomic.matfx_enabled(),
-            captures().next().map(|_| &material_draw),
+            captures()
+                .next()
+                .map(|(_, (material, _))| (*material, &material_draw)),
         );
         if !is_skinned
             && !billboard
@@ -1540,7 +1568,7 @@ fn load_clump(
                 })));
         }
         if let Some(draw) = material_draw.into_inner() {
-            for (_, capture) in captures() {
+            for (_, (_, capture)) in captures() {
                 capture.set(Some(draw.clone()));
             }
         }
@@ -2013,7 +2041,7 @@ fn create_geometry(
     reflection: Option<&Pal4Reflection>,
     pal4_ordinary_prop: bool,
     _pal4_skin_lighting: bool,
-    face_draw: Option<&Cell<Option<DffMaterialDraw>>>,
+    face_draw: Option<MaterialCapture<'_>>,
 ) {
     if geometry.morph_targets.len() == 0 {
         return;
@@ -2590,7 +2618,7 @@ pub(crate) fn create_geometry_internal(
     gloss: Option<Pal5RigidGloss>,
     reflection: Option<GeometryReflection<'_>>,
     _pal4_lit_prop_flags: Option<fileformats::rwbs::FormatFlag>,
-    face_draw: Option<&Cell<Option<DffMaterialDraw>>>,
+    face_draw: Option<MaterialCapture<'_>>,
     draw_packets: Option<Vec<(u16, Vec<u32>)>>,
 ) {
     let bump = match reflection.as_ref() {
@@ -3156,10 +3184,10 @@ pub(crate) fn create_geometry_internal(
         .collect();
 
     let mut shared_tangents = None;
-    let face_slot = face_draw.and_then(|_| {
+    let face_slot = face_draw.and_then(|(material, _)| {
         material_to_indices
             .iter()
-            .position(|(index, batch)| *index == 0 && !batch.material.textures().is_empty())
+            .position(|(index, batch)| *index == material && !batch.material.textures().is_empty())
     });
     let section_materials = skin_info
         .as_ref()
@@ -3295,7 +3323,7 @@ pub(crate) fn create_geometry_internal(
         .collect();
 
     let bind_draw = |component: &ComRc<IComponent>, index, material: &MaterialDef, skinned| {
-        if let Some(draw) = face_draw {
+        if let Some((_, draw)) = face_draw {
             draw.set(Some(DffMaterialDraw {
                 component: component.clone(),
                 index,

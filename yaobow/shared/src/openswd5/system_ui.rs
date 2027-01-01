@@ -8,6 +8,7 @@ use crate::GameType;
 
 use super::{
     asset_loader::AssetLoader,
+    prompt_text::{StoryPosition, draw_label, story_offset},
     save::{SWD5_SAVE_SLOT_COUNT, SaveSlotSummary, list_slots},
 };
 
@@ -169,6 +170,7 @@ pub struct Swd5SystemUi {
     start_layout: Option<GuiLayout>,
     swdcf_opening_layout: Option<GuiLayout>,
     hud_layout: Option<GuiLayout>,
+    legacy_prompt_layout: Option<GuiLayout>,
     main_bg_layout: Option<GuiLayout>,
     main_layout: Option<GuiLayout>,
     system_layout: Option<GuiLayout>,
@@ -326,6 +328,20 @@ impl Swd5SystemUi {
             None
         };
         let hud_layout = asset_loader.load_gui_layout("HUD.txt").ok();
+        let legacy_prompt_layout = if hud_layout
+            .as_ref()
+            .is_some_and(|layout| layout.get("plnMainTalk").is_some())
+        {
+            None
+        } else {
+            match asset_loader.load_gui_layout("MainTalk.txt") {
+                Ok(layout) => Some(layout),
+                Err(error) => {
+                    log::warn!("Failed to load SWD prompt layout: {error:#}");
+                    None
+                }
+            }
+        };
         let main_bg_layout = asset_loader.load_gui_layout("MainUIBackground.txt").ok();
         let main_layout = asset_loader.load_gui_layout("GuiMain.txt").ok();
         let system_layout = asset_loader.load_gui_layout("GuiSystem.txt").ok();
@@ -345,6 +361,7 @@ impl Swd5SystemUi {
             start_layout,
             swdcf_opening_layout,
             hud_layout,
+            legacy_prompt_layout,
             main_bg_layout,
             main_layout,
             system_layout,
@@ -1261,87 +1278,108 @@ impl Swd5SystemUi {
         }
     }
 
-    /// Render the native SWDHC dialogue box (`HUD.txt` `plnMainTalk`).
-    /// Returns `true` if drawn using the native layout, `false` to let the
-    /// caller draw its fallback box.
-    pub fn draw_talk_box(
+    pub(super) fn draw_talk_box(
         &mut self,
         ui: &Ui,
         asset_loader: &AssetLoader,
         speaker: &str,
         text: &str,
     ) -> bool {
-        let Some(layout) = self.hud_layout.clone() else {
-            return false;
-        };
-        let Some(panel_r) = layout.abs_rect("plnMainTalk") else {
-            return false;
-        };
-
-        let (origin, box_size) = calc_43_box(ui);
-        let sx = box_size[0] / 1024.0;
-        let sy = box_size[1] / 768.0;
-
-        let pad = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
-        let border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
-
-        ui.window("talk_msg")
-            .position(
-                [origin[0] + panel_r[0] * sx, origin[1] + panel_r[1] * sy],
-                imgui::Condition::Always,
+        let (layout, [panel, name, body, next]) = if let Some(layout) = &self.legacy_prompt_layout {
+            (
+                Some(layout),
+                [
+                    "plnTalkMain",
+                    "lbTalkMainName",
+                    "lbTalkMain",
+                    "lbCgMainPage",
+                ],
             )
-            .size([panel_r[2] * sx, panel_r[3] * sy], imgui::Condition::Always)
-            .movable(false)
-            .resizable(false)
-            .collapsible(false)
-            .title_bar(false)
-            .draw_background(false)
-            .scroll_bar(false)
-            .scrollable(false)
-            .build(|| {
-                if let Some(w) = layout.get("plnMainTalk") {
-                    if let Some(sp) =
-                        Self::get_sprite(&mut self.sprites, asset_loader, w.image_normal)
-                    {
-                        ui.set_cursor_pos([0.0, 0.0]);
-                        Image::new(sp.imgui_texture_id(), [panel_r[2] * sx, panel_r[3] * sy])
-                            .build(ui);
-                    }
-                }
+        } else {
+            (
+                self.hud_layout.as_ref(),
+                [
+                    "plnMainTalk",
+                    "lblMainTalk_Name",
+                    "lblMainTalk_Text",
+                    "picMainTalk_Next",
+                ],
+            )
+        };
+        layout.is_some_and(|layout| {
+            draw_prompt_layer(
+                ui,
+                &mut self.sprites,
+                asset_loader,
+                layout,
+                PromptLayer {
+                    id: "talk_msg",
+                    offset: [0.0; 2],
+                    nodes: &[
+                        (panel, None),
+                        (name, Some(speaker)),
+                        (body, Some(text)),
+                        (next, None),
+                    ],
+                },
+            )
+        })
+    }
 
-                if !speaker.is_empty() {
-                    if let Some(nr) = layout.get("lblMainTalk_Name") {
-                        ui.set_cursor_pos([(nr.x + 18.0) * sx, (nr.y + 6.0) * sy]);
-                        let col =
-                            ui.push_style_color(imgui::StyleColor::Text, [1.0, 0.90, 0.52, 1.0]);
-                        ui.text(speaker);
-                        col.pop();
-                    }
-                }
+    pub(super) fn draw_story_box(
+        &mut self,
+        ui: &Ui,
+        draw: &imgui::DrawListMut<'_>,
+        asset_loader: &AssetLoader,
+        text: &str,
+        position: StoryPosition,
+    ) {
+        let (layout, panel, body, legacy) = if let Some(layout) = &self.legacy_prompt_layout {
+            (layout, "lbTalkStory", "lbTalkStory", true)
+        } else if let Some(layout) = &self.hud_layout {
+            (layout, "plnStoryTalk", "lblStoryTalk_Text", false)
+        } else {
+            return;
+        };
+        let (Some(panel_rect), Some(canvas)) = (layout.abs_rect(panel), layout.canvas_size(panel))
+        else {
+            return;
+        };
+        paint_prompt_nodes(
+            ui,
+            draw,
+            &mut self.sprites,
+            asset_loader,
+            layout,
+            canvas,
+            story_offset(panel_rect, canvas, legacy, position),
+            &[(body, Some(text))],
+        );
+    }
 
-                if let Some(tr) = layout.get("lblMainTalk_Text") {
-                    ui.set_cursor_pos([tr.x * sx, tr.y * sy]);
-                    let _wrap = ui.push_text_wrap_pos_with_pos((tr.x + tr.width) * sx);
-                    let col = ui.push_style_color(imgui::StyleColor::Text, [0.97, 0.96, 0.92, 1.0]);
-                    ui.text_wrapped(text);
-                    col.pop();
-                }
-
-                if let Some(nxt) = layout.get("picMainTalk_Next") {
-                    if let Some(sp) =
-                        Self::get_sprite(&mut self.sprites, asset_loader, nxt.image_normal)
-                    {
-                        let bob = (self.anim_time * 5.0).sin() * 3.0;
-                        ui.set_cursor_pos([nxt.x * sx, (nxt.y + bob) * sy]);
-                        Image::new(sp.imgui_texture_id(), [nxt.width * sx, nxt.height * sy])
-                            .build(ui);
-                    }
-                }
-            });
-
-        border.pop();
-        pad.pop();
-        true
+    pub(super) fn draw_mission_box(
+        &mut self,
+        ui: &Ui,
+        asset_loader: &AssetLoader,
+        text: &str,
+    ) -> bool {
+        self.legacy_prompt_layout.as_ref().is_some_and(|layout| {
+            draw_prompt_layer(
+                ui,
+                &mut self.sprites,
+                asset_loader,
+                layout,
+                PromptLayer {
+                    id: "mission_msg",
+                    offset: [0.0; 2],
+                    nodes: &[
+                        ("plnMission", None),
+                        ("lbMission", None),
+                        ("meoMission", Some(text)),
+                    ],
+                },
+            )
+        })
     }
 
     /// Render the native SWDHC choice dialog (`HUD.txt` `plnSelection`).
@@ -2073,6 +2111,90 @@ fn draw_native_load_panel(
     .0 && interactive;
 
     (closed, requested_slot)
+}
+
+struct PromptLayer<'a> {
+    id: &'a str,
+    offset: [f32; 2],
+    nodes: &'a [(&'a str, Option<&'a str>)],
+}
+
+fn draw_prompt_layer(
+    ui: &Ui,
+    sprites: &mut HashMap<i32, Option<Sprite>>,
+    asset_loader: &AssetLoader,
+    layout: &GuiLayout,
+    layer: PromptLayer<'_>,
+) -> bool {
+    let Some((first, _)) = layer.nodes.first() else {
+        return false;
+    };
+    let Some(canvas) = layout.canvas_size(first) else {
+        return false;
+    };
+    let (origin, size) = calc_43_box(ui);
+    ui.window(layer.id)
+        .position(origin, imgui::Condition::Always)
+        .size(size, imgui::Condition::Always)
+        .flags(
+            imgui::WindowFlags::NO_DECORATION
+                | imgui::WindowFlags::NO_INPUTS
+                | imgui::WindowFlags::NO_BACKGROUND
+                | imgui::WindowFlags::NO_SAVED_SETTINGS
+                | imgui::WindowFlags::NO_MOVE
+                | imgui::WindowFlags::NO_FOCUS_ON_APPEARING,
+        )
+        .build(|| {
+            paint_prompt_nodes(
+                ui,
+                &ui.get_window_draw_list(),
+                sprites,
+                asset_loader,
+                layout,
+                canvas,
+                layer.offset,
+                layer.nodes,
+            );
+        });
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_prompt_nodes(
+    ui: &Ui,
+    draw: &imgui::DrawListMut<'_>,
+    sprites: &mut HashMap<i32, Option<Sprite>>,
+    asset_loader: &AssetLoader,
+    layout: &GuiLayout,
+    canvas: [f32; 2],
+    offset: [f32; 2],
+    nodes: &[(&str, Option<&str>)],
+) {
+    let (origin, size) = calc_43_box(ui);
+    let [sx, sy] = [size[0] / canvas[0], size[1] / canvas[1]];
+    for &(name, override_text) in nodes {
+        let (Some(widget), Some([x, y, w, h])) = (layout.get(name), layout.abs_rect(name)) else {
+            continue;
+        };
+        let rect @ [x, y, w, h] = [
+            origin[0] + (x + offset[0]) * sx,
+            origin[1] + (y + offset[1]) * sy,
+            w * sx,
+            h * sy,
+        ];
+        if widget.image_normal > 0 {
+            if let Some(sprite) =
+                Swd5SystemUi::get_sprite(sprites, asset_loader, widget.image_normal)
+            {
+                draw.add_image(sprite.imgui_texture_id(), [x, y], [x + w, y + h])
+                    .build();
+            }
+        }
+        let text = override_text.unwrap_or(&widget.label_text);
+        if !text.is_empty() {
+            draw_label(ui, draw, widget, rect, sy, text);
+        }
+    }
 }
 
 fn draw_sprite_at(

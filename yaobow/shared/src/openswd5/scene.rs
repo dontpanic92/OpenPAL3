@@ -12,7 +12,7 @@ use radiance::{
 };
 
 use super::asset_loader::AssetLoader;
-use crate::GameType;
+use crate::{GameType, loaders::dff::DffMaterialDraw};
 
 const SWDHC_HEAD_BONE_ID: u32 = 5400;
 pub const SWDHC_MOTION_IDLE: i32 = 100;
@@ -39,6 +39,7 @@ pub struct Swd5Role {
     pub motion_looping: bool,
     pub current_motion_id: Option<i32>,
     pub current_face_motion_id: Option<i32>,
+    face_material: Option<DffMaterialDraw>,
 }
 
 #[derive(Debug, Clone)]
@@ -155,6 +156,12 @@ enum CameraAnim {
         elapsed: f32,
         duration: f32,
     },
+    PositionLerp {
+        start: Vec3,
+        target: Vec3,
+        elapsed: f32,
+        duration: f32,
+    },
     Rotate {
         target_dx: f32,
         target_dy: f32,
@@ -200,7 +207,11 @@ impl Swd5Scene {
             }
         }
 
-        Ok(Self {
+        Ok(Self::new(scene, fld.triggers, walkmesh))
+    }
+
+    fn new(scene: ComRc<IScene>, triggers: Vec<FldTrigger>, walkmesh: Option<MskFile>) -> Self {
+        Self {
             scene,
             camera_look_at: Vec3::new(0., 0., 0.),
             camera_position: Vec3::new(0., 0., 0.),
@@ -210,9 +221,9 @@ impl Swd5Scene {
             camera_anim: None,
             roles: HashMap::new(),
             traps: HashMap::new(),
-            triggers: fld.triggers,
+            triggers,
             walkmesh,
-        })
+        }
     }
 
     pub fn ground_y(&self, x: f32, z: f32, ref_y: Option<f32>) -> Option<f32> {
@@ -322,7 +333,10 @@ impl Swd5Scene {
         for (role_id, motion_id) in motion_transitions {
             self.set_role_locomotion_motion(asset_loader, role_id, motion_id);
         }
+        self.update_camera(delta_sec);
+    }
 
+    fn update_camera(&mut self, delta_sec: f32) {
         let anim = match self.camera_anim.take() {
             Some(a) => a,
             None => return,
@@ -347,6 +361,25 @@ impl Swd5Scene {
                 self.set_camera_delta(dx, dy, dis);
                 if t < 1. {
                     self.camera_anim = Some(CameraAnim::ViewLerp {
+                        start,
+                        target,
+                        elapsed,
+                        duration,
+                    });
+                }
+            }
+            CameraAnim::PositionLerp {
+                start,
+                target,
+                mut elapsed,
+                duration,
+            } => {
+                elapsed += delta_sec;
+                let t = (elapsed / duration).clamp(0., 1.);
+                let eye = Vec3::lerp(&start, &target, t);
+                self.set_camera_pos(eye.x, eye.y, eye.z);
+                if t < 1. {
+                    self.camera_anim = Some(CameraAnim::PositionLerp {
                         start,
                         target,
                         elapsed,
@@ -386,6 +419,9 @@ impl Swd5Scene {
                 CameraAnim::ViewLerp { target, .. } => {
                     self.set_camera_delta(target[0], target[1], target[2]);
                 }
+                CameraAnim::PositionLerp { target, .. } => {
+                    self.set_camera_pos(target.x, target.y, target.z);
+                }
                 CameraAnim::Rotate {
                     target_dx,
                     target_dy,
@@ -410,6 +446,24 @@ impl Swd5Scene {
                 duration: time,
             });
         }
+    }
+
+    pub fn start_camera_position(&mut self, target: Vec3, duration: f32) {
+        if duration <= 0. {
+            self.camera_anim = None;
+            self.set_camera_pos(target.x, target.y, target.z);
+        } else {
+            self.camera_anim = Some(CameraAnim::PositionLerp {
+                start: self.camera_position,
+                target,
+                elapsed: 0.,
+                duration,
+            });
+        }
+    }
+
+    pub fn camera_orbit(&self) -> (f32, f32, f32) {
+        (self.camera_dx, self.camera_dy, self.camera_dis)
     }
 
     pub fn start_camera_rot(&mut self, target_dx: f32, target_dy: f32, speed: f32) {
@@ -479,7 +533,7 @@ impl Swd5Scene {
         }
 
         match asset_loader.load_role_dff(role_id) {
-            Ok(entity) => {
+            Ok((entity, face_material)) => {
                 let armature = find_armature(&entity);
                 let head_bone = armature
                     .as_ref()
@@ -527,6 +581,7 @@ impl Swd5Scene {
                     motion_looping: true,
                     current_motion_id: None,
                     current_face_motion_id: None,
+                    face_material,
                 };
                 role.apply_transform();
                 role.sync_face_to_head_bone();
@@ -687,6 +742,21 @@ impl Swd5Scene {
         motion_id: i32,
     ) {
         self.try_set_role_face_motion(asset_loader, role_id, motion_id, true);
+    }
+
+    pub fn set_role_face(
+        &mut self,
+        asset_loader: &AssetLoader,
+        role_id: i32,
+        face_id: i32,
+    ) -> anyhow::Result<()> {
+        let material = self
+            .roles
+            .get(&role_id)
+            .and_then(|role| role.face_material.as_ref())
+            .ok_or_else(|| anyhow::anyhow!("Role {role_id} has no face material"))?;
+        material.set_base_texture(asset_loader.load_role_face_texture(face_id)?);
+        Ok(())
     }
 
     pub fn is_role_motion_playing(&self, role_id: i32) -> bool {
@@ -903,6 +973,25 @@ fn move_toward(current: f32, target: f32, max_delta: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_position_tween_keeps_the_look_at_target_and_finishes() {
+        let mut scene = Swd5Scene::new(radiance::scene::CoreScene::create(), vec![], None);
+        scene.set_camera_lookat(0., 1., 0.);
+        scene.set_camera_pos(0., 2., 4.);
+        let target = Vec3::new(8., 4., 4.);
+        scene.start_camera_position(target, 0.1);
+
+        assert!(scene.is_camera_running());
+        scene.update_camera(0.05);
+        assert!(Vec3::sub(&scene.camera_position, &Vec3::new(4., 3., 4.)).norm() < 1e-4);
+        assert!(Vec3::sub(&scene.camera_look_at, &Vec3::new(0., 1., 0.)).norm() < 1e-4);
+        assert!(scene.is_camera_running());
+
+        scene.update_camera(0.05);
+        assert!(Vec3::sub(&scene.camera_position, &target).norm() < 1e-4);
+        assert!(!scene.is_camera_running());
+    }
 
     #[test]
     fn yaw_deg_to_faces_cardinal_directions() {

@@ -4,6 +4,7 @@ use std::{
     io::{BufReader, Cursor, Read},
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
 };
 
 use anyhow::Context;
@@ -28,7 +29,7 @@ use radiance::{
     comdef::{IEntity, IEntityExt, IScene},
     components::mesh::skinned_mesh::AnimKeyFrame,
     math::Vec3,
-    rendering::{ComponentFactory, Sprite},
+    rendering::{ComponentFactory, ResolvedTexture, Sprite, TextureDef, TextureStore},
     scene::CoreScene,
     utils::SeekRead,
 };
@@ -36,9 +37,12 @@ use radiance::{
 use crate::{
     GameType,
     loaders::{
-        Swd5TextureResolver,
+        Swd5TextureResolver, TextureResolver,
         anm::load_anm,
-        dff::{DffLoaderConfig, create_entity_from_dff_chunks},
+        dff::{
+            DffLoaderConfig, DffMaterialDraw, create_entity_from_dff_chunks,
+            create_entity_with_material_draw,
+        },
     },
 };
 
@@ -129,7 +133,7 @@ impl AssetLoader {
         Ok(content)
     }
 
-    fn load_swd_dff(&self, path: &str, name: String) -> anyhow::Result<ComRc<IEntity>> {
+    fn read_swd_dff(&self, path: &str) -> anyhow::Result<Vec<Clump>> {
         let mut data = vec![];
         self.vfs
             .open(path)
@@ -138,6 +142,10 @@ impl AssetLoader {
             .with_context(|| format!("reading DFF {path}"))?;
         let mut chunks = read_dff(&data).with_context(|| format!("parsing DFF {path}"))?;
         filter_swd_helper_atomics(&mut chunks);
+        Ok(chunks)
+    }
+
+    fn load_swd_dff(&self, path: &str, name: String) -> anyhow::Result<ComRc<IEntity>> {
         Ok(create_entity_from_dff_chunks(
             &self.component_factory,
             &self.vfs,
@@ -145,7 +153,7 @@ impl AssetLoader {
             name,
             true,
             &DffLoaderConfig::new(&self.texture_resolver),
-            chunks,
+            self.read_swd_dff(path)?,
         ))
     }
 
@@ -180,17 +188,15 @@ impl AssetLoader {
     }
 
     pub fn load_mission_text(&self, mission_id: i32) -> Option<String> {
-        if mission_id < 0 {
-            return None;
-        }
-        let raw = self.missions.as_ref()?.record(mission_id as usize)?;
+        let index = u16::try_from(mission_id).ok()?.checked_sub(1)?;
+        let raw = self.missions.as_ref()?.record(usize::from(index))?;
         if raw.is_empty() {
             return None;
         }
         Some(decode_gll_string(raw))
     }
 
-    fn load_atp_dff(&self, entry: &AtpEntry, name: String) -> anyhow::Result<ComRc<IEntity>> {
+    fn atp_dff_path(&self, entry: &AtpEntry, name: &str) -> anyhow::Result<String> {
         let d41 = match entry.data4.as_ref() {
             Some(AtpEntryData4::Data1(d41)) => d41,
             _ => anyhow::bail!("{name} does not have a Data1 model payload"),
@@ -202,15 +208,82 @@ impl AssetLoader {
             .ok_or_else(|| anyhow::anyhow!("{name} has no model path"))?
             .to_string();
 
-        let vfs_path = self.resolve_model_path(&raw_path)?;
-        self.load_swd_dff(&vfs_path, name)
+        self.resolve_model_path(&raw_path)
     }
 
-    pub fn load_role_dff(&self, role_id: i32) -> anyhow::Result<ComRc<IEntity>> {
+    fn load_atp_dff(&self, entry: &AtpEntry, name: String) -> anyhow::Result<ComRc<IEntity>> {
+        let path = self.atp_dff_path(entry, &name)?;
+        self.load_swd_dff(&path, name)
+    }
+
+    pub(super) fn load_role_dff(
+        &self,
+        role_id: i32,
+    ) -> anyhow::Result<(ComRc<IEntity>, Option<DffMaterialDraw>)> {
         let entry = self
             .atp_entry(role_id)
             .ok_or_else(|| anyhow::anyhow!("No ATP entry for role {role_id}"))?;
-        self.load_atp_dff(entry, format!("role_{role_id}"))
+        let name = format!("role_{role_id}");
+        let path = self.atp_dff_path(entry, &name)?;
+        if self.game != GameType::SWD5 {
+            return self.load_swd_dff(&path, name).map(|entity| (entity, None));
+        }
+        let chunks = self.read_swd_dff(&path)?;
+        let model_path = Path::new(&path);
+        let face_slot = model_path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| swd5_face_slot(chunks.first()?, stem));
+        Ok(create_entity_with_material_draw(
+            &self.component_factory,
+            &self.vfs,
+            model_path,
+            name,
+            &DffLoaderConfig::new(&self.texture_resolver),
+            &chunks,
+            face_slot,
+        ))
+    }
+
+    pub(super) fn load_role_face_texture(&self, face_id: i32) -> anyhow::Result<Arc<TextureDef>> {
+        let Some(AtpEntryData4::Data5(face)) = self
+            .atp_entry(face_id)
+            .and_then(|entry| entry.data4.as_ref())
+        else {
+            anyhow::bail!("No ATP texture record for face {face_id}");
+        };
+        let Some([frame]) = face.unknown3.as_deref() else {
+            anyhow::bail!("Face {face_id} is not a single texture frame");
+        };
+        anyhow::ensure!(
+            frame.dword[1..] == [0, 0] && frame.float == [1., 1.],
+            "Face {face_id} does not cover its full texture"
+        );
+        let path = face
+            .unknown9
+            .as_ref()
+            .and_then(|paths| paths.get(frame.dword[0] as usize))
+            .with_context(|| format!("Face {face_id} has no texture path"))?
+            .path
+            .to_string();
+        let name = extract_file_name(&path)
+            .and_then(|name| Path::new(name).file_stem())
+            .and_then(|name| name.to_str())
+            .with_context(|| format!("Invalid face texture path {path}"))?
+            .to_ascii_lowercase();
+
+        TextureStore::get_or_try_resolve(&format!("swd5-face/{name}"), false, || {
+            let image = self
+                .texture_resolver
+                .resolve_texture(&self.vfs, Path::new(""), &name)
+                .and_then(|bytes| self.texture_resolver.decode_texture(bytes))
+                .with_context(|| format!("Loading face {face_id} texture {name}"))?;
+            Ok(ResolvedTexture::Asset {
+                name,
+                image,
+                cacheable: true,
+            })
+        })
     }
 
     pub fn load_role_hair_dff(&self, role_id: i32) -> Option<ComRc<IEntity>> {
@@ -575,6 +648,24 @@ impl AssetLoader {
     }
 }
 
+fn swd5_face_slot(clump: &Clump, stem: &str) -> Option<(usize, u16)> {
+    let default_face = format!("{stem}f001");
+    clump.atomics.iter().enumerate().find_map(|(atomic, draw)| {
+        let material = clump
+            .geometries
+            .get(draw.geometry as usize)?
+            .materials
+            .iter()
+            .position(|material| {
+                material
+                    .texture
+                    .as_ref()
+                    .is_some_and(|texture| texture.name.eq_ignore_ascii_case(&default_face))
+            })?;
+        Some((atomic, material.try_into().ok()?))
+    })
+}
+
 /// Strip non-renderable SWD5/SWDHC helper atomics from parsed RenderWare clumps.
 ///
 /// Matches `SwdHC.exe` (`0x57c542` for object clumps, `0x59247c` for scene
@@ -653,30 +744,11 @@ fn decode_gll_string(raw: &[u8]) -> String {
         .or_else(|| raw.strip_suffix(&[0xFF, 0xFF]))
         .unwrap_or(raw);
     let (cow, had_errors) = encoding_rs::BIG5.decode_without_bom_handling(trimmed);
-    let decoded = if had_errors {
+    if had_errors {
         cow.replace('\u{FFFD}', "")
     } else {
         cow.into_owned()
-    };
-    strip_swd_tags(&decoded)
-}
-
-/// Strip inline SWD5/SWDHC markup tags such as `~[CF00]` (color) and `~[R]` (reset).
-pub(crate) fn strip_swd_tags(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(idx) = rest.find("~[") {
-        out.push_str(&rest[..idx]);
-        let after = &rest[idx + 2..];
-        if let Some(close) = after.find(']') {
-            rest = &after[close + 1..];
-        } else {
-            out.push_str(&rest[idx..]);
-            return out;
-        }
     }
-    out.push_str(rest);
-    out
 }
 
 #[cfg(test)]
@@ -684,13 +756,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strip_swd_tags_removes_color_and_reset_markup() {
-        assert_eq!(
-            strip_swd_tags("將任務告知：~[CF00]游兆~[R]、~[CF00]徒維~[R]"),
-            "將任務告知：游兆、徒維"
-        );
-        assert_eq!(strip_swd_tags("plain text"), "plain text");
-        assert_eq!(strip_swd_tags("unclosed ~[CF00 tag"), "unclosed ~[CF00 tag");
+    #[ignore = "requires original SWD5 assets; set SWD5_ASSET_ROOT"]
+    fn stock_swd5_opening_face_uses_the_second_body_material() {
+        let root = std::env::var("SWD5_ASSET_ROOT").unwrap();
+        let vfs = packfs::init_virtual_fs(root, None);
+        let bytes = vfs.read_to_end("/Model/Model/ch0001.dff").unwrap();
+        let chunks = read_dff(&bytes).unwrap();
+        assert_eq!(swd5_face_slot(&chunks[0], "CH0001"), Some((0, 1)));
     }
 
     #[test]
@@ -731,11 +803,11 @@ mod tests {
     }
 
     #[test]
-    fn decode_gll_string_strips_trailer_and_tags() {
+    fn decode_gll_string_strips_trailer_but_preserves_markup() {
         let (cow, _, had_errors) = encoding_rs::BIG5.encode("~[CF00]橫艾~[R]");
         assert!(!had_errors);
         let mut raw = cow.into_owned();
         raw.extend_from_slice(&[b'%', b'Q', 0xFF, 0xFF]);
-        assert_eq!(decode_gll_string(&raw), "橫艾");
+        assert_eq!(decode_gll_string(&raw), "~[CF00]橫艾~[R]");
     }
 }

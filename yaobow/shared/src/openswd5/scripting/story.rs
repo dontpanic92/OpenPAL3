@@ -64,7 +64,7 @@ impl StoryPresentation {
         }
     }
 
-    pub(super) fn paint(&self, ui: &imgui::Ui) {
+    pub(super) fn paint(&self, ui: &imgui::Ui, draw: &DrawListMut<'_>) {
         let Some(backdrop) = &self.backdrop else {
             return;
         };
@@ -72,38 +72,26 @@ impl StoryPresentation {
         let end = [origin[0] + size[0], origin[1] + size[1]];
         let scale = size[0] / STORY_WIDTH;
         let display = ui.io().display_size;
-        let padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
-        ui.window("swdcf_story")
-            .position([0., 0.], imgui::Condition::Always)
-            .size(display, imgui::Condition::Always)
-            .no_decoration()
-            .no_inputs()
-            .draw_background(false)
-            .bring_to_front_on_focus(false)
-            .build(|| {
-                let draw = ui.get_window_draw_list();
-                draw.add_rect([0., 0.], display, [0., 0., 0., 1.])
-                    .filled(true)
-                    .build();
-                draw.with_clip_rect(origin, end, || {
-                    paint_picture(&draw, backdrop, origin, end, 1.);
-                    if let (Some(next), Some(fade)) = (&self.next_backdrop, &self.backdrop_fade) {
-                        paint_picture(&draw, next, origin, end, fade.value());
-                    }
-                    for picture in &self.pictures {
-                        let min = [
-                            origin[0] + picture.position[0] * scale,
-                            origin[1] + picture.position[1] * scale,
-                        ];
-                        let max = [
-                            min[0] + picture.sprite.width() as f32 * scale,
-                            min[1] + picture.sprite.height() as f32 * scale,
-                        ];
-                        paint_picture(&draw, &picture.sprite, min, max, picture.alpha);
-                    }
-                });
-            });
-        padding.pop();
+        draw.add_rect([0., 0.], display, [0., 0., 0., 1.])
+            .filled(true)
+            .build();
+        draw.with_clip_rect(origin, end, || {
+            paint_picture(draw, backdrop, origin, end, 1.);
+            if let (Some(next), Some(fade)) = (&self.next_backdrop, &self.backdrop_fade) {
+                paint_picture(draw, next, origin, end, fade.value());
+            }
+            for picture in &self.pictures {
+                let min = [
+                    origin[0] + picture.position[0] * scale,
+                    origin[1] + picture.position[1] * scale,
+                ];
+                let max = [
+                    min[0] + picture.sprite.width() as f32 * scale,
+                    min[1] + picture.sprite.height() as f32 * scale,
+                ];
+                paint_picture(draw, &picture.sprite, min, max, picture.alpha);
+            }
+        });
     }
 }
 

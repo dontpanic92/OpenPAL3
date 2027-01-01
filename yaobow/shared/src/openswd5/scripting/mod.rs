@@ -653,16 +653,22 @@ impl SWD5Context {
         }
 
         if let Some(talk) = self.talk_msg.as_ref() {
-            return Some((talk.name.clone(), talk.text.clone()));
+            return Some((
+                super::prompt_text::plain_text(&talk.name),
+                super::prompt_text::plain_text(&talk.text),
+            ));
         }
 
         if let Some(mission) = self.mission_msg.as_ref() {
-            return Some(("Mission".to_string(), mission.clone()));
+            return Some((
+                "Mission".to_string(),
+                super::prompt_text::plain_text(mission),
+            ));
         }
 
         self.story_msg
             .as_ref()
-            .map(|story| (String::new(), story.text.clone()))
+            .map(|story| (String::new(), super::prompt_text::plain_text(&story.text)))
     }
 
     pub fn dialog_choices(&self) -> Vec<String> {
@@ -890,11 +896,8 @@ impl SWD5Context {
             self.actdrop.draw(self.ui.ui());
         }
 
-        self.update_story_pic();
         self.story_presentation.update(delta_sec);
-        self.story_presentation.paint(self.ui.ui());
-        self.update_intro_pic();
-        self.update_storymsg();
+        self.update_story_layer();
         self.update_talkmsg();
         self.update_missionmsg();
         self.update_selectmsg();

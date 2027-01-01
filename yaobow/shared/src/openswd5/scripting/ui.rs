@@ -3,6 +3,7 @@ use std::os::raw::c_char;
 use imgui::Image;
 use radiance::{audio::AudioSourceState, input::Key, rendering::Sprite};
 
+use super::super::prompt_text::{StoryPosition, plain_text};
 use super::SWD5Context;
 
 impl SWD5Context {
@@ -33,25 +34,63 @@ impl SWD5Context {
         bg.pop();
     }
 
-    pub(super) fn update_storymsg(&mut self) {
+    pub(super) fn update_story_layer(&mut self) {
         if !self.script_owns_dialog_dismissal() && self.anykey_down() {
             self.story_msg = None;
+            self.intro_pic = None;
         }
 
-        let ui = self.ui.ui();
-        if let Some(story_msg) = &self.story_msg {
-            ui.window("story_msg")
-                .position(story_msg.position, imgui::Condition::Always)
-                .size([-1., -1.], imgui::Condition::Always)
-                .movable(false)
-                .resizable(false)
-                .collapsible(false)
-                .title_bar(false)
-                .draw_background(false)
-                .build(|| {
-                    ui.text(story_msg.text.as_str());
-                });
+        if self.story_pic.is_none()
+            && !self.story_presentation.active()
+            && self.intro_pic.is_none()
+            && self.story_msg.is_none()
+        {
+            return;
         }
+        let ui = self.ui.ui();
+        let padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
+        // A picture that appears mid-narration must not reorder the prompt.
+        ui.window("swd_story")
+            .position([0., 0.], imgui::Condition::Always)
+            .size(ui.io().display_size, imgui::Condition::Always)
+            .no_decoration()
+            .no_inputs()
+            .draw_background(false)
+            .save_settings(false)
+            .build(|| {
+                let draw = ui.get_window_draw_list();
+                let ([x, y], [w, h]) = calc_43_box(ui);
+                if let Some(sprite) = &self.story_pic {
+                    draw.add_image(sprite.imgui_texture_id(), [x, y], [x + w, y + h])
+                        .build();
+                }
+                self.story_presentation.paint(ui, &draw);
+                if let Some(intro_pic) = &self.intro_pic {
+                    let scale = w / 960.;
+                    let min = [
+                        x + intro_pic.position[0] * scale,
+                        y + intro_pic.position[1] * scale,
+                    ];
+                    let max = [
+                        min[0] + intro_pic.sprite.width() as f32 * scale,
+                        min[1] + intro_pic.sprite.height() as f32 * scale,
+                    ];
+                    draw.add_image(intro_pic.sprite.imgui_texture_id(), min, max)
+                        .build();
+                }
+                if let Some(story_msg) = &self.story_msg {
+                    draw.with_clip_rect_intersect([x, y], [x + w, y + h], || {
+                        self.system_ui.draw_story_box(
+                            ui,
+                            &draw,
+                            &self.asset_loader,
+                            &story_msg.text,
+                            story_msg.position,
+                        );
+                    });
+                }
+            });
+        padding.pop();
     }
 
     pub(super) fn update_talkmsg(&mut self) {
@@ -91,11 +130,11 @@ impl SWD5Context {
                     if !talk_msg.name.is_empty() {
                         let color =
                             ui.push_style_color(imgui::StyleColor::Text, [1.0, 0.88, 0.45, 1.0]);
-                        ui.text(talk_msg.name.as_str());
+                        ui.text(plain_text(&talk_msg.name));
                         color.pop();
                         ui.separator();
                     }
-                    ui.text_wrapped(talk_msg.text.as_str());
+                    ui.text_wrapped(plain_text(&talk_msg.text));
                 });
             bg.pop();
         }
@@ -108,6 +147,12 @@ impl SWD5Context {
 
         let ui = self.ui.ui();
         if let Some(mission_msg) = &self.mission_msg {
+            if self
+                .system_ui
+                .draw_mission_box(ui, &self.asset_loader, mission_msg)
+            {
+                return;
+            }
             let (origin, box_size) = calc_43_box(ui);
             let width = box_size[0] * 0.72;
             let height = box_size[1] * 0.14;
@@ -126,7 +171,7 @@ impl SWD5Context {
                 .title_bar(false)
                 .scroll_bar(false)
                 .build(|| {
-                    ui.text_wrapped(mission_msg.as_str());
+                    ui.text_wrapped(plain_text(mission_msg));
                 });
             bg.pop();
         }
@@ -234,87 +279,6 @@ impl SWD5Context {
 
         self.bgm_source.set_gain(self.system_ui.music_volume());
         self.bgm_source.update();
-    }
-
-    pub(super) fn update_story_pic(&mut self) {
-        if let Some(sprite) = &self.story_pic {
-            let (start, size) = calc_43_box(&self.ui.ui());
-
-            let style = self
-                .ui
-                .ui()
-                .push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
-
-            self.ui
-                .ui()
-                .window("story_pic")
-                .position(start, imgui::Condition::Always)
-                .size(size, imgui::Condition::Always)
-                .movable(false)
-                .resizable(false)
-                .collapsible(false)
-                .title_bar(false)
-                .draw_background(false)
-                .scroll_bar(false)
-                .nav_focus(false)
-                .focused(false)
-                .mouse_inputs(false)
-                .build(|| {
-                    Image::new(sprite.imgui_texture_id(), size).build(self.ui.ui());
-                });
-
-            style.pop();
-        }
-    }
-
-    /// Draw the `intromsg` name-card, if one is up. Dismissed by the
-    /// same any-key press that closes story / talk messages, so the
-    /// card stays visible for exactly the line it introduces.
-    pub(super) fn update_intro_pic(&mut self) {
-        if !self.script_owns_dialog_dismissal() && self.anykey_down() {
-            self.intro_pic = None;
-        }
-
-        let intro_pic = match &self.intro_pic {
-            Some(p) => p,
-            None => return,
-        };
-
-        let (origin, box_size) = calc_43_box(self.ui.ui());
-        let scale = box_size[0] / 960.;
-        let position = [
-            origin[0] + intro_pic.position[0] * scale,
-            origin[1] + intro_pic.position[1] * scale,
-        ];
-        let size = [
-            intro_pic.sprite.width() as f32 * scale,
-            intro_pic.sprite.height() as f32 * scale,
-        ];
-
-        let style = self
-            .ui
-            .ui()
-            .push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
-
-        self.ui
-            .ui()
-            .window("intro_pic")
-            .position(position, imgui::Condition::Always)
-            .size(size, imgui::Condition::Always)
-            .movable(false)
-            .resizable(false)
-            .collapsible(false)
-            .title_bar(false)
-            .draw_background(false)
-            .scroll_bar(false)
-            .nav_focus(false)
-            .focused(false)
-            .mouse_inputs(false)
-            .build(|| {
-                Image::new(intro_pic.sprite.imgui_texture_id(), size).build(self.ui.ui());
-            });
-
-        style.pop();
     }
 
     pub(super) fn update_bigmap(&mut self) {
@@ -506,7 +470,7 @@ pub(super) fn decode_big5(s: *const c_char) -> String {
 
 pub(super) struct StoryMsg {
     pub(super) text: String,
-    pub(super) position: [f32; 2],
+    pub(super) position: StoryPosition,
 }
 
 /// A `intromsg` character name-card: an `interface\CharIntro\introNNN`

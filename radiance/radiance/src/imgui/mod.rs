@@ -439,7 +439,11 @@ fn gb2312_glyph_ranges() -> &'static [u32] {
 
 #[cfg(all(not(target_os = "ios"), not(target_env = "ohos")))]
 fn cjk_glyph_ranges() -> FontGlyphRanges {
-    FontGlyphRanges::chinese_full()
+    // ImGui's full Chinese preset omits box drawing and geometric shapes.
+    FontGlyphRanges::from_slice(&[
+        0x0020, 0x00FF, 0x2000, 0x206F, 0x2500, 0x25FF, 0x3000, 0x30FF, 0x31F0, 0x31FF, 0x4E00,
+        0x9FAF, 0xFF00, 0xFFEF, 0xFFFD, 0xFFFD, 0,
+    ])
 }
 
 /// Base `FontConfig` for CJK faces. Default `oversample_h` is 3, which
@@ -654,6 +658,22 @@ fn add_native_game_font_face(
 #[cfg(all(test, not(vita)))]
 mod native_font_tests {
     use super::*;
+
+    #[cfg(all(not(target_os = "ios"), not(target_env = "ohos")))]
+    #[test]
+    fn bundled_ui_font_bakes_box_drawing_and_geometric_symbols() {
+        let mut context = Context::create();
+        add_font_with_lucide(&mut context, 18.);
+        let atlas = context.fonts();
+        atlas.build_alpha8_texture();
+        let font = atlas.get_font(atlas.fonts()[0]).unwrap();
+        for ch in ['\u{2500}', '\u{25cb}'] {
+            let glyph = unsafe {
+                sys::ImFont_FindGlyphNoFallback(font as *const Font as *mut sys::ImFont, ch as u32)
+            };
+            assert!(!glyph.is_null(), "missing U+{:04X} in UI atlas", ch as u32);
+        }
+    }
 
     #[test]
     #[ignore = "requires original fonts; set NATIVE_GAME_FONT_TEST_PATH and NATIVE_SYSTEM_FONT_TEST_PATH"]

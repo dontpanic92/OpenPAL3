@@ -2,13 +2,17 @@ use std::{cell::RefCell, ffi::CString, os::raw::c_char};
 
 use radiance::{audio::Codec, math::Vec3, utils::interp_value::InterpValue};
 
-use super::super::asset_loader::strip_swd_tags;
+use super::super::prompt_text::{StoryPosition, plain_text};
 use super::super::scene::Swd5Scene;
 use super::SWD5Context;
 use super::ui::{
     BIG_MAP_AREA_COUNT, BIG_MAP_DEST_PENDING, BigMapState, IntroPic, SelectMsg, StoryMsg, TalkMsg,
-    calc_43_box, decode_big5,
+    decode_big5,
 };
+
+fn swd5_camera_seconds(milliseconds: f64) -> f32 {
+    (milliseconds.max(0.) / 1000.) as f32
+}
 
 impl SWD5Context {
     pub(super) fn isfon(&mut self, f: f64) -> i32 {
@@ -368,7 +372,7 @@ impl SWD5Context {
     }
 
     pub(super) fn showmsg(&mut self, text: *const c_char) {
-        let text = strip_swd_tags(&decode_big5(text));
+        let text = decode_big5(text);
         self.talk_msg = Some(TalkMsg {
             name: String::new(),
             text,
@@ -380,7 +384,7 @@ impl SWD5Context {
     }
 
     pub(super) fn selmsg(&mut self, _count: f64, prompt: *const c_char) {
-        let prompt = strip_swd_tags(&decode_big5(prompt));
+        let prompt = plain_text(&decode_big5(prompt));
         self.select_msg = Some(SelectMsg {
             prompt,
             choices: Vec::new(),
@@ -389,7 +393,7 @@ impl SWD5Context {
     }
 
     pub(super) fn setselect(&mut self, answer_id: f64, label: *const c_char) {
-        let label = strip_swd_tags(&decode_big5(label));
+        let label = plain_text(&decode_big5(label));
         let sel = self.select_msg.get_or_insert_with(|| SelectMsg {
             prompt: String::new(),
             choices: Vec::new(),
@@ -460,36 +464,30 @@ impl SWD5Context {
     }
 
     pub(super) fn storymsg(&mut self, text: *const c_char) {
-        let text = strip_swd_tags(&decode_big5(text));
-        let [width, height] = self.ui.ui().io().display_size;
-
         self.story_msg = Some(StoryMsg {
-            text,
-            position: [width / 2. - 300., height / 2. - 200.],
+            text: decode_big5(text),
+            position: StoryPosition::Default,
         });
     }
 
     pub(super) fn talkmsg(&mut self, name: *const c_char, text: *const c_char) {
-        let name = strip_swd_tags(&decode_big5(name));
-        let text = strip_swd_tags(&decode_big5(text));
+        let name = decode_big5(name);
+        let text = decode_big5(text);
 
         self.talk_msg = Some(TalkMsg { name, text });
     }
 
     pub(super) fn storymsgpos(&mut self, text: *const c_char, x: f64, y: f64) {
-        let text = strip_swd_tags(&decode_big5(text));
-        let (start, size) = calc_43_box(self.ui.ui());
-        let [design_width, design_height] = if self.story_presentation.active() {
-            [1024., 768.]
-        } else {
-            [960., 720.]
-        };
-        let x = x as f32 / design_width * size[0];
-        let y = y as f32 / design_height * size[1];
-
         self.story_msg = Some(StoryMsg {
-            text,
-            position: [x + start[0], y + start[1]],
+            text: decode_big5(text),
+            position: StoryPosition::Positioned([x.trunc() as f32, y.trunc() as f32]),
+        });
+    }
+
+    pub(super) fn storymsganypos(&mut self, text: *const c_char, x: f64, y: f64) {
+        self.story_msg = Some(StoryMsg {
+            text: decode_big5(text),
+            position: StoryPosition::Anywhere([x.trunc() as f32, y.trunc() as f32]),
         });
     }
 
@@ -514,7 +512,7 @@ impl SWD5Context {
     /// `/Texture/Texture/intro001.png`); the SWDHC scripts call this
     /// right after `dark_out`, just before the character's first
     /// `talkinfo` line. `x` / `y` are in the game's 960x720 design
-    /// space, same as `storymsgpos`.
+    /// space.
     pub(super) fn intromsg(&mut self, pic_id: f64, x: f64, y: f64) {
         match self.asset_loader.load_story_pic(pic_id as i32) {
             Ok(sprite) => {
@@ -544,8 +542,41 @@ impl SWD5Context {
     }
 
     pub(super) fn chang_camera_view(&mut self, dx: f64, dy: f64, dis: f64, time: f64) {
+        let duration = if self.asset_loader.game() == crate::GameType::SWD5 {
+            swd5_camera_seconds(time)
+        } else {
+            time as f32
+        };
         if let Some(scene) = self.scene.as_mut() {
-            scene.start_camera_view(dx as f32, dy as f32, dis as f32, time as f32);
+            scene.start_camera_view(dx as f32, dy as f32, dis as f32, duration);
+        }
+    }
+
+    pub(super) fn chang_camera_pos(&mut self, x: f64, y: f64, z: f64, time: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.start_camera_position(
+                Vec3::new(x as f32, y as f32, z as f32),
+                swd5_camera_seconds(time),
+            );
+        }
+    }
+
+    pub(super) fn camera_return(&mut self) {
+        self.camera_mode = 0;
+        if let Some(scene) = self.scene.as_mut()
+            && let Some(position) = scene.get_role_pos(self.main_role_id)
+        {
+            (
+                self.follow_cam_yaw,
+                self.follow_cam_pitch,
+                self.follow_cam_dist,
+            ) = scene.camera_orbit();
+            scene.set_follow_camera(
+                position,
+                self.follow_cam_yaw,
+                self.follow_cam_pitch,
+                self.follow_cam_dist,
+            );
         }
     }
 
@@ -558,6 +589,19 @@ impl SWD5Context {
     pub(super) fn set_role_face_motion(&mut self, role: f64, face_motion: f64) {
         if let Some(scene) = self.scene.as_mut() {
             scene.set_role_face_motion(&self.asset_loader, role as i32, face_motion as i32);
+        }
+    }
+
+    pub(super) fn set_role_face(&mut self, role: f64, face: f64) {
+        let role = role as i32;
+        let face = face as i32;
+        let result = self
+            .scene
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("No scene is loaded"))
+            .and_then(|scene| scene.set_role_face(&self.asset_loader, role, face));
+        if let Err(error) = result {
+            log::warn!("set_role_face({role}, {face}): {error:#}");
         }
     }
 
