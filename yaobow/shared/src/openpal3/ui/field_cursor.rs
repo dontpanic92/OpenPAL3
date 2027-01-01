@@ -5,6 +5,16 @@ use radiance_scripting::comdef::services::{ISprite, ISpriteService};
 
 use crate::openpal3::scene::FieldPointerCursor;
 
+/// Scale the cursor art with the platform's DPI scale (1x on standard-density
+/// displays), keeping the hotspot at the mouse position.
+fn cursor_scale(dpi_scale: f32) -> f32 {
+    if dpi_scale.is_finite() && dpi_scale > 0. {
+        dpi_scale
+    } else {
+        1.0
+    }
+}
+
 const PATHS: [&str; 3] = [
     "/basedata/basedata/ui/cursor/jt.tga",
     "/basedata/basedata/ui/cursor/sb_s.tga",
@@ -40,6 +50,7 @@ impl FieldCursor {
     pub(crate) fn draw_menu(
         &self,
         ui: &imgui::Ui,
+        dpi_scale: f32,
         #[cfg(windows)] vfs: Option<&mini_fs::MiniFs>,
         resolve: impl FnOnce(i64) -> Option<imgui::TextureId>,
     ) {
@@ -50,6 +61,7 @@ impl FieldCursor {
                 ui,
                 io.mouse_pos,
                 Some(FieldPointerCursor::Arrow),
+                dpi_scale,
                 #[cfg(windows)]
                 vfs,
                 resolve,
@@ -62,9 +74,11 @@ impl FieldCursor {
         ui: &imgui::Ui,
         mouse: [f32; 2],
         cursor: Option<FieldPointerCursor>,
+        dpi_scale: f32,
         #[cfg(windows)] vfs: Option<&mini_fs::MiniFs>,
         resolve: impl FnOnce(i64) -> Option<imgui::TextureId>,
     ) {
+        let scale = cursor_scale(dpi_scale);
         if let Some(cursor) = cursor {
             self.slot.set(match cursor {
                 FieldPointerCursor::Npc => 1,
@@ -91,8 +105,8 @@ impl FieldCursor {
                 texture,
                 mouse,
                 [
-                    mouse[0] + sprite.width() as f32,
-                    mouse[1] + sprite.height() as f32,
+                    mouse[0] + sprite.width() as f32 * scale,
+                    mouse[1] + sprite.height() as f32 * scale,
                 ],
             )
             .uv_min([sprite.u0(), sprite.v0()])
@@ -103,7 +117,11 @@ impl FieldCursor {
         }
         if jump {
             let [x, y] = mouse;
-            let points = [[x + 17., y + 13.], [x + 23., y + 5.], [x + 29., y + 13.]];
+            let points = [
+                [x + 17. * scale, y + 13. * scale],
+                [x + 23. * scale, y + 5. * scale],
+                [x + 29. * scale, y + 13. * scale],
+            ];
             draw.add_triangle(points[0], points[1], points[2], [1., 1., 1., 1.])
                 .filled(true)
                 .build();

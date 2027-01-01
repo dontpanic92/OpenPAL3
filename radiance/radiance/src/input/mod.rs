@@ -6,6 +6,8 @@ mod engine;
 mod gamepad;
 mod keyboard;
 mod mouse;
+#[cfg(ohos)]
+pub mod ohos_input;
 mod synthetic;
 pub mod touch_controls;
 
@@ -125,6 +127,15 @@ pub enum Key {
     Control,
     F9,
     Numpad0,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F10,
+    F11,
+    F12,
+    NumpadEnter,
     Unknown,
 }
 
@@ -201,7 +212,16 @@ impl Key {
             "f1" => Self::F1,
             "f2" => Self::F2,
             "f3" => Self::F3,
+            "f4" => Self::F4,
+            "f5" => Self::F5,
+            "f6" => Self::F6,
+            "f7" => Self::F7,
+            "f8" => Self::F8,
             "f9" => Self::F9,
+            "f10" => Self::F10,
+            "f11" => Self::F11,
+            "f12" => Self::F12,
+            "numpadenter" | "keypadenter" => Self::NumpadEnter,
             _ => return None,
         })
     }

@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use crate::comdef::{ICameraControl, IDirector, IScene, ISceneManagerImpl};
 
@@ -7,6 +8,7 @@ use crosscom::ComRc;
 pub struct DefaultSceneManager {
     director: RefCell<Option<ComRc<IDirector>>>,
     scenes: RefCell<Vec<ComRc<IScene>>>,
+    gpu_idle_hook: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 ComObject_SceneManager!(super::DefaultSceneManager);
@@ -16,6 +18,22 @@ impl DefaultSceneManager {
         DefaultSceneManager {
             director: RefCell::new(None),
             scenes: RefCell::new(vec![]),
+            gpu_idle_hook: RefCell::new(None),
+        }
+    }
+
+    /// Register a callback that blocks until the GPU has finished all
+    /// previously submitted work. Invoked before a scene is popped/unloaded
+    /// so its GPU resources are never destroyed while an in-flight frame
+    /// still references them.
+    pub fn set_gpu_idle_hook(&self, hook: Rc<dyn Fn()>) {
+        *self.gpu_idle_hook.borrow_mut() = Some(hook);
+    }
+
+    fn wait_gpu_idle(&self) {
+        let hook = self.gpu_idle_hook.borrow().clone();
+        if let Some(hook) = hook {
+            hook();
         }
     }
 
@@ -80,6 +98,9 @@ impl ISceneManagerImpl for DefaultSceneManager {
     }
 
     fn pop_scene(&self) -> Option<ComRc<IScene>> {
+        // Make sure no in-flight frame still references the scene's buffers,
+        // textures or images before `unload`/drop destroys them.
+        self.wait_gpu_idle();
         let mut scene = self.scenes.borrow_mut().pop();
         if let Some(s) = scene.as_mut() {
             s.unload();

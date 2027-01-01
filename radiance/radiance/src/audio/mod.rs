@@ -1,7 +1,10 @@
 mod decoders;
 mod mix;
 mod mixer;
-#[cfg(not(target_os = "vita"))]
+#[cfg(all(not(target_os = "vita"), not(ohos)))]
+mod sink_cpal;
+#[cfg(ohos)]
+#[path = "sink_cpal_ohos.rs"]
 mod sink_cpal;
 
 use std::sync::Arc;

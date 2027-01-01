@@ -3,6 +3,11 @@
 
 // Single-texture POL: geom_c1 uses authored D3DCOLOR. The other variants
 // evaluate the same material constants as the actor shader in mesh space.
+//
+// NOTE: this shader intentionally sticks to a conservative GLSL subset
+// (no `unpackUnorm4x8`, no early `return` from `main`, structured if/else
+// only). The OHOS GPU driver shader compiler (libbishenggpucompiler) crashes
+// while compiling the previous form of this shader.
 layout(set = 0, binding = 0) uniform PerFrameUbo {
     mat4 view;
     mat4 proj;
@@ -71,29 +76,36 @@ void main() {
 
     fragWorldPos = world.xyz;
     fragTexCoord = inTexCoord * mat.uv_xform.xy + mat.uv_xform.zw;
-    if (mat.geom_flags.x != 0.0) {
-        fragColor = unpackUnorm4x8(argb).bgra;
-        return;
-    }
 
-    vec3 base = perFrameUbo.ambient.rgb * mat.ambient.rgb
-              + perFrameUbo.timeParams.y * mat.emissive.rgb;
-    vec3 lit = base;
-    if (perInstanceUbo.lightPos[0].w != 0.0) {
-        mat4 invModel = inverse(perInstanceUbo.model);
-        lit = vec3(0.0);
-        for (int i = 0; i < 2; i++) {
-            if (perInstanceUbo.lightPos[i].w == 0.0) continue;
-            vec3 localLight = (vec4(perInstanceUbo.lightPos[i].xyz, 1.0) * invModel).xyz;
-            vec3 d = localLight - position;
-            float dist = length(d);
-            float lambert = dist > 0.0 ? max(dot(normal, d / dist), 0.0) : 0.0;
-            vec3 a = perInstanceUbo.lightAttenuation[i].xyz;
-            float atten = 1.0 / (a.x + dist * (a.y + dist * a.z));
-            lit += base + perInstanceUbo.lightAmbient[i].rgb * mat.ambient.rgb
-                 + perInstanceUbo.lightDiffuse[i].rgb * mat.diffuse.rgb * lambert * atten;
+    if (mat.geom_flags.x != 0.0) {
+        // Authored D3DCOLOR (0xAARRGGBB), expanded to RGBA. Equivalent to
+        // `unpackUnorm4x8(argb).bgra` without the GLSL.std.450 ext-inst.
+        fragColor = vec4(
+            float((argb >> 16u) & 255u),
+            float((argb >> 8u) & 255u),
+            float(argb & 255u),
+            float((argb >> 24u) & 255u)) / 255.0;
+    } else {
+        vec3 base = perFrameUbo.ambient.rgb * mat.ambient.rgb
+                  + perFrameUbo.timeParams.y * mat.emissive.rgb;
+        vec3 lit = base;
+        if (perInstanceUbo.lightPos[0].w != 0.0) {
+            mat4 invModel = inverse(perInstanceUbo.model);
+            lit = vec3(0.0);
+            for (int i = 0; i < 2; i++) {
+                if (perInstanceUbo.lightPos[i].w != 0.0) {
+                    vec3 localLight = (vec4(perInstanceUbo.lightPos[i].xyz, 1.0) * invModel).xyz;
+                    vec3 d = localLight - position;
+                    float dist = length(d);
+                    float lambert = dist > 0.0 ? max(dot(normal, d / dist), 0.0) : 0.0;
+                    vec3 a = perInstanceUbo.lightAttenuation[i].xyz;
+                    float atten = 1.0 / (a.x + dist * (a.y + dist * a.z));
+                    lit += base + perInstanceUbo.lightAmbient[i].rgb * mat.ambient.rgb
+                         + perInstanceUbo.lightDiffuse[i].rgb * mat.diffuse.rgb * lambert * atten;
+                }
+            }
         }
+        float nodeOpacity = mat.geom_flags.y < 0.0 ? 1.0 : mat.geom_flags.y;
+        fragColor = clamp(vec4(lit, mat.diffuse.a * nodeOpacity), 0.0, 1.0);
     }
-    float nodeOpacity = mat.geom_flags.y < 0.0 ? 1.0 : mat.geom_flags.y;
-    fragColor = clamp(vec4(lit, mat.diffuse.a * nodeOpacity), 0.0, 1.0);
 }

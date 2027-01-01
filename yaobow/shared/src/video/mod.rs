@@ -2,6 +2,7 @@
 mod ffmpeg;
 #[cfg(feature = "video-bink")]
 mod infinitier;
+pub mod playback;
 
 pub fn register_opengb_video_decoders() {
     #[cfg(any(feature = "video-bink", feature = "video-ffmpeg"))]

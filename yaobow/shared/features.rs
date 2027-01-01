@@ -4,14 +4,15 @@ pub fn enable_features() {
     cfg_aliases! {
         // Platforms
         // windows: { target_os = "windows" },
-        linux: { target_os = "linux" },
+        linux: { all(target_os = "linux", not(target_env = "ohos")) },
+        ohos: { target_env = "ohos" },
         macos: { target_os = "macos" },
         ios: { target_os = "ios" },
         android: { target_os = "android" },
         vita: { target_os= "vita" },
 
         // Graphic Backends
-        vulkan: { any(windows, linux, macos, ios, android) },
+        vulkan: { any(windows, linux, macos, ios, android, ohos) },
         vitagl: { vita },
 
         // Scripting

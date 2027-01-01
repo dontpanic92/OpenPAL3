@@ -57,6 +57,14 @@ pub struct Pal3MenuState {
     sword_purification: RefCell<Option<SwordPurification>>,
     sword_visuals: RefCell<Option<super::sword_visuals::SwordVisuals>>,
     thumbnail_uploader: RefCell<Option<radiance_scripting::services::sprite::SpriteUploader>>,
+    camera_snapshot_provider: RefCell<
+        Option<
+            Rc<
+                dyn Fn()
+                    -> Option<crate::openpal3::scene::adventure_camera::AdventureCameraSnapshot>,
+            >,
+        >,
+    >,
 }
 
 #[derive(Default)]
@@ -188,6 +196,7 @@ impl Pal3MenuState {
             sword_purification: RefCell::new(None),
             sword_visuals: RefCell::new(None),
             thumbnail_uploader: RefCell::new(None),
+            camera_snapshot_provider: RefCell::new(None),
         })
     }
 
@@ -363,6 +372,25 @@ impl Pal3MenuState {
         self.pending_mouse.take()
             && self.mouse_available.get()
             && self.state.borrow_mut().consume_world_item(6407)
+    }
+
+    /// Install a provider that returns the live field camera view. It is
+    /// queried once per save request (not every frame) to store the exact
+    /// camera framing in the save file.
+    pub(crate) fn install_camera_snapshot_provider(
+        &self,
+        provider: Rc<
+            dyn Fn() -> Option<crate::openpal3::scene::adventure_camera::AdventureCameraSnapshot>,
+        >,
+    ) {
+        *self.camera_snapshot_provider.borrow_mut() = Some(provider);
+    }
+
+    pub(crate) fn capture_save_camera_snapshot(&self) {
+        if let Some(provider) = self.camera_snapshot_provider.borrow().as_ref() {
+            let snapshot = provider();
+            self.state.borrow_mut().set_camera_snapshot(snapshot);
+        }
     }
 
     pub(crate) fn capture_save_thumbnail(
@@ -938,10 +966,13 @@ impl IPal3MenuStateImpl for Pal3MenuState {
             log::warn!("PAL3 adventure cannot write save slot {slot} in this menu");
             return false;
         }
-        let state = self.state.borrow();
-        if state.scene_name().is_none() || state.sub_scene_name().is_none() {
+        if self.state.borrow().scene_name().is_none()
+            || self.state.borrow().sub_scene_name().is_none()
+        {
             return false;
         }
+        self.capture_save_camera_snapshot();
+        let state = self.state.borrow();
         match state.try_save(slot) {
             Ok(()) => true,
             Err(error) => {

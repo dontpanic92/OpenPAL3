@@ -14,6 +14,40 @@ pub struct VulkanShader {
     weighted_module: OnceCell<vk::ShaderModule>,
     frag_shader: vk::ShaderModule,
     name: String,
+    vert_spec_ids: Vec<u32>,
+    frag_spec_ids: Vec<u32>,
+}
+
+/// Collect the `SpecId` decoration values (specialization constant IDs as
+/// seen by `VkSpecializationInfo::mapEntries`) declared by a SPIR-V module.
+fn spirv_spec_constant_ids(code: &[u8]) -> Vec<u32> {
+    const OP_DECORATE: u16 = 71;
+    const DECORATION_SPEC_ID: u32 = 1;
+    let mut ids = Vec::new();
+    if code.len() % 4 != 0 {
+        return ids;
+    }
+    let words: Vec<u32> = code
+        .chunks_exact(4)
+        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+    let mut i = 5; // SPIR-V header: magic, version, generator, bound, schema
+    while i < words.len() {
+        let word0 = words[i];
+        let wc = (word0 >> 16) as usize;
+        let op = (word0 & 0xFFFF) as u16;
+        if wc == 0 || i + wc > words.len() {
+            break;
+        }
+        // OpDecorate <target> <decoration> [operands...]
+        if op == OP_DECORATE && wc >= 4 && words[i + 2] == DECORATION_SPEC_ID {
+            ids.push(words[i + 3]);
+        }
+        i += wc;
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    ids
 }
 
 impl Shader for VulkanShader {
@@ -37,6 +71,13 @@ impl VulkanShader {
         };
         let mut shader = Self::from_parts(desc.id, vert, frag, desc.vertex_components, device)?;
         shader.weighted_vert = weighted;
+        if let Some(weighted_vert) = weighted {
+            shader
+                .vert_spec_ids
+                .extend(spirv_spec_constant_ids(weighted_vert));
+            shader.vert_spec_ids.sort_unstable();
+            shader.vert_spec_ids.dedup();
+        }
         Ok(shader)
     }
 
@@ -53,6 +94,12 @@ impl VulkanShader {
     ) -> Result<Self, Box<dyn Error>> {
         let vert_shader = Self::create_shader_module_from_memory(&device, vert_src)?;
         let frag_shader = Self::create_shader_module_from_memory(&device, frag_src)?;
+        log::debug!(
+            "[PIPE] shader '{}' vert={:?} frag={:?}",
+            name,
+            vert_shader,
+            frag_shader
+        );
 
         Ok(Self {
             device,
@@ -62,6 +109,8 @@ impl VulkanShader {
             weighted_module: OnceCell::new(),
             frag_shader,
             name: name.to_owned(),
+            vert_spec_ids: spirv_spec_constant_ids(vert_src),
+            frag_spec_ids: spirv_spec_constant_ids(frag_src),
         })
     }
 
@@ -155,6 +204,16 @@ impl VulkanShader {
         }
 
         descs
+    }
+
+    /// Specialization constant IDs actually declared by the vertex module.
+    pub fn vert_spec_constant_ids(&self) -> &[u32] {
+        &self.vert_spec_ids
+    }
+
+    /// Specialization constant IDs actually declared by the fragment module.
+    pub fn frag_spec_constant_ids(&self) -> &[u32] {
+        &self.frag_spec_ids
     }
 
     pub fn vk_vert_shader_module(&self) -> vk::ShaderModule {

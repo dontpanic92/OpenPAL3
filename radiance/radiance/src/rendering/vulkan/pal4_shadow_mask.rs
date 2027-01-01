@@ -379,6 +379,9 @@ impl ShadowPipelineInfo<'_> {
         let mut dynamic = vk::PipelineDynamicStateCreateInfo::default();
         let viewports;
         let scissors;
+        // Slice must outlive the `create_graphics_pipelines` call below (see
+        // the note in pipeline.rs about temporaries handed to ash builders).
+        let viewport_dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
         if let Some(extent) = self.extent {
             viewports = [vk::Viewport::default()
                 .width(extent.width as f32)
@@ -387,8 +390,7 @@ impl ShadowPipelineInfo<'_> {
             scissors = [vk::Rect2D::default().extent(extent)];
             viewport = viewport.viewports(&viewports).scissors(&scissors);
         } else {
-            dynamic =
-                dynamic.dynamic_states(&[vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR]);
+            dynamic = dynamic.dynamic_states(&viewport_dynamic_states);
         }
         let raster = vk::PipelineRasterizationStateCreateInfo::default()
             .polygon_mode(vk::PolygonMode::FILL)

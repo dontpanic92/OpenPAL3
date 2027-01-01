@@ -336,6 +336,11 @@ pub struct PersistentState {
     #[serde(default)]
     appraisal_won: bool,
     play_seconds: f64,
+    /// Field camera view captured at save time (see [`AdventureCameraSnapshot`]).
+    /// `None` for saves written before the field existed, in which case the
+    /// load path falls back to the scene-type preset camera.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    camera: Option<crate::openpal3::scene::adventure_camera::AdventureCameraSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     thumbnail_png: Option<Vec<u8>>,
     stats: StatsState,
@@ -434,6 +439,7 @@ impl PersistentState {
             appraisal_attempted: false,
             appraisal_won: false,
             play_seconds: 0.0,
+            camera: None,
             thumbnail_png: None,
             stats,
             field_poison: None,
@@ -645,6 +651,19 @@ impl PersistentState {
 
     pub fn app_name(&self) -> &str {
         self.app_name.as_str()
+    }
+
+    pub(crate) fn camera_snapshot(
+        &self,
+    ) -> Option<crate::openpal3::scene::adventure_camera::AdventureCameraSnapshot> {
+        self.camera
+    }
+
+    pub(crate) fn set_camera_snapshot(
+        &mut self,
+        camera: Option<crate::openpal3::scene::adventure_camera::AdventureCameraSnapshot>,
+    ) {
+        self.camera = camera;
     }
 
     pub fn set_global(&mut self, var: i16, value: i32) {

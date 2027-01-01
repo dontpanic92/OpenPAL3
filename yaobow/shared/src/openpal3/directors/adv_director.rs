@@ -773,6 +773,18 @@ impl AdventureDirector {
             status_renderer,
             fades,
         );
+        {
+            let snapshot_scene_manager = scene_manager.clone();
+            sce_vm
+                .state()
+                .install_save_camera_snapshot_provider(Rc::new(move || {
+                    snapshot_scene_manager.scn_scene().and_then(|scene| {
+                        scene
+                            .inner::<crate::openpal3::scene::ScnScene>()
+                            .camera_snapshot()
+                    })
+                }));
+        }
         if let Some(proc_id) = initial_proc {
             sce_vm.call_proc(proc_id);
         }
@@ -790,6 +802,7 @@ impl AdventureDirector {
                 standing_idle: FieldStandingIdle::default(),
                 scene_movement_gate: SceneMovementGate::default(),
                 pending_load: None,
+                status_menu_open_last: false,
                 encounter_waits: EncounterWaitRegistry::new(),
                 tracked_scene_key: None,
                 npc_interaction: None,
@@ -909,6 +922,18 @@ impl AdventureDirector {
             status_renderer,
             fades,
         );
+        {
+            let snapshot_scene_manager = scene_manager.clone();
+            sce_vm
+                .state()
+                .install_save_camera_snapshot_provider(Rc::new(move || {
+                    snapshot_scene_manager.scn_scene().and_then(|scene| {
+                        scene
+                            .inner::<crate::openpal3::scene::ScnScene>()
+                            .camera_snapshot()
+                    })
+                }));
+        }
 
         // don't draw curtain when loading a save
         sce_vm.state_mut().set_curtain(0.);
@@ -931,6 +956,7 @@ impl AdventureDirector {
                 standing_idle: FieldStandingIdle::default(),
                 scene_movement_gate: SceneMovementGate::default(),
                 pending_load: show_loading.then_some(SaveLoadPhase::Paint),
+                status_menu_open_last: false,
                 encounter_waits: EncounterWaitRegistry::new(),
                 tracked_scene_key: None,
                 npc_interaction: None,
@@ -1407,6 +1433,11 @@ struct AdventureDirectorProps {
     standing_idle: FieldStandingIdle,
     scene_movement_gate: SceneMovementGate,
     pending_load: Option<SaveLoadPhase>,
+    /// Whether the system menu was open at the end of the previous tick.
+    /// Distinguishes "Escape just closed the menu during UI render" from
+    /// "Escape opens the menu while exploring" so the same key edge cannot
+    /// immediately reopen a menu that was just closed.
+    status_menu_open_last: bool,
     encounter_waits: EncounterWaitRegistry,
     tracked_scene_key: Option<(String, String)>,
     npc_interaction: Option<FieldNpcInteraction>,
@@ -3073,6 +3104,13 @@ impl AdventureDirectorProps {
         role_entity.transform().borrow_mut().set_position(&position);
         if global_state.asset_mgr().game().is_pal3_family() {
             scn.initialize_player_camera(position);
+            // Resume the view captured at save time. Fixed-view maps rely on
+            // this: their scene entry procedure skips the camera setup on the
+            // "already visited" branch, so without it the loaded game would
+            // show the scene-type preset camera instead of the saved framing.
+            if let Some(snapshot) = global_state.persistent_state().camera_snapshot() {
+                scn.restore_camera_snapshot(position, snapshot);
+            }
         }
         global_state.play_default_bgm();
     }
@@ -3089,6 +3127,13 @@ impl AdventureDirectorProps {
     }
 
     fn test_save(&self) {
+        // Developer quick-save on the 1-4 keys (not an original PAL3 feature).
+        // Left enabled only when PAL3_TEST_SAVE_KEYS is set so a stray digit
+        // key press during normal play never overwrites a save slot.
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ENABLED.get_or_init(|| std::env::var_os("PAL3_TEST_SAVE_KEYS").is_some()) {
+            return;
+        }
         let input = self.input_engine.borrow_mut();
         let save_slot = if input.get_key_state(Key::Num1).pressed() {
             1
@@ -3102,6 +3147,7 @@ impl AdventureDirectorProps {
             -1
         };
 
+        self.sce_vm.state().capture_save_camera_snapshot();
         self.sce_vm
             .global_state()
             .persistent_state()
@@ -3770,12 +3816,37 @@ impl AdventureDirectorProps {
         // below so movement/triggers stop too.
         let adv_enabled = self.sce_vm.global_state().adv_input_enabled();
         let renderer = self.sce_vm.state().status_renderer();
+        // In exploration, Escape opens the system menu (equivalent to tapping
+        // the HUD portrait). Disabled while a cutscene/dialogue is running or
+        // the SCE VM is busy.
+        //
+        // The menu itself closes on the same Escape edge, and UI render runs
+        // before `do_update`: on the frame the menu is closed the Escape edge
+        // is still set, so only opening when the menu was also closed on the
+        // previous frame avoids immediately reopening it.
+        let menu_open = renderer.is_menu_open();
+        let menu_was_open = std::mem::replace(&mut self.status_menu_open_last, menu_open);
+        if adv_enabled
+            && !menu_open
+            && !menu_was_open
+            && !self.sce_vm.is_busy()
+            && !renderer.is_game_over()
+            && self
+                .input_engine
+                .borrow()
+                .get_key_state(Key::Escape)
+                .pressed()
+        {
+            renderer.set_menu_open(true);
+            self.status_menu_open_last = true;
+        }
         if renderer.is_menu_open() && self.sce_vm.state().asset_mgr().game().is_pal3_family() {
             renderer
                 .inner::<Pal3StatusRenderer>()
                 .field_cursor
                 .draw_menu(
                     self.ui.ui(),
+                    self.ui.dpi_scale(),
                     #[cfg(windows)]
                     Some(self.sce_vm.state().asset_mgr().vfs()),
                     |id| {
@@ -4065,6 +4136,7 @@ impl AdventureDirectorProps {
                     ui,
                     pointer.1,
                     hit.cursor,
+                    self.ui.dpi_scale(),
                     #[cfg(windows)]
                     Some(self.sce_vm.state().asset_mgr().vfs()),
                     |id| {
@@ -4292,12 +4364,25 @@ impl AdventureDirectorProps {
                 let input = self.input_engine.borrow();
                 let stick = input.get_axis_state(Axis::RightStickX).value();
                 let stick = if stick.abs() < 0.1 { 0. } else { stick };
-                // Continuous A/D rotation intentionally replaces native PAL3/PAL3A
-                // per-press steps as part of modernizing the controls.
-                let keyboard = i8::from(input.get_key_state(Key::A).is_down())
-                    - i8::from(input.get_key_state(Key::D).is_down());
+                // Continuous Q/E rotation replaces the original per-press camera
+                // steps; WASD is reserved for movement (see MovementInput::sample).
+                let keyboard = i8::from(input.get_key_state(Key::Q).is_down())
+                    - i8::from(input.get_key_state(Key::E).is_down());
                 if !self.ui.ui().io().want_capture_mouse {
                     scn.turn_player_camera_with_wheel(position, input.get_mouse_wheel());
+                    // Right mouse button drag rotates the field camera on
+                    // OHOS only; on desktop right click triggers the original
+                    // mouse jump, so leave it untouched there.
+                    #[cfg(ohos)]
+                    if input
+                        .get_mouse_button_state(radiance::input::MouseButton::Right)
+                        .is_down()
+                    {
+                        let (dx, _) = input.get_mouse_delta();
+                        if dx != 0. && dx.is_finite() {
+                            scn.turn_player_camera_drag(position, dx);
+                        }
+                    }
                 }
                 scn.update_player_camera(position, delta_sec, stick + f32::from(keyboard));
             }

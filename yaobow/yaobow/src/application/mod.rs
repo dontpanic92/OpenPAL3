@@ -1,3 +1,5 @@
+#[cfg(ohos)]
+mod ohos_bridge;
 #[cfg(feature = "launcher")]
 mod title;
 pub mod yaobow_host_context;
@@ -589,7 +591,15 @@ pub fn run_app(opts: BootOptions) {
 /// `config.asset_path_for(game)` empty-string behaviour, which most
 /// games accept by erroring at load time).
 pub fn resolve_asset_path(game: GameType) -> Option<String> {
-    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    #[cfg(ohos)]
+    {
+        let _ = game;
+        return std::env::var("PAL3_ASSET_PATH").ok();
+    }
+    #[cfg(all(
+        any(target_os = "windows", target_os = "linux", target_os = "macos"),
+        not(ohos)
+    ))]
     {
         let configured = YaobowConfig::load().asset_path_for(game).to_string();
         if !configured.is_empty() {

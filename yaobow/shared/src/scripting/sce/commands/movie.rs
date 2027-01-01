@@ -1,6 +1,7 @@
 use crate::{
     scripting::sce::{SceCommand, SceState},
     utils::play_movie,
+    video::playback as movie_control,
 };
 
 use crosscom::ComRc;
@@ -14,6 +15,15 @@ pub struct SceCommandMovie {
     remove_black_bars: bool,
     source_size: Option<(u32, u32)>,
     texture_id: Option<TextureId>,
+    playing: bool,
+}
+
+impl Drop for SceCommandMovie {
+    fn drop(&mut self) {
+        if self.playing {
+            movie_control::set_playing(false);
+        }
+    }
 }
 
 impl SceCommand for SceCommandMovie {
@@ -34,6 +44,7 @@ impl SceCommand for SceCommandMovie {
         // runs don't sit through the clip.
         if state.fast_forward() {
             state.global_state_mut().video_player().stop();
+            movie_control::set_playing(false);
             return true;
         }
 
@@ -43,6 +54,8 @@ impl SceCommand for SceCommandMovie {
             match state.global_state_mut().play_movie(&self.name) {
                 Some(size) => {
                     self.source_size = Some(size);
+                    self.playing = true;
+                    movie_control::set_playing(true);
                     size
                 }
                 None => {
@@ -54,15 +67,18 @@ impl SceCommand for SceCommandMovie {
 
         // check state to stop movie
         let movie_skipped = state.input().get_key_state(Key::Escape).pressed()
-            || state.input().get_key_state(Key::GamePadSouth).pressed();
+            || state.input().get_key_state(Key::GamePadSouth).pressed()
+            || movie_control::take_skip_request();
 
         let global_state_mut = state.global_state_mut();
         let video_player = global_state_mut.video_player();
         if movie_skipped {
             video_player.stop();
+            movie_control::set_playing(false);
             return true;
         }
         if video_player.get_state() == VideoStreamState::Stopped {
+            movie_control::set_playing(false);
             return true;
         }
 
@@ -89,6 +105,7 @@ impl SceCommandMovie {
             remove_black_bars,
             source_size: None,
             texture_id: None,
+            playing: false,
         }
     }
 }

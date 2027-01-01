@@ -24,13 +24,13 @@ impl Instance {
         entry: Rc<Entry>,
         _window: &Window,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        #[cfg(target_os = "linux")]
+        #[cfg(linux)]
         let surface_extensions = {
             use winit::raw_window_handle::HasDisplayHandle;
 
             ash_window::enumerate_required_extensions(_window.display_handle()?.as_raw())?
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(linux))]
         let surface_extensions = &[];
 
         let instance = creation_helpers::create_instance(&entry, surface_extensions)?;
