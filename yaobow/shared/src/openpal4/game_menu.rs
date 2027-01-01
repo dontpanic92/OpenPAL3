@@ -1344,10 +1344,6 @@ impl Pal4GameMenu {
                     let screen = screen.with_pointer(owner.admits(Owner::Body, screen.pointer));
                     result = match tab {
                         6 => {
-                            #[cfg(feature = "agent")]
-                            if portable && let Some(collector) = collector.as_mut() {
-                                collector.set_blocker("Portable save");
-                            }
                             if portable {
                                 inventory.body = Some(self.prepare_items(
                                     screen,
@@ -1357,6 +1353,10 @@ impl Pal4GameMenu {
                                     inspection.as_mut(),
                                 ));
                                 inventory.paint_body(ui, inspection.as_mut());
+                                #[cfg(feature = "agent")]
+                                if let Some(collector) = collector.as_mut() {
+                                    collector.begin_modal("system", "Portable save");
+                                }
                             }
                             system_command = Some(
                                 self.system
@@ -1467,16 +1467,15 @@ impl Pal4GameMenu {
                                 "Discard confirmation" => "confirmation",
                                 _ => "feedback",
                             };
-                            collector.add_layer(
-                                layer,
-                                nodes,
-                                super::agent_ui_inspection::BoundsSpace::Screen,
-                            );
-                        }
-                        if owner == Owner::ItemModal
-                            && let Some(name) = item_modal
-                        {
-                            collector.set_blocker(name);
+                            if owner == Owner::ItemModal {
+                                collector.add_modal(layer, name, nodes);
+                            } else {
+                                collector.add_layer(
+                                    layer,
+                                    nodes,
+                                    super::agent_ui_inspection::BoundsSpace::Screen,
+                                );
+                            }
                         }
                     }
                 }
@@ -1489,10 +1488,6 @@ impl Pal4GameMenu {
                                 #[cfg(feature = "agent")]
                                 collector.as_mut(),
                             );
-                        #[cfg(feature = "agent")]
-                        if let Some(collector) = collector.as_mut() {
-                            collector.set_blocker("Help");
-                        }
                     }
                 }
             }

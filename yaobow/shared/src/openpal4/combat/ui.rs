@@ -525,15 +525,22 @@ struct PreparedSelectorChrome<'a> {
 }
 
 impl PreparedSelectorChrome<'_> {
-    fn inspect(&self, inspection: &mut CombatInspection<'_>) {
-        self.base.inspect(inspection, "selector_header");
+    fn inspect(&self, inspection: &mut CombatInspection<'_>, kind: CombatSelectorKind) {
+        self.base.inspect_selector(inspection, kind);
         #[cfg(feature = "agent")]
         if let Some((tree, frame)) = &self.tabs
             && let Some(collector) = &mut inspection.collector
         {
             let mut nodes = tree.inspect_frame(frame);
             nodes.retain(|node| node.visible);
-            collector.add_owned_screen_layer("selector_tabs", nodes);
+            collector.add_screen_tree(
+                "selector_tabs",
+                radiance::ui::UiTreeInspection {
+                    id: kind.tree_owner(0),
+                    nodes,
+                },
+                |_| None,
+            );
         }
     }
 
@@ -626,13 +633,18 @@ impl CombatTabControls {
 }
 
 #[derive(Clone, Copy)]
-enum CombatSelectorKind {
+pub(super) enum CombatSelectorKind {
     Magic,
     Stunt,
     Item,
 }
 
 impl CombatSelectorKind {
+    #[cfg(feature = "agent")]
+    fn tree_owner(self, component: u64) -> radiance::ui::UiTreeId {
+        radiance::ui::UiTreeId(1 + (self as u64) * 2 + component)
+    }
+
     fn tab_binding(self, index: usize) -> u64 {
         // Each authored selector has its own fixed category order.
         (u64::from(self as u8) << 32) | index as u64
@@ -710,10 +722,12 @@ enum PreparedSelectorHeader<'a> {
 }
 
 impl PreparedSelectorHeader<'_> {
-    fn inspect(&self, inspection: &mut CombatInspection<'_>) {
+    fn inspect(&self, inspection: &mut CombatInspection<'_>, kind: CombatSelectorKind) {
         match self {
-            Self::Native(chrome) => chrome.inspect(inspection),
-            Self::Fallback(panel) => inspection.layer("selector_header", &panel.tree, &panel.frame),
+            Self::Native(chrome) => chrome.inspect(inspection, kind),
+            Self::Fallback(panel) => {
+                inspection.selector_layer("selector_header", kind, &panel.tree, &panel.frame)
+            }
         }
     }
 
@@ -930,10 +944,27 @@ impl<'a> CombatInspection<'a> {
         }
     }
 
-    fn blocker(&mut self, _name: &'static str) {
+    pub(super) fn selector_layer(
+        &mut self,
+        _name: &'static str,
+        _kind: CombatSelectorKind,
+        _tree: &UiTree,
+        _frame: &UiTreeFrame,
+    ) {
         #[cfg(feature = "agent")]
         if let Some(collector) = &mut self.collector {
-            collector.set_blocker(_name);
+            collector.add_screen_tree(
+                _name,
+                radiance::ui::UiTreeInspection::from_frame(_kind.tree_owner(0), _tree, _frame),
+                |_| None,
+            );
+        }
+    }
+
+    fn begin_modal(&mut self, _layer: &'static str, _modal: CombatModal) {
+        #[cfg(feature = "agent")]
+        if let Some(collector) = &mut self.collector {
+            collector.begin_modal(_layer, _modal.name());
         }
     }
 
@@ -975,6 +1006,26 @@ impl CombatModal {
             Self::GameOver => "game_over",
         }
     }
+
+    fn first_layer(self, layer: &CombatLayer<'_>) -> Option<&'static str> {
+        match (self, layer) {
+            (Self::Target, CombatLayer::Targets(_)) => Some("target_labels"),
+            (Self::Magic | Self::Stunt | Self::Item, CombatLayer::SelectorHeader(..)) => {
+                Some("selector_header")
+            }
+            (Self::Magic | Self::Stunt | Self::Item, CombatLayer::SelectorList(..)) => {
+                Some("selector_list")
+            }
+            (Self::Reserve, CombatLayer::Reserve(_)) => Some("reserve"),
+            (Self::Settlement, CombatLayer::Settlement(_)) => Some("settlement_backdrop"),
+            (Self::Settlement, CombatLayer::Overlay("defeat", _)) => Some("defeat"),
+            (
+                Self::EntryPrompt | Self::Dialogue | Self::GameOver,
+                CombatLayer::Overlay(name, _),
+            ) if *name == self.name() => Some(name),
+            _ => None,
+        }
+    }
 }
 
 enum CombatLayer<'a> {
@@ -987,9 +1038,9 @@ enum CombatLayer<'a> {
     Party(PreparedPartyCards<'a>),
     NativeConsole(PreparedCombatLayout<'a>),
     FallbackConsole(PreparedFallbackConsole<'a>),
-    SelectorHeader(PreparedSelectorHeader<'a>),
-    SelectorList(PreparedCombatList<'a>),
-    SelectorDescription(PreparedCombatDescription),
+    SelectorHeader(CombatSelectorKind, PreparedSelectorHeader<'a>),
+    SelectorList(CombatSelectorKind, PreparedCombatList<'a>),
+    SelectorDescription(CombatSelectorKind, PreparedCombatDescription),
     Reserve(PreparedReservePicker<'a>),
     Settlement(PreparedSettlement<'a>),
 }
@@ -1013,9 +1064,9 @@ impl PreparedCombatFrame<'_> {
                 CombatLayer::Party(layer) => layer.paint(ui),
                 CombatLayer::NativeConsole(layer) => layer.paint(ui),
                 CombatLayer::FallbackConsole(layer) => layer.paint(ui),
-                CombatLayer::SelectorHeader(layer) => layer.paint(ui),
-                CombatLayer::SelectorList(layer) => layer.paint(ui),
-                CombatLayer::SelectorDescription(layer) => layer.paint(ui),
+                CombatLayer::SelectorHeader(_, layer) => layer.paint(ui),
+                CombatLayer::SelectorList(_, layer) => layer.paint(ui),
+                CombatLayer::SelectorDescription(_, layer) => layer.paint(ui),
                 CombatLayer::Reserve(layer) => layer.paint(ui),
                 CombatLayer::Settlement(layer) => layer.paint(ui),
             }
@@ -1023,7 +1074,14 @@ impl PreparedCombatFrame<'_> {
     }
 
     pub(super) fn inspect(&self, inspection: &mut CombatInspection<'_>) {
+        let mut pending_modal = self.modal;
         for layer in &self.layers {
+            if let Some(modal) = pending_modal
+                && let Some(name) = modal.first_layer(layer)
+            {
+                inspection.begin_modal(name, modal);
+                pending_modal = None;
+            }
             let (name, tree, frame) = match layer {
                 CombatLayer::Overlay(name, layer) => (*name, &layer.tree, &layer.frame),
                 CombatLayer::Timeline(layer) => ("atb", &layer.tree, &layer.frame),
@@ -1040,16 +1098,22 @@ impl PreparedCombatFrame<'_> {
                     continue;
                 }
                 CombatLayer::FallbackConsole(layer) => ("commands", &layer.tree, &layer.frame),
-                CombatLayer::SelectorHeader(layer) => {
-                    layer.inspect(inspection);
+                CombatLayer::SelectorHeader(kind, layer) => {
+                    layer.inspect(inspection, *kind);
                     continue;
                 }
-                CombatLayer::SelectorList(layer) => {
-                    layer.inspect(inspection);
+                CombatLayer::SelectorList(kind, layer) => {
+                    layer.inspect(inspection, *kind);
                     continue;
                 }
-                CombatLayer::SelectorDescription(layer) => {
-                    ("selector_description", &layer.tree, &layer.frame)
+                CombatLayer::SelectorDescription(kind, layer) => {
+                    inspection.selector_layer(
+                        "selector_description",
+                        *kind,
+                        &layer.tree,
+                        &layer.frame,
+                    );
+                    continue;
                 }
                 CombatLayer::Reserve(layer) => ("reserve", &layer.tree, &layer.frame),
                 CombatLayer::Settlement(layer) => {
@@ -1059,8 +1123,8 @@ impl PreparedCombatFrame<'_> {
             };
             inspection.layer(name, tree, frame);
         }
-        if let Some(modal) = self.modal {
-            inspection.blocker(modal.name());
+        if let Some(modal) = pending_modal {
+            inspection.begin_modal(modal.name(), modal);
         }
     }
 }
@@ -1961,8 +2025,6 @@ struct PreparedTargetLabels<'a> {
     tree: UiTree,
     frame: UiTreeFrame,
     labels: Vec<TargetLabel>,
-    #[cfg(feature = "agent")]
-    active: Option<CombatantId>,
     _atlases: [Option<&'a CombatChromeAtlas>; 2],
 }
 
@@ -1983,6 +2045,7 @@ impl<'a> PreparedTargetLabels<'a> {
         let mut roots = Vec::new();
         let mut labels = Vec::new();
         let mut hovered_label = None;
+        let mut selected_label = None;
         let mut push = |id, rect, content, interactive, hovered| {
             let kind = if interactive {
                 ControlKind::Button {
@@ -1998,6 +2061,9 @@ impl<'a> PreparedTargetLabels<'a> {
             node.set_binding_key(Some(u64::from(id)));
             if hovered {
                 hovered_label = Some(node.id);
+            }
+            if active == Some(id) {
+                selected_label = Some(node.id);
             }
             if let Some(atlas) = chrome {
                 node.visual = atlas.nine_slice_visual("guaiwuxuantingkuang", rect, 11., 9.);
@@ -2075,31 +2141,22 @@ impl<'a> PreparedTargetLabels<'a> {
             }
         }
         let tree = UiTree::from_roots(roots);
-        let frame = tree.artwork_frame([0.; 2], 1., hovered_label, None);
+        let frame = tree
+            .artwork_frame([0.; 2], 1., hovered_label, None)
+            .with_visual_selection(selected_label);
         (
             Self {
                 tree,
                 frame,
                 labels,
-                #[cfg(feature = "agent")]
-                active,
                 _atlases: [chrome, status_icons],
             },
             clicked_id,
         )
     }
 
-    fn inspect(&self, _inspection: &mut CombatInspection<'_>) {
-        #[cfg(feature = "agent")]
-        if let Some(collector) = &mut _inspection.collector {
-            let mut nodes = self.tree.inspect_frame(&self.frame);
-            if let Some(active) = self.active {
-                for node in &mut nodes {
-                    node.selected = node.binding_key == Some(u64::from(active));
-                }
-            }
-            collector.add_owned_screen_layer("target_labels", nodes);
-        }
+    fn inspect(&self, inspection: &mut CombatInspection<'_>) {
+        inspection.layer("target_labels", &self.tree, &self.frame);
     }
 
     fn paint(&self, ui: &ComRc<IUiHost>) {
@@ -3828,6 +3885,7 @@ fn prepare_command_panel<'a>(
                 match action {
                     Some(CombatTabAction::Close) => {
                         screen.layers.push(CombatLayer::SelectorHeader(
+                            kind,
                             PreparedSelectorHeader::Native(chrome),
                         ));
                         hud.set_submenu(CommandSubmenu::Root);
@@ -3849,6 +3907,7 @@ fn prepare_command_panel<'a>(
                 let (panel, close) = PreparedFallbackSelector::prepare(kind, fallback, pointer);
                 if close {
                     screen.layers.push(CombatLayer::SelectorHeader(
+                        kind,
                         PreparedSelectorHeader::Fallback(panel),
                     ));
                     hud.set_submenu(CommandSubmenu::Root);
@@ -3914,6 +3973,7 @@ fn prepare_command_panel<'a>(
                 (!entries.is_empty()).then(|| hud.submenu_selected.min(entries.len() - 1))
             });
             screen.push_selector(
+                kind,
                 header,
                 list_frame,
                 desc_rect
@@ -3953,6 +4013,7 @@ fn prepare_command_panel<'a>(
                         .prepare::<()>(ui, sl, kind, [w, h], pointer, &[], None);
                 if matches!(action, Some(CombatTabAction::Close)) {
                     screen.layers.push(CombatLayer::SelectorHeader(
+                        kind,
                         PreparedSelectorHeader::Native(chrome),
                     ));
                     hud.set_submenu(CommandSubmenu::Root);
@@ -3967,6 +4028,7 @@ fn prepare_command_panel<'a>(
                 let (panel, close) = PreparedFallbackSelector::prepare(kind, fallback, pointer);
                 if close {
                     screen.layers.push(CombatLayer::SelectorHeader(
+                        kind,
                         PreparedSelectorHeader::Fallback(panel),
                     ));
                     hud.set_submenu(CommandSubmenu::Root);
@@ -4065,6 +4127,7 @@ fn prepare_command_panel<'a>(
                 (!entries.is_empty()).then(|| hud.submenu_selected.min(entries.len() - 1))
             });
             screen.push_selector(
+                kind,
                 header,
                 list_frame,
                 desc_rect
@@ -4130,6 +4193,7 @@ fn prepare_command_panel<'a>(
                 match action {
                     Some(CombatTabAction::Close) => {
                         screen.layers.push(CombatLayer::SelectorHeader(
+                            kind,
                             PreparedSelectorHeader::Native(chrome),
                         ));
                         hud.set_submenu(CommandSubmenu::Root);
@@ -4151,6 +4215,7 @@ fn prepare_command_panel<'a>(
                 let (panel, close) = PreparedFallbackSelector::prepare(kind, fallback, pointer);
                 if close {
                     screen.layers.push(CombatLayer::SelectorHeader(
+                        kind,
                         PreparedSelectorHeader::Fallback(panel),
                     ));
                     hud.set_submenu(CommandSubmenu::Root);
@@ -4194,6 +4259,7 @@ fn prepare_command_panel<'a>(
                 (!entries.is_empty()).then(|| hud.submenu_selected.min(entries.len() - 1))
             });
             screen.push_selector(
+                kind,
                 header,
                 list_frame,
                 desc_rect
@@ -5829,17 +5895,18 @@ fn grade_sprite_name(grade: CombatGrade) -> (&'static str, &'static str) {
 impl<'a> PreparedCombatFrame<'a> {
     fn push_selector(
         &mut self,
+        kind: CombatSelectorKind,
         header: PreparedSelectorHeader<'a>,
         list: PreparedCombatList<'a>,
         description: Option<(ScreenRect, &str)>,
     ) {
-        self.layers.push(CombatLayer::SelectorHeader(header));
-        self.layers.push(CombatLayer::SelectorList(list));
+        self.layers.push(CombatLayer::SelectorHeader(kind, header));
+        self.layers.push(CombatLayer::SelectorList(kind, list));
         if let Some(description) =
             description.and_then(|(rect, text)| PreparedCombatDescription::prepare(rect, text))
         {
             self.layers
-                .push(CombatLayer::SelectorDescription(description));
+                .push(CombatLayer::SelectorDescription(kind, description));
         }
     }
 }
@@ -5942,7 +6009,6 @@ enum CombatListPaint<'a> {
 struct PreparedNativeListControls {
     tree: Rc<UiTree>,
     frame: UiTreeFrame,
-    thumb_hovered: bool,
 }
 
 impl PreparedNativeListControls {
@@ -5955,7 +6021,7 @@ impl PreparedNativeListControls {
                 h: ctx.bounds.height,
             };
             if ctx.id == LIST_THUMB {
-                chrome.draw_thumb(ui, rect, 4., self.thumb_hovered, 0., 0., 1.);
+                chrome.draw_thumb(ui, rect, 4., ctx.hovered, 0., 0., 1.);
             } else {
                 let art = if ctx.id == LIST_DOWN {
                     &chrome.down
@@ -5981,40 +6047,29 @@ struct PreparedCombatList<'a> {
     native_controls: Option<PreparedNativeListControls>,
     #[cfg(feature = "agent")]
     first_row: usize,
-    hover_row: Option<u32>,
 }
 
 impl PreparedCombatList<'_> {
-    fn inspect(&self, _inspection: &mut CombatInspection<'_>) {
+    fn inspect(&self, _inspection: &mut CombatInspection<'_>, _kind: CombatSelectorKind) {
         #[cfg(feature = "agent")]
         if let Some(collector) = &mut _inspection.collector {
-            use radiance::ui::{UiTreeId, UiTreeInspection};
+            use radiance::ui::UiTreeInspection;
 
-            const BODY: UiTreeId = UiTreeId(1);
-            const SCROLLBAR: UiTreeId = UiTreeId(2);
             let mut rows = self.first_row..;
             collector.add_screen_tree(
                 "selector_list",
-                UiTreeInspection::from_frame(BODY, &self.tree, &self.frame),
-                |node| {
-                    let index = node.binding_key.map(|_| rows.next().unwrap() as i32);
-                    if index.is_some() {
-                        // The native cursor may rest on a disabled row without activating it.
-                        node.hovered = self.hover_row == Some(node.id);
-                    }
-                    index
-                },
+                UiTreeInspection::from_frame(_kind.tree_owner(0), &self.tree, &self.frame),
+                |node| node.binding_key.map(|_| rows.next().unwrap() as i32),
             );
             if let Some(controls) = &self.native_controls {
                 collector.add_screen_tree(
                     "selector_list",
-                    UiTreeInspection::from_frame(SCROLLBAR, &controls.tree, &controls.frame),
-                    |node| {
-                        if node.id == LIST_THUMB {
-                            node.hovered = controls.thumb_hovered;
-                        }
-                        None
-                    },
+                    UiTreeInspection::from_frame(
+                        _kind.tree_owner(1),
+                        &controls.tree,
+                        &controls.frame,
+                    ),
+                    |_| None,
                 );
             }
         }
@@ -6047,7 +6102,7 @@ impl PreparedCombatList<'_> {
                         painter,
                         rect,
                         state.selected,
-                        self.hover_row == Some(ctx.id),
+                        ctx.hovered,
                         false,
                     );
                     let [r, g, b, a] = if ctx.enabled {
@@ -6105,7 +6160,11 @@ fn build_combat_list<'a>(
     let mut paints = Vec::new();
     let hover_row = compose(&mut nodes, &mut paints);
     let tree = UiTree::from_roots(nodes);
-    let frame = tree.artwork_frame([0.; 2], 1., hover_row, None);
+    let mut frame = tree.artwork_frame([0.; 2], 1., hover_row, None);
+    if let Some(id) = hover_row {
+        // The native cursor can rest on a disabled row without activating it.
+        frame = frame.with_visual_hover(id, true);
+    }
     PreparedCombatList {
         tree,
         frame,
@@ -6114,7 +6173,6 @@ fn build_combat_list<'a>(
         native_controls: None,
         #[cfg(feature = "agent")]
         first_row: _first_row,
-        hover_row,
     }
 }
 
@@ -6277,8 +6335,7 @@ fn prepare_scrollable_list<'a>(
         };
         Some(PreparedNativeListControls {
             tree: cursor.controls.clone(),
-            frame,
-            thumb_hovered,
+            frame: frame.with_visual_hover(LIST_THUMB, thumb_hovered),
         })
     } else {
         None
@@ -6987,6 +7044,15 @@ mod tests {
         };
         assert_eq!(frame["tab"], COMBAT_TAB);
         assert_eq!(frame["active_modal"], "dialogue");
+        let generic = agent.frame().unwrap();
+        assert_eq!(
+            generic
+                .layers
+                .iter()
+                .map(|layer| (layer.name.as_str(), layer.modal))
+                .collect::<Vec<_>>(),
+            [("atb", false), ("dialogue", true)]
+        );
         let nodes = frame["nodes"].as_array().unwrap();
         let dialogue = nodes
             .iter()
@@ -7014,6 +7080,15 @@ mod tests {
             panic!("expected the settlement snapshot");
         };
         assert_eq!(frame["active_modal"], "settlement");
+        let generic = agent.frame().unwrap();
+        assert_eq!(
+            generic
+                .layers
+                .iter()
+                .map(|layer| (layer.name.as_str(), layer.modal))
+                .collect::<Vec<_>>(),
+            [("settlement_backdrop", true), ("settlement_details", false)]
+        );
         let nodes = frame["nodes"].as_array().unwrap();
         assert_eq!(nodes[0]["layer"], "settlement_backdrop");
         assert!(
@@ -7029,6 +7104,80 @@ mod tests {
             render(BattleDirectorPhase::Done, None, &mut agent),
             AgentResponse::Error(_)
         ));
+    }
+
+    #[cfg(feature = "agent")]
+    #[test]
+    fn replacing_a_selector_clears_the_unbound_description_highlight() {
+        use crate::openpal4::agent_ui_inspection::{AgentUiInspection, COMBAT_TAB};
+        use agent_server::{AgentCommand, AgentResponse, protocol::UiHighlightParams};
+        use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+
+        let (recording, ui) = RecordingUiHost::create();
+        recording.set_display_size(800, 600);
+        let mut agent = AgentUiInspection::default();
+        let publish = |agent: &mut AgentUiInspection, kind, modal, text| {
+            let rect = ScreenRect {
+                x: 20.,
+                y: 40.,
+                w: 200.,
+                h: 80.,
+            };
+            let (header, _) = PreparedFallbackSelector::prepare(kind, rect, UiPointer::disabled());
+            let mut frame = PreparedCombatFrame {
+                modal: Some(modal),
+                ..Default::default()
+            };
+            frame.push_selector(
+                kind,
+                PreparedSelectorHeader::Fallback(header),
+                build_combat_list(None, 0, |_, _| None),
+                Some((rect, text)),
+            );
+            let mut inspection = CombatInspection::new(&ui, true);
+            frame.inspect(&mut inspection);
+            inspection.publish(agent);
+        };
+        let magic = |agent: &mut _| {
+            publish(
+                agent,
+                CombatSelectorKind::Magic,
+                CombatModal::Magic,
+                "Spell",
+            )
+        };
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        magic(&mut agent);
+        let generic = agent.frame().unwrap();
+        assert!(generic.layers[0].modal);
+        let picked = generic
+            .pick([30., 50.], radiance::ui::UiInspectionSpace::Screen)
+            .expect("the modal's description remains pickable above its header boundary");
+        assert_eq!(picked.layer, generic.layers.last().unwrap().id);
+        assert!(matches!(
+            agent.dispatch(
+                AgentCommand::HighlightUi(UiHighlightParams::Set {
+                    layer: "selector_description".into(),
+                    id: 0,
+                    tree_index: Some(0),
+                }),
+                COMBAT_TAB,
+                false,
+                false,
+            ),
+            AgentResponse::Ok
+        ));
+        magic(&mut agent);
+        assert!(!take().is_empty());
+        publish(
+            &mut agent,
+            CombatSelectorKind::Item,
+            CombatModal::Item,
+            "Item",
+        );
+        assert!(take().is_empty(), "Item must not inherit Magic's highlight");
+        magic(&mut agent);
+        assert!(take().is_empty(), "the old highlight must not reappear");
     }
 
     #[test]
@@ -8422,7 +8571,7 @@ mod tests {
                 "",
             );
             let screen = PreparedCombatFrame {
-                layers: vec![CombatLayer::SelectorList(list)],
+                layers: vec![CombatLayer::SelectorList(CombatSelectorKind::Magic, list)],
                 modal: Some(CombatModal::Magic),
             };
             let mut inspection = CombatInspection::new(&ui, true);

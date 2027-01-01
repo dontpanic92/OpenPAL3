@@ -1220,6 +1220,12 @@ impl Pal4SystemMenu {
             });
         }
         let painter = frame.painter();
+        #[cfg(feature = "agent")]
+        if (page.dialog.is_some() || page.waiting)
+            && let Some(inspection) = inspection.as_deref_mut()
+        {
+            inspection.mark_modal_layer("system_dialog");
+        }
         if let Some(dialog) = &page.dialog {
             #[cfg(feature = "agent")]
             let mut nodes = inspection.is_some().then(Vec::new);

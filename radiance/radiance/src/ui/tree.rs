@@ -744,6 +744,8 @@ pub struct UiTreeFrame {
     scale: [f32; 2],
     hovered: Option<u32>,
     pressed: Option<u32>,
+    visual_hover: Option<(u32, bool)>,
+    visual_selection: Option<u32>,
     widgets: HashMap<u32, WidgetFrame>,
 }
 
@@ -809,10 +811,35 @@ pub struct UiNodeInspection {
 }
 
 impl UiTreeFrame {
+    /// Record a custom-painted hover independently of input eligibility.
+    pub fn with_visual_hover(mut self, id: u32, hovered: bool) -> Self {
+        self.visual_hover = Some((id, hovered));
+        self
+    }
+
+    /// Record a custom selection indicator without making its node interactive.
+    pub fn with_visual_selection(mut self, selected: Option<u32>) -> Self {
+        self.visual_selection = selected;
+        self
+    }
+
     /// Resolve a root's state without allocating. Use a root from the same
     /// tree and layout that prepared this frame, as with `UiTree::paint_frame`.
     pub fn root_control_state(&self, root: &UiNode) -> UiControlState {
-        self.control_state(root, root.visible, root.enabled)
+        self.visual_control_state(root, root.visible, root.enabled)
+    }
+
+    fn visual_hovered(&self, id: u32, hovered: bool) -> bool {
+        self.visual_hover
+            .filter(|&(target, _)| target == id)
+            .map_or(hovered, |(_, hovered)| hovered)
+    }
+
+    fn visual_control_state(&self, node: &UiNode, visible: bool, enabled: bool) -> UiControlState {
+        let mut state = self.control_state(node, visible, enabled);
+        state.hovered = visible && self.visual_hovered(node.id, state.hovered);
+        state.selected |= visible && self.visual_selection == Some(node.id);
+        state
     }
 
     fn control_state(&self, node: &UiNode, visible: bool, enabled: bool) -> UiControlState {
@@ -1232,6 +1259,8 @@ impl UiTree {
             scale: [scale; 2],
             hovered,
             pressed,
+            visual_hover: None,
+            visual_selection: None,
             widgets: HashMap::new(),
         }
     }
@@ -1409,6 +1438,8 @@ impl UiTree {
             scale,
             hovered: hovered_id,
             pressed: self.capture.map(|capture| capture.id),
+            visual_hover: None,
+            visual_selection: None,
             widgets: HashMap::new(),
         };
         let mut update = FrameUpdate {
@@ -1463,6 +1494,8 @@ impl UiTree {
             scale,
             hovered,
             pressed,
+            visual_hover: None,
+            visual_selection: None,
             widgets: HashMap::new(),
         };
         for root in &self.roots {
@@ -1830,7 +1863,7 @@ fn inspect_node(
     let bounds = frame_rect(node, origin, use_local_offset, frame.scale);
     let visible = node.visible && parent.is_none_or(|(_, visible, _)| visible);
     let enabled = node.enabled && parent.is_none_or(|(_, _, enabled)| enabled);
-    let state = frame.control_state(node, visible, enabled);
+    let state = frame.visual_control_state(node, visible, enabled);
     let interactive = is_interactive_kind(&node.kind);
     let accepts_input = interactive || is_scrollable_kind(&node.kind);
     let nonempty = bounds.width > 0. && bounds.height > 0.;
@@ -1983,7 +2016,7 @@ fn paint_node(
                         logical_size: [node.rect.width, node.rect.height],
                         scale: scale_xy,
                         enabled,
-                        hovered,
+                        hovered: frame.visual_hovered(node.id, hovered),
                         pressed: pressed_visual,
                         focused,
                     },

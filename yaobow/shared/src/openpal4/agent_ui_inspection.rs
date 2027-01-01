@@ -264,10 +264,9 @@ impl<'a> InspectionCollector<'a> {
         name: &'static str,
         nodes: &[UiNodeInspection],
     ) {
-        self.set_blocker(name);
+        let layer = self.begin_modal(layer, name);
         if !nodes.is_empty() {
             debug_assert!(nodes.iter().all(|node| node.tree_index == 0));
-            let layer = self.layer(layer, true);
             for node in nodes {
                 self.push(
                     layer,
@@ -280,8 +279,15 @@ impl<'a> InspectionCollector<'a> {
         }
     }
 
-    pub(super) fn set_blocker(&mut self, name: &'static str) {
+    /// Register the owning layer even when it has no inspectable widgets.
+    pub(super) fn begin_modal(&mut self, layer: &'static str, name: &'static str) -> usize {
+        self.has_screen = true;
         self.active_modal = Some(name);
+        self.layer(layer, true)
+    }
+
+    pub(super) fn mark_modal_layer(&mut self, layer: &'static str) {
+        self.layer(layer, true);
     }
 
     pub(super) fn mark_screen(&mut self) {
@@ -308,7 +314,7 @@ impl<'a> InspectionCollector<'a> {
 
     pub(super) fn set_system_details(&mut self, details: SystemDetails) {
         if let Some(name) = details.modal {
-            self.set_blocker(name);
+            self.active_modal = Some(name);
         }
         self.system = Some(details);
     }
@@ -667,8 +673,30 @@ mod tests {
     }
 
     #[test]
-    fn collector_projects_local_layers_once_and_requires_a_screen() {
+    fn an_empty_modal_still_publishes_its_boundary() {
         let (_, ui) = RecordingUiHost::create();
+        let context = MenuFrameContext {
+            ui: &ui,
+            origin: [0.; 2],
+            scale: 1.,
+            pointer: UiPointer::disabled(),
+            clock: 0.,
+        };
+        let mut agent = AgentUiInspection::default();
+        let mut collector = InspectionCollector::new(context, 4, false, false);
+        collector.begin_modal("help", "Help");
+        collector.publish(&mut agent);
+        let [layer] = agent.frame().unwrap().layers.as_slice() else {
+            panic!("expected a standalone modal layer");
+        };
+        assert_eq!(layer.name, "help");
+        assert!(layer.modal && layer.trees.is_empty());
+    }
+
+    #[test]
+    fn collector_projects_local_layers_once_and_requires_a_screen() {
+        let (recording, ui) = RecordingUiHost::create();
+        recording.set_display_size(800, 600);
         let frame = MenuFrameContext {
             ui: &ui,
             origin: [100., 50.],
@@ -719,7 +747,7 @@ mod tests {
         );
         collector.add_modal("forging_dialog", "Forging confirmation", &[unbound]);
         collector.add_layer("toolbar", nodes, BoundsSpace::Screen);
-        collector.set_blocker("Help");
+        collector.add_modal("help", "Help", &[]);
         collector.publish(&mut agent);
 
         let AgentResponse::UiInspection(snapshot) =
@@ -738,7 +766,25 @@ mod tests {
         );
         assert_eq!(snapshot["nodes"][2]["layer"], "forging_dialog");
         assert_eq!(snapshot["nodes"][3]["layer"], "toolbar");
+        assert_eq!(snapshot["nodes"].as_array().unwrap().len(), 4);
         let generic = &agent.latest.as_ref().unwrap().nodes.frame;
+        let modal = generic.layers.last().unwrap();
+        assert_eq!(modal.name, "help");
+        assert!(modal.modal && modal.trees.is_empty());
+        let point = [110., 70.];
+        let mut help_only = generic.clone();
+        help_only
+            .layers
+            .retain(|layer| layer.name != "forging_dialog");
+        assert_eq!(help_only.pick(point, UiInspectionSpace::Screen), None);
+        help_only.layers.pop();
+        assert_eq!(
+            help_only
+                .pick(point, UiInspectionSpace::Screen)
+                .unwrap()
+                .layer,
+            layer_id("toolbar")
+        );
         assert_eq!(generic.layers[0].trees[0].nodes.len(), 2);
         assert_eq!(
             generic.layers[0].trees[0].nodes[0].hit_bounds,
@@ -920,6 +966,11 @@ mod tests {
 }
 
 impl AgentUiInspection {
+    #[cfg(test)]
+    pub(super) fn frame(&self) -> Option<&UiInspectionFrame> {
+        self.latest.as_ref().map(|snapshot| &snapshot.nodes.frame)
+    }
+
     pub(super) fn draw_local_inspector(&self) {
         if !local_inspector_enabled() {
             return;

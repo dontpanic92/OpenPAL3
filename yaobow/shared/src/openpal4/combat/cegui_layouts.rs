@@ -177,6 +177,14 @@ impl PreparedCombatLayout<'_> {
     ) {
         inspection.layer(layer, &self.tree, &self.frame);
     }
+
+    pub(super) fn inspect_selector(
+        &self,
+        inspection: &mut super::ui::CombatInspection<'_>,
+        kind: super::ui::CombatSelectorKind,
+    ) {
+        inspection.selector_layer("selector_header", kind, &self.tree, &self.frame);
+    }
 }
 
 fn collect_node_ids(nodes: &[UiNode], out: &mut HashMap<String, u32>) {

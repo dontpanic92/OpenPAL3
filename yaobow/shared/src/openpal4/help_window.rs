@@ -330,6 +330,7 @@ impl Pal4HelpWindow {
     ) {
         #[cfg(feature = "agent")]
         if let Some(inspection) = inspection {
+            inspection.begin_modal("help", "Help");
             self.paint_native(
                 frame,
                 Some(&mut |tree| inspection.add_screen_tree("help", tree, |_| None)),
@@ -978,6 +979,13 @@ mod tests {
             panic!("expected the inspected Help screen");
         };
         let nodes = snapshot["nodes"].as_array().unwrap();
+        assert_eq!(snapshot["active_modal"], "Help");
+        let [layer] = agent.frame().unwrap().layers.as_slice() else {
+            panic!("expected one Help layer");
+        };
+        assert_eq!(layer.name, "help");
+        assert!(layer.modal);
+        assert_eq!(layer.trees.len(), 2);
         assert_eq!(nodes[0]["name"], "HelpViewportShade");
         assert_eq!(nodes[0]["tree_index"], 0);
         assert!(nodes[1..].iter().all(|node| node["tree_index"] == 1));
