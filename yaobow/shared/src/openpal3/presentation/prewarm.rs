@@ -203,9 +203,16 @@ fn plan() -> Vec<MaterialDef> {
     defs
 }
 
+/// Flush the pipeline cache to disk every N warmed variants and record that
+/// checkpoint in the progress file, so a crash/restart resumes from the last
+/// persisted variant instead of starting over from 0.
+const PERSIST_EVERY: usize = 8;
+
 struct WarmupState {
     defs: Vec<MaterialDef>,
     next: usize,
+    /// Last variant index whose pipelines were flushed to the cache file.
+    persisted: usize,
 }
 
 thread_local! {
@@ -227,8 +234,10 @@ fn progress_path() -> Option<PathBuf> {
 }
 
 /// Write the warmup progress file read by the ArkTS progress overlay:
-/// `{"done":bool,"step":n,"total":m}`.
-fn write_progress(step: usize, total: usize, done: bool) {
+/// `{"done":bool,"step":n,"total":m,"resume":r}` where `step` is the live
+/// progress for display and `resume` is the last variant index whose
+/// pipelines were persisted to the cache file (crash-safe resume point).
+fn write_progress(step: usize, total: usize, done: bool, resume: usize) {
     let Some(path) = progress_path() else {
         return;
     };
@@ -236,10 +245,32 @@ fn write_progress(step: usize, total: usize, done: bool) {
         let _ = std::fs::create_dir_all(parent);
     }
     let json = format!(
-        "{{\"done\":{},\"step\":{},\"total\":{}}}",
-        done, step, total
+        "{{\"done\":{},\"step\":{},\"total\":{},\"resume\":{}}}",
+        done, step, total, resume
     );
     let _ = std::fs::write(&path, json);
+}
+
+/// Last persisted warmup variant index from a previous run, validated against
+/// the current variant count. Missing/corrupt/out-of-range values mean 0.
+fn saved_resume_step(total: usize) -> usize {
+    let Some(path) = progress_path() else {
+        return 0;
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return 0;
+    };
+    let Some(idx) = text.find("\"resume\":") else {
+        return 0;
+    };
+    let digits: String = text[idx + 9..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let Ok(step) = digits.parse::<usize>() else {
+        return 0;
+    };
+    if step > total { 0 } else { step }
 }
 
 fn needs_full_warmup() -> bool {
@@ -270,14 +301,28 @@ pub fn frame_step(engine: &Rc<RefCell<dyn RenderingEngine>>, budget: usize) {
         let mut slot = state.borrow_mut();
         if slot.is_none() {
             if !needs_full_warmup() {
-                write_progress(0, 0, true);
+                write_progress(0, 0, true, 0);
                 DONE.store(true, Ordering::Relaxed);
                 return;
             }
             let defs = plan();
-            write_progress(0, defs.len(), false);
-            log::info!("[PIPE] full warmup start ({} variants)", defs.len());
-            *slot = Some(WarmupState { defs, next: 0 });
+            let total = defs.len();
+            let resume = saved_resume_step(total);
+            write_progress(resume, total, false, resume);
+            if resume > 0 {
+                log::info!(
+                    "[PIPE] full warmup resume at {}/{} (cached variants skipped)",
+                    resume,
+                    total
+                );
+            } else {
+                log::info!("[PIPE] full warmup start ({} variants)", total);
+            }
+            *slot = Some(WarmupState {
+                defs,
+                next: resume,
+                persisted: resume,
+            });
         }
         let Some(st) = slot.as_mut() else {
             return;
@@ -294,6 +339,12 @@ pub fn frame_step(engine: &Rc<RefCell<dyn RenderingEngine>>, budget: usize) {
             }
             st.next += 1;
             made += 1;
+            if st.next < total && st.next % PERSIST_EVERY == 0 {
+                // Flush before recording the resume checkpoint so no warmed
+                // pipeline is lost if the process dies right afterwards.
+                rendering.flush_pipeline_cache();
+                st.persisted = st.next;
+            }
             if st.next < total {
                 // Give the vendor shader compiler time to settle between
                 // pipeline creations: back-to-back compilations hit
@@ -304,6 +355,7 @@ pub fn frame_step(engine: &Rc<RefCell<dyn RenderingEngine>>, budget: usize) {
         }
         if st.next >= total {
             rendering.flush_pipeline_cache();
+            st.persisted = total;
             drop(rendering);
             if let Some(marker) = marker_path() {
                 if let Some(parent) = marker.parent() {
@@ -311,12 +363,14 @@ pub fn frame_step(engine: &Rc<RefCell<dyn RenderingEngine>>, budget: usize) {
                 }
                 let _ = std::fs::write(&marker, WARMUP_TAG);
             }
-            write_progress(total, total, true);
+            write_progress(total, total, true, total);
             DONE.store(true, Ordering::Relaxed);
             log::info!("[PIPE] full warmup complete ({} variants)", total);
         } else if made > 0 {
+            let persisted = st.persisted;
+            let next = st.next;
             drop(rendering);
-            write_progress(st.next, total, false);
+            write_progress(next, total, false, persisted);
         }
     });
 }
