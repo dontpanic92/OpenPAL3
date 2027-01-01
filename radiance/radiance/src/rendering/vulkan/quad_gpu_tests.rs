@@ -219,7 +219,8 @@ fn check_quad_gpu_with_weighted(
             device.clone(),
             color.vk_format(),
             depth.vk_format(),
-        );
+        )
+        .unwrap();
         let attachments = [color_view.vk_image_view(), depth_view.vk_image_view()];
         let framebuffer = device
             .create_framebuffer(
@@ -233,13 +234,14 @@ fn check_quad_gpu_with_weighted(
             .unwrap();
         let shaders = VulkanShaderCache::new(device.clone());
         let mut textures = VulkanTextureStore::new();
-        let mut pipelines = PipelineManager::new(
+        let mut pipelines = PipelineManager::try_new(
             device.clone(),
             &descriptors,
             color.vk_format(),
             depth.vk_format(),
             extent,
-        );
+        )
+        .unwrap();
         let mut readback =
             Buffer::new_staging_dst(&allocator, (extent.width * extent.height * 4) as usize)
                 .unwrap();
@@ -412,13 +414,15 @@ fn check_quad_gpu_with_weighted(
                 let visible = [(object.clone(), PerInstanceUniformBuffer::_new(&identity))];
                 let mut frame = DrawFrame::new(&allocator, &descriptors, &manager);
                 let prep = |frame: &mut DrawFrame| {
-                    frame.prepare_visible_with_quads(
-                        &visible,
-                        &[],
-                        &[],
-                        &[],
-                        &crate::rendering::DefaultScenePreparer,
-                    )
+                    frame
+                        .prepare_visible_with_quads(
+                            &visible,
+                            &[],
+                            &[],
+                            &[],
+                            &crate::rendering::DefaultScenePreparer,
+                        )
+                        .unwrap()
                 };
                 let draw = |target: &mut QuadReadback, frame: &DrawFrame, set| {
                     target.render_with(1., |dev, cb, pipelines| {
@@ -877,13 +881,15 @@ fn check_color_visibility(
         .iter()
         .map(|obj| (obj.clone(), PerInstanceUniformBuffer::_new(&identity)))
         .collect();
-    frame.prepare_visible_with_quads(
-        &instances,
-        &[],
-        &[],
-        &[],
-        &crate::rendering::DefaultScenePreparer,
-    );
+    frame
+        .prepare_visible_with_quads(
+            &instances,
+            &[],
+            &[],
+            &[],
+            &crate::rendering::DefaultScenePreparer,
+        )
+        .unwrap();
     let clear = [
         vk::ClearValue {
             color: vk::ClearColorValue {
@@ -1061,13 +1067,15 @@ fn check_scatter_retained_depth(
     );
     let identity = Mat44::new_identity();
     let mut draws = DrawFrame::new(allocator, descriptors, manager);
-    draws.prepare_visible_with_quads(
-        &[(sky.clone(), PerInstanceUniformBuffer::_new(&identity))],
-        &[],
-        &[],
-        &[],
-        &crate::rendering::DefaultScenePreparer,
-    );
+    draws
+        .prepare_visible_with_quads(
+            &[(sky.clone(), PerInstanceUniformBuffer::_new(&identity))],
+            &[],
+            &[],
+            &[],
+            &crate::rendering::DefaultScenePreparer,
+        )
+        .unwrap();
     let camera = Camera::new_with_params(0.5, 1.0, 10.0, 5000.0);
     let frame = PerFrameUniformBuffer::new(&identity, camera.projection_matrix())
         .for_harbor_scatter(camera.near_clip());
@@ -1635,13 +1643,15 @@ fn check_vertex_lighting(
                 tint: [1., 1., 1., a],
                 ..*split.params()
             });
-            frame.prepare_visible_with_quads(
-                &draws,
-                &[],
-                &[],
-                &[],
-                &crate::rendering::DefaultScenePreparer,
-            );
+            frame
+                .prepare_visible_with_quads(
+                    &draws,
+                    &[],
+                    &[],
+                    &[],
+                    &crate::rendering::DefaultScenePreparer,
+                )
+                .unwrap();
             let expected = (0..repetitions).fold(80.0, |dst: f32, _| {
                 (a * a * 255.0 + dst * (1.0 - a)).round()
             }) as u8;
@@ -1734,13 +1744,15 @@ fn check_vertex_lighting(
                         anchor_extent: 0.01,
                         direction: Vec3::new(1., 0., 0.),
                     }));
-            frame.prepare_visible_with_quads(
-                &[(object.clone(), instance)],
-                &[],
-                &[],
-                &[],
-                &crate::rendering::DefaultScenePreparer,
-            );
+            frame
+                .prepare_visible_with_quads(
+                    &[(object.clone(), instance)],
+                    &[],
+                    &[],
+                    &[],
+                    &crate::rendering::DefaultScenePreparer,
+                )
+                .unwrap();
         }
         let mut view = Mat44::new_identity();
         let mut proj = projection;

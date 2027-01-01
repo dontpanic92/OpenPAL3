@@ -16,10 +16,6 @@ pub struct DescriptorPool {
 }
 
 impl DescriptorPool {
-    pub fn new(device: Rc<Device>, create_info: &[DescriptorPoolCreateInfo]) -> Self {
-        Self::try_new(device, create_info).expect("allocate descriptor pool")
-    }
-
     pub(super) fn try_new(
         device: Rc<Device>,
         create_info: &[DescriptorPoolCreateInfo],

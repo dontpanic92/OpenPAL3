@@ -32,6 +32,7 @@ use crate::{math::Mat44, rendering::Pal4WorldShadow};
 use ash::prelude::VkResult;
 use ash::vk;
 use std::cell::RefCell;
+use std::error::Error;
 use std::rc::Rc;
 
 pub(super) struct RecordedPlanarDraw {
@@ -56,11 +57,10 @@ pub struct SwapChain {
     pal4_world_shadows: Pal4WorldShadowCache,
     pub(super) descriptor_manager: Rc<DescriptorManager>,
     command_pool: vk::CommandPool,
-    handle: vk::SwapchainKHR,
     images: Vec<vk::Image>,
     _image_views: Vec<ImageView>,
-    _depth_images: Vec<Image>,
     depth_image_views: Vec<ImageView>,
+    _depth_images: Vec<Image>,
     depth_format: vk::Format,
     uniform_buffers: Vec<Buffer>,
     per_frame_descriptor_sets: Vec<vk::DescriptorSet>,
@@ -105,7 +105,19 @@ pub struct SwapChain {
     color_visibility: Option<super::color_visibility::ColorVisibilityTarget>,
     light_scatter_unavailable: bool,
 
-    device_fn: ash::khr::swapchain::Device,
+    swapchain: SwapchainHandle,
+}
+
+struct SwapchainHandle {
+    loader: ash::khr::swapchain::Device,
+    handle: vk::SwapchainKHR,
+    _device: Rc<Device>,
+}
+
+impl Drop for SwapchainHandle {
+    fn drop(&mut self) {
+        unsafe { self.loader.destroy_swapchain(self.handle, None) };
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -164,13 +176,13 @@ impl FullscreenUi {
 fn route_fullscreen_ui<T>(
     effect: Option<&crate::rendering::CustomFullscreenEffect>,
     frame: T,
-    capture: impl FnOnce(T),
-) -> Option<T> {
+    capture: impl FnOnce(T) -> Result<(), Box<dyn Error>>,
+) -> Result<Option<T>, Box<dyn Error>> {
     if effect.is_some_and(|effect| effect.capture_ui) {
-        capture(frame);
-        None
+        capture(frame)?;
+        Ok(None)
     } else {
-        Some(frame)
+        Ok(Some(frame))
     }
 }
 
@@ -247,7 +259,15 @@ impl SwapChain {
             extra_usage,
         )?;
 
-        let images = unsafe { device_fn.get_swapchain_images(handle)? };
+        let swapchain = SwapchainHandle {
+            loader: device_fn,
+            handle,
+            _device: device.clone(),
+        };
+        let images = unsafe { swapchain.loader.get_swapchain_images(handle)? };
+        if images.is_empty() {
+            return Err(vk::Result::ERROR_INITIALIZATION_FAILED.into());
+        }
         let image_views = creation_helpers::create_image_views(&device, &images, format)?;
         let uniform_buffers: Vec<Buffer> = (0..images.len())
             .map(|_| {
@@ -257,9 +277,8 @@ impl SwapChain {
                     std::mem::size_of::<PerFrameUniformBuffer>(),
                     1,
                 )
-                .unwrap()
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
 
         // One depth image per swapchain image. The Native render path
         // runs `MAX_FRAMES_IN_FLIGHT` frames concurrently, each targeting
@@ -303,69 +322,15 @@ impl SwapChain {
         // sets explicitly. Resetting would invalidate descriptor sets
         // allocated by `VulkanRenderTarget`s, breaking offscreen previews
         // across swapchain recreation (e.g. window resize).
-        let pipeline_manager = PipelineManager::new(
+        let pipeline_manager = PipelineManager::try_new(
             device.clone(),
             &descriptor_manager,
             format.format,
             depth_format,
             capabilities.current_extent,
-        );
-        let render_pass = pipeline_manager.render_pass().vk_render_pass();
-
-        let per_frame_descriptor_sets =
-            descriptor_manager.allocate_per_frame_descriptor_sets(uniform_buffers.as_slice())?;
-        // Point per-frame binding 1 at the real shadow map (allocate_* wrote
-        // the dummy by default).
-        descriptor_manager.write_shadow_map_binding(
-            &per_frame_descriptor_sets,
-            shadow_map.image_view(),
-            shadow_map.sampler(),
-        );
-
-        let framebuffers = creation_helpers::create_framebuffers(
-            &device,
-            &image_views,
-            &depth_image_views,
-            &capabilities.current_extent,
-            render_pass,
         )?;
-
-        let command_buffers = {
-            let create_info = vk::CommandBufferAllocateInfo::default()
-                .command_pool(command_pool)
-                .command_buffer_count(framebuffers.len() as u32)
-                .level(vk::CommandBufferLevel::PRIMARY);
-            device.allocate_command_buffers(&create_info)?
-        };
-
-        let logical = if use_logical {
-            let ext = logical_extent.unwrap();
-            match LogicalRenderPath::new(
-                instance,
-                device.clone(),
-                &descriptor_manager,
-                allocator,
-                physical_device,
-                format.format,
-                &image_views,
-                capabilities.current_extent,
-                ext,
-                command_runner,
-            ) {
-                Ok(l) => Some(l),
-                Err(e) => {
-                    log::error!(
-                        "SceneScaleMode::Logical setup failed ({}); falling back to Native.",
-                        e
-                    );
-                    None
-                }
-            }
-        } else {
-            None
-        };
-
-        Ok(Self {
+        let render_pass = pipeline_manager.render_pass().vk_render_pass();
+        let mut target = Self {
             instance: instance.clone(),
             physical_device,
             device,
@@ -374,23 +339,22 @@ impl SwapChain {
             pal4_world_shadows: Pal4WorldShadowCache::default(),
             descriptor_manager: descriptor_manager.clone(),
             command_pool,
-            handle,
             images,
             _image_views: image_views,
             _depth_images: depth_images,
             depth_image_views,
             depth_format,
             uniform_buffers,
-            per_frame_descriptor_sets,
-            framebuffers,
-            command_buffers,
+            per_frame_descriptor_sets: Vec::new(),
+            framebuffers: Vec::new(),
+            command_buffers: Vec::new(),
             capabilities,
             format,
             pipeline_manager,
             render_pass,
             imgui: None,
             shadow_map,
-            logical,
+            logical: None,
             bloom: None,
             fullscreen_ui: None,
             water_reflection: [None, None],
@@ -405,8 +369,57 @@ impl SwapChain {
             light_scatter: None,
             native_scatter_passes: None,
             light_scatter_unavailable: false,
-            device_fn,
-        })
+            swapchain,
+        };
+        target.per_frame_descriptor_sets =
+            descriptor_manager.allocate_per_frame_descriptor_sets(&target.uniform_buffers)?;
+        descriptor_manager.write_shadow_map_binding(
+            &target.per_frame_descriptor_sets,
+            target.shadow_map.image_view(),
+            target.shadow_map.sampler(),
+        );
+        target.framebuffers = creation_helpers::create_framebuffers(
+            &target.device,
+            &target._image_views,
+            &target.depth_image_views,
+            &capabilities.current_extent,
+            render_pass,
+        )?;
+        target.command_buffers = target.device.allocate_command_buffers(
+            &vk::CommandBufferAllocateInfo::default()
+                .command_pool(command_pool)
+                .command_buffer_count(target.framebuffers.len() as u32)
+                .level(vk::CommandBufferLevel::PRIMARY),
+        )?;
+
+        if let Some(extent) = logical_extent.filter(|_| use_logical) {
+            match LogicalRenderPath::new(
+                instance,
+                target.device.clone(),
+                descriptor_manager,
+                allocator,
+                physical_device,
+                format.format,
+                &target._image_views,
+                capabilities.current_extent,
+                extent,
+                command_runner,
+            ) {
+                Ok(logical) => target.logical = Some(logical),
+                Err(error)
+                    if error.downcast_ref::<vk::Result>()
+                        == Some(&vk::Result::ERROR_DEVICE_LOST) =>
+                {
+                    return Err(error);
+                }
+                Err(error) => {
+                    log::error!(
+                        "SceneScaleMode::Logical setup failed ({error}); falling back to Native."
+                    );
+                }
+            }
+        }
+        Ok(target)
     }
 
     /// Render pass the imgui renderer should be configured against. In
@@ -470,13 +483,17 @@ impl SwapChain {
         fence: vk::Fence,
     ) -> VkResult<(u32, bool)> {
         unsafe {
-            self.device_fn
-                .acquire_next_image(self.handle, timeout, semaphore, fence)
+            self.swapchain.loader.acquire_next_image(
+                self.swapchain.handle,
+                timeout,
+                semaphore,
+                fence,
+            )
         }
     }
 
-    pub fn update_ubo<T>(&mut self, image_index: usize, data: &[T]) {
-        self.uniform_buffers[image_index].copy_memory_from(data);
+    pub fn update_ubo<T>(&mut self, image_index: usize, data: &[T]) -> Result<(), Box<dyn Error>> {
+        self.uniform_buffers[image_index].try_copy_memory_from(data)
     }
 
     pub fn present(
@@ -485,14 +502,14 @@ impl SwapChain {
         queue: vk::Queue,
         wait_semaphores: &[vk::Semaphore],
     ) -> VkResult<bool> {
-        let swapchains = [self.handle];
+        let swapchains = [self.swapchain.handle];
         let image_indices = [image_index];
         let present_info = vk::PresentInfoKHR::default()
             .wait_semaphores(&wait_semaphores)
             .swapchains(&swapchains)
             .image_indices(&image_indices);
 
-        unsafe { self.device_fn.queue_present(queue, &present_info) }
+        unsafe { self.swapchain.loader.queue_present(queue, &present_info) }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -542,7 +559,7 @@ impl SwapChain {
         pal4_shadows: Option<(&[Pal4WorldShadow], &Mat44)>,
         mut timestamps: Option<&mut super::frame_timestamps::FrameTimestamps>,
         mut planar_draw_capture: Option<&mut Vec<RecordedPlanarDraw>>,
-    ) -> Result<(vk::CommandBuffer, bool), vk::Result> {
+    ) -> Result<(vk::CommandBuffer, bool), Box<dyn Error>> {
         let has_shadow = compiled
             .pre_scene_ops
             .iter()
@@ -594,6 +611,7 @@ impl SwapChain {
                     &self.depth_image_views,
                 ) {
                     Ok(pass) => self.bloom = Some(pass),
+                    Err(error) if device_lost(error.as_ref()) => return Err(error),
                     Err(e) => {
                         log::error!(
                             "Fullscreen pass creation failed ({}); disabling fullscreen effects.",
@@ -606,9 +624,16 @@ impl SwapChain {
         } else {
             None
         };
-        let custom_fullscreen_effect = custom_fullscreen_effect.filter(|effect| {
-            self.bloom.is_some() && (!effect.capture_ui || self.prepare_fullscreen_ui())
-        });
+        let custom_fullscreen_effect = match custom_fullscreen_effect {
+            Some(effect) if self.bloom.is_some() => {
+                if !effect.capture_ui || self.prepare_fullscreen_ui()? {
+                    Some(effect)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
         let capture_extent = self
             .logical
             .as_ref()
@@ -655,6 +680,7 @@ impl SwapChain {
                     crate::perf::count("vulkan.harbor_reflection_allocations", 1);
                     self.harbor_reflection = Some(pass);
                 }
+                Err(error) if device_lost(error.as_ref()) => return Err(error),
                 Err(err) => {
                     log::error!("Harbor reflection target could not be created: {err}");
                     self.harbor_reflection_unavailable = true;
@@ -681,6 +707,7 @@ impl SwapChain {
                     crate::perf::count("vulkan.harbor_refraction_allocations", 1);
                     self.harbor_refraction = Some(pass);
                 }
+                Err(error) if device_lost(error.as_ref()) => return Err(error),
                 Err(err) => {
                     log::error!("Harbor refraction target could not be created: {err}");
                     self.harbor_refraction_unavailable = true;
@@ -727,6 +754,7 @@ impl SwapChain {
                     }
                     self.water_reflection[planar_index] = Some(pass);
                 }
+                Err(error) if device_lost(error.as_ref()) => return Err(error),
                 Err(e) => log::error!("WaterReflectionPass creation failed: {e}"),
             }
         }
@@ -1197,8 +1225,8 @@ impl SwapChain {
                         vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                         scene.extent,
                         ui_frame,
-                    );
-                });
+                    )
+                })?;
             self.bloom.as_ref().unwrap().capture_history(
                 command_buffer,
                 scene.color,
@@ -1246,7 +1274,7 @@ impl SwapChain {
                     .as_ref()
                     .unwrap()
                     .borrow_mut()
-                    .record_command_buffer(ui_frame, command_buffer);
+                    .record_command_buffer(ui_frame, command_buffer)?;
             }
             self.device.cmd_end_render_pass(command_buffer);
         } else {
@@ -1307,7 +1335,7 @@ impl SwapChain {
                 .as_ref()
                 .unwrap()
                 .borrow_mut()
-                .record_command_buffer(ui_frame, command_buffer);
+                .record_command_buffer(ui_frame, command_buffer)?;
 
             self.device.cmd_end_render_pass(command_buffer);
         }
@@ -1348,9 +1376,9 @@ impl SwapChain {
         }
     }
 
-    fn prepare_fullscreen_ui(&mut self) -> bool {
+    fn prepare_fullscreen_ui(&mut self) -> Result<bool, Box<dyn Error>> {
         if self.fullscreen_ui.is_some() {
-            return true;
+            return Ok(true);
         }
         let (colors, depth) = match &self.logical {
             Some(logical) => (logical.offscreen_color_views.as_slice(), None),
@@ -1368,13 +1396,14 @@ impl SwapChain {
         ) {
             Ok(target) => {
                 self.fullscreen_ui = Some(target);
-                true
+                Ok(true)
             }
+            Err(error @ vk::Result::ERROR_DEVICE_LOST) => Err(error.into()),
             Err(err) => {
                 log::error!(
                     "Fullscreen UI capture creation failed ({err}); disabling this effect."
                 );
-                false
+                Ok(false)
             }
         }
     }
@@ -1387,7 +1416,7 @@ impl SwapChain {
         previous_layout: vk::ImageLayout,
         extent: vk::Extent2D,
         frame: ImguiFrame,
-    ) {
+    ) -> Result<(), Box<dyn Error>> {
         self.fullscreen_ui.as_ref().unwrap().record(
             command,
             image,
@@ -1399,10 +1428,14 @@ impl SwapChain {
                     frame,
                     command,
                     Some(extent),
-                );
+                )
             },
-        );
+        )
     }
+}
+
+fn device_lost(error: &(dyn Error + 'static)) -> bool {
+    error.downcast_ref::<vk::Result>() == Some(&vk::Result::ERROR_DEVICE_LOST)
 }
 
 impl FullscreenUi {
@@ -1413,8 +1446,8 @@ impl FullscreenUi {
         color: vk::Image,
         previous_layout: vk::ImageLayout,
         extent: vk::Extent2D,
-        draw: impl FnOnce(),
-    ) {
+        draw: impl FnOnce() -> Result<(), Box<dyn Error>>,
+    ) -> Result<(), Box<dyn Error>> {
         let color_barrier = vk::ImageMemoryBarrier::default()
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
@@ -1462,8 +1495,9 @@ impl FullscreenUi {
                 .render_area(vk::Rect2D::default().extent(extent)),
             vk::SubpassContents::INLINE,
         );
-        draw();
+        let result = draw();
         self.device.cmd_end_render_pass(command);
+        result?;
         self.device.cmd_pipeline_barrier(
             command,
             vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | depth_stages,
@@ -1477,6 +1511,7 @@ impl FullscreenUi {
                 .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                 .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)],
         );
+        Ok(())
     }
 }
 
@@ -1999,7 +2034,7 @@ impl SwapChain {
         scatter_sun: &[Rc<VulkanRenderObject>],
         snapshot: Option<(usize, vk::DescriptorSet)>,
         pal4_shadows: Option<(&[Pal4WorldShadow], &Mat44)>,
-    ) -> Result<(), vk::Result> {
+    ) -> Result<(), Box<dyn Error>> {
         // SAFETY: caller only enters this branch when `self.logical`
         // is `Some` (checked in `record_command_buffers`).
         let logical = self.logical.as_ref().unwrap();
@@ -2063,8 +2098,8 @@ impl SwapChain {
                         vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                         logical_extent,
                         ui_frame,
-                    );
-                });
+                    )
+                })?;
             if ui_frame.is_some() {
                 // Transition offscreen color TRANSFER_SRC → SHADER_READ_ONLY so
                 // bloom bright-pass and composite can sample it.
@@ -2173,7 +2208,7 @@ impl SwapChain {
                     .as_ref()
                     .unwrap()
                     .borrow_mut()
-                    .record_command_buffer(ui_frame, command_buffer);
+                    .record_command_buffer(ui_frame, command_buffer)?;
             }
             self.device.cmd_end_render_pass(command_buffer);
 
@@ -2284,7 +2319,7 @@ impl SwapChain {
             .as_ref()
             .unwrap()
             .borrow_mut()
-            .record_command_buffer(ui_frame, command_buffer);
+            .record_command_buffer(ui_frame, command_buffer)?;
         self.device.cmd_end_render_pass(command_buffer);
 
         Ok(())
@@ -2383,17 +2418,23 @@ impl SwapChain {
 
 impl Drop for SwapChain {
     fn drop(&mut self) {
+        drop(self.fullscreen_ui.take());
+        drop(self.light_scatter.take());
+        drop(self.bloom.take());
+        drop(self.logical.take());
+
         for buffer in &self.framebuffers {
             self.device.destroy_framebuffer(*buffer);
         }
 
-        self.descriptor_manager
-            .free_per_frame_descriptor_sets(&self.per_frame_descriptor_sets);
+        if !self.per_frame_descriptor_sets.is_empty() {
+            self.descriptor_manager
+                .free_per_frame_descriptor_sets(&self.per_frame_descriptor_sets);
+        }
 
-        self.device
-            .free_command_buffers(self.command_pool, &self.command_buffers);
-        unsafe {
-            self.device_fn.destroy_swapchain(self.handle, None);
+        if !self.command_buffers.is_empty() {
+            self.device
+                .free_command_buffers(self.command_pool, &self.command_buffers);
         }
     }
 }
@@ -2423,8 +2464,10 @@ mod fullscreen_ui_tests {
         ] {
             let mut capture = None;
             let output = route_fullscreen_ui(effect.as_ref(), String::from("UI"), |frame| {
-                capture = Some(frame)
-            });
+                capture = Some(frame);
+                Ok(())
+            })
+            .unwrap();
             assert_eq!(capture.as_deref(), captured.then_some("UI"));
             assert_eq!(output.as_deref(), (!captured).then_some("UI"));
         }
@@ -2481,8 +2524,9 @@ mod fullscreen_ui_tests {
             let output_pass = if logical {
                 RenderPass::new_imgui_only(device.clone(), format)
             } else {
-                RenderPass::new(device.clone(), format, depth.vk_format())
-            };
+                RenderPass::try_new(device.clone(), format, depth.vk_format())
+            }
+            .unwrap();
             let renderer_allocator = unsafe {
                 vk_mem::Allocator::new(vk_mem::AllocatorCreateInfo::new(
                     instance.vk_instance(),
@@ -2510,12 +2554,14 @@ mod fullscreen_ui_tests {
             imgui.io_mut().display_framebuffer_scale = [1. / scale; 2];
             let (pass, scene_layout) = if logical {
                 (
-                    RenderPass::new_offscreen_blit_src(device.clone(), format, depth.vk_format()),
+                    RenderPass::new_offscreen_blit_src(device.clone(), format, depth.vk_format())
+                        .unwrap(),
                     vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                 )
             } else {
                 (
-                    RenderPass::new_offscreen_scene(device.clone(), format, depth.vk_format()),
+                    RenderPass::new_offscreen_scene(device.clone(), format, depth.vk_format())
+                        .unwrap(),
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                 )
             };
@@ -2574,9 +2620,10 @@ mod fullscreen_ui_tests {
                         device.cmd_end_render_pass(*cb);
                         let output = route_fullscreen_ui(Some(&effect(capture_ui)), (), |()| {
                             target.record(*cb, 0, color.vk_image(), scene_layout, extent, || {
-                                renderer.cmd_draw(*cb, draw_data).unwrap()
-                            });
-                        });
+                                Ok(renderer.cmd_draw(*cb, draw_data)?)
+                            })
+                        })
+                        .unwrap();
                         let layout = if output.is_some() {
                             scene_layout
                         } else {

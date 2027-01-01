@@ -123,6 +123,7 @@ pub(super) struct DrawFrame {
 }
 
 impl DrawFrame {
+    #[cfg(test)]
     pub fn new(
         allocator: &Rc<DeviceAllocator>,
         descriptor_manager: &Rc<DescriptorManager>,
@@ -206,6 +207,7 @@ impl DrawFrame {
     #[cfg(test)]
     pub fn prepare(&mut self, entities: &[ComRc<IEntity>]) -> u64 {
         self.prepare_with_quads(entities, &[])
+            .expect("prepare test draw frame")
     }
 
     /// Prepare only the render objects that survived frustum culling (and
@@ -218,7 +220,7 @@ impl DrawFrame {
         quads: &[(ClipSpaceQuadDraw, Rc<VulkanMaterial>)],
         scene_lights: &[SceneLightShading],
         preparer: &dyn ScenePreparer,
-    ) -> u64 {
+    ) -> Result<u64, Box<dyn Error>> {
         self.recorded_uv_draws.get_mut().clear();
         self.used_objects.clear();
         self.untested_alpha_heads.clear();
@@ -233,7 +235,7 @@ impl DrawFrame {
         let visible_timer = crate::perf::timer("vulkan.prepare.color_ns");
         for (object, instance) in visible {
             let mut instance = *instance;
-            if let Some((base, influences)) = self.prepare_object(object) {
+            if let Some((base, influences)) = self.prepare_object(object)? {
                 instance = instance.with_weighted_palette(base, influences);
             }
             let key = object.material().key();
@@ -284,7 +286,7 @@ impl DrawFrame {
         for (object, shadow) in shadow_casters {
             let key = Rc::as_ptr(object) as usize;
             let shadow_only = !self.used_objects.contains(&key);
-            self.prepare_shadow_object(object, shadow_only);
+            self.prepare_shadow_object(object, shadow_only)?;
             if shadow_only {
                 count += 1;
             }
@@ -299,7 +301,7 @@ impl DrawFrame {
         &mut self,
         entities: &[ComRc<IEntity>],
         quads: &[(ClipSpaceQuadDraw, Rc<VulkanMaterial>)],
-    ) -> u64 {
+    ) -> Result<u64, Box<dyn Error>> {
         self.used_objects.clear();
         self.used_materials.clear();
         self.instances.clear();
@@ -322,10 +324,10 @@ impl DrawFrame {
                 };
                 for object in component.vulkan_render_objects() {
                     let mut instance = PerInstanceUniformBuffer::_new(world.matrix());
-                    if let Some((base, influences)) = self.prepare_object(object) {
+                    if let Some((base, influences)) = self.prepare_object(object)? {
                         instance = instance.with_weighted_palette(base, influences);
                     }
-                    self.prepare_shadow_object(object, false);
+                    self.prepare_shadow_object(object, false)?;
                     self.instances.push((object.dub_index(), instance));
                     self.instances.push((
                         object.shadow_dub_index(),
@@ -342,7 +344,7 @@ impl DrawFrame {
         &mut self,
         count: u64,
         quads: &[(ClipSpaceQuadDraw, Rc<VulkanMaterial>)],
-    ) -> u64 {
+    ) -> Result<u64, Box<dyn Error>> {
         let _timer = crate::perf::timer("vulkan.prepare.finalize_ns");
         self.objects
             .retain(|key, _| self.used_objects.contains(key));
@@ -354,7 +356,7 @@ impl DrawFrame {
             .unwrap_or(0);
         self.quads.clear();
         self.visibility = None;
-        self.ensure_model_capacity(required);
+        self.try_ensure_model_capacity(required)?;
         let scene_instances = self.instances.len();
         if let Err(error) = self.try_prepare_quads(required, quads) {
             // Unlike the native per-draw skip, reject the whole quad batch
@@ -366,20 +368,20 @@ impl DrawFrame {
         }
         self.materials
             .retain(|key, _| self.used_materials.contains(key));
-        self.upload_shadow_palettes();
+        self.upload_shadow_palettes()?;
         if self.instances.is_empty() {
-            return count;
+            return Ok(count);
         }
         let alignment = self.alignment;
-        self.models.map_memory_do(|dst| {
+        self.models.try_map_memory_do(|dst| {
             for (id, instance) in &self.instances {
                 unsafe {
                     (dst.add(*id * alignment as usize) as *mut PerInstanceUniformBuffer)
                         .write(*instance);
                 }
             }
-        });
-        count + self.quads.len() as u64
+        })?;
+        Ok(count + self.quads.len() as u64)
     }
 
     fn try_prepare_quads(
@@ -639,11 +641,6 @@ impl DrawFrame {
         Ok(())
     }
 
-    fn ensure_model_capacity(&mut self, required: usize) {
-        self.try_ensure_model_capacity(required)
-            .expect("grow frame model buffer");
-    }
-
     fn try_ensure_model_capacity(&mut self, required: usize) -> Result<(), Box<dyn Error>> {
         if required <= self.models.element_count() as usize {
             return Ok(());
@@ -667,31 +664,33 @@ impl DrawFrame {
         Ok(())
     }
 
-    fn prepare_object(&mut self, object: &Rc<VulkanRenderObject>) -> Option<(u32, u32)> {
+    fn prepare_object(
+        &mut self,
+        object: &Rc<VulkanRenderObject>,
+    ) -> Result<Option<(u32, u32)>, Box<dyn Error>> {
         let weighted = object.weighted_skin_palette();
         let bind_buffer = weighted
             .as_ref()
-            .map(|_| object.weighted_skin_buffer(&self.allocator));
-        self.prepare_object_vertices(object, weighted.is_none())
+            .map(|_| object.weighted_skin_buffer(&self.allocator))
+            .transpose()?;
+        self.prepare_object_vertices(object, weighted.is_none())?
             .weighted_skin = bind_buffer;
         let material = object.material_rc();
-        self.try_prepare_material(material)
-            .expect("prepare frame material");
+        self.try_prepare_material(material)?;
         if let Some((material, _)) = object.follow_up() {
-            self.try_prepare_material(material)
-                .expect("prepare ordered material pass");
+            self.try_prepare_material(material)?;
         }
-        weighted.map(|(palette, influences)| {
+        Ok(weighted.map(|(palette, influences)| {
             crate::perf::count("vulkan.gpu_weighted_skin_draw_objects", 1);
             (self.palette_offset(&palette), influences)
-        })
+        }))
     }
 
     fn prepare_object_vertices(
         &mut self,
         object: &Rc<VulkanRenderObject>,
         color: bool,
-    ) -> &mut FrameObject {
+    ) -> Result<&mut FrameObject, Box<dyn Error>> {
         let key = Rc::as_ptr(object) as usize;
         self.used_objects.insert(key);
         let revision = object.vertex_revision();
@@ -706,41 +705,41 @@ impl DrawFrame {
         if color && object.has_dynamic_vertices() {
             if let Some(buffer) = &mut entry.vertices {
                 if entry.revision != revision {
-                    buffer.copy_memory_from(object.vertices().data());
+                    buffer.try_copy_memory_from(object.vertices().data())?;
                 }
             } else {
-                entry.vertices = Some(
-                    Buffer::new_dynamic_buffer_with_data(
-                        &self.allocator,
-                        BufferType::Vertex,
-                        object.vertices().data(),
-                    )
-                    .expect("allocate frame vertex buffer"),
-                );
+                entry.vertices = Some(Buffer::new_dynamic_buffer_with_data(
+                    &self.allocator,
+                    BufferType::Vertex,
+                    object.vertices().data(),
+                )?);
             }
             entry.revision = revision;
         }
-        entry
+        Ok(entry)
     }
 
-    fn prepare_shadow_object(&mut self, object: &Rc<VulkanRenderObject>, shadow_only: bool) {
+    fn prepare_shadow_object(
+        &mut self,
+        object: &Rc<VulkanRenderObject>,
+        shadow_only: bool,
+    ) -> Result<(), Box<dyn Error>> {
         let shadow = object.shadow_vertices();
         let palette = object.first_joint_palette();
         if shadow_only {
-            self.prepare_object_vertices(object, shadow.is_none() && palette.is_none());
+            self.prepare_object_vertices(object, shadow.is_none() && palette.is_none())?;
             let material = object.material_rc();
             if material.shadow_samples_alpha() {
-                self.try_prepare_material(material)
-                    .expect("prepare cutout shadow material");
+                self.try_prepare_material(material)?;
             }
         }
-        let palette = palette.map(|palette| {
+        let palette = if let Some(palette) = palette {
+            let vertices = object.first_joint_vertex_buffer(&self.allocator)?;
             let offset = self.palette_offset(&palette);
-            (
-                object.first_joint_vertex_buffer(&self.allocator),
-                [offset, palette.len() as u32],
-            )
-        });
+            Some((vertices, [offset, palette.len() as u32]))
+        } else {
+            None
+        };
         let entry = self
             .objects
             .get_mut(&(Rc::as_ptr(object) as usize))
@@ -752,15 +751,15 @@ impl DrawFrame {
         if entry.first_joint_shadow.is_some() {
             entry.shadow_vertices = None;
             crate::perf::count("vulkan.gpu_shadow_casters", 1);
-            return;
+            return Ok(());
         }
 
         let Some((vertices, revision)) = shadow else {
-            return;
+            return Ok(());
         };
         if let Some((buffer, uploaded_revision)) = &mut entry.shadow_vertices {
             if *uploaded_revision != revision {
-                buffer.copy_memory_from(vertices.data());
+                buffer.try_copy_memory_from(vertices.data())?;
                 *uploaded_revision = revision;
             }
         } else {
@@ -768,10 +767,10 @@ impl DrawFrame {
                 &self.allocator,
                 BufferType::Vertex,
                 vertices.data(),
-            )
-            .expect("allocate frame shadow vertex buffer");
+            )?;
             entry.shadow_vertices = Some((buffer, revision));
         }
+        Ok(())
     }
 
     fn palette_offset(
@@ -789,10 +788,14 @@ impl DrawFrame {
             })
     }
 
-    fn upload_shadow_palettes(&mut self) {
+    fn upload_shadow_palettes(&mut self) -> Result<(), Box<dyn Error>> {
         let count = self.shadow_palette_rows.len();
         if count == 0 {
-            return;
+            return Ok(());
+        }
+        const MAX_JOINTS: usize = (128 * 1024 * 1024) / size_of::<ShadowJoint>();
+        if count > MAX_JOINTS {
+            return Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY.into());
         }
         let descriptors = self.descriptor_manager.dub_descriptor_manager();
         if self
@@ -800,34 +803,26 @@ impl DrawFrame {
             .as_ref()
             .is_none_or(|buffer| (buffer.element_count() as usize) < count)
         {
-            if let Some(set) = self.shadow_palette_set.take() {
+            let buffer = Buffer::new_dynamic_buffer(
+                &self.allocator,
+                BufferType::Storage,
+                size_of::<ShadowJoint>(),
+                count.next_power_of_two().min(MAX_JOINTS),
+            )?;
+            let set = descriptors.allocate_shadow_palette(&self.models, &buffer)?;
+            if let Some(set) = self.shadow_palette_set.replace(set) {
                 descriptors.free_descriptor_set(set);
             }
-            // Vulkan guarantees at least 128 MiB of storage buffer range.
-            assert!(
-                count <= (128 * 1024 * 1024) / size_of::<ShadowJoint>(),
-                "first-joint shadow palette exceeds the storage buffer range"
-            );
-            self.shadow_palette_buffer = Some(
-                Buffer::new_dynamic_buffer(
-                    &self.allocator,
-                    BufferType::Storage,
-                    size_of::<ShadowJoint>(),
-                    count.next_power_of_two(),
-                )
-                .expect("allocate frame shadow palette"),
-            );
+            self.shadow_palette_buffer = Some(buffer);
         }
         let buffer = self.shadow_palette_buffer.as_mut().unwrap();
         if self.shadow_palette_set.is_none() {
-            self.shadow_palette_set = Some(
-                descriptors
-                    .allocate_shadow_palette(&self.models, buffer)
-                    .expect("allocate frame shadow palette descriptor"),
-            );
+            self.shadow_palette_set =
+                Some(descriptors.allocate_shadow_palette(&self.models, buffer)?);
         }
-        buffer.copy_memory_from(&self.shadow_palette_rows);
+        buffer.try_copy_memory_from(&self.shadow_palette_rows)?;
         crate::perf::count("vulkan.gpu_shadow_palette_joints", count as u64);
+        Ok(())
     }
 
     fn try_prepare_material(

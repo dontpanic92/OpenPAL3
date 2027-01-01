@@ -70,18 +70,18 @@ pub(super) struct BloomPass {
     // Native-mode offscreen scene target (None in Logical mode, which reuses
     // LogicalRenderPath's offscreen color images).
     pub(super) scene_pipelines: Option<PipelineManager>,
-    scene_images: Vec<Image>,
     _scene_views: Vec<ImageView>,
+    scene_images: Vec<Image>,
     scene_framebuffers: Vec<vk::Framebuffer>,
 
     // 512×512 ping-pong targets, one pair per swapchain image so concurrent
     // in-flight frames never race on bloom targets.
     bloom_render_pass: vk::RenderPass,
-    _ping_images: Vec<Image>,
     _ping_views: Vec<ImageView>,
+    _ping_images: Vec<Image>,
     ping_framebuffers: Vec<vk::Framebuffer>,
-    _pong_images: Vec<Image>,
     _pong_views: Vec<ImageView>,
+    _pong_images: Vec<Image>,
     pong_framebuffers: Vec<vk::Framebuffer>,
 
     sampler: vk::Sampler,
@@ -136,71 +136,110 @@ impl BloomPass {
             None => depth_image_views.len(),
         };
 
-        // 1. Optional Native-mode offscreen scene color target.
-        let (scene_render_pass, scene_images, scene_views, scene_framebuffers) =
-            if external_scene_views.is_none() {
-                let rp =
-                    RenderPass::new_offscreen_scene(device.clone(), color_format, depth_format);
-                let mut imgs = Vec::with_capacity(image_count);
-                let mut views = Vec::with_capacity(image_count);
-                let mut fbs = Vec::with_capacity(image_count);
-                for depth_view in depth_image_views.iter() {
-                    let img = Image::new_color_attachment_image_with(
-                        allocator,
-                        swapchain_extent.width,
-                        swapchain_extent.height,
-                        color_format,
-                        vk::ImageUsageFlags::COLOR_ATTACHMENT
-                            | vk::ImageUsageFlags::SAMPLED
-                            | vk::ImageUsageFlags::TRANSFER_SRC,
-                    )?;
-                    let view = ImageView::new_color_image_view(
-                        device.clone(),
-                        img.vk_image(),
-                        color_format,
-                        1,
-                    )?;
-                    let attachments = [view.vk_image_view(), depth_view.vk_image_view()];
-                    let fb_info = vk::FramebufferCreateInfo::default()
-                        .render_pass(rp.vk_render_pass())
-                        .attachments(&attachments)
-                        .width(swapchain_extent.width)
-                        .height(swapchain_extent.height)
-                        .layers(1);
-                    let fb = device.create_framebuffer(&fb_info)?;
-                    imgs.push(img);
-                    views.push(view);
-                    fbs.push(fb);
-                }
-                (Some(rp), imgs, views, fbs)
-            } else {
-                (None, Vec::new(), Vec::new(), Vec::new())
-            };
+        let mut pass = Self {
+            device,
+            scene_pipelines: None,
+            scene_images: Vec::new(),
+            _scene_views: Vec::new(),
+            scene_framebuffers: Vec::new(),
+            bloom_render_pass: vk::RenderPass::null(),
+            _ping_images: Vec::with_capacity(image_count),
+            _ping_views: Vec::with_capacity(image_count),
+            ping_framebuffers: Vec::with_capacity(image_count),
+            _pong_images: Vec::with_capacity(image_count),
+            _pong_views: Vec::with_capacity(image_count),
+            pong_framebuffers: Vec::with_capacity(image_count),
+            sampler: vk::Sampler::null(),
+            single_tex_layout: vk::DescriptorSetLayout::null(),
+            composite_layout: vk::DescriptorSetLayout::null(),
+            descriptor_pool: vk::DescriptorPool::null(),
+            scene_sets: Vec::new(),
+            ping_sets: Vec::new(),
+            pong_sets: Vec::new(),
+            composite_sets: Vec::new(),
+            vert_module: vk::ShaderModule::null(),
+            bright_frag_module: vk::ShaderModule::null(),
+            blur_frag_module: vk::ShaderModule::null(),
+            composite_frag_module: vk::ShaderModule::null(),
+            present_frag_module: vk::ShaderModule::null(),
+            bright_pipeline_layout: vk::PipelineLayout::null(),
+            bright_pipeline: vk::Pipeline::null(),
+            blur_pipeline_layout: vk::PipelineLayout::null(),
+            blur_pipeline: vk::Pipeline::null(),
+            composite_pipeline_layout: vk::PipelineLayout::null(),
+            composite_pipeline: vk::Pipeline::null(),
+            present_pipeline_layout: vk::PipelineLayout::null(),
+            present_pipeline: vk::Pipeline::null(),
+            composite_render_pass,
+            swapchain_extent,
+            custom_effects: std::cell::RefCell::new(std::collections::HashMap::new()),
+            history: None,
+        };
+        let device = &pass.device;
 
-        let active_scene_views: &[ImageView] = external_scene_views.unwrap_or(&scene_views);
+        // 1. Optional Native-mode offscreen scene color target.
+        if external_scene_views.is_none() {
+            let rp = RenderPass::new_offscreen_scene(device.clone(), color_format, depth_format)?;
+            let native_render_pass = rp.vk_render_pass();
+            pass.scene_pipelines = Some(PipelineManager::with_render_pass(
+                device.clone(),
+                descriptors,
+                color_format,
+                depth_format,
+                swapchain_extent,
+                rp,
+            ));
+            pass.scene_images.reserve(image_count);
+            pass._scene_views.reserve(image_count);
+            pass.scene_framebuffers.reserve(image_count);
+            for depth_view in depth_image_views {
+                let img = Image::new_color_attachment_image_with(
+                    allocator,
+                    swapchain_extent.width,
+                    swapchain_extent.height,
+                    color_format,
+                    vk::ImageUsageFlags::COLOR_ATTACHMENT
+                        | vk::ImageUsageFlags::SAMPLED
+                        | vk::ImageUsageFlags::TRANSFER_SRC,
+                )?;
+                let view = ImageView::new_color_image_view(
+                    device.clone(),
+                    img.vk_image(),
+                    color_format,
+                    1,
+                )?;
+                let attachments = [view.vk_image_view(), depth_view.vk_image_view()];
+                let fb_info = vk::FramebufferCreateInfo::default()
+                    .render_pass(native_render_pass)
+                    .attachments(&attachments)
+                    .width(swapchain_extent.width)
+                    .height(swapchain_extent.height)
+                    .layers(1);
+                let fb = device.create_framebuffer(&fb_info)?;
+                pass.scene_images.push(img);
+                pass._scene_views.push(view);
+                pass.scene_framebuffers.push(fb);
+            }
+        }
+
+        let active_scene_views = external_scene_views.unwrap_or(&pass._scene_views);
 
         // 2. 512×512 color-only render pass (CLEAR -> SHADER_READ_ONLY_OPTIMAL)
         // with explicit external dependencies so chained bloom passes sync cleanly.
-        let bloom_render_pass = Self::create_bloom_render_pass(&device, color_format)?;
-
-        let mut ping_images = Vec::with_capacity(image_count);
-        let mut ping_views = Vec::with_capacity(image_count);
-        let mut ping_framebuffers = Vec::with_capacity(image_count);
-        let mut pong_images = Vec::with_capacity(image_count);
-        let mut pong_views = Vec::with_capacity(image_count);
-        let mut pong_framebuffers = Vec::with_capacity(image_count);
+        let bloom_render_pass = Self::create_bloom_render_pass(device, color_format)?;
+        pass.bloom_render_pass = bloom_render_pass;
 
         for _ in 0..image_count {
             let (pi, pv, pf) =
-                Self::create_bloom_target(&device, allocator, color_format, bloom_render_pass)?;
+                Self::create_bloom_target(device, allocator, color_format, bloom_render_pass)?;
+            pass._ping_images.push(pi);
+            pass._ping_views.push(pv);
+            pass.ping_framebuffers.push(pf);
             let (qi, qv, qf) =
-                Self::create_bloom_target(&device, allocator, color_format, bloom_render_pass)?;
-            ping_images.push(pi);
-            ping_views.push(pv);
-            ping_framebuffers.push(pf);
-            pong_images.push(qi);
-            pong_views.push(qv);
-            pong_framebuffers.push(qf);
+                Self::create_bloom_target(device, allocator, color_format, bloom_render_pass)?;
+            pass._pong_images.push(qi);
+            pass._pong_views.push(qv);
+            pass.pong_framebuffers.push(qf);
         }
 
         // 3. Linear clamp-to-edge sampler (required for hardware 2×2 box blur).
@@ -214,6 +253,7 @@ impl BloomPass {
             .anisotropy_enable(false)
             .unnormalized_coordinates(false);
         let sampler = device.create_sampler(&sampler_info)?;
+        pass.sampler = sampler;
 
         // 4. Descriptor set layouts + pool + pre-written static descriptor sets.
         let single_binding = [vk::DescriptorSetLayoutBinding::default()
@@ -224,6 +264,7 @@ impl BloomPass {
         let single_tex_layout = device.create_descriptor_set_layout(
             &vk::DescriptorSetLayoutCreateInfo::default().bindings(&single_binding),
         )?;
+        pass.single_tex_layout = single_tex_layout;
 
         let composite_bindings = [
             vk::DescriptorSetLayoutBinding::default()
@@ -240,6 +281,7 @@ impl BloomPass {
         let composite_layout = device.create_descriptor_set_layout(
             &vk::DescriptorSetLayoutCreateInfo::default().bindings(&composite_bindings),
         )?;
+        pass.composite_layout = composite_layout;
 
         let pool_sizes = [vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
@@ -248,25 +290,26 @@ impl BloomPass {
             .max_sets((image_count * 4) as u32)
             .pool_sizes(&pool_sizes);
         let descriptor_pool = device.create_descriptor_pool(&pool_info)?;
+        pass.descriptor_pool = descriptor_pool;
 
         let single_layouts = vec![single_tex_layout; image_count];
         let composite_layouts = vec![composite_layout; image_count];
-        let scene_sets = device.allocate_descriptor_sets(
+        pass.scene_sets = device.allocate_descriptor_sets(
             &vk::DescriptorSetAllocateInfo::default()
                 .descriptor_pool(descriptor_pool)
                 .set_layouts(&single_layouts),
         )?;
-        let ping_sets = device.allocate_descriptor_sets(
+        pass.ping_sets = device.allocate_descriptor_sets(
             &vk::DescriptorSetAllocateInfo::default()
                 .descriptor_pool(descriptor_pool)
                 .set_layouts(&single_layouts),
         )?;
-        let pong_sets = device.allocate_descriptor_sets(
+        pass.pong_sets = device.allocate_descriptor_sets(
             &vk::DescriptorSetAllocateInfo::default()
                 .descriptor_pool(descriptor_pool)
                 .set_layouts(&single_layouts),
         )?;
-        let composite_sets = device.allocate_descriptor_sets(
+        pass.composite_sets = device.allocate_descriptor_sets(
             &vk::DescriptorSetAllocateInfo::default()
                 .descriptor_pool(descriptor_pool)
                 .set_layouts(&composite_layouts),
@@ -274,77 +317,78 @@ impl BloomPass {
 
         for i in 0..image_count {
             Self::write_single_sampler(
-                &device,
-                scene_sets[i],
+                device,
+                pass.scene_sets[i],
                 active_scene_views[i].vk_image_view(),
                 sampler,
             );
             Self::write_single_sampler(
-                &device,
-                ping_sets[i],
-                ping_views[i].vk_image_view(),
+                device,
+                pass.ping_sets[i],
+                pass._ping_views[i].vk_image_view(),
                 sampler,
             );
             Self::write_single_sampler(
-                &device,
-                pong_sets[i],
-                pong_views[i].vk_image_view(),
+                device,
+                pass.pong_sets[i],
+                pass._pong_views[i].vk_image_view(),
                 sampler,
             );
             Self::write_composite_samplers(
-                &device,
-                composite_sets[i],
+                device,
+                pass.composite_sets[i],
                 active_scene_views[i].vk_image_view(),
-                ping_views[i].vk_image_view(),
+                pass._ping_views[i].vk_image_view(),
                 sampler,
             );
         }
 
         // 5. Shader modules + graphics pipelines.
-        let vert_module = Self::create_shader_module(&device, BLOOM_VERT)?;
-        let bright_frag_module = Self::create_shader_module(&device, BLOOM_BRIGHT_FRAG)?;
-        let blur_frag_module = Self::create_shader_module(&device, BLOOM_BLUR_FRAG)?;
-        let composite_frag_module = Self::create_shader_module(&device, BLOOM_COMPOSITE_FRAG)?;
-        let present_frag_module = Self::create_shader_module(&device, SCENE_PRESENT_FRAG)?;
+        pass.vert_module = Self::create_shader_module(device, BLOOM_VERT)?;
+        pass.bright_frag_module = Self::create_shader_module(device, BLOOM_BRIGHT_FRAG)?;
+        pass.blur_frag_module = Self::create_shader_module(device, BLOOM_BLUR_FRAG)?;
+        pass.composite_frag_module = Self::create_shader_module(device, BLOOM_COMPOSITE_FRAG)?;
+        pass.present_frag_module = Self::create_shader_module(device, SCENE_PRESENT_FRAG)?;
 
         let bloom_extent = vk::Extent2D {
             width: BLOOM_SIZE,
             height: BLOOM_SIZE,
         };
-        let (bright_pipeline_layout, bright_pipeline) = Self::create_fullscreen_pipeline(
-            &device,
-            vert_module,
-            bright_frag_module,
+        (pass.bright_pipeline_layout, pass.bright_pipeline) = Self::create_fullscreen_pipeline(
+            device,
+            pass.vert_module,
+            pass.bright_frag_module,
             single_tex_layout,
             std::mem::size_of::<BrightPushConstants>() as u32,
             bloom_render_pass,
             bloom_extent,
             false,
         )?;
-        let (blur_pipeline_layout, blur_pipeline) = Self::create_fullscreen_pipeline(
-            &device,
-            vert_module,
-            blur_frag_module,
+        (pass.blur_pipeline_layout, pass.blur_pipeline) = Self::create_fullscreen_pipeline(
+            device,
+            pass.vert_module,
+            pass.blur_frag_module,
             single_tex_layout,
             std::mem::size_of::<BlurPushConstants>() as u32,
             bloom_render_pass,
             bloom_extent,
             false,
         )?;
-        let (composite_pipeline_layout, composite_pipeline) = Self::create_fullscreen_pipeline(
-            &device,
-            vert_module,
-            composite_frag_module,
-            composite_layout,
-            std::mem::size_of::<CompositePushConstants>() as u32,
-            composite_render_pass,
-            swapchain_extent,
-            false,
-        )?;
-        let (present_pipeline_layout, present_pipeline) = Self::create_fullscreen_pipeline(
-            &device,
-            vert_module,
-            present_frag_module,
+        (pass.composite_pipeline_layout, pass.composite_pipeline) =
+            Self::create_fullscreen_pipeline(
+                device,
+                pass.vert_module,
+                pass.composite_frag_module,
+                composite_layout,
+                std::mem::size_of::<CompositePushConstants>() as u32,
+                composite_render_pass,
+                swapchain_extent,
+                false,
+            )?;
+        (pass.present_pipeline_layout, pass.present_pipeline) = Self::create_fullscreen_pipeline(
+            device,
+            pass.vert_module,
+            pass.present_frag_module,
             single_tex_layout,
             0,
             composite_render_pass,
@@ -352,54 +396,7 @@ impl BloomPass {
             false,
         )?;
 
-        Ok(Self {
-            scene_pipelines: scene_render_pass.map(|pass| {
-                PipelineManager::with_render_pass(
-                    device.clone(),
-                    descriptors,
-                    color_format,
-                    depth_format,
-                    swapchain_extent,
-                    pass,
-                )
-            }),
-            device,
-            scene_images,
-            _scene_views: scene_views,
-            scene_framebuffers,
-            bloom_render_pass,
-            _ping_images: ping_images,
-            _ping_views: ping_views,
-            ping_framebuffers,
-            _pong_images: pong_images,
-            _pong_views: pong_views,
-            pong_framebuffers,
-            sampler,
-            single_tex_layout,
-            composite_layout,
-            descriptor_pool,
-            scene_sets,
-            ping_sets,
-            pong_sets,
-            composite_sets,
-            vert_module,
-            bright_frag_module,
-            blur_frag_module,
-            composite_frag_module,
-            present_frag_module,
-            bright_pipeline_layout,
-            bright_pipeline,
-            blur_pipeline_layout,
-            blur_pipeline,
-            composite_pipeline_layout,
-            composite_pipeline,
-            present_pipeline_layout,
-            present_pipeline,
-            composite_render_pass,
-            swapchain_extent,
-            custom_effects: std::cell::RefCell::new(std::collections::HashMap::new()),
-            history: None,
-        })
+        Ok(pass)
     }
 
     pub(super) fn scene_render_pass(&self) -> vk::RenderPass {

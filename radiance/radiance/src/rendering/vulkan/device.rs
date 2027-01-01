@@ -31,29 +31,34 @@ pub struct Device {
     device: ash::Device,
     pipeline_cache: Cell<PipelineCache>,
     pipeline_cache_path: Option<PathBuf>,
+    #[cfg(test)]
+    framebuffer_failure_after: Cell<Option<usize>>,
+    #[cfg(test)]
+    live_framebuffers: Cell<usize>,
 }
 
 impl Device {
+    #[cfg(test)]
     pub fn new(
         instance: Rc<Instance>,
         physical_device: PhysicalDevice,
         graphics_queue_family_index: u32,
     ) -> Self {
-        Self::new_with_cache_namespace(instance, physical_device, graphics_queue_family_index, None)
+        Self::try_new(instance, physical_device, graphics_queue_family_index, None)
+            .expect("create Vulkan device")
     }
 
-    pub fn new_with_cache_namespace(
+    pub fn try_new(
         instance: Rc<Instance>,
         physical_device: PhysicalDevice,
         graphics_queue_family_index: u32,
         cache_namespace: Option<&str>,
-    ) -> Self {
+    ) -> ash::prelude::VkResult<Self> {
         let device = creation_helpers::create_device(
             &instance.vk_instance(),
             physical_device,
             graphics_queue_family_index,
-        )
-        .unwrap();
+        )?;
 
         let namespace = cache_namespace
             .filter(|s| !s.is_empty())
@@ -84,13 +89,17 @@ impl Device {
             }
         };
 
-        Self {
+        Ok(Self {
             instance,
             physical_device,
             device,
             pipeline_cache: Cell::new(pipeline_cache),
             pipeline_cache_path,
-        }
+            #[cfg(test)]
+            framebuffer_failure_after: Cell::new(None),
+            #[cfg(test)]
+            live_framebuffers: Cell::new(0),
+        })
     }
 
     pub fn vk_device(&self) -> &ash::Device {
@@ -662,11 +671,35 @@ impl Device {
     }
 
     pub fn create_framebuffer(&self, create_info: &FramebufferCreateInfo) -> VkResult<Framebuffer> {
-        unsafe { self.device.create_framebuffer(&create_info, None) }
+        #[cfg(test)]
+        if let Some(remaining) = self.framebuffer_failure_after.get() {
+            self.framebuffer_failure_after.set(remaining.checked_sub(1));
+            if remaining == 0 {
+                return Err(ash::vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+            }
+        }
+        let framebuffer = unsafe { self.device.create_framebuffer(create_info, None)? };
+        #[cfg(test)]
+        self.live_framebuffers.set(self.live_framebuffers.get() + 1);
+        Ok(framebuffer)
     }
 
     pub fn destroy_framebuffer(&self, framebuffer: Framebuffer) {
+        #[cfg(test)]
+        if framebuffer != Framebuffer::null() {
+            self.live_framebuffers.set(self.live_framebuffers.get() - 1);
+        }
         unsafe { self.device.destroy_framebuffer(framebuffer, None) }
+    }
+
+    #[cfg(test)]
+    pub(super) fn fail_framebuffer_creation_after(&self, remaining: usize) {
+        self.framebuffer_failure_after.set(Some(remaining));
+    }
+
+    #[cfg(test)]
+    pub(super) fn live_framebuffers(&self) -> usize {
+        self.live_framebuffers.get()
     }
 
     pub fn create_semaphore(&self, create_info: &SemaphoreCreateInfo) -> VkResult<Semaphore> {

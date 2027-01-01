@@ -349,22 +349,22 @@ impl Primitive {
         name: String,
         strip: &Strip,
         factory: &Rc<dyn ComponentFactory>,
-        scene: &ComRc<IScene>,
-    ) -> Self {
+    ) -> anyhow::Result<Self> {
+        let object = factory
+            .try_create_render_object(
+                strip.vertices.clone(),
+                vec![0, 1, 2, 1, 3, 2],
+                &strip.material,
+                true,
+            )
+            .map_err(|error| anyhow::anyhow!("create {name} mesh: {error}"))?;
         let entity = CoreEntity::create(name, false);
-        let object = factory.create_render_object(
-            strip.vertices.clone(),
-            vec![0, 1, 2, 1, 3, 2],
-            &strip.material,
-            true,
-        );
         let rendering = factory.create_rendering_component(vec![object]);
         entity.set_rendering_component(Some(Rc::new(rendering)));
-        scene.add_entity(entity.clone());
-        Self {
+        Ok(Self {
             entity,
             color: strip.color,
-        }
+        })
     }
 
     fn color(&mut self, color: [u8; 4]) {
@@ -448,26 +448,28 @@ impl Instance {
         factory: &Rc<dyn ComponentFactory>,
         scene: &ComRc<IScene>,
         name: &str,
-    ) -> Self {
-        let sources = std::array::from_fn(|index| {
+    ) -> anyhow::Result<Self> {
+        let source = |index: usize| {
             Primitive::new(
                 format!("{name}:source{index}"),
                 &definition.strips[index],
                 factory,
-                scene,
             )
-        });
+        };
+        let sources = [source(0)?, source(1)?];
         let ghosts = (0..definition.trail_count)
             .map(|index| {
                 Primitive::new(
                     format!("{name}:trail{index}"),
                     &definition.strips[0],
                     factory,
-                    scene,
                 )
             })
-            .collect();
-        Self {
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        for primitive in sources.iter().chain(&ghosts) {
+            scene.add_entity(primitive.entity.clone());
+        }
+        Ok(Self {
             tasks: EffectTaskRuntime::new(definition.plan.clone()),
             objects: StripObjects {
                 rotation: std::array::from_fn(|index| definition.strips[index].rotation),
@@ -477,7 +479,7 @@ impl Instance {
             },
             ghosts,
             fade: None,
-        }
+        })
     }
 
     fn restart(&mut self, owner: Mat44) {
@@ -690,15 +692,12 @@ impl ParticleSlot {
         }
     }
 
-    fn new(
+    fn create_entity(
         name: String,
         definition: &ParticleDefinition,
         material: &MaterialDef,
         factory: &Rc<dyn ComponentFactory>,
-        scene: &ComRc<IScene>,
-        random: Rc<super::random::Pal4CrtRandom>,
-        reuse_emitter: bool,
-    ) -> Self {
+    ) -> anyhow::Result<ComRc<IEntity>> {
         let max_quads = definition.max_prt.max(1) as usize;
         let vertices = VertexBuffer::new(
             VertexComponents::POSITION
@@ -711,17 +710,15 @@ impl ParticleSlot {
             let base = (i * 4) as u32;
             indices.extend([0, 1, 2, 1, 3, 2].map(|offset| base + offset));
         }
+        let object = factory
+            .try_create_render_object(vertices, indices, material, true)
+            .map_err(|error| anyhow::anyhow!("create {name} mesh: {error}"))?;
         let entity = CoreEntity::create(name, false);
-        let object = factory.create_render_object(vertices, indices, material, true);
         let rendering = factory.create_rendering_component(vec![object]);
         entity.set_rendering_component(Some(Rc::new(rendering)));
         entity.set_visible(false);
         entity.set_enabled(false);
-        scene.add_entity(entity.clone());
-        Self {
-            entity,
-            runtime: ParticleRuntime::new_shared(definition.clone(), random, reuse_emitter),
-        }
+        Ok(entity)
     }
 
     fn hide_entity(&self) {
@@ -766,27 +763,27 @@ impl CylinderSlot {
         definition: &CylinderDefinition,
         material: &MaterialDef,
         factory: &Rc<dyn ComponentFactory>,
-        scene: &ComRc<IScene>,
-    ) -> Self {
+    ) -> anyhow::Result<Self> {
+        let object = factory
+            .try_create_render_object(
+                definition.vertices.clone(),
+                definition.indices.clone(),
+                material,
+                true,
+            )
+            .map_err(|error| anyhow::anyhow!("create {name} mesh: {error}"))?;
         let entity = CoreEntity::create(name, false);
-        let object = factory.create_render_object(
-            definition.vertices.clone(),
-            definition.indices.clone(),
-            material,
-            true,
-        );
         let rendering = factory.create_rendering_component(vec![object]);
         entity.set_rendering_component(Some(Rc::new(rendering)));
         entity.set_visible(false);
         entity.set_enabled(false);
-        scene.add_entity(entity.clone());
-        Self {
+        Ok(Self {
             entity,
             position: definition.position,
             scale: definition.scale,
             color: definition.color(),
             visible: false,
-        }
+        })
     }
 
     fn reset(&mut self, definition: &CylinderDefinition) {
@@ -909,26 +906,28 @@ impl DustInstance {
         name: &str,
         random: Rc<super::random::Pal4CrtRandom>,
         reuse_emitters: bool,
-    ) -> Self {
-        let particles = std::array::from_fn(|index| {
-            ParticleSlot::new(
-                format!("{name}:particle{index}"),
-                &definition.particles[index],
-                &definition.particle_materials[index],
-                factory,
-                scene,
-                random.clone(),
-                reuse_emitters,
-            )
-        });
+    ) -> anyhow::Result<Self> {
+        let entities = create_particle_entities(
+            name,
+            &definition.particles,
+            &definition.particle_materials,
+            factory,
+        )?;
         let cylinder = CylinderSlot::new(
             format!("{name}:cylinder"),
             &definition.cylinder,
             &definition.cylinder_material,
             factory,
+        )?;
+        let particles = install_particle_slots(
             scene,
+            entities,
+            &definition.particles,
+            &random,
+            reuse_emitters,
         );
-        Self {
+        scene.add_entity(cylinder.entity.clone());
+        Ok(Self {
             tasks: DustTaskRuntime::new(definition.plan.clone()),
             definition,
             objects: DustObjects {
@@ -936,7 +935,7 @@ impl DustInstance {
                 cylinder,
                 owner: Mat44::new_identity(),
             },
-        }
+        })
     }
 
     fn restart(&mut self, owner: Mat44) {
@@ -1041,25 +1040,31 @@ impl DustHost {
             }
         }
         if active {
-            let released = roots.borrow_mut().take_root("H_077");
-            let reuse_emitters = released.is_some();
+            let reuse_emitters = roots.borrow().available("H_077") != 0;
             if !reuse_emitters && !self.idle.is_empty() {
                 // A local draw can survive eviction or reuse by another owner.
                 for _ in &self.definition.particles {
                     self.random.construct_emitter();
                 }
             }
-            let mut instance = self.idle.pop().unwrap_or_else(|| {
+            let mut instance = if let Some(instance) = self.idle.pop() {
+                instance
+            } else {
                 self.serial += 1;
-                DustInstance::new(
+                let result = DustInstance::new(
                     self.definition.clone(),
                     &self.factory,
                     scene,
                     &format!("effect:{}:{}", owner.name(), self.serial),
                     self.random.clone(),
                     reuse_emitters,
-                )
-            });
+                );
+                let Ok(instance) = result.map_err(|error| log::warn!("PAL4 H_077: {error}")) else {
+                    return;
+                };
+                instance
+            };
+            let released = roots.borrow_mut().take_root("H_077");
             instance.restart(frame);
             restore_particles("H_077", released, &mut instance.objects.particles);
             self.active = Some(instance);
@@ -1273,6 +1278,45 @@ struct WallInstance {
     particles: [ParticleSlot; 3],
 }
 
+fn create_particle_entities<const N: usize>(
+    name: &str,
+    definitions: &[ParticleDefinition; N],
+    materials: &[MaterialDef; N],
+    factory: &Rc<dyn ComponentFactory>,
+) -> anyhow::Result<[ComRc<IEntity>; N]> {
+    let entities = definitions
+        .iter()
+        .zip(materials)
+        .enumerate()
+        .map(|(index, (definition, material))| {
+            ParticleSlot::create_entity(
+                format!("{name}:particle{index}"),
+                definition,
+                material,
+                factory,
+            )
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(entities.try_into().ok().unwrap())
+}
+
+fn install_particle_slots<const N: usize>(
+    scene: &ComRc<IScene>,
+    entities: [ComRc<IEntity>; N],
+    definitions: &[ParticleDefinition; N],
+    random: &Rc<super::random::Pal4CrtRandom>,
+    reuse_emitters: bool,
+) -> [ParticleSlot; N] {
+    let mut definitions = definitions.iter();
+    entities.map(|entity| {
+        let definition = definitions.next().unwrap();
+        let runtime =
+            ParticleRuntime::new_shared(definition.clone(), random.clone(), reuse_emitters);
+        scene.add_entity(entity.clone());
+        ParticleSlot { entity, runtime }
+    })
+}
+
 impl WallInstance {
     fn new(
         definition: &WallDefinition,
@@ -1281,19 +1325,21 @@ impl WallInstance {
         name: &str,
         random: Rc<super::random::Pal4CrtRandom>,
         reuse_emitters: bool,
-    ) -> Self {
-        let particles = std::array::from_fn(|index| {
-            ParticleSlot::new(
-                format!("{name}:particle{index}"),
-                &definition.particles[index],
-                &definition.particle_materials[index],
-                factory,
-                scene,
-                random.clone(),
-                reuse_emitters,
-            )
-        });
-        Self { particles }
+    ) -> anyhow::Result<Self> {
+        let entities = create_particle_entities(
+            name,
+            &definition.particles,
+            &definition.particle_materials,
+            factory,
+        )?;
+        let particles = install_particle_slots(
+            scene,
+            entities,
+            &definition.particles,
+            &random,
+            reuse_emitters,
+        );
+        Ok(Self { particles })
     }
 
     fn restart(&mut self) {
@@ -1377,24 +1423,30 @@ impl WallHost {
             }
         }
         if active {
-            let released = roots.borrow_mut().take_root("H_187");
-            let reuse_emitters = released.is_some();
+            let reuse_emitters = roots.borrow().available("H_187") != 0;
             if !reuse_emitters && !self.idle.is_empty() {
                 for _ in &self.definition.particles {
                     self.random.construct_emitter();
                 }
             }
-            let mut instance = self.idle.pop().unwrap_or_else(|| {
+            let mut instance = if let Some(instance) = self.idle.pop() {
+                instance
+            } else {
                 self.serial += 1;
-                WallInstance::new(
+                let result = WallInstance::new(
                     &self.definition,
                     &self.factory,
                     scene,
                     &format!("effect:{}:{}", owner.name(), self.serial),
                     self.random.clone(),
                     reuse_emitters,
-                )
-            });
+                );
+                let Ok(instance) = result.map_err(|error| log::warn!("PAL4 H_187: {error}")) else {
+                    return;
+                };
+                instance
+            };
+            let released = roots.borrow_mut().take_root("H_187");
             instance.restart();
             restore_particles("H_187", released, &mut instance.particles);
             self.active = Some(instance);
@@ -1754,16 +1806,24 @@ impl ObjectEffect {
                     }
                 }
                 if active {
-                    self.released_roots.borrow_mut().take("H_168");
-                    let mut instance = host.idle.pop().unwrap_or_else(|| {
+                    let mut instance = if let Some(instance) = host.idle.pop() {
+                        instance
+                    } else {
                         host.serial += 1;
-                        Instance::new(
+                        let result = Instance::new(
                             host.definition.clone(),
                             &host.factory,
                             scene,
                             &format!("effect:{}:{}", owner.name(), host.serial),
-                        )
-                    });
+                        );
+                        let Ok(instance) =
+                            result.map_err(|error| log::warn!("PAL4 H_168: {error}"))
+                        else {
+                            return;
+                        };
+                        instance
+                    };
+                    self.released_roots.borrow_mut().take("H_168");
                     instance.restart(frame);
                     host.active = Some(instance);
                 }
@@ -2003,7 +2063,7 @@ pub(super) mod tests {
     }
 
     #[derive(Default)]
-    pub(in crate::openpal4) struct Factory(RefCell<Vec<Rc<MemoryObject>>>);
+    pub(in crate::openpal4) struct Factory(RefCell<Vec<Rc<MemoryObject>>>, Cell<Option<usize>>);
     impl ComponentFactory for Factory {
         fn create_texture(&self, _: &TextureDef) -> Box<dyn Texture> {
             unreachable!()
@@ -2050,6 +2110,20 @@ pub(super) mod tests {
                 rendering.push_render_object(object);
             }
             rendering
+        }
+
+        fn try_create_render_object(
+            &self,
+            vertices: VertexBuffer,
+            indices: Vec<u32>,
+            material: &MaterialDef,
+            host_dynamic: bool,
+        ) -> Result<RenderObjectHandle, Box<dyn std::error::Error>> {
+            if self.1.get() == Some(self.0.borrow().len()) {
+                self.1.set(None);
+                return Err(std::io::Error::other("injected mesh allocation failure").into());
+            }
+            Ok(self.create_render_object(vertices, indices, material, host_dynamic))
         }
     }
 
@@ -2124,6 +2198,25 @@ pub(super) mod tests {
             CoreEntity::create("mark".into(), true),
             factory,
         )
+    }
+
+    #[test]
+    fn strip_creation_failure_leaves_scene_and_released_root_intact_for_retry() {
+        use radiance::scene::ISceneExt;
+
+        let (mut effect, scene, owner, factory) = fixture();
+        effect.released_roots.borrow_mut().release("H_168".into());
+        factory.1.set(Some(2));
+
+        effect.set_active(&scene, &owner, true);
+        assert!(effect.strip().active.is_none());
+        assert!(scene.root_entities().is_empty());
+        assert_eq!(effect.released_roots.borrow().available("H_168"), 1);
+
+        effect.set_active(&scene, &owner, true);
+        assert!(effect.strip().active.is_some());
+        assert_eq!(scene.root_entities().len(), 6);
+        assert_eq!(effect.released_roots.borrow().available("H_168"), 0);
     }
 
     fn same_frame(left: &Mat44, right: &Mat44) {

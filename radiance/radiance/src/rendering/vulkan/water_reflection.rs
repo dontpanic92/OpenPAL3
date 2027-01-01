@@ -37,10 +37,10 @@ pub(super) fn half_scene_extent(extent: vk::Extent2D) -> vk::Extent2D {
 pub(super) struct WaterReflectionPass {
     device: Rc<Device>,
     render_pass: RenderPass,
-    color_images: Vec<Image>,
     color_views: Vec<ImageView>,
-    _depth_images: Vec<Image>,
+    color_images: Vec<Image>,
     _depth_views: Vec<ImageView>,
+    _depth_images: Vec<Image>,
     framebuffers: Vec<vk::Framebuffer>,
     sampler: vk::Sampler,
     camera_frames: WaterCameraFrames,
@@ -235,7 +235,7 @@ impl HarborReflectionPass {
             color_format,
             depth_format,
             extent,
-            RenderPass::new_offscreen(device.clone(), color_format, depth_format),
+            RenderPass::try_new_offscreen(device.clone(), color_format, depth_format)?,
         );
         Ok(Self {
             reflection,
@@ -280,7 +280,7 @@ impl HarborRefractionPass {
             color_format,
             depth_format,
             half,
-            RenderPass::new_offscreen(device.clone(), color_format, depth_format),
+            RenderPass::try_new_offscreen(device.clone(), color_format, depth_format)?,
         );
         let mask_pipelines = PipelineManager::with_render_pass(
             device.clone(),
@@ -288,7 +288,7 @@ impl HarborRefractionPass {
             color_format,
             depth_format,
             half,
-            RenderPass::new_offscreen(device, color_format, depth_format),
+            RenderPass::try_new_offscreen(device, color_format, depth_format)?,
         )
         .for_water_mask();
         Ok(Self {
@@ -466,15 +466,23 @@ impl WaterReflectionPass {
         extent: vk::Extent2D,
         extra_usage: vk::ImageUsageFlags,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let render_pass = RenderPass::new_offscreen(device.clone(), color_format, depth_format);
-
-        let mut color_images = Vec::with_capacity(image_count);
-        let mut color_views = Vec::with_capacity(image_count);
-        let mut depth_images = Vec::with_capacity(image_count);
-        let mut depth_views = Vec::with_capacity(image_count);
-        let mut framebuffers = Vec::with_capacity(image_count);
+        let render_pass =
+            RenderPass::try_new_offscreen(device.clone(), color_format, depth_format)?;
         let camera_frames =
             WaterCameraFrames::new(allocator, descriptor_manager, shadow_map, image_count)?;
+        let mut target = Self {
+            device,
+            render_pass,
+            color_images: Vec::with_capacity(image_count),
+            color_views: Vec::with_capacity(image_count),
+            _depth_images: Vec::with_capacity(image_count),
+            _depth_views: Vec::with_capacity(image_count),
+            framebuffers: Vec::with_capacity(image_count),
+            sampler: vk::Sampler::null(),
+            camera_frames,
+            extent,
+        };
+        let device = &target.device;
 
         for _ in 0..image_count {
             let color_img = Image::new_color_attachment_image_with(
@@ -505,18 +513,18 @@ impl WaterReflectionPass {
 
             let attachments = [color_view.vk_image_view(), depth_view.vk_image_view()];
             let fb_info = vk::FramebufferCreateInfo::default()
-                .render_pass(render_pass.vk_render_pass())
+                .render_pass(target.render_pass.vk_render_pass())
                 .attachments(&attachments)
                 .width(extent.width)
                 .height(extent.height)
                 .layers(1);
             let fb = device.create_framebuffer(&fb_info)?;
 
-            color_images.push(color_img);
-            color_views.push(color_view);
-            depth_images.push(depth_img);
-            depth_views.push(depth_view);
-            framebuffers.push(fb);
+            target.color_images.push(color_img);
+            target.color_views.push(color_view);
+            target._depth_images.push(depth_img);
+            target._depth_views.push(depth_view);
+            target.framebuffers.push(fb);
         }
 
         let sampler_info = vk::SamplerCreateInfo::default()
@@ -526,20 +534,8 @@ impl WaterReflectionPass {
             .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
             .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
             .mipmap_mode(vk::SamplerMipmapMode::LINEAR);
-        let sampler = device.create_sampler(&sampler_info)?;
-
-        Ok(Self {
-            device,
-            render_pass,
-            color_images,
-            color_views,
-            _depth_images: depth_images,
-            _depth_views: depth_views,
-            framebuffers,
-            sampler,
-            camera_frames,
-            extent,
-        })
+        target.sampler = device.create_sampler(&sampler_info)?;
+        Ok(target)
     }
 
     pub(super) fn render_pass(&self) -> vk::RenderPass {

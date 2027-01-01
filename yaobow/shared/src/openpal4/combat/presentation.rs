@@ -6074,7 +6074,10 @@ fn build_combat_shadow_entity(loader: &AssetLoader, radius: f32) -> Option<ComRc
         }
         let indices = vec![0u32, 1, 2, 0, 2, 3];
         let factory = loader.component_factory();
-        let object = factory.create_render_object(vertices, indices, &material, false);
+        let object = factory
+            .try_create_render_object(vertices, indices, &material, false)
+            .map_err(|error| log::warn!("PAL4: create combat actor shadow: {error}"))
+            .ok()?;
         let rendering = factory.create_rendering_component(vec![object]);
         let entity = CoreEntity::create("combat-actor-shadow".to_string(), true);
         entity.set_rendering_component(Some(Rc::new(rendering)));
@@ -6160,7 +6163,10 @@ fn build_target_ring_entity(loader: &AssetLoader) -> Option<ComRc<IEntity>> {
         }
 
         let factory = loader.component_factory();
-        let object = factory.create_render_object(vertices, indices, &material, false);
+        let object = factory
+            .try_create_render_object(vertices, indices, &material, false)
+            .map_err(|error| log::warn!("PAL4: create combat target ring: {error}"))
+            .ok()?;
         let rendering = factory.create_rendering_component(vec![object]);
         let entity = CoreEntity::create("combat-target-ring".to_string(), false);
         entity.set_rendering_component(Some(Rc::new(rendering)));

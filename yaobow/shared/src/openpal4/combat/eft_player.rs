@@ -1736,7 +1736,11 @@ impl EftCombatPlayer {
                 let material = material.clone();
                 let allocate = move |cap| eft_quad_rendering(factory.as_ref(), &material, cap);
                 let capacity = DYNAMIC_STRIP_INITIAL_SEGMENTS;
-                let rendering = allocate(capacity);
+                let Ok(rendering) = allocate(capacity)
+                    .map_err(|error| log::warn!("PAL4: create weapon trail: {error}"))
+                else {
+                    continue;
+                };
                 rendering.set_transparent_order(0, weapon_trail_draw_key(sequence, pair_index));
                 let entity =
                     create_eft_quad_entity(&format!("weapon-{sequence}-{pair_index}"), rendering);
@@ -2752,18 +2756,22 @@ impl EftCombatPlayer {
                             quad_texture_dims = dims;
                             let material = eft_quad_material(texture, c.additive);
                             let factory = loader.component_factory();
-                            let mesh = factory.create_rendering_component(
-                                (0..rings)
-                                    .map(|_| {
-                                        let (vertices, indices) =
-                                            eft_quad_geometry(segments, false);
-                                        factory.create_render_object(
-                                            vertices, indices, &material, true,
-                                        )
-                                    })
-                                    .collect(),
-                            );
-                            Some(create_eft_quad_entity(&c.texture, mesh))
+                            (0..rings)
+                                .map(|_| {
+                                    let (vertices, indices) = eft_quad_geometry(segments, false);
+                                    factory.try_create_render_object(
+                                        vertices, indices, &material, true,
+                                    )
+                                })
+                                .collect::<Result<Vec<_>, _>>()
+                                .map(|objects| {
+                                    create_eft_quad_entity(
+                                        &c.texture,
+                                        factory.create_rendering_component(objects),
+                                    )
+                                })
+                                .map_err(|error| log_eft_mesh_error(&c.texture, error))
+                                .ok()
                         };
                         #[cfg(vita)]
                         let entity = None;
@@ -2799,7 +2807,7 @@ impl EftCombatPlayer {
                         if straight && let Some(atlas) = &s.straight_atlas {
                             sequence = EftSequencePlayback::from_atlas(dims, atlas.cell_size);
                         }
-                        (Some(entity), cap)
+                        (entity, cap)
                     } else {
                         (None, 0)
                     };
@@ -2822,9 +2830,13 @@ impl EftCombatPlayer {
                             let factory = loader.component_factory();
                             let allocate =
                                 move |cap| eft_quad_rendering(factory.as_ref(), &material, cap);
-                            let entity = create_eft_quad_entity(&ds.texture, allocate(cap));
-                            trail.allocate_mesh = Some(Box::new(allocate));
-                            Some(entity)
+                            allocate(cap)
+                                .map(|rendering| {
+                                    trail.allocate_mesh = Some(Box::new(allocate));
+                                    create_eft_quad_entity(&ds.texture, rendering)
+                                })
+                                .map_err(|error| log_eft_mesh_error(&ds.texture, error))
+                                .ok()
                         };
                         #[cfg(vita)]
                         let entity = {
@@ -2849,13 +2861,10 @@ impl EftCombatPlayer {
                             let material = eft_quad_material(texture, sa.alpha_blend)
                                 .with_cull(CullMode::Back);
                             let factory = loader.component_factory();
-                            let rendering = eft_quad_rendering_with_winding(
-                                factory.as_ref(),
-                                &material,
-                                1,
-                                true,
-                            );
-                            Some(create_eft_quad_entity(&sa.texture, rendering))
+                            eft_quad_rendering_with_winding(factory.as_ref(), &material, 1, true)
+                                .map(|rendering| create_eft_quad_entity(&sa.texture, rendering))
+                                .map_err(|error| log_eft_mesh_error(&sa.texture, error))
+                                .ok()
                         };
                         #[cfg(vita)]
                         let entity = {
@@ -2874,9 +2883,10 @@ impl EftCombatPlayer {
                         let entity = {
                             let material = eft_immediate_raster_material(texture, th.alpha_blend);
                             let factory = loader.component_factory();
-                            let rendering =
-                                eft_quad_rendering(factory.as_ref(), &material, THUNDER_SEGMENTS);
-                            Some(create_eft_quad_entity(&th.texture, rendering))
+                            eft_quad_rendering(factory.as_ref(), &material, THUNDER_SEGMENTS)
+                                .map(|rendering| create_eft_quad_entity(&th.texture, rendering))
+                                .map_err(|error| log_eft_mesh_error(&th.texture, error))
+                                .ok()
                         };
                         #[cfg(vita)]
                         let entity = {
@@ -6194,7 +6204,7 @@ fn build_texturable_eft_quad_entity(
     #[cfg(not(vita))]
     {
         let texture = load_eft_texture_or_untextured(loader, texture_rel);
-        Some(build_eft_quad_entity(
+        build_eft_quad_entity(
             loader,
             texture_rel,
             texture,
@@ -6203,7 +6213,7 @@ fn build_texturable_eft_quad_entity(
             reverse_winding,
             cull,
             split_quads,
-        ))
+        )
     }
 }
 
@@ -6218,22 +6228,28 @@ fn build_eft_quad_entity(
     reverse_winding: bool,
     cull: CullMode,
     split_quads: bool,
-) -> ComRc<IEntity> {
+) -> Option<ComRc<IEntity>> {
     let material = eft_quad_material(texture, additive).with_cull(cull);
     let factory = loader.component_factory();
     let rendering = if split_quads && quad_capacity > 1 {
-        factory.create_rendering_component(
-            (0..quad_capacity)
-                .map(|_| {
-                    let (vertices, indices) = eft_quad_geometry(1, reverse_winding);
-                    factory.create_render_object(vertices, indices, &material, true)
-                })
-                .collect(),
-        )
+        (0..quad_capacity)
+            .map(|_| {
+                let (vertices, indices) = eft_quad_geometry(1, reverse_winding);
+                factory.try_create_render_object(vertices, indices, &material, true)
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(|objects| factory.create_rendering_component(objects))
     } else {
         eft_quad_rendering_with_winding(factory.as_ref(), &material, quad_capacity, reverse_winding)
-    };
-    create_eft_quad_entity(texture_rel, rendering)
+    }
+    .map_err(|error| log_eft_mesh_error(texture_rel, error))
+    .ok()?;
+    Some(create_eft_quad_entity(texture_rel, rendering))
+}
+
+#[cfg(not(vita))]
+fn log_eft_mesh_error(texture: &str, error: Box<dyn std::error::Error>) {
+    log::warn!("PAL4: create EFT mesh for {texture}: {error}");
 }
 
 #[cfg(not(vita))]
@@ -6318,7 +6334,7 @@ fn eft_quad_rendering(
     factory: &dyn radiance::rendering::ComponentFactory,
     material: &MaterialDef,
     capacity: usize,
-) -> RenderingComponent {
+) -> Result<RenderingComponent, Box<dyn std::error::Error>> {
     eft_quad_rendering_with_winding(factory, material, capacity, false)
 }
 
@@ -6328,10 +6344,10 @@ fn eft_quad_rendering_with_winding(
     material: &MaterialDef,
     capacity: usize,
     reverse_winding: bool,
-) -> RenderingComponent {
+) -> Result<RenderingComponent, Box<dyn std::error::Error>> {
     let (vertices, indices) = eft_quad_geometry(capacity, reverse_winding);
-    let object = factory.create_render_object(vertices, indices, material, true);
-    factory.create_rendering_component(vec![object])
+    let object = factory.try_create_render_object(vertices, indices, material, true)?;
+    Ok(factory.create_rendering_component(vec![object]))
 }
 
 #[cfg(not(vita))]
@@ -7417,7 +7433,8 @@ struct EftDynamicStripTrail {
     last_endpoints: Option<[Vec3; 2]>,
     uv_inset: [f32; 2],
     cadence_elapsed: f32,
-    allocate_mesh: Option<Box<dyn Fn(usize) -> RenderingComponent>>,
+    allocate_mesh:
+        Option<Box<dyn Fn(usize) -> Result<RenderingComponent, Box<dyn std::error::Error>>>>,
 }
 
 fn dynamic_strip_has_dimensions(spec: &EftDynamicStrip) -> bool {
@@ -7492,8 +7509,14 @@ impl EftDynamicStripTrail {
             && needed > *capacity
             && let Some(allocate) = &self.allocate_mesh
         {
-            *capacity = needed.next_power_of_two();
-            let rendering = allocate(*capacity);
+            let new_capacity = needed.next_power_of_two();
+            let rendering = match allocate(new_capacity) {
+                Ok(rendering) => rendering,
+                Err(error) => {
+                    log::warn!("PAL4: grow trail mesh {}: {error}", entity.name());
+                    return;
+                }
+            };
             if let Some(order) = entity
                 .get_rendering_component()
                 .and_then(|current| current.transparent_order(0))
@@ -7501,6 +7524,7 @@ impl EftDynamicStripTrail {
                 rendering.set_transparent_order(0, order);
             }
             entity.set_rendering_component(Some(Rc::new(rendering)));
+            *capacity = new_capacity;
         }
     }
 }
@@ -21209,14 +21233,18 @@ mod tests {
             let current_draw = Rc::new(RefCell::new(draw));
             let mut trail = EftDynamicStripTrail::new((256, 128));
             let capture = current_draw.clone();
+            let fail_first_growth = Cell::new(true);
             trail.allocate_mesh = Some(Box::new(move |capacity| {
+                if fail_first_growth.replace(false) {
+                    return Err(std::io::Error::other("injected mesh allocation failure").into());
+                }
                 let (vertices, indices) = eft_quad_geometry(capacity, false);
                 assert_eq!(indices.len(), 6 * capacity);
                 let draw = Rc::new(QuadMeshCapture(RefCell::new(vertices)));
                 *capture.borrow_mut() = draw.clone();
                 let mut rendering = RenderingComponent::new();
                 rendering.push_render_object(RenderObjectHandle::from_dyn(draw));
-                rendering
+                Ok(rendering)
             }));
 
             for z in 0..64 {
@@ -21227,6 +21255,13 @@ mod tests {
                 );
                 trail.update(true, &frame, &spec, 1.0 / 64.0);
                 trail.grow_mesh(&entity, &mut capacity, sample_ends_only);
+                if !sample_ends_only && z == 25 {
+                    assert_eq!(capacity, 24);
+                    assert!(Rc::ptr_eq(
+                        &entity.get_rendering_component().unwrap(),
+                        &initial_rendering
+                    ));
+                }
             }
             update_dynamic_strip_quad_mesh(&entity, &trail, capacity, &spec, [1.0; 4]);
 

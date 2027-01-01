@@ -261,7 +261,7 @@ impl Buffer {
         self.try_map_memory_do(&mut action).expect("map buffer");
     }
 
-    fn try_map_memory_do<F: FnMut(*mut u8)>(
+    pub(super) fn try_map_memory_do<F: FnMut(*mut u8)>(
         &mut self,
         mut action: F,
     ) -> Result<(), Box<dyn Error>> {

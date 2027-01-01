@@ -37,15 +37,15 @@ pub struct DescriptorManager {
     /// any other per-frame set that never runs a shadow pass keep this dummy
     /// so the descriptor is always valid (shadows are disabled there via
     /// `shadow_params.x = 0`, so it is never actually sampled).
-    _dummy_shadow_image: Image,
     _dummy_shadow_view: ImageView,
+    _dummy_shadow_image: Image,
     dummy_shadow_sampler: vk::Sampler,
 
     /// Placeholder 1×1 transparent RGBA image written into per-frame **binding 2**
     /// (`waterReflectionMap`) by default. Alpha = 0 signals no planar reflection
     /// pass is active so `pal5_water.frag` falls back gracefully.
-    _dummy_water_image: Image,
     _dummy_water_view: ImageView,
+    _dummy_water_image: Image,
     dummy_water_sampler: vk::Sampler,
 }
 
@@ -56,30 +56,9 @@ impl DescriptorManager {
         physical_device: vk::PhysicalDevice,
         allocator: &Rc<DeviceAllocator>,
         command_runner: &AdhocCommandRunner,
-    ) -> VkResult<Self> {
-        let texture_pool = Self::create_texture_descriptor_pool(&device).unwrap();
-        let per_frame_pool = Self::create_per_frame_descriptor_pool(&device).unwrap();
-        let per_object_pool = Self::create_per_object_descriptor_pool(&device).unwrap();
-        let texture_layout = Self::create_descriptor_set_layout(
-            &device,
-            vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
-            vk::ShaderStageFlags::FRAGMENT,
-            1,
-        )?;
-        // Per-frame set 0:
-        //   binding 0 — per-frame UBO (view/proj + scene lighting + shadow
-        //     matrix). Read by VERTEX (view/proj/lightViewProj) and FRAGMENT
-        //     (lighting + shadow sampling), so visible to both stages.
-        //   binding 1 — directional shadow map (COMBINED_IMAGE_SAMPLER),
-        //     sampled only by the lit FRAGMENT shaders.
-        let per_frame_layout = Self::create_per_frame_descriptor_set_layout(&device)?;
-        let per_material_params_layout = Self::create_descriptor_set_layout(
-            &device,
-            vk::DescriptorType::UNIFORM_BUFFER,
-            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-            1,
-        )?;
-        let dub_descriptor_manager = DynamicUniformBufferDescriptorManager::new(device.clone());
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let dub_descriptor_manager =
+            DynamicUniformBufferDescriptorManager::try_new(device.clone())?;
         let sampler_cache = VulkanSamplerCache::new(device.clone());
 
         // Dummy shadow map: a 1×1 depth **array** (matching the lit shaders'
@@ -94,23 +73,18 @@ impl DescriptorManager {
             1,
             1,
             super::shadow_map::CASCADE_COUNT as u32,
-        )
-        .expect("failed to allocate dummy shadow image");
-        dummy_shadow_image
-            .transit_layout(
-                vk::ImageLayout::UNDEFINED,
-                vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL,
-                command_runner,
-            )
-            .expect("failed to transition dummy shadow image");
+        )?;
+        dummy_shadow_image.transit_layout(
+            vk::ImageLayout::UNDEFINED,
+            vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+            command_runner,
+        )?;
         let dummy_shadow_view = ImageView::new_depth_array_view(
             device.clone(),
             dummy_shadow_image.vk_image(),
             dummy_shadow_image.vk_format(),
             super::shadow_map::CASCADE_COUNT as u32,
-        )
-        .expect("failed to create dummy shadow image view");
-        let dummy_shadow_sampler = create_shadow_sampler(&device)?;
+        )?;
 
         let mut dummy_water_image = Image::new_color_attachment_image_with(
             allocator,
@@ -118,23 +92,55 @@ impl DescriptorManager {
             1,
             vk::Format::R8G8B8A8_UNORM,
             vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
-        )
-        .expect("failed to allocate dummy water reflection image");
-        dummy_water_image
-            .transit_layout(
-                vk::ImageLayout::UNDEFINED,
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                command_runner,
-            )
-            .expect("failed to transition dummy water reflection image");
+        )?;
+        dummy_water_image.transit_layout(
+            vk::ImageLayout::UNDEFINED,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            command_runner,
+        )?;
         let dummy_water_view = ImageView::new_color_image_view(
             device.clone(),
             dummy_water_image.vk_image(),
             vk::Format::R8G8B8A8_UNORM,
             1,
-        )
-        .expect("failed to create dummy water reflection image view");
-        let dummy_water_sampler = device.create_sampler(
+        )?;
+        let mut manager = Self {
+            device,
+            texture_pool: vk::DescriptorPool::null(),
+            per_frame_pool: vk::DescriptorPool::null(),
+            per_object_pool: vk::DescriptorPool::null(),
+            texture_layout: vk::DescriptorSetLayout::null(),
+            per_frame_layout: vk::DescriptorSetLayout::null(),
+            per_material_params_layout: vk::DescriptorSetLayout::null(),
+            per_material_layouts: Arc::new(Mutex::new(HashMap::new())),
+            dub_descriptor_manager,
+            sampler_cache,
+            _dummy_shadow_image: dummy_shadow_image,
+            _dummy_shadow_view: dummy_shadow_view,
+            dummy_shadow_sampler: vk::Sampler::null(),
+            _dummy_water_image: dummy_water_image,
+            _dummy_water_view: dummy_water_view,
+            dummy_water_sampler: vk::Sampler::null(),
+        };
+        let device = &manager.device;
+        manager.texture_pool = Self::create_texture_descriptor_pool(device)?;
+        manager.per_frame_pool = Self::create_per_frame_descriptor_pool(device)?;
+        manager.per_object_pool = Self::create_per_object_descriptor_pool(device)?;
+        manager.texture_layout = Self::create_descriptor_set_layout(
+            device,
+            vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+            vk::ShaderStageFlags::FRAGMENT,
+            1,
+        )?;
+        manager.per_frame_layout = Self::create_per_frame_descriptor_set_layout(device)?;
+        manager.per_material_params_layout = Self::create_descriptor_set_layout(
+            device,
+            vk::DescriptorType::UNIFORM_BUFFER,
+            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+            1,
+        )?;
+        manager.dummy_shadow_sampler = create_shadow_sampler(device)?;
+        manager.dummy_water_sampler = device.create_sampler(
             &vk::SamplerCreateInfo::default()
                 .mag_filter(vk::Filter::LINEAR)
                 .min_filter(vk::Filter::LINEAR)
@@ -143,24 +149,7 @@ impl DescriptorManager {
                 .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE),
         )?;
 
-        Ok(Self {
-            device,
-            texture_pool,
-            per_frame_pool,
-            per_object_pool,
-            texture_layout,
-            per_frame_layout,
-            per_material_params_layout,
-            per_material_layouts: Arc::new(Mutex::new(HashMap::new())),
-            dub_descriptor_manager,
-            sampler_cache,
-            _dummy_shadow_image: dummy_shadow_image,
-            _dummy_shadow_view: dummy_shadow_view,
-            dummy_shadow_sampler,
-            _dummy_water_image: dummy_water_image,
-            _dummy_water_view: dummy_water_view,
-            dummy_water_sampler,
-        })
+        Ok(manager)
     }
 
     /// Layout of the per-frame descriptor set (set 0). Exposed so the
@@ -701,8 +690,8 @@ pub struct DynamicUniformBufferDescriptorManager {
 }
 
 impl DynamicUniformBufferDescriptorManager {
-    pub fn new(device: Rc<Device>) -> Self {
-        let pool = DescriptorPool::new(
+    pub fn try_new(device: Rc<Device>) -> VkResult<Self> {
+        let pool = DescriptorPool::try_new(
             device.clone(),
             &[
                 DescriptorPoolCreateInfo {
@@ -714,14 +703,14 @@ impl DynamicUniformBufferDescriptorManager {
                     descriptor_count: MAX_DESCRIPTOR_SET_COUNT,
                 },
             ],
-        );
-        let layout = DescriptorSetLayout::new(
+        )?;
+        let layout = DescriptorSetLayout::try_new(
             device.clone(),
             vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC,
             vk::ShaderStageFlags::VERTEX,
             1,
-        );
-        let shadow_layout = DescriptorSetLayout::new_with_bindings(
+        )?;
+        let shadow_layout = DescriptorSetLayout::try_new_with_bindings(
             device.clone(),
             &[
                 vk::DescriptorSetLayoutBinding::default()
@@ -735,14 +724,14 @@ impl DynamicUniformBufferDescriptorManager {
                     .descriptor_count(1)
                     .stage_flags(vk::ShaderStageFlags::VERTEX),
             ],
-        );
+        )?;
 
-        Self {
+        Ok(Self {
             device,
             pool,
             layout,
             shadow_layout,
-        }
+        })
     }
 
     pub fn pool(&self) -> &DescriptorPool {

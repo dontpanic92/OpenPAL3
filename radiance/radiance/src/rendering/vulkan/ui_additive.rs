@@ -1,5 +1,5 @@
 use super::super::allocator::DeviceAllocator;
-use std::{io::Cursor, rc::Rc};
+use std::{error::Error, io::Cursor, rc::Rc};
 
 use ash::vk;
 
@@ -35,32 +35,23 @@ impl AdditiveUi {
         device: Rc<Device>,
         allocator: Rc<DeviceAllocator>,
         render_pass: vk::RenderPass,
-    ) -> Self {
+    ) -> ash::prelude::VkResult<Self> {
         let binding = [vk::DescriptorSetLayoutBinding::default()
             .binding(0)
             .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
             .descriptor_count(1)
             .stage_flags(vk::ShaderStageFlags::FRAGMENT)];
-        let descriptor_layout = device
-            .create_descriptor_set_layout(
-                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&binding),
-            )
-            .unwrap();
+        let descriptor_layout = device.create_descriptor_set_layout(
+            &vk::DescriptorSetLayoutCreateInfo::default().bindings(&binding),
+        )?;
         let layouts = [descriptor_layout; 2];
         let constants = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::FRAGMENT)
             .size(std::mem::size_of::<[f32; 3]>() as u32)];
-        let layout = device
-            .create_pipeline_layout(
-                &vk::PipelineLayoutCreateInfo::default()
-                    .set_layouts(&layouts)
-                    .push_constant_ranges(&constants),
-            )
-            .unwrap();
         let mut result = Self {
             device,
             allocator,
-            layout,
+            layout: vk::PipelineLayout::null(),
             descriptor_layout,
             pipelines: [vk::Pipeline::null(); 2],
             buffers: (0..vulkan_engine::MAX_FRAMES_IN_FLIGHT)
@@ -68,29 +59,45 @@ impl AdditiveUi {
                 .collect(),
             frame: 0,
         };
-        result.set_render_pass(render_pass);
-        result
+        result.layout = result.device.create_pipeline_layout(
+            &vk::PipelineLayoutCreateInfo::default()
+                .set_layouts(&layouts)
+                .push_constant_ranges(&constants),
+        )?;
+        result.set_render_pass(render_pass)?;
+        Ok(result)
     }
 
-    pub fn set_render_pass(&mut self, render_pass: vk::RenderPass) {
-        let modules = [
-            include_bytes!(concat!(env!("OUT_DIR"), "/ui_additive.vert.spv")).as_slice(),
-            include_bytes!(concat!(env!("OUT_DIR"), "/ui_additive.frag.spv")).as_slice(),
-        ]
-        .map(|bytes| {
-            let code = ash::util::read_spv(&mut Cursor::new(bytes)).unwrap();
+    pub fn set_render_pass(&mut self, render_pass: vk::RenderPass) -> ash::prelude::VkResult<()> {
+        let create_module = |bytes: &[u8]| {
+            let code = ash::util::read_spv(&mut Cursor::new(bytes))
+                .map_err(|_| vk::Result::ERROR_INVALID_SHADER_NV)?;
             self.device
                 .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code))
-                .unwrap()
-        });
+        };
+        let vertex = create_module(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/ui_additive.vert.spv"
+        )))?;
+        let fragment = create_module(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/ui_additive.frag.spv"
+        )));
+        let fragment = match fragment {
+            Ok(module) => module,
+            Err(error) => {
+                self.device.destroy_shader_module(vertex);
+                return Err(error);
+            }
+        };
         let stages = [
             vk::PipelineShaderStageCreateInfo::default()
                 .stage(vk::ShaderStageFlags::VERTEX)
-                .module(modules[0])
+                .module(vertex)
                 .name(c"main"),
             vk::PipelineShaderStageCreateInfo::default()
                 .stage(vk::ShaderStageFlags::FRAGMENT)
-                .module(modules[1])
+                .module(fragment)
                 .name(c"main"),
         ];
         let bindings = [vk::VertexInputBindingDescription::default()
@@ -163,15 +170,20 @@ impl AdditiveUi {
             vk::PipelineColorBlendStateCreateInfo::default().attachments(&alpha_attachments);
         let pipelines = self
             .device
-            .create_graphics_pipelines(&[info, info.color_blend_state(&alpha_blend)])
-            .unwrap();
+            .create_graphics_pipelines(&[info, info.color_blend_state(&alpha_blend)]);
+        self.device.destroy_shader_module(fragment);
+        self.device.destroy_shader_module(vertex);
+        let pipelines = pipelines.map_err(|(pipelines, error)| {
+            for pipeline in pipelines {
+                self.device.destroy_pipeline(pipeline);
+            }
+            error
+        })?;
         for (old, new) in self.pipelines.iter_mut().zip(pipelines) {
             self.device.destroy_pipeline(*old);
             *old = new;
         }
-        for module in modules {
-            self.device.destroy_shader_module(module);
-        }
+        Ok(())
     }
 
     pub fn begin_frame(&mut self) {
@@ -185,11 +197,17 @@ impl AdditiveUi {
         images: &[OverlayImage],
         descriptors: &[Option<[vk::DescriptorSet; 2]>],
         background: bool,
-    ) {
+    ) -> Result<(), Box<dyn Error>> {
         if images.is_empty() || data.display_size[0] <= 0. || data.display_size[1] <= 0. {
-            return;
+            return Ok(());
         }
-        let mut vertices = Vec::with_capacity(images.len() * 6);
+        let count = images
+            .len()
+            .checked_mul(6)
+            .and_then(|count| u32::try_from(count).ok())
+            .ok_or(vk::Result::ERROR_OUT_OF_HOST_MEMORY)?;
+        let mut vertices = Vec::new();
+        vertices.try_reserve_exact(count as usize)?;
         for image in images {
             let [x0, y0, x1, y1] = image.rect;
             let [u0, v0, u1, v1] = image.uv;
@@ -223,20 +241,17 @@ impl AdditiveUi {
             }
         }
         let buffer = &mut self.buffers[self.frame][usize::from(!background)];
-        if buffer
-            .as_ref()
-            .is_none_or(|buffer| buffer.element_count() < vertices.len() as u32)
+        if let Some(buffer) = buffer
+            .as_mut()
+            .filter(|buffer| buffer.element_count() >= count)
         {
-            *buffer = Some(
-                Buffer::new_dynamic_buffer_with_data(
-                    &self.allocator,
-                    BufferType::Vertex,
-                    &vertices,
-                )
-                .unwrap(),
-            );
+            buffer.try_copy_memory_from(&vertices)?;
         } else {
-            buffer.as_mut().unwrap().copy_memory_from(&vertices);
+            *buffer = Some(Buffer::new_dynamic_buffer_with_data(
+                &self.allocator,
+                BufferType::Vertex,
+                &vertices,
+            )?);
         }
         let size = [
             data.display_size[0] * data.framebuffer_scale[0],
@@ -300,6 +315,7 @@ impl AdditiveUi {
                 }
             }
         }
+        Ok(())
     }
 }
 

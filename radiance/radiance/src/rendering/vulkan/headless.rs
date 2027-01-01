@@ -73,8 +73,14 @@ impl HeadlessSceneRenderer {
     /// Creates a headless Vulkan renderer of `width × height` RGBA8 pixels.
     /// Returns `None` if no Vulkan loader or graphics-capable device is present.
     pub fn try_new(width: u32, height: u32) -> Option<Self> {
+        let readback_bytes = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
+        if readback_bytes == 0 {
+            return None;
+        }
         let entry = Rc::new(unsafe { ash::Entry::load().ok()? });
-        let instance = Rc::new(Instance::new(entry));
+        let instance = Rc::new(Instance::try_new(entry).ok()?);
         let physical = creation_helpers::get_physical_device(instance.vk_instance()).ok()?;
         let family = unsafe {
             instance
@@ -85,7 +91,7 @@ impl HeadlessSceneRenderer {
         .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))?
             as u32;
 
-        let device = Rc::new(Device::new(instance.clone(), physical, family));
+        let device = Rc::new(Device::try_new(instance.clone(), physical, family, None).ok()?);
         let allocator = DeviceAllocator::new(device.clone()).ok()?;
         let command_pool = Rc::new(OwnedCommandPool::new(device.clone(), family).ok()?);
         let runner = Rc::new(AdhocCommandRunner::new_with_owned_pool(
@@ -135,26 +141,17 @@ impl HeadlessSceneRenderer {
             device.clone(),
             color.vk_format(),
             depth.vk_format(),
-        );
+        )
+        .ok()?;
         let attachments = [color_view.vk_image_view(), depth_view.vk_image_view()];
-        let framebuffer = device
-            .create_framebuffer(
-                &vk::FramebufferCreateInfo::default()
-                    .render_pass(render_pass.vk_render_pass())
-                    .attachments(&attachments)
-                    .width(width)
-                    .height(height)
-                    .layers(1),
-            )
-            .ok()?;
-
-        let pipelines = PipelineManager::new(
+        let pipelines = PipelineManager::try_new(
             device.clone(),
             &descriptors,
             color.vk_format(),
             depth.vk_format(),
             extent,
-        );
+        )
+        .ok()?;
         let identity = crate::math::Mat44::new_identity();
         let ubo = Buffer::new_dynamic_buffer_with_data(
             &allocator,
@@ -165,8 +162,18 @@ impl HeadlessSceneRenderer {
         let frame_sets = descriptors
             .allocate_per_frame_descriptor_sets(std::slice::from_ref(&ubo))
             .ok()?;
-        let readback = Buffer::new_staging_dst(&allocator, (width * height * 4) as usize).ok()?;
-        let draw_frame = DrawFrame::new(&allocator, &descriptors, &dub_manager);
+        let readback = Buffer::new_staging_dst(&allocator, readback_bytes).ok()?;
+        let draw_frame = DrawFrame::try_new(&allocator, &descriptors, &dub_manager).ok()?;
+        let framebuffer = device
+            .create_framebuffer(
+                &vk::FramebufferCreateInfo::default()
+                    .render_pass(render_pass.vk_render_pass())
+                    .attachments(&attachments)
+                    .width(width)
+                    .height(height)
+                    .layers(1),
+            )
+            .ok()?;
 
         Some(Self {
             extent,
@@ -400,13 +407,15 @@ impl HeadlessSceneRenderer {
         let elapsed_ms = elapsed.as_millis() as u64;
         let elapsed_seconds = super::vulkan_engine::shader_time_seconds(elapsed);
         self.draw_frame.set_elapsed_ms(elapsed_ms);
-        self.draw_frame.prepare_visible_with_quads(
-            &self.scratch.visible_for_prepare,
-            &[],
-            &[],
-            &scene_lights,
-            preparer.as_ref(),
-        );
+        self.draw_frame
+            .prepare_visible_with_quads(
+                &self.scratch.visible_for_prepare,
+                &[],
+                &[],
+                &scene_lights,
+                preparer.as_ref(),
+            )
+            .map_err(|error| FramePlanError::BackendRecording(error.to_string()))?;
 
         let mut ubo = PerFrameUniformBuffer::new(&camera_view, &camera_proj);
         ubo.set_lighting(ambient, &gpu_lights);
@@ -417,7 +426,9 @@ impl HeadlessSceneRenderer {
         ubo.set_emissive_scale(emissive_scale);
         ubo.set_time(elapsed_seconds);
         ubo.set_grass_lighting(grass_lighting);
-        self.ubo.copy_memory_from(&[ubo]);
+        self.ubo
+            .try_copy_memory_from(&[ubo])
+            .map_err(|error| FramePlanError::BackendRecording(error.to_string()))?;
 
         let execution = {
             let camera = scene.camera();
@@ -1081,7 +1092,8 @@ mod tests {
             renderer.descriptors.clone(),
             1,
             &context,
-        );
+        )
+        .unwrap();
         let factory = VulkanComponentFactory::new(
             renderer.instance.clone(),
             renderer.physical_device,

@@ -102,11 +102,11 @@ impl Drop for ShadowPipeline {
 pub struct ShadowMap {
     device: Rc<Device>,
 
-    _depth_image: Image,
     /// One single-layer depth view per cascade (framebuffer attachments).
     _layer_views: Vec<ImageView>,
     /// `2DArray` view spanning all cascades (sampled by the lit shaders).
     array_view: ImageView,
+    _depth_image: Image,
     render_pass: vk::RenderPass,
     /// One framebuffer per cascade layer.
     framebuffers: Vec<vk::Framebuffer>,
@@ -145,30 +145,6 @@ impl ShadowMap {
         )?;
         let depth_format = depth_image.vk_format();
 
-        let render_pass = create_shadow_render_pass(&device, depth_format)?;
-
-        // Per-cascade single-layer views + framebuffers, plus one array view for
-        // sampling.
-        let mut layer_views = Vec::with_capacity(CASCADE_COUNT);
-        let mut framebuffers = Vec::with_capacity(CASCADE_COUNT);
-        for layer in 0..CASCADE_COUNT as u32 {
-            let view = ImageView::new_depth_layer_view(
-                device.clone(),
-                depth_image.vk_image(),
-                depth_format,
-                layer,
-            )?;
-            let attachments = [view.vk_image_view()];
-            let fb_info = vk::FramebufferCreateInfo::default()
-                .render_pass(render_pass)
-                .attachments(&attachments)
-                .layers(1)
-                .width(SHADOW_MAP_SIZE)
-                .height(SHADOW_MAP_SIZE);
-            framebuffers.push(device.create_framebuffer(&fb_info)?);
-            layer_views.push(view);
-        }
-
         let array_view = ImageView::new_depth_array_view(
             device.clone(),
             depth_image.vk_image(),
@@ -176,31 +152,52 @@ impl ShadowMap {
             CASCADE_COUNT as u32,
         )?;
 
-        let sampler = super::descriptor_managers::create_shadow_sampler(&device)?;
-
-        let vert_module = create_shader_module(&device, SHADOW_DEPTH_VERT)?;
-        let cutout_vert_module = create_shader_module(&device, SHADOW_DEPTH_CUTOUT_VERT)?;
-        let cutout_frag_module = create_shader_module(&device, SHADOW_DEPTH_CUTOUT_FRAG)?;
-        let first_joint_vert_module = create_shader_module(&device, FIRST_JOINT_VERT)?;
-        let first_joint_cutout_vert_module =
-            create_shader_module(&device, FIRST_JOINT_CUTOUT_VERT)?;
-
-        Ok(Self {
+        let mut shadow = Self {
             device,
             _depth_image: depth_image,
-            _layer_views: layer_views,
+            _layer_views: Vec::with_capacity(CASCADE_COUNT),
             array_view,
-            render_pass,
-            framebuffers,
-            sampler,
-            vert_module,
-            cutout_vert_module,
-            cutout_frag_module,
-            first_joint_vert_module,
-            first_joint_cutout_vert_module,
+            render_pass: vk::RenderPass::null(),
+            framebuffers: Vec::with_capacity(CASCADE_COUNT),
+            sampler: vk::Sampler::null(),
+            vert_module: vk::ShaderModule::null(),
+            cutout_vert_module: vk::ShaderModule::null(),
+            cutout_frag_module: vk::ShaderModule::null(),
+            first_joint_vert_module: vk::ShaderModule::null(),
+            first_joint_cutout_vert_module: vk::ShaderModule::null(),
             pipelines: RefCell::new(HashMap::new()),
             cutout_pipelines: RefCell::new(HashMap::new()),
-        })
+        };
+        let device = &shadow.device;
+        shadow.render_pass = create_shadow_render_pass(device, depth_format)?;
+        for layer in 0..CASCADE_COUNT as u32 {
+            let view = ImageView::new_depth_layer_view(
+                device.clone(),
+                shadow._depth_image.vk_image(),
+                depth_format,
+                layer,
+            )?;
+            let attachments = [view.vk_image_view()];
+            let fb_info = vk::FramebufferCreateInfo::default()
+                .render_pass(shadow.render_pass)
+                .attachments(&attachments)
+                .layers(1)
+                .width(SHADOW_MAP_SIZE)
+                .height(SHADOW_MAP_SIZE);
+            shadow
+                .framebuffers
+                .push(device.create_framebuffer(&fb_info)?);
+            shadow._layer_views.push(view);
+        }
+
+        shadow.sampler = super::descriptor_managers::create_shadow_sampler(device)?;
+        shadow.vert_module = create_shader_module(device, SHADOW_DEPTH_VERT)?;
+        shadow.cutout_vert_module = create_shader_module(device, SHADOW_DEPTH_CUTOUT_VERT)?;
+        shadow.cutout_frag_module = create_shader_module(device, SHADOW_DEPTH_CUTOUT_FRAG)?;
+        shadow.first_joint_vert_module = create_shader_module(device, FIRST_JOINT_VERT)?;
+        shadow.first_joint_cutout_vert_module =
+            create_shader_module(device, FIRST_JOINT_CUTOUT_VERT)?;
+        Ok(shadow)
     }
 
     /// `2DArray` view sampled by the lit fragment shaders (binding 1, set 0).

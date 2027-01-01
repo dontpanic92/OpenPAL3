@@ -29,7 +29,6 @@ pub(super) struct ReleasedEffectRoots {
 }
 
 impl ReleasedEffectRoots {
-    #[cfg(test)]
     pub(super) fn available(&self, key: &str) -> usize {
         self.names.get(key).map_or(0, |entry| entry.roots.len())
     }

@@ -109,8 +109,18 @@ impl LensFlare {
                         *out = Vec2::new(u, v)
                     });
                 }
-                let draw =
-                    factory.create_render_object(vertices, vec![0, 1, 2, 0, 2, 3], &material, true);
+                let draw = match factory.try_create_render_object(
+                    vertices,
+                    vec![0, 1, 2, 0, 2, 3],
+                    &material,
+                    true,
+                ) {
+                    Ok(draw) => draw,
+                    Err(error) => {
+                        log::warn!("PAL5: create lens-flare sprite from {path}: {error}");
+                        return None;
+                    }
+                };
                 let entity = CoreEntity::create("PAL5 lens flare".into(), true);
                 entity.set_rendering_component(Some(
                     factory.create_rendering_component(vec![draw]).into(),

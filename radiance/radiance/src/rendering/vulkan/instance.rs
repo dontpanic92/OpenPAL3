@@ -12,12 +12,17 @@ pub struct Instance {
 }
 
 impl Instance {
+    #[cfg(test)]
     pub fn new(entry: Rc<Entry>) -> Self {
-        let instance = creation_helpers::create_instance(&entry, &[]).unwrap();
-        Self {
+        Self::try_new(entry).expect("create Vulkan instance")
+    }
+
+    pub fn try_new(entry: Rc<Entry>) -> Result<Self, Box<dyn std::error::Error>> {
+        let instance = creation_helpers::create_instance(&entry, &[])?;
+        Ok(Self {
             _entry: entry,
             instance,
-        }
+        })
     }
 
     pub fn new_for_window(

@@ -68,6 +68,16 @@ fn first_joint_shadow_matches_cpu_depth_for_opaque_and_cutout_casters() {
         .limits
         .min_uniform_buffer_offset_alignment;
     let manager = Arc::new(DynamicUniformBufferManager::new(alignment));
+    let initial_framebuffers = device.live_framebuffers();
+    device.fail_framebuffer_creation_after(1);
+    let error = ShadowMap::new(device.clone(), &instance, physical, &allocator)
+        .err()
+        .expect("second shadow framebuffer allocation should fail");
+    assert_eq!(
+        error.downcast_ref::<vk::Result>(),
+        Some(&vk::Result::ERROR_OUT_OF_DEVICE_MEMORY),
+    );
+    assert_eq!(device.live_framebuffers(), initial_framebuffers);
     let shadow = ShadowMap::new(device.clone(), &instance, physical, &allocator).unwrap();
     assert_eq!(shadow.depth_image().vk_format(), vk::Format::D32_SFLOAT);
     let shaders = VulkanShaderCache::new(device.clone());
@@ -322,17 +332,23 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
             PerInstanceUniformBuffer::_new(&Mat44::new_identity()),
         )];
         let preparer = crate::rendering::DefaultScenePreparer;
-        frames[1].prepare_visible_with_quads(&[], &shadow, &[], &[], &preparer);
+        frames[1]
+            .prepare_visible_with_quads(&[], &shadow, &[], &[], &preparer)
+            .unwrap();
         assert_eq!(
             frames[1].shadow_vertex_buffer(&object),
             frames[1].vertex_buffer(&object),
         );
         assert!(frames[1].materials.is_empty());
-        frames[1].prepare_visible_with_quads(&[], &[], &[], &[], &preparer);
+        frames[1]
+            .prepare_visible_with_quads(&[], &[], &[], &[], &preparer)
+            .unwrap();
         object.update_shadow_vertices(&|mut vertices| {
             vertices.set_component(0, VertexComponents::POSITION, |v: &mut Vec3| v.x = 3.);
         });
-        frames[1].prepare_visible_with_quads(&[], &shadow, &[], &[], &preparer);
+        frames[1]
+            .prepare_visible_with_quads(&[], &shadow, &[], &[], &preparer)
+            .unwrap();
         let object_key = Rc::as_ptr(&object) as usize;
         assert!(frames[1].objects[&object_key].vertices.is_none());
         assert_eq!(
@@ -388,21 +404,23 @@ fn frame_snapshots_isolate_vertices_models_materials_and_keep_draws_alive() {
                 direction,
             })
         };
-        frames[1].prepare_visible_with_quads(
-            &[(
-                object.clone(),
-                PerInstanceUniformBuffer::with_crown(&matrix, crown, false)
-                    .with_tree_wind(wind(Vec3::new(0.01, 0., 0.))),
-            )],
-            &[(
-                object.clone(),
-                PerInstanceUniformBuffer::_new(&matrix)
-                    .with_tree_wind(wind(Vec3::new(0., 0., 0.02))),
-            )],
-            &[],
-            &[],
-            &crate::rendering::DefaultScenePreparer,
-        );
+        frames[1]
+            .prepare_visible_with_quads(
+                &[(
+                    object.clone(),
+                    PerInstanceUniformBuffer::with_crown(&matrix, crown, false)
+                        .with_tree_wind(wind(Vec3::new(0.01, 0., 0.))),
+                )],
+                &[(
+                    object.clone(),
+                    PerInstanceUniformBuffer::_new(&matrix)
+                        .with_tree_wind(wind(Vec3::new(0., 0., 0.02))),
+                )],
+                &[],
+                &[],
+                &crate::rendering::DefaultScenePreparer,
+            )
+            .unwrap();
         assert_eq!(
             &shadow_vertex_snapshot(&mut frames[0], object_key)[..4],
             &3f32.to_ne_bytes()

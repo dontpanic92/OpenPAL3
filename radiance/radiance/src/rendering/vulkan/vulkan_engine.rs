@@ -74,6 +74,55 @@ impl Drop for PresentSemaphores {
     }
 }
 
+struct FrameSync {
+    device: Rc<Device>,
+    image_available: [vk::Semaphore; MAX_FRAMES_IN_FLIGHT],
+    fences: [vk::Fence; MAX_FRAMES_IN_FLIGHT],
+}
+
+impl FrameSync {
+    fn new(device: Rc<Device>) -> ash::prelude::VkResult<Self> {
+        let mut sync = Self {
+            device,
+            image_available: [vk::Semaphore::null(); MAX_FRAMES_IN_FLIGHT],
+            fences: [vk::Fence::null(); MAX_FRAMES_IN_FLIGHT],
+        };
+        for semaphore in &mut sync.image_available {
+            *semaphore = sync
+                .device
+                .create_semaphore(&vk::SemaphoreCreateInfo::default())?;
+        }
+        for fence in &mut sync.fences {
+            *fence = sync.device.create_fence(true)?;
+        }
+        Ok(sync)
+    }
+}
+
+impl Drop for FrameSync {
+    fn drop(&mut self) {
+        for semaphore in self.image_available {
+            self.device.destroy_semaphore(semaphore);
+        }
+        for fence in self.fences {
+            self.device.destroy_fence(fence);
+        }
+    }
+}
+
+struct InitialSurface<'a> {
+    loader: &'a ash::khr::surface::Instance,
+    handle: Option<vk::SurfaceKHR>,
+}
+
+impl Drop for InitialSurface<'_> {
+    fn drop(&mut self) {
+        if let Some(surface) = self.handle {
+            unsafe { self.loader.destroy_surface(surface, None) };
+        }
+    }
+}
+
 /// Elapsed seconds since the first call (engine start), used to phase
 /// time-driven vertex shaders (e.g. the PAL5 grass-wind shader). Wrapped to a
 /// large period so the `f32` keeps sub-millisecond precision over a long
@@ -157,16 +206,12 @@ pub struct VulkanRenderingEngine {
 
     /// Per-in-flight-frame semaphores signaled by `acquire_next_image`
     /// (consumed by the matching submit's `wait_semaphores`).
-    image_available_semaphores: [vk::Semaphore; MAX_FRAMES_IN_FLIGHT],
+    frame_sync: FrameSync,
     // Reacquiring an image guarantees its prior present consumed this semaphore.
     present_semaphores: PresentSemaphores,
     interrupted_frame: Option<InterruptedFrame>,
     #[cfg(test)]
     fail_submit_once: bool,
-    /// Per-in-flight-frame submit fences. Created in the signaled
-    /// state so the very first frame's `wait_for_fences` returns
-    /// immediately.
-    in_flight_fences: [vk::Fence; MAX_FRAMES_IN_FLIGHT],
     /// Swapchain-image-indexed fence map. Tracks which `in_flight_fence`
     /// (if any) currently owns each swapchain image's resources, so
     /// that when the CPU wraps around and tries to record the same
@@ -643,13 +688,16 @@ impl VulkanRenderingEngine {
         target
             .draw_frame_mut()
             .set_elapsed_ms(elapsed.as_millis() as u64);
-        target.draw_frame_mut().prepare_visible_with_quads(
-            &self.scratch.visible_for_prepare,
-            &[],
-            &[],
-            &scene_lights,
-            preparer.as_ref(),
-        );
+        target
+            .draw_frame_mut()
+            .prepare_visible_with_quads(
+                &self.scratch.visible_for_prepare,
+                &[],
+                &[],
+                &scene_lights,
+                preparer.as_ref(),
+            )
+            .map_err(|error| RenderTargetError::backend("prepare offscreen draw frame", error))?;
 
         // Update target's per-frame UBO with the scene's camera + lights.
         let mut ubo = PerFrameUniformBuffer::new(&camera_view, &camera_proj);
@@ -754,7 +802,7 @@ impl VulkanRenderingEngine {
             })
         };
         #[cfg(not(any(ios, ohos)))]
-        let entry = unsafe { Rc::new(Entry::load().unwrap()) };
+        let entry = Rc::new(unsafe { Entry::load()? });
         let instance = Rc::new(Instance::new_for_window(entry.clone(), window)?);
         let physical_device = creation_helpers::get_physical_device(&instance.vk_instance())?;
 
@@ -762,6 +810,10 @@ impl VulkanRenderingEngine {
             ash::khr::surface::Instance::new(entry.as_ref(), &instance.vk_instance());
         let surface =
             creation_helpers::create_surface(entry.as_ref(), &instance.vk_instance(), &window)?;
+        let mut initial_surface = InitialSurface {
+            loader: &surface_entry,
+            handle: Some(surface),
+        };
 
         let graphics_queue_family_index = creation_helpers::get_graphics_queue_family_index(
             &instance.vk_instance(),
@@ -770,12 +822,12 @@ impl VulkanRenderingEngine {
             surface,
         )?;
 
-        let device = Rc::new(Device::new_with_cache_namespace(
+        let device = Rc::new(Device::try_new(
             instance.clone(),
             physical_device,
             graphics_queue_family_index,
             options.pipeline_cache_namespace,
-        ));
+        )?);
 
         let allocator = DeviceAllocator::new(device.clone())?;
 
@@ -800,16 +852,13 @@ impl VulkanRenderingEngine {
             owned_pool,
             queue,
         ));
-        let descriptor_manager = Rc::new(
-            DescriptorManager::new(
-                device.clone(),
-                &instance,
-                physical_device,
-                &allocator,
-                &adhoc_command_runner,
-            )
-            .unwrap(),
-        );
+        let descriptor_manager = Rc::new(DescriptorManager::new(
+            device.clone(),
+            &instance,
+            physical_device,
+            &allocator,
+            &adhoc_command_runner,
+        )?);
         let limits = instance
             .get_physical_device_properties(physical_device)
             .limits;
@@ -817,9 +866,12 @@ impl VulkanRenderingEngine {
             limits.min_uniform_buffer_offset_alignment,
         ));
 
-        let shadow_map = Rc::new(
-            ShadowMap::new(device.clone(), &instance, physical_device, &allocator).unwrap(),
-        );
+        let shadow_map = Rc::new(ShadowMap::new(
+            device.clone(),
+            &instance,
+            physical_device,
+            &allocator,
+        )?);
 
         let logical_extent = match options.scene_scale_mode {
             crate::rendering::SceneScaleMode::Logical => {
@@ -855,8 +907,7 @@ impl VulkanRenderingEngine {
             &adhoc_command_runner,
             logical_extent,
             shadow_map.clone(),
-        )
-        .unwrap();
+        )?;
 
         let imgui = Rc::new(RefCell::new(ImguiRenderer::new(
             instance.clone(),
@@ -868,27 +919,18 @@ impl VulkanRenderingEngine {
             descriptor_manager.clone(),
             swapchain.images_len(),
             imgui_context,
-        )));
+        )?));
 
         swapchain.set_imgui(imgui.clone());
 
-        let semaphore_create_info = vk::SemaphoreCreateInfo::default();
-        let image_available_semaphores = {
-            let mut sems = [vk::Semaphore::null(); MAX_FRAMES_IN_FLIGHT];
-            for s in sems.iter_mut() {
-                *s = device.create_semaphore(&semaphore_create_info)?;
-            }
-            sems
-        };
+        let frame_sync = FrameSync::new(device.clone())?;
         let present_semaphores = PresentSemaphores::new(device.clone(), swapchain.images_len())?;
-        let in_flight_fences = {
-            let mut fences = [vk::Fence::null(); MAX_FRAMES_IN_FLIGHT];
-            for f in fences.iter_mut() {
-                *f = device.create_fence(true)?;
-            }
-            fences
-        };
         let images_in_flight = vec![vk::Fence::null(); swapchain.images_len()];
+        let draw_frames = (0..MAX_FRAMES_IN_FLIGHT)
+            .map(|_| {
+                super::draw_frame::DrawFrame::try_new(&allocator, &descriptor_manager, &dub_manager)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
 
         let component_factory = Rc::new(VulkanComponentFactory::new(
             instance.clone(),
@@ -930,11 +972,6 @@ impl VulkanRenderingEngine {
             }
         };
 
-        let draw_frames = (0..MAX_FRAMES_IN_FLIGHT)
-            .map(|_| {
-                super::draw_frame::DrawFrame::new(&allocator, &descriptor_manager, &dub_manager)
-            })
-            .collect();
         let timestamp_bits = if crate::perf::enabled() {
             let families = unsafe {
                 instance
@@ -961,13 +998,15 @@ impl VulkanRenderingEngine {
                 .flatten()
             })
             .collect();
+        let surface = initial_surface.handle.take();
+        drop(initial_surface);
         let vulkan = Self {
             entry,
             instance,
             physical_device,
             device,
             allocator: Some(allocator),
-            surface: Some(surface),
+            surface,
             minimized: false,
             frame_outcome: None,
             format,
@@ -989,12 +1028,11 @@ impl VulkanRenderingEngine {
             component_factory,
             surface_entry,
             debug_entry,
-            image_available_semaphores,
+            frame_sync,
             present_semaphores,
             interrupted_frame: None,
             #[cfg(test)]
             fail_submit_once: false,
-            in_flight_fences,
             images_in_flight,
             current_frame: 0,
             imgui,
@@ -1176,7 +1214,7 @@ impl VulkanRenderingEngine {
         let frame = self.current_frame;
         crate::perf::time("vulkan.render.frame_fence_wait_ns", || {
             self.device
-                .wait_for_fences(&[self.in_flight_fences[frame]], true, u64::MAX)
+                .wait_for_fences(&[self.frame_sync.fences[frame]], true, u64::MAX)
         })?;
         self.draw_frames[frame].resolve_visibility_query();
         if let Some(timestamps) = &mut self.frame_timestamps[frame] {
@@ -1381,7 +1419,7 @@ impl VulkanRenderingEngine {
                 &lighting.6,
                 main_preparer.as_ref(),
             )
-        });
+        })?;
         crate::perf::gauge("vulkan.render.updated_vros", updated_vros);
         self.draw_frames[frame]
             .untested_alpha_heads
@@ -1400,7 +1438,7 @@ impl VulkanRenderingEngine {
         let acquired = crate::perf::time("vulkan.render.acquire_ns", || {
             swapchain!().acquire_next_image(
                 u64::MAX,
-                self.image_available_semaphores[frame],
+                self.frame_sync.image_available[frame],
                 vk::Fence::default(),
             )
         });
@@ -1430,7 +1468,7 @@ impl VulkanRenderingEngine {
             let _timer = crate::perf::timer("vulkan.render.image_fence_wait_ns");
             self.device.wait_for_fences(&[prev_fence], true, u64::MAX)?;
         }
-        self.images_in_flight[image_index as usize] = self.in_flight_fences[frame];
+        self.images_in_flight[image_index as usize] = self.frame_sync.fences[frame];
 
         // Build Per-frame Uniform Buffer (and mirrored planar reflection UBO
         // if a PAL5 water plane is visible). With no camera (scene-less imgui
@@ -1649,14 +1687,14 @@ impl VulkanRenderingEngine {
         )?;
         drop(record_timer);
 
-        swapchain!().update_ubo(image_index as usize, std::slice::from_ref(&ubo));
+        swapchain!().update_ubo(image_index as usize, std::slice::from_ref(&ubo))?;
 
         // Submit commands
         {
             let _timer = crate::perf::timer("vulkan.render.submit_ns");
             let commands = [command_buffer];
 
-            let wait_semaphores = [self.image_available_semaphores[frame]];
+            let wait_semaphores = [self.frame_sync.image_available[frame]];
             let stage_mask = [vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
 
             let signal_semaphores = [self.present_semaphores.handles[image_index as usize]];
@@ -1672,13 +1710,13 @@ impl VulkanRenderingEngine {
             // the fence in the signaled state on every error path that
             // returns before reaching this submit, so we don't deadlock
             // a future frame that waits on an unsignaled fence.
-            self.device.reset_fences(&[self.in_flight_fences[frame]])?;
+            self.device.reset_fences(&[self.frame_sync.fences[frame]])?;
             #[cfg(test)]
             if std::mem::take(&mut self.fail_submit_once) {
                 return Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY.into());
             }
             self.device
-                .queue_submit(self.queue, &[submit_info], self.in_flight_fences[frame])?;
+                .queue_submit(self.queue, &[submit_info], self.frame_sync.fences[frame])?;
             self.interrupted_frame = Some(InterruptedFrame::Submitted);
             self.draw_frames[frame].commit_uv_draws();
             self.draw_frames[frame].mark_visibility_submitted();
@@ -1751,7 +1789,7 @@ impl VulkanRenderingEngine {
         let frame = self.current_frame;
         if matches!(interrupted, InterruptedFrame::Acquired) {
             // Consume the WSI acquire signal even when no draw was submitted.
-            let wait = [self.image_available_semaphores[frame]];
+            let wait = [self.frame_sync.image_available[frame]];
             let stages = [vk::PipelineStageFlags::TOP_OF_PIPE];
             let drain = vk::SubmitInfo::default()
                 .wait_semaphores(&wait)
@@ -1764,8 +1802,8 @@ impl VulkanRenderingEngine {
         self.swapchain = None;
         self.last_presented_image_index = None;
         let fence = self.device.create_fence(true)?;
-        self.device.destroy_fence(self.in_flight_fences[frame]);
-        self.in_flight_fences[frame] = fence;
+        self.device.destroy_fence(self.frame_sync.fences[frame]);
+        self.frame_sync.fences[frame] = fence;
         self.images_in_flight.clear();
         self.interrupted_frame = None;
         Ok(())
@@ -1801,12 +1839,6 @@ impl Drop for VulkanRenderingEngine {
             unsafe {
                 debug_entry.destroy_debug_utils_messenger(debug_callback, None);
             }
-        }
-        for s in self.image_available_semaphores.iter() {
-            self.device.destroy_semaphore(*s);
-        }
-        for f in self.in_flight_fences.iter() {
-            self.device.destroy_fence(*f);
         }
     }
 }

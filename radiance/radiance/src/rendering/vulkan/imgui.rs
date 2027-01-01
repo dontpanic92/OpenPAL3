@@ -6,6 +6,7 @@ use imgui::*;
 use imgui_rs_vulkan_renderer::*;
 use std::{
     collections::HashSet,
+    error::Error,
     rc::Rc,
     sync::{Arc, Mutex},
 };
@@ -33,7 +34,7 @@ impl ImguiRenderer {
         descriptor_manager: Rc<DescriptorManager>,
         in_flight_frames: usize,
         context: &ImguiContext,
-    ) -> Self {
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let renderer = {
             let allocator = {
                 let allocator_create_info = AllocatorCreateInfo::new(
@@ -41,7 +42,7 @@ impl ImguiRenderer {
                     device.vk_device(),
                     physical_device,
                 );
-                unsafe { Allocator::new(allocator_create_info).unwrap() }
+                unsafe { Allocator::new(allocator_create_info)? }
             };
 
             // Texture width desired by user before building the atlas.
@@ -86,19 +87,18 @@ impl ImguiRenderer {
                 render_pass,
                 &mut context.context_mut(),
                 options,
-            )
-            .unwrap()
+            )?
         };
 
-        let allocator = DeviceAllocator::new(device.clone()).unwrap();
-        let additive = ui_additive::AdditiveUi::new(device.clone(), allocator, render_pass);
-        Self {
+        let allocator = DeviceAllocator::new(device.clone())?;
+        let additive = ui_additive::AdditiveUi::new(device.clone(), allocator, render_pass)?;
+        Ok(Self {
             renderer,
             descriptor_manager,
             texture_id_set: HashSet::new(),
             _device: device.clone(),
             additive,
-        }
+        })
     }
 
     pub fn upsert_texture(
@@ -127,9 +127,12 @@ impl ImguiRenderer {
         }
     }
 
-    pub fn set_render_pass(&mut self, render_pass: vk::RenderPass) -> RendererResult<()> {
+    pub fn set_render_pass(
+        &mut self,
+        render_pass: vk::RenderPass,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.additive.set_render_pass(render_pass)?;
         self.renderer.set_render_pass(render_pass)?;
-        self.additive.set_render_pass(render_pass);
         Ok(())
     }
 
@@ -163,8 +166,12 @@ impl ImguiRenderer {
         );
     }
 
-    pub fn record_command_buffer(&mut self, frame: ImguiFrame, command_buffer: vk::CommandBuffer) {
-        self.record_for_extent(frame, command_buffer, None);
+    pub fn record_command_buffer(
+        &mut self,
+        frame: ImguiFrame,
+        command_buffer: vk::CommandBuffer,
+    ) -> Result<(), Box<dyn Error>> {
+        self.record_for_extent(frame, command_buffer, None)
     }
 
     pub(super) fn record_for_extent(
@@ -172,10 +179,10 @@ impl ImguiRenderer {
         frame: ImguiFrame,
         command_buffer: vk::CommandBuffer,
         extent: Option<vk::Extent2D>,
-    ) {
+    ) -> Result<(), Box<dyn Error>> {
         let [background, foreground] = crate::imgui::additive::take_images();
         if !frame.frame_begun {
-            return;
+            return Ok(());
         }
 
         let mut raw_data = unsafe {
@@ -194,18 +201,18 @@ impl ImguiRenderer {
         let draw_data = unsafe { DrawData::from_raw(&raw_data) };
 
         self.additive.begin_frame();
-        self.draw_overlays(command_buffer, draw_data, &background, true);
+        self.draw_overlays(command_buffer, draw_data, &background, true)?;
         if draw_data.total_idx_count > 0 {
             #[cfg(target_os = "ios")]
             if draw_data.draw_lists_count() > 1 && draw_data.total_vtx_count <= u16::MAX as i32 {
-                self.cmd_draw_merged_zero_base_vertex(command_buffer, draw_data);
+                self.cmd_draw_merged_zero_base_vertex(command_buffer, draw_data)?;
             } else {
-                self.renderer.cmd_draw(command_buffer, draw_data).unwrap();
+                self.renderer.cmd_draw(command_buffer, draw_data)?;
             }
             #[cfg(not(target_os = "ios"))]
-            self.renderer.cmd_draw(command_buffer, draw_data).unwrap();
+            self.renderer.cmd_draw(command_buffer, draw_data)?;
         }
-        self.draw_overlays(command_buffer, draw_data, &foreground, false);
+        self.draw_overlays(command_buffer, draw_data, &foreground, false)
     }
 
     fn draw_overlays(
@@ -214,7 +221,7 @@ impl ImguiRenderer {
         draw_data: &DrawData,
         images: &[crate::imgui::additive::OverlayImage],
         background: bool,
-    ) {
+    ) -> Result<(), Box<dyn Error>> {
         let descriptors = images
             .iter()
             .map(|image| {
@@ -228,7 +235,7 @@ impl ImguiRenderer {
             })
             .collect::<Vec<_>>();
         self.additive
-            .draw(command_buffer, draw_data, images, &descriptors, background);
+            .draw(command_buffer, draw_data, images, &descriptors, background)
     }
 
     /// Flatten multiple ImGui draw lists into a single temporary `ImDrawList`
@@ -239,7 +246,7 @@ impl ImguiRenderer {
         &mut self,
         command_buffer: vk::CommandBuffer,
         draw_data: &DrawData,
-    ) {
+    ) -> Result<(), RendererError> {
         let mut merged_vtx: Vec<sys::ImDrawVert> =
             Vec::with_capacity(draw_data.total_vtx_count as usize);
         let mut merged_idx: Vec<sys::ImDrawIdx> =
@@ -307,7 +314,7 @@ impl ImguiRenderer {
                 ..*raw_data
             };
             let merged_ref = &*(&merged_raw as *const sys::ImDrawData as *const DrawData);
-            self.renderer.cmd_draw(command_buffer, merged_ref).unwrap();
+            self.renderer.cmd_draw(command_buffer, merged_ref)
         }
     }
 }

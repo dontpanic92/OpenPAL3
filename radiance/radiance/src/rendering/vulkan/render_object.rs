@@ -991,32 +991,35 @@ impl VulkanRenderObject {
         self.weighted_bounds_pending.get()
     }
 
-    pub(super) fn weighted_skin_buffer(&self, allocator: &Rc<DeviceAllocator>) -> vk::Buffer {
-        self.weighted_skin_buffer
-            .get_or_init(|| {
-                Buffer::new_dynamic_buffer_with_data(
-                    allocator,
-                    BufferType::Vertex,
-                    self.weighted_skin.get().expect("weighted bind vertices"),
-                )
-                .expect("allocate weighted bind vertex buffer")
-            })
-            .vk_buffer()
+    pub(super) fn weighted_skin_buffer(
+        &self,
+        allocator: &Rc<DeviceAllocator>,
+    ) -> Result<vk::Buffer, Box<dyn std::error::Error>> {
+        Self::try_cached_vertex_buffer(
+            &self.weighted_skin_buffer,
+            allocator,
+            self.weighted_skin.get().expect("weighted bind vertices"),
+        )
     }
 
-    pub(super) fn first_joint_vertex_buffer(&self, allocator: &Rc<DeviceAllocator>) -> vk::Buffer {
+    pub(super) fn first_joint_vertex_buffer(
+        &self,
+        allocator: &Rc<DeviceAllocator>,
+    ) -> Result<vk::Buffer, Box<dyn std::error::Error>> {
         let shadow = self.first_joint_shadow.get().expect("first-joint caster");
-        shadow
-            .buffer
-            .get_or_init(|| {
-                Buffer::new_dynamic_buffer_with_data(
-                    allocator,
-                    BufferType::Vertex,
-                    &shadow.vertices,
-                )
-                .expect("allocate first-joint shadow vertices")
-            })
-            .vk_buffer()
+        Self::try_cached_vertex_buffer(&shadow.buffer, allocator, &shadow.vertices)
+    }
+
+    fn try_cached_vertex_buffer<T>(
+        cache: &OnceCell<Buffer>,
+        allocator: &Rc<DeviceAllocator>,
+        vertices: &[T],
+    ) -> Result<vk::Buffer, Box<dyn std::error::Error>> {
+        if let Some(buffer) = cache.get() {
+            return Ok(buffer.vk_buffer());
+        }
+        let buffer = Buffer::new_dynamic_buffer_with_data(allocator, BufferType::Vertex, vertices)?;
+        Ok(cache.get_or_init(|| buffer).vk_buffer())
     }
 
     pub(super) fn shadow_local_aabb(&self) -> Option<Option<([f32; 3], [f32; 3])>> {

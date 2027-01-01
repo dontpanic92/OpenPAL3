@@ -162,7 +162,14 @@ impl Pal5WeatherSystem {
         }
 
         let factory = asset_loader.component_factory();
-        let render_object = factory.create_render_object(vertices, indices, &material, true);
+        let render_object =
+            match factory.try_create_render_object(vertices, indices, &material, true) {
+                Ok(object) => object,
+                Err(error) => {
+                    log::warn!("PAL5: create {kind:?} weather mesh: {error}");
+                    return None;
+                }
+            };
         let rc = factory.create_rendering_component(vec![render_object]);
 
         let entity = CoreEntity::create("PAL5_WEATHER".to_string(), true);

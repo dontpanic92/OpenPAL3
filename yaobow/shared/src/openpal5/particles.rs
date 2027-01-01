@@ -305,30 +305,37 @@ impl MountedSprites {
             .map(|(spec, template)| {
                 let offset = vec3(spec.offset);
                 let origin = Vec3::add(&matrix_origin(&basis), &offset);
-                let mut emitter = factory.spawn(
-                    scene,
-                    origin,
-                    basis,
-                    template,
-                    u32::from(spec.particle_id),
-                    SpriteDrawStyle::RetailPtank,
-                );
+                let mut emitter = factory
+                    .create_emitter(
+                        origin,
+                        basis,
+                        template,
+                        u32::from(spec.particle_id),
+                        SpriteDrawStyle::RetailPtank,
+                    )
+                    .with_context(|| {
+                        format!("create PAL5 recovery particle {}", spec.particle_id)
+                    })?;
                 emitter.world_origin = Some(origin);
                 emitter.entity.set_name(&format!(
                     "PAL5 Shushan recovery particle {}",
                     spec.particle_id
                 ));
-                emitter.entity.update_world_transform(&Transform::new());
                 emitter.entity.set_visible(false);
-                MountedSprite {
+                Ok(MountedSprite {
                     emitter,
                     offset,
                     full_matrix: spec.full_matrix,
                     #[cfg(feature = "agent")]
                     particle_id: spec.particle_id,
-                }
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
+        for sprite in &emitters {
+            let entity = &sprite.emitter.entity;
+            scene.add_entity(entity.clone());
+            entity.update_world_transform(&Transform::new());
+        }
         Ok(Self {
             emitters,
             owner: Some(owner.clone()),
@@ -473,14 +480,19 @@ impl<'a> ParticleTemplates<'a> {
                 if let Some(anchor) = find_atomic_frame(model, tag) {
                     let matrix = *anchor.world_transform().matrix();
                     let origin = Vec3::crossed_mat(&Vec3::new_zeros(), &matrix);
-                    out.push(self.spawn(
-                        scene,
+                    match self.create_emitter(
                         origin,
                         matrix,
                         template.clone(),
                         seed.wrapping_mul(17).wrapping_add(i as u32),
                         SpriteDrawStyle::Stock(None),
-                    ));
+                    ) {
+                        Ok(emitter) => {
+                            scene.add_entity(emitter.entity.clone());
+                            out.push(emitter);
+                        }
+                        Err(error) => log::warn!("PAL5: create embedded particle {tag}: {error}"),
+                    }
                 }
             }
         }
@@ -556,7 +568,19 @@ impl<'a> ParticleTemplates<'a> {
             );
             draw_style = SpriteDrawStyle::Stock(None);
         }
-        Some(self.spawn(scene, origin, emission_basis, template, seed, draw_style))
+        match self.create_emitter(origin, emission_basis, template, seed, draw_style) {
+            Ok(emitter) => {
+                scene.add_entity(emitter.entity.clone());
+                Some(emitter)
+            }
+            Err(error) => {
+                log::warn!(
+                    "PAL5: create map particle {}: {error}",
+                    attachment.resource_id
+                );
+                None
+            }
+        }
     }
 
     pub fn map_sprite_appends_to_alpha_queue(&mut self, resource_id: u32) -> Option<bool> {
@@ -568,15 +592,14 @@ impl<'a> ParticleTemplates<'a> {
         ParticleTable::read(bytes)?.sprite_appends_to_alpha_queue(resource_id)
     }
 
-    fn spawn(
+    fn create_emitter(
         &self,
-        scene: &ComRc<IScene>,
         origin: Vec3,
         mount: Mat44,
         template: Rc<SpriteTemplate>,
         seed: u32,
         draw_style: SpriteDrawStyle,
-    ) -> SpriteEmitter {
+    ) -> Result<SpriteEmitter> {
         let vertices = VertexBuffer::new(
             VertexComponents::POSITION
                 | VertexComponents::DIFFUSE_ARGB
@@ -590,19 +613,20 @@ impl<'a> ParticleTemplates<'a> {
         }
         let factory = self.loader.component_factory();
         let material = draw_style.material_override(&template.material);
-        let render = factory.create_render_object(
-            vertices,
-            indices,
-            material.as_ref().unwrap_or(&template.material),
-            true,
-        );
+        let render = factory
+            .try_create_render_object(
+                vertices,
+                indices,
+                material.as_ref().unwrap_or(&template.material),
+                true,
+            )
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
         let entity = CoreEntity::create("PAL5 sprite emitter".to_string(), true);
         entity.transform().borrow_mut().set_position(&origin);
         entity.set_rendering_component(Some(
             factory.create_rendering_component(vec![render]).into(),
         ));
-        scene.add_entity(entity.clone());
-        SpriteEmitter {
+        Ok(SpriteEmitter {
             particles: Vec::with_capacity(template.capacity),
             retail_clock: (template.cadence == SpriteCadence::RetailTick)
                 .then(RetailBurstClock::default),
@@ -613,7 +637,7 @@ impl<'a> ParticleTemplates<'a> {
             until_burst: 0.0,
             world_origin: None,
             use_live_index_prefix: matches!(draw_style, SpriteDrawStyle::RetailPtank),
-        }
+        })
     }
 }
 

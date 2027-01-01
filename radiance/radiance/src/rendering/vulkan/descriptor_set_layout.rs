@@ -9,28 +9,28 @@ pub struct DescriptorSetLayout {
 }
 
 impl DescriptorSetLayout {
-    pub fn new(
+    pub fn try_new(
         device: Rc<Device>,
         descriptor_type: vk::DescriptorType,
         stage_flags: vk::ShaderStageFlags,
         descriptor_count: u32,
-    ) -> Self {
+    ) -> ash::prelude::VkResult<Self> {
         let layout_binding = vk::DescriptorSetLayoutBinding::default()
             .binding(0)
             .descriptor_count(descriptor_count)
             .descriptor_type(descriptor_type)
             .stage_flags(stage_flags);
 
-        Self::new_with_bindings(device, &[layout_binding])
+        Self::try_new_with_bindings(device, &[layout_binding])
     }
 
-    pub(super) fn new_with_bindings(
+    pub(super) fn try_new_with_bindings(
         device: Rc<Device>,
         bindings: &[vk::DescriptorSetLayoutBinding<'_>],
-    ) -> Self {
+    ) -> ash::prelude::VkResult<Self> {
         let create_info = vk::DescriptorSetLayoutCreateInfo::default().bindings(bindings);
-        let layout = device.create_descriptor_set_layout(&create_info).unwrap();
-        Self { device, layout }
+        let layout = device.create_descriptor_set_layout(&create_info)?;
+        Ok(Self { device, layout })
     }
 
     pub fn vk_layout(&self) -> vk::DescriptorSetLayout {

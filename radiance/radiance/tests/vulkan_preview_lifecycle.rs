@@ -1,6 +1,7 @@
 #![cfg(target_os = "linux")]
 
 use radiance::{
+    imgui::additive::{OverlayBlend, OverlayImage, add_image},
     math::Vec3,
     radiance::UiManager,
     rendering::{
@@ -42,8 +43,16 @@ fn preview_recovers_without_a_present_and_after_surface_replacement() {
     let present_preview = |engine: &mut VulkanRenderingEngine| {
         let frame = context.draw_ui(1. / 60., |ui| {
             ui.get_foreground_draw_list()
-                .add_image(texture, [8., 8.], [56., 56.])
+                .add_image(texture, [8., 8.], [24., 56.])
                 .build();
+            add_image(OverlayImage {
+                texture,
+                rect: [24., 8., 56., 56.],
+                uv: [0., 0., 1., 1.],
+                color: [1.; 4],
+                rotation: 0.,
+                blend: OverlayBlend::Alpha,
+            });
         });
         engine.render(None, Camera::new().viewport(), frame);
         assert_eq!(engine.frame_outcome(), Some(FrameOutcome::Presented));
@@ -51,6 +60,11 @@ fn preview_recovers_without_a_present_and_after_surface_replacement() {
             .capture_last_frame()
             .expect("UI-only frame presented");
         let center = ((frame.height / 2 * frame.width + frame.width / 2) * 4) as usize;
+        let regular = ((frame.height / 2 * frame.width + frame.width / 4) * 4) as usize;
+        assert_eq!(
+            &frame.rgba[regular..regular + 4],
+            &frame.rgba[center..center + 4]
+        );
         <[u8; 4]>::try_from(&frame.rgba[center..center + 4]).unwrap()
     };
 

@@ -39,10 +39,10 @@ pub(super) struct LogicalRenderPath {
     pub(super) imgui_render_pass: RenderPass,
 
     /// Per swapchain image. RAII through `Drop`.
-    _offscreen_color_images: Vec<Image>,
     pub(super) offscreen_color_views: Vec<ImageView>,
-    _offscreen_depth_images: Vec<Image>,
+    _offscreen_color_images: Vec<Image>,
     pub(super) offscreen_depth_views: Vec<ImageView>,
+    _offscreen_depth_images: Vec<Image>,
 
     /// Framebuffers for the offscreen scene pass — one per swapchain
     /// image. Sized at `logical_extent`.
@@ -86,19 +86,35 @@ impl LogicalRenderPath {
         drop(probe_depth);
 
         let offscreen_render_pass =
-            RenderPass::new_offscreen_blit_src(device.clone(), swapchain_format, depth_format);
-        let imgui_render_pass = RenderPass::new_imgui_only(device.clone(), swapchain_format);
+            RenderPass::new_offscreen_blit_src(device.clone(), swapchain_format, depth_format)?;
+        let imgui_render_pass = RenderPass::new_imgui_only(device.clone(), swapchain_format)?;
 
         let image_count = swapchain_image_views.len();
-        let mut offscreen_color_images = Vec::with_capacity(image_count);
-        let mut offscreen_color_views = Vec::with_capacity(image_count);
-        let mut offscreen_depth_images = Vec::with_capacity(image_count);
-        let mut offscreen_depth_views = Vec::with_capacity(image_count);
-        let mut offscreen_framebuffers = Vec::with_capacity(image_count);
-        let mut offscreen_color_image_handles = Vec::with_capacity(image_count);
+        let scene_pipelines = PipelineManager::with_render_pass(
+            device.clone(),
+            descriptor_manager,
+            swapchain_format,
+            depth_format,
+            logical_extent,
+            offscreen_render_pass,
+        );
+        let mut target = Self {
+            device,
+            logical_extent,
+            scene_pipelines,
+            imgui_render_pass,
+            _offscreen_color_images: Vec::with_capacity(image_count),
+            offscreen_color_views: Vec::with_capacity(image_count),
+            _offscreen_depth_images: Vec::with_capacity(image_count),
+            offscreen_depth_views: Vec::with_capacity(image_count),
+            offscreen_framebuffers: Vec::with_capacity(image_count),
+            offscreen_color_image_handles: Vec::with_capacity(image_count),
+            imgui_framebuffers: Vec::new(),
+        };
+        let device = &target.device;
 
         for _ in 0..image_count {
-            let mut color = Image::new_color_attachment_image_with(
+            let color = Image::new_color_attachment_image_with(
                 allocator,
                 logical_extent.width,
                 logical_extent.height,
@@ -111,7 +127,6 @@ impl LogicalRenderPath {
             // needed because the offscreen RP uses `initial_layout =
             // UNDEFINED` (we clear on every frame). Leave the image in
             // its default UNDEFINED state.
-            let _ = &mut color;
 
             let color_view = ImageView::new_color_image_view(
                 device.clone(),
@@ -140,49 +155,29 @@ impl LogicalRenderPath {
 
             let attachments = [color_view.vk_image_view(), depth_view.vk_image_view()];
             let fb_info = vk::FramebufferCreateInfo::default()
-                .render_pass(offscreen_render_pass.vk_render_pass())
+                .render_pass(target.scene_pipelines.render_pass().vk_render_pass())
                 .attachments(&attachments)
                 .layers(1)
                 .width(logical_extent.width)
                 .height(logical_extent.height);
             let fb = device.create_framebuffer(&fb_info)?;
 
-            offscreen_color_image_handles.push(color.vk_image());
-            offscreen_color_images.push(color);
-            offscreen_color_views.push(color_view);
-            offscreen_depth_images.push(depth);
-            offscreen_depth_views.push(depth_view);
-            offscreen_framebuffers.push(fb);
+            target.offscreen_color_image_handles.push(color.vk_image());
+            target._offscreen_color_images.push(color);
+            target.offscreen_color_views.push(color_view);
+            target._offscreen_depth_images.push(depth);
+            target.offscreen_depth_views.push(depth_view);
+            target.offscreen_framebuffers.push(fb);
         }
 
-        let imgui_framebuffers = creation_helpers::create_color_only_framebuffers(
-            &device,
+        target.imgui_framebuffers = creation_helpers::create_color_only_framebuffers(
+            device,
             swapchain_image_views,
             &swapchain_extent,
-            imgui_render_pass.vk_render_pass(),
+            target.imgui_render_pass.vk_render_pass(),
         )?;
-        let scene_pipelines = PipelineManager::with_render_pass(
-            device.clone(),
-            descriptor_manager,
-            swapchain_format,
-            depth_format,
-            logical_extent,
-            offscreen_render_pass,
-        );
 
-        Ok(Self {
-            device,
-            logical_extent,
-            scene_pipelines,
-            imgui_render_pass,
-            _offscreen_color_images: offscreen_color_images,
-            offscreen_color_views,
-            _offscreen_depth_images: offscreen_depth_images,
-            offscreen_depth_views,
-            offscreen_framebuffers,
-            offscreen_color_image_handles,
-            imgui_framebuffers,
-        })
+        Ok(target)
     }
 }
 

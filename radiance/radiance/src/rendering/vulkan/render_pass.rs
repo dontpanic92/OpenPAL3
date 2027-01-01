@@ -16,7 +16,11 @@ pub(super) enum SceneSplit {
 }
 
 impl RenderPass {
-    pub fn new(device: Rc<Device>, color_format: vk::Format, depth_format: vk::Format) -> Self {
+    pub fn try_new(
+        device: Rc<Device>,
+        color_format: vk::Format,
+        depth_format: vk::Format,
+    ) -> VkResult<Self> {
         Self::new_with_color_final_layout(
             device,
             color_format,
@@ -26,17 +30,7 @@ impl RenderPass {
         )
     }
 
-    /// Render pass whose color attachment ends in
-    /// `SHADER_READ_ONLY_OPTIMAL` so subsequent passes (imgui) can sample
-    /// it. Used by offscreen render targets.
-    pub fn new_offscreen(
-        device: Rc<Device>,
-        color_format: vk::Format,
-        depth_format: vk::Format,
-    ) -> Self {
-        Self::try_new_offscreen(device, color_format, depth_format).unwrap()
-    }
-
+    /// Render pass whose color attachment ends in `SHADER_READ_ONLY_OPTIMAL`.
     pub(super) fn try_new_offscreen(
         device: Rc<Device>,
         color_format: vk::Format,
@@ -62,7 +56,7 @@ impl RenderPass {
         device: Rc<Device>,
         color_format: vk::Format,
         depth_format: vk::Format,
-    ) -> Self {
+    ) -> VkResult<Self> {
         Self::new_with_color_final_layout(
             device,
             color_format,
@@ -82,7 +76,7 @@ impl RenderPass {
         device: Rc<Device>,
         color_format: vk::Format,
         depth_format: vk::Format,
-    ) -> Self {
+    ) -> VkResult<Self> {
         Self::new_with_color_final_layout(
             device,
             color_format,
@@ -201,17 +195,16 @@ impl RenderPass {
     /// from `TRANSFER_DST_OPTIMAL`), `final_layout = PRESENT_SRC_KHR`.
     /// No depth attachment — imgui doesn't sample depth and skipping
     /// the depth attach saves memory + recreate cost.
-    pub fn new_imgui_only(device: Rc<Device>, color_format: vk::Format) -> Self {
+    pub fn new_imgui_only(device: Rc<Device>, color_format: vk::Format) -> VkResult<Self> {
         let render_pass = Self::create_imgui_only_render_pass(
             &device,
             color_format,
             vk::ImageLayout::PRESENT_SRC_KHR,
-        )
-        .unwrap();
-        Self {
+        )?;
+        Ok(Self {
             device,
             render_pass,
-        }
+        })
     }
 
     pub(super) fn for_fullscreen_ui(
@@ -253,7 +246,7 @@ impl RenderPass {
         depth_format: vk::Format,
         color_final_layout: vk::ImageLayout,
         store_depth: bool,
-    ) -> Self {
+    ) -> VkResult<Self> {
         let render_pass = Self::create_render_pass(
             &device,
             color_format,
@@ -263,12 +256,11 @@ impl RenderPass {
             None,
             false,
             store_depth,
-        )
-        .unwrap();
-        Self {
+        )?;
+        Ok(Self {
             device,
             render_pass,
-        }
+        })
     }
 
     fn create_imgui_only_render_pass(

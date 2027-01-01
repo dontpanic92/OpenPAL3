@@ -119,8 +119,14 @@ pub fn create_surface(
         ash_window::create_surface(
             entry,
             instance,
-            window.display_handle().unwrap().as_raw(),
-            window.window_handle().unwrap().as_raw(),
+            window
+                .display_handle()
+                .map_err(|_| vk::Result::ERROR_SURFACE_LOST_KHR)?
+                .as_raw(),
+            window
+                .window_handle()
+                .map_err(|_| vk::Result::ERROR_SURFACE_LOST_KHR)?
+                .as_raw(),
             None,
         )
     }
@@ -131,22 +137,23 @@ pub fn get_graphics_queue_family_index(
     physical_device: PhysicalDevice,
     surface_entry: &Surface,
     surface: SurfaceKHR,
-) -> Result<u32, VulkanBackendError> {
+) -> Result<u32, Box<dyn Error>> {
     let queue_properties =
         unsafe { instance.get_physical_device_queue_family_properties(physical_device) };
-    queue_properties
-        .iter()
-        .enumerate()
-        .position(|(i, &x)| {
-            x.queue_flags.contains(vk::QueueFlags::GRAPHICS)
-                && unsafe {
-                    surface_entry
-                        .get_physical_device_surface_support(physical_device, i as u32, surface)
-                        .unwrap()
-                }
-        })
-        .map(|f| f as u32)
-        .ok_or(VulkanBackendError::NoGraphicQueueFound)
+    for (index, properties) in queue_properties.iter().enumerate() {
+        if properties.queue_flags.contains(vk::QueueFlags::GRAPHICS)
+            && unsafe {
+                surface_entry.get_physical_device_surface_support(
+                    physical_device,
+                    index as u32,
+                    surface,
+                )?
+            }
+        {
+            return Ok(index as u32);
+        }
+    }
+    Err(VulkanBackendError::NoGraphicQueueFound.into())
 }
 
 pub fn create_device(
@@ -240,10 +247,10 @@ pub fn create_framebuffers(
 ) -> VkResult<Vec<vk::Framebuffer>> {
     // Each swapchain color image gets its own depth image so two
     // in-flight frames never share (and race on) a single depth buffer.
-    image_views
-        .iter()
-        .zip(depth_image_views.iter())
-        .map(|(view, depth_view)| {
+    create_framebuffer_set(
+        device,
+        image_views.iter().zip(depth_image_views),
+        |(view, depth_view)| {
             let attachments = [view.vk_image_view(), depth_view.vk_image_view()];
             let create_info = vk::FramebufferCreateInfo::default()
                 .render_pass(render_pass)
@@ -252,8 +259,8 @@ pub fn create_framebuffers(
                 .width(extent.width)
                 .height(extent.height);
             device.create_framebuffer(&create_info)
-        })
-        .collect()
+        },
+    )
 }
 
 /// Color-only framebuffers (no depth attachment) for use with the
@@ -265,19 +272,36 @@ pub fn create_color_only_framebuffers(
     extent: &Extent2D,
     render_pass: vk::RenderPass,
 ) -> VkResult<Vec<vk::Framebuffer>> {
-    image_views
-        .iter()
-        .map(|view| {
-            let attachments = [view.vk_image_view()];
-            let create_info = vk::FramebufferCreateInfo::default()
-                .render_pass(render_pass)
-                .attachments(&attachments)
-                .layers(1)
-                .width(extent.width)
-                .height(extent.height);
-            device.create_framebuffer(&create_info)
-        })
-        .collect()
+    create_framebuffer_set(device, image_views.iter(), |view| {
+        let attachments = [view.vk_image_view()];
+        let create_info = vk::FramebufferCreateInfo::default()
+            .render_pass(render_pass)
+            .attachments(&attachments)
+            .layers(1)
+            .width(extent.width)
+            .height(extent.height);
+        device.create_framebuffer(&create_info)
+    })
+}
+
+fn create_framebuffer_set<T>(
+    device: &super::device::Device,
+    attachments: impl ExactSizeIterator<Item = T>,
+    create: impl Fn(T) -> VkResult<vk::Framebuffer>,
+) -> VkResult<Vec<vk::Framebuffer>> {
+    let mut framebuffers = Vec::with_capacity(attachments.len());
+    for attachment in attachments {
+        match create(attachment) {
+            Ok(framebuffer) => framebuffers.push(framebuffer),
+            Err(error) => {
+                for framebuffer in framebuffers {
+                    device.destroy_framebuffer(framebuffer);
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(framebuffers)
 }
 
 /// Creates a swapchain, letting the caller add extra usage flags beyond `COLOR_ATTACHMENT`. Used by the Logical-extent
