@@ -570,6 +570,10 @@ impl RenderObject for VulkanRenderObject {
         Some(self.material.debug_name())
     }
 
+    fn uv_animation_binding(&self) -> Option<&str> {
+        self.material.uv_animation_binding()
+    }
+
     fn material_texture_name(&self) -> Option<&str> {
         self.material.texture_names().first().map(String::as_str)
     }

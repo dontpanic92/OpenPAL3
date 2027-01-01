@@ -18,6 +18,7 @@ use std::rc::Rc;
 #[derive(Clone)]
 pub struct VulkanMaterial {
     debug_name: String,
+    uv_animation_binding: Option<String>,
     key: MaterialKey,
     program_spec: ProgramSpec,
     program_handle: ProgramHandle,
@@ -163,6 +164,7 @@ impl VulkanMaterial {
         key.depth = depth;
         Self {
             debug_name: self.debug_name.clone(),
+            uv_animation_binding: self.uv_animation_binding.clone(),
             key,
             program_spec: self.program_spec,
             program_handle: self.program_handle,
@@ -321,6 +323,7 @@ impl VulkanMaterial {
         });
         let mut material = Self {
             debug_name: def.debug_name().to_string(),
+            uv_animation_binding: def.uv_animation_binding().map(str::to_owned),
             key: def.key(),
             program_spec,
             program_handle,
@@ -425,6 +428,10 @@ impl VulkanMaterial {
 
     pub fn debug_name(&self) -> &str {
         &self.debug_name
+    }
+
+    pub fn uv_animation_binding(&self) -> Option<&str> {
+        self.uv_animation_binding.as_deref()
     }
 
     pub(super) fn shadow_samples_alpha(&self) -> bool {

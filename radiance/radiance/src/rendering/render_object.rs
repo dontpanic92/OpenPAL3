@@ -125,14 +125,12 @@ pub trait RenderObject {
     }
 
     /// Returns the source material's `debug_name`, when available.
-    ///
-    /// PAL4's water-UV-animation driver uses this to find render objects
-    /// whose material was stamped (in the DFF loader) with the
-    /// `PLUGIN_USERDATA name` link key — only those should receive the
-    /// per-frame UV transform. Backends that don't track this return
-    /// `None` (default), which keeps the animation disabled for them
-    /// rather than leaking onto every render object.
     fn material_debug_name(&self) -> Option<&str> {
+        None
+    }
+
+    /// The authored track binding, independent of diagnostic names.
+    fn uv_animation_binding(&self) -> Option<&str> {
         None
     }
 

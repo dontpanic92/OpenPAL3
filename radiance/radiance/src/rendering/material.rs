@@ -235,6 +235,7 @@ pub struct TextureAnimation {
 #[derive(Clone)]
 pub struct MaterialDef {
     debug_name: String,
+    uv_animation_binding: Option<String>,
     program: ProgramSpec,
     textures: Vec<Arc<TextureDef>>,
     samplers: Vec<SamplerDef>,
@@ -299,6 +300,15 @@ impl MaterialDef {
 
     pub fn debug_name(&self) -> &str {
         &self.debug_name
+    }
+
+    pub fn uv_animation_binding(&self) -> Option<&str> {
+        self.uv_animation_binding.as_deref()
+    }
+
+    pub fn with_uv_animation_binding(mut self, name: String) -> Self {
+        self.uv_animation_binding = Some(name);
+        self.make_unique()
     }
 
     pub fn shader(&self) -> ProgramKey {
@@ -608,6 +618,7 @@ impl MaterialDefBuilder {
         );
         MaterialDef {
             debug_name: self.debug_name,
+            uv_animation_binding: None,
             program: self.program,
             textures: self.textures,
             samplers: self.samplers,

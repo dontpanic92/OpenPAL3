@@ -147,7 +147,7 @@ impl AssetLoader {
 
     fn read_swd_dff(&self, path: &str) -> anyhow::Result<Vec<Clump>> {
         let mut chunks = self.read_unfiltered_dff(path)?;
-        prepare_swd_render_clumps(&mut chunks);
+        filter_swd_helper_atomics(&mut chunks);
         Ok(chunks)
     }
 
@@ -216,7 +216,7 @@ impl AssetLoader {
                     }
                 }
             }
-            prepare_swd_render_clumps(&mut chunks);
+            filter_swd_helper_atomics(&mut chunks);
             let dff = create_entity_from_dff_chunks(
                 &self.component_factory,
                 &self.vfs,
@@ -826,7 +826,7 @@ fn swd5_face_slot(clump: &Clump, stem: &str) -> Option<(usize, u16)> {
 /// regardless of key name (`name`, `test`, …) and drops helper/collision/portal
 /// atomics tagged with `~<float>`, `#ref`, `#mask`, `#_mask`, `#mask_only`,
 /// `#portal`, or secondary-group `!<n>` (`n - 1 > 0`).
-fn prepare_swd_render_clumps(chunks: &mut [Clump]) {
+fn filter_swd_helper_atomics(chunks: &mut [Clump]) {
     for chunk in chunks {
         let frames = &chunk.frames;
         chunk.atomics.retain(|atomic| {
@@ -834,10 +834,6 @@ fn prepare_swd_render_clumps(chunks: &mut [Clump]) {
                 .get(atomic.frame as usize)
                 .map_or(true, |frame| !is_swd_non_renderable_frame(frame))
         });
-        for material in chunk.geometries.iter_mut().flat_map(|g| &mut g.materials) {
-            // SWD binds through the UV plugin, not the editor name used by the legacy loader.
-            material.userdata_name.clone_from(&material.uv_anim_name);
-        }
     }
 }
 
@@ -1046,33 +1042,45 @@ mod tests {
 
     #[cfg(not(target_os = "vita"))]
     #[test]
-    #[ignore = "requires retail SWD5 assets; set SWD5_ASSET_ROOT"]
+    #[ignore = "requires retail SWD5 assets and Vulkan; set SWD5_ASSET_ROOT"]
     fn stock_swd5_uv_binding_ignores_matching_editor_name_without_plugin() {
-        let root = std::env::var("SWD5_ASSET_ROOT").unwrap();
-        let vfs = packfs::init_virtual_fs(root, None);
-        let path = "/Map/S5_29/S5_29.dff";
-        let dict =
-            UvAnimDict::read_from_bytes(&vfs.read_to_end("/Map/S5_29/S5_29.uva").unwrap()).unwrap();
-        let mut chunks = read_dff(&vfs.read_to_end(path).unwrap()).unwrap();
-        let colliding_names: Vec<_> = chunks
-            .iter()
-            .flat_map(|c| &c.geometries)
-            .flat_map(|g| &g.materials)
-            .filter(|m| m.uv_anim_name.is_none())
-            .filter_map(|m| m.userdata_name.as_deref())
-            .filter(|name| dict.find(name).is_some())
-            .map(str::to_owned)
-            .collect();
-        assert_eq!(colliding_names, ["S5_02-7_sk0001"]);
+        use radiance::rendering::HeadlessSceneRenderer;
 
-        prepare_swd_render_clumps(&mut chunks);
-        assert!(
-            chunks
-                .iter()
-                .flat_map(|c| &c.geometries)
-                .flat_map(|g| &g.materials)
-                .all(|m| m.userdata_name == m.uv_anim_name)
+        let root = std::env::var("SWD5_ASSET_ROOT").unwrap();
+        let renderer = HeadlessSceneRenderer::try_new(320, 240).unwrap();
+        let loader = AssetLoader::new(
+            renderer.factory(),
+            Rc::new(packfs::init_virtual_fs(root, None)),
+            GameType::SWD5,
         );
+        let entity = loader
+            .load_swd_dff("/Map/S5_29/S5_29.dff", "S5_29".into())
+            .unwrap();
+        let scene = CoreScene::create();
+        scene.add_entity(entity.clone());
+        scene.load();
+        scene.update(1.);
+
+        fn count_static_matches(entity: &ComRc<IEntity>) -> usize {
+            let mut count = 0;
+            if let Some(component) = entity.get_rendering_component() {
+                for object in component.vulkan_render_objects() {
+                    let material = object.material();
+                    if material.debug_name() == "S5_02-7_sk0001" {
+                        assert_eq!(material.uv_animation_binding(), None);
+                        assert_eq!(material.params().uv_offset, [0., 0.]);
+                        count += 1;
+                    }
+                }
+            }
+            count
+                + entity
+                    .children()
+                    .iter()
+                    .map(count_static_matches)
+                    .sum::<usize>()
+        }
+        assert!(count_static_matches(&entity) > 0);
     }
 
     #[cfg(not(target_os = "vita"))]

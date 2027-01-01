@@ -3127,8 +3127,8 @@ pub(crate) fn create_geometry_internal(
                         }
                     }
                 }
-                if material.uv_anim_name.is_some() {
-                    md = md.make_unique();
+                if let Some(name) = &material.uv_anim_name {
+                    md = md.with_uv_animation_binding(name.clone());
                 }
 
                 // Stamp per-material fog exemption (skybox etc.). Preserves
@@ -6018,7 +6018,7 @@ mod lightmap_cache_key_tests {
     }
 
     #[test]
-    fn uv_anim_material_is_automatically_unique() {
+    fn uv_anim_material_uses_plugin_binding_and_is_automatically_unique() {
         let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
         let resolver = ConstResolver(one_by_one_png());
         let vfs = MiniFs::new(false);
@@ -6042,6 +6042,7 @@ mod lightmap_cache_key_tests {
                     name: "water".into(),
                     ..Default::default()
                 }),
+                userdata_name: Some("editor name".into()),
                 uv_anim_name: has_uv_anim.then(|| "water".into()),
                 ..Default::default()
             };
@@ -6080,11 +6081,14 @@ mod lightmap_cache_key_tests {
 
         let static_a = build(false);
         let static_b = build(false);
+        assert_eq!(static_a.uv_animation_binding(), None);
         assert_eq!(static_a.unique_nonce(), None);
         assert_eq!(static_b.unique_nonce(), None);
 
         let anim_a = build(true);
         let anim_b = build(true);
+        assert_eq!(anim_a.debug_name(), "editor name");
+        assert_eq!(anim_a.uv_animation_binding(), Some("water"));
         assert!(anim_a.unique_nonce().is_some());
         assert!(anim_b.unique_nonce().is_some());
         assert_ne!(anim_a.unique_nonce(), anim_b.unique_nonce());

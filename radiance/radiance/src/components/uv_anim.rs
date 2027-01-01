@@ -2,7 +2,7 @@
 //!
 //! Drives a per-frame UV-affine transform (`uv_scale` / `uv_offset`)
 //! on the render objects of its owning entity whose source material has
-//! an exact name match in the animation set it was built with. All
+//! an explicit binding to a track in the animation set it was built with. All
 //! other render objects (and non-Vulkan backends whose
 //! [`RenderObject::set_uv_xform`] is a no-op) are left untouched.
 //!
@@ -24,10 +24,8 @@
 //!    material params descriptor, not a group-representative material's,
 //!    or mutating one material's UBO leaks the UV transform onto every
 //!    other render object sharing the same `MaterialKey`.
-//! 2. **Material cache opt-out** — animated DFFs are loaded with
-//!    `DffLoaderConfig::force_unique_materials = true` so the material
-//!    cache produces a distinct `VulkanMaterial` per animated material,
-//!    never shared with a matching static material.
+//! 2. **Material cache opt-out** — setting a UV binding makes the material
+//!    unique so it never shares mutable UV state with another material.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -54,7 +52,7 @@ impl UvKey {
     }
 }
 
-/// A looping UV animation, looked up by material debug-name.
+/// A looping UV animation, looked up by the material's authored binding.
 #[derive(Clone, Debug)]
 pub struct MaterialUvAnim {
     pub keys: [UvKey; 2],
@@ -138,7 +136,7 @@ impl UvAnimationComponent {
             for obj in rc.render_objects() {
                 let obj = obj.as_dyn();
                 if let Some(anim) = obj
-                    .material_debug_name()
+                    .uv_animation_binding()
                     .and_then(|name| self.anims_by_material.get(name))
                 {
                     visit(obj, anim);

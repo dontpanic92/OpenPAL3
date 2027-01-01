@@ -2234,6 +2234,42 @@ mod tests {
         assert!(cloud, "M01/2 clipNA did not bind its animated cloud DDS");
     }
 
+    #[cfg(vulkan)]
+    #[test]
+    #[ignore = "requires retail PAL4 assets; set PAL4_ASSET_ROOT"]
+    fn stock_pal4_uv_plugin_binds_m01_clouds() {
+        use super::super::object_blend::tests::eft_fixture_loader;
+        use radiance::{
+            comdef::{IEntityExt, IStaticMeshComponent, IUvAnimationComponent},
+            components::mesh::static_mesh::StaticMeshComponent,
+            scene::{CoreScene, ISceneExt},
+        };
+
+        let vfs = packfs::init_virtual_fs(std::env::var("PAL4_ASSET_ROOT").unwrap(), None);
+        let loader = eft_fixture_loader(vfs);
+        let scene = CoreScene::create();
+        loader.attach_field_world_aux_layers(&scene, "M01", "2");
+        let layer = scene
+            .root_entities()
+            .into_iter()
+            .find(|entity| entity.name() == "clipNA")
+            .unwrap();
+        assert!(layer.get_component(IUvAnimationComponent::uuid()).is_some());
+        let mut entities = vec![layer];
+        let mut bound = false;
+        while let Some(entity) = entities.pop() {
+            entities.extend(entity.children());
+            if let Some(mesh) = entity.get_component(IStaticMeshComponent::uuid()) {
+                bound |= mesh
+                    .inner::<StaticMeshComponent>()
+                    .get_geometries()
+                    .iter()
+                    .any(|g| g.material.uv_animation_binding() == Some("StdMat[ 5 ]-[ 2 ]"));
+            }
+        }
+        assert!(bound, "missing the authored cloud UV binding");
+    }
+
     #[test]
     #[cfg(vulkan)]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]

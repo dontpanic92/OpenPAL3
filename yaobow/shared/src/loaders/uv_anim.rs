@@ -7,11 +7,8 @@
 //! UV transform automatically (the component's `on_updating` fires while
 //! its scene is active) — there is no driver to hold or tick.
 //!
-//! **Strict matching**: only render objects whose source material has
-//! an exact name match in the `UvAnimDict` are animated. PAL4 water
-//! DFFs commonly bundle non-animated decoration (pond bed, banks, lotus
-//! pads) alongside the animated water surfaces; the UVA dict explicitly
-//! lists only the ones authored to animate.
+//! Only materials with an authored UV-animation plugin binding to a
+//! track in the dictionary are animated. Editor names are diagnostic.
 //!
 //! PAL4 field layers preserve the authored times of multikey tracks.
 
@@ -25,7 +22,7 @@ use radiance::components::uv_anim::{MaterialUvAnim, UvAnimationComponent, UvKey}
 /// Decode a `_water.uva` dict and attach a self-ticking UV-animation
 /// component to `entity`. Every animation in `dict` is decoded once
 /// up-front into the engine-generic [`MaterialUvAnim`] spec, keyed by
-/// material name. The engine then ticks the component each frame while
+/// track name. The engine then ticks the component each frame while
 /// the entity's scene is active.
 ///
 /// No-op (with a warning) when the dict carries no animations.

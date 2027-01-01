@@ -159,8 +159,7 @@ impl UvAnimDict {
     }
 
     /// Look up an animation by its on-disk name. The lookup is
-    /// case-sensitive — this matches how the consuming material in the DFF
-    /// spells its `PLUGIN_USERDATA name` value.
+    /// case-sensitive, using the binding authored in the DFF UV-animation plugin.
     pub fn find(&self, name: &str) -> Option<&UvAnim> {
         self.animations.iter().find(|a| a.name == name)
     }

@@ -9165,6 +9165,11 @@ between its endpoints. All three titles bind tracks through the material's
 a dictionary entry but should not animate. Rotated or skewed tracks, secondary
 UV channels, and scripted effects are not covered.
 
+PAL4, PAL5, and PAL5Q use the same plugin-only material binding (stream
+readers `0x7a2b50` in PAL4 and `0x40d750` in PAL5/PAL5Q). Dictionary
+discovery and animation timing remain title-specific, including the
+explicit dictionary path and draw-gated clock for PAL5/PAL5Q socket effects.
+
 SWD map DFFs can contain hidden collision atomics (`#mask` or `#_mask`).
 The last `#mask_only` atomic overrides the other collision candidates in
 the native clump loader (SWD5 `0x51dbd2`, SWDHC `0x5926d6`, SWDCF `0x5753e9`).

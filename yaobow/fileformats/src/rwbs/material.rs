@@ -62,11 +62,8 @@ pub struct Material {
     pub specular: f32,
     pub diffuse: f32,
     /// Value of the material-level `PLUGIN_USERDATA name` entry when one
-    /// is present in the EXTENSION chunk. PAL4 water materials stamp the
-    /// UV-animation name here (e.g. `"Material #6662438"`); this is the
-    /// lookup key into the scene's sibling `.uva` dictionary
-    /// (`crate::rwbs::uva::UvAnimDict::find`). Falls back to `uv_anim_name`
-    /// when the editor name is absent.
+    /// is present in the EXTENSION chunk. For diagnostics, falls back to
+    /// `uv_anim_name` when the editor name is absent.
     pub userdata_name: Option<String>,
     /// Primary binding from RenderWare's `PLUGIN_UVANIM` (`0x135`).
     /// A bound material needs its own GPU UV transform.

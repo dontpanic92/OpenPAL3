@@ -1802,6 +1802,57 @@ mod tests {
     use super::*;
     use fileformats::pal5::uvlist::{UvFrame, UvListEntry, UvListFile};
 
+    #[cfg(vulkan)]
+    #[test]
+    #[ignore = "requires retail assets and Vulkan; set PAL5_ASSET_ROOT and PAL5Q_ASSET_ROOT"]
+    fn stock_pal5_and_pal5q_animate_plugin_bound_materials() {
+        use radiance::{comdef::IEntityExt, rendering::HeadlessSceneRenderer, scene::CoreScene};
+
+        let renderer = HeadlessSceneRenderer::try_new(320, 240).unwrap();
+        for (game, root_var) in [
+            (crate::GameType::PAL5, "PAL5_ASSET_ROOT"),
+            (crate::GameType::PAL5Q, "PAL5Q_ASSET_ROOT"),
+        ] {
+            let root = std::env::var(root_var).unwrap();
+            let loader = AssetLoader::new(
+                renderer.factory(),
+                Rc::new(packfs::init_virtual_fs(&root, None)),
+                game,
+                &root,
+            );
+            let (entity, _) = loader
+                .load_model_ex(
+                    "Effect/chongjiboA.dff",
+                    None,
+                    false,
+                    ModelUsage::General,
+                    1.,
+                    &crate::loaders::Pal5TextureResolver {},
+                )
+                .unwrap();
+            let scene = CoreScene::create();
+            scene.add_entity(entity.clone());
+            scene.load();
+            scene.update(1. / 3.);
+
+            let mut entities = vec![entity];
+            let mut bound = false;
+            while let Some(entity) = entities.pop() {
+                entities.extend(entity.children());
+                if let Some(component) = entity.get_rendering_component() {
+                    for object in component.vulkan_render_objects() {
+                        let material = object.material();
+                        if material.uv_animation_binding() == Some("01 - Default") {
+                            assert!((material.params().uv_offset[0] + 1.).abs() < 1e-5);
+                            bound = true;
+                        }
+                    }
+                }
+            }
+            assert!(bound, "{game:?}: missing the authored UV binding");
+        }
+    }
+
     #[test]
     fn item_names_preserve_gbk_bytes_and_use_the_first_matching_id() {
         let mut package = mini_fs::RamFs::new();
