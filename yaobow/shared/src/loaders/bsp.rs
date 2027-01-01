@@ -22,10 +22,12 @@ use radiance::comdef::IEntityExt;
 #[cfg(all(vulkan, feature = "pal4"))]
 pub(crate) struct BspDrawWorld;
 
-#[cfg(all(vulkan, feature = "pal4"))]
+#[cfg(feature = "pal4")]
 pub(crate) struct BspDrawSectorBounds {
     pub(crate) ordinal: usize,
+    #[cfg(vulkan)]
     pub(crate) min: [f32; 3],
+    #[cfg(vulkan)]
     pub(crate) max: [f32; 3],
 }
 
@@ -393,12 +395,12 @@ fn create_geometry_from_atomic_sector<P: AsRef<Path>>(
     vfs: &MiniFs,
     path: P,
     config: &DffLoaderConfig,
-    #[cfg_attr(not(all(vulkan, feature = "pal4")), allow(unused_variables))] ordinal: usize,
+    #[cfg_attr(not(feature = "pal4"), allow(unused_variables))] ordinal: usize,
 ) {
     let vertices = sector.vertices.as_ref();
     let _normals = sector.normals.as_ref();
     let triangles = &sector.triangles;
-    let packets = if cfg!(all(vulkan, feature = "pal4")) && config.bsp_material_mode.is_some() {
+    let packets = if cfg!(feature = "pal4") && config.bsp_material_mode.is_some() {
         match sector_draw_packets(sector, materials.len()) {
             Ok(packets) => packets,
             Err(error) => {
@@ -431,16 +433,16 @@ fn create_geometry_from_atomic_sector<P: AsRef<Path>>(
     }
 
     let child = CoreEntity::create(format!("{}_sub", entity.name()), true);
-    #[cfg(all(vulkan, feature = "pal4"))]
+    #[cfg(feature = "pal4")]
     if config.bsp_material_mode.is_some() {
-        let min = &sector.bbox_min;
-        let max = &sector.bbox_max;
         child
             .inner::<CoreEntity>()
             .set_user_data(Some(Rc::new(BspDrawSectorBounds {
                 ordinal,
-                min: [min.x, min.y, min.z],
-                max: [max.x, max.y, max.z],
+                #[cfg(vulkan)]
+                min: [sector.bbox_min.x, sector.bbox_min.y, sector.bbox_min.z],
+                #[cfg(vulkan)]
+                max: [sector.bbox_max.x, sector.bbox_max.y, sector.bbox_max.z],
             })));
     }
     entity.attach(child.clone());

@@ -26,7 +26,7 @@ use crate::{
     math::{Mat44, Vec3},
     rendering::{
         BillboardMode, BlendMode, DepthMode, ReflectionSectionRaster, RenderObject,
-        RenderingComponent, ScenePreparer, SurfaceRole,
+        RenderingComponent, ScenePreparer, SurfaceRole, scene_preparer::PrimaryViewTraversal,
     },
     scene::{Camera, Frustum},
 };
@@ -1091,9 +1091,8 @@ impl FrameScratch {
         let mut skins_skipped = 0;
         let mut shadow_only_skins = 0;
         let mut deferred_main_skin_bounds = 0;
-        if let Some(preparer) = preparer {
-            preparer.begin_view_culling(camera, &frustum);
-        }
+        let primary_traversal =
+            PrimaryViewTraversal::begin(preparer, camera, &frustum, view_colors.is_none());
         let roster = match &source {
             CullSource::Roster(roster) => Some(*roster),
             _ => None,
@@ -1182,9 +1181,7 @@ impl FrameScratch {
                 continue;
             }
             let mut world = *entity.world_transform().matrix();
-            let primary_color_visible = preparer.filter(|_| view_colors.is_none()).and_then(|p| {
-                p.visit_primary_view_entity(entity_idx, entity, &mut world, &frustum)
-            });
+            let primary_color_visible = primary_traversal.visit(entity_idx, entity, &mut world);
             let (world, crown, tree_lod, wind, shadow_mat, shadow_wind, billboard_caster) =
                 if let Some(billboard) = entity.get_component(IBillboardComponent::uuid()) {
                     let transform = entity.transform();

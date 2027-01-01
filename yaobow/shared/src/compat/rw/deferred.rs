@@ -801,6 +801,14 @@ impl RwDeferredScenePreparer {
 }
 
 impl ScenePreparer for RwDeferredScenePreparer {
+    fn supports_basic_main_view(&self) -> bool {
+        self.state
+            .main_draw_preparer
+            .borrow()
+            .as_ref()
+            .is_some_and(|preparer| preparer.supports_basic_main_view())
+    }
+
     fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
         match self.state.main_draw_preparer.borrow().as_ref() {
             Some(preparer) => preparer.prepare_view(ctx),

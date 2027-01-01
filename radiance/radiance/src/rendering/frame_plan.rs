@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use super::{CustomFullscreenEffect, ProgramKey};
+use super::{CustomFullscreenEffect, ProgramKey, ViewPurpose};
 
 /// Logical render target referenced by a [`FramePlan`]. Backends own the
 /// underlying GPU images, transient target pooling, resize, and barriers.
@@ -167,6 +167,9 @@ pub enum FramePlanError {
         label: &'static str,
         reason: &'static str,
     },
+    UnsupportedSecondaryView {
+        purpose: ViewPurpose,
+    },
 }
 
 impl std::fmt::Display for FramePlanError {
@@ -231,6 +234,9 @@ impl std::fmt::Display for FramePlanError {
                 f,
                 "frame plan pass {pass_index} ({label:?}) is unsupported by backend: {reason}"
             ),
+            Self::UnsupportedSecondaryView { purpose } => {
+                write!(f, "secondary view {purpose:?} is unsupported by backend")
+            }
         }
     }
 }

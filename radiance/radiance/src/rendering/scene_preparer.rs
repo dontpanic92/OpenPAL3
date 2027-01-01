@@ -25,6 +25,38 @@ pub enum ViewPurpose {
     Reflection,
 }
 
+pub(super) struct PrimaryViewTraversal<'a> {
+    preparer: Option<&'a dyn ScenePreparer>,
+    frustum: &'a Frustum,
+}
+
+impl<'a> PrimaryViewTraversal<'a> {
+    pub(super) fn begin(
+        preparer: Option<&'a dyn ScenePreparer>,
+        camera: &Camera,
+        frustum: &'a Frustum,
+        visit_primary_entities: bool,
+    ) -> Self {
+        if let Some(preparer) = preparer {
+            preparer.begin_view_culling(camera, frustum);
+        }
+        Self {
+            preparer: preparer.filter(|_| visit_primary_entities),
+            frustum,
+        }
+    }
+
+    pub(super) fn visit(
+        &self,
+        index: usize,
+        entity: &ComRc<IEntity>,
+        world: &mut Mat44,
+    ) -> Option<bool> {
+        self.preparer
+            .and_then(|p| p.visit_primary_view_entity(index, entity, world, self.frustum))
+    }
+}
+
 /// Read-only clock inputs passed to [`ScenePreparer::prepare_view`].
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct FrameClocks {
@@ -49,6 +81,33 @@ pub struct RenderCandidate {
     pub casts_shadow: bool,
     pub world_bounds: Option<BoundingSphere>,
     pub camera_distance_sq: f32,
+}
+
+#[cfg(any(test, vitagl))]
+pub(super) fn basic_main_order(a: &RenderCandidate, b: &RenderCandidate) -> std::cmp::Ordering {
+    let bucket = |draw: &RenderCandidate| match draw.blend {
+        BlendMode::Opaque => 0,
+        BlendMode::AlphaTest => 1,
+        _ => 2,
+    };
+    bucket(a)
+        .cmp(&bucket(b))
+        .then_with(|| {
+            if bucket(a) == 2 && bucket(b) == 2 {
+                let distance = |draw: &RenderCandidate| {
+                    if draw.camera_distance_sq.is_finite() {
+                        draw.camera_distance_sq
+                    } else {
+                        f32::NEG_INFINITY
+                    }
+                };
+                distance(b).total_cmp(&distance(a))
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .then_with(|| a.entity_index.cmp(&b.entity_index))
+        .then_with(|| a.object_index.cmp(&b.object_index))
 }
 
 /// One ordered draw entry emitted by a [`ScenePreparer`].
@@ -151,6 +210,22 @@ pub(super) struct ValidatedPreparedView {
     candidate_count: usize,
 }
 
+#[cfg(any(test, vitagl))]
+pub(super) struct BasicMainPass<'a> {
+    pub label: &'static str,
+    pub load: LoadOp,
+    pub depth: DepthPolicy,
+    range: Range<usize>,
+    view: &'a ValidatedPreparedView,
+}
+
+#[cfg(any(test, vitagl))]
+impl BasicMainPass<'_> {
+    pub(super) fn candidate_indices(&self) -> impl ExactSizeIterator<Item = usize> + '_ {
+        self.view.main_candidate_indices(self.range.clone())
+    }
+}
+
 impl ValidatedPreparedView {
     pub(super) fn plan(&self) -> &FramePlan {
         &self.view.plan
@@ -163,6 +238,70 @@ impl ValidatedPreparedView {
                 .position(|draw| draw.candidate_index >= candidate_index),
             None => (candidate_index < self.candidate_count).then_some(candidate_index),
         }
+    }
+
+    fn main_candidate_indices(
+        &self,
+        range: Range<usize>,
+    ) -> impl ExactSizeIterator<Item = usize> + '_ {
+        let custom = self.view.custom_draws.as_deref();
+        range.map(move |slot| custom.map_or(slot, |draws| draws[slot].candidate_index))
+    }
+
+    /// Preflight the complete view before exposing any passes to an executor
+    /// that can only draw to a single primary color/depth target.
+    #[cfg(any(test, vitagl))]
+    pub(super) fn basic_main_passes(
+        &self,
+    ) -> Result<impl ExactSizeIterator<Item = BasicMainPass<'_>> + Clone + '_, super::FramePlanError>
+    {
+        use super::FramePlanError;
+
+        if let Some(view) = self.view.secondary_views.first() {
+            return Err(FramePlanError::UnsupportedSecondaryView {
+                purpose: view.purpose,
+            });
+        }
+        let passes = self.plan().passes();
+        for (pass_index, pass) in passes.iter().enumerate() {
+            let label = match pass {
+                FramePass::DrawRange {
+                    target: RenderTargetId::PrimaryColor,
+                    list: DrawListKind::Main,
+                    depth: DepthPolicy::Clear | DepthPolicy::Preserve,
+                    reads,
+                    ..
+                } if reads.is_empty() => continue,
+                FramePass::DrawRange { label, .. }
+                | FramePass::CopyResolve { label, .. }
+                | FramePass::Fullscreen { label, .. }
+                | FramePass::ReadPixel { label, .. } => label,
+            };
+            return Err(FramePlanError::UnsupportedOperation {
+                pass_index,
+                label,
+                reason: "basic main view requires a primary color/depth draw range with no attachment reads",
+            });
+        }
+        Ok(passes.iter().map(|pass| {
+            let FramePass::DrawRange {
+                label,
+                load_op,
+                depth,
+                range,
+                ..
+            } = pass
+            else {
+                unreachable!("basic main view preflight only accepts draw ranges");
+            };
+            BasicMainPass {
+                label,
+                load: *load_op,
+                depth: *depth,
+                range: range.clone(),
+                view: self,
+            }
+        }))
     }
 
     pub(super) fn write_main_draw_trace(
@@ -192,12 +331,10 @@ impl ValidatedPreparedView {
                 out,
                 "pass={pass} label={label:?} target={target:?} load={load_op:?} depth={depth:?} range={range:?}",
             )?;
-            for slot in range.clone() {
-                let index = self
-                    .view
-                    .custom_draws
-                    .as_ref()
-                    .map_or(slot, |draws| draws[slot].candidate_index);
+            for (slot, index) in range
+                .clone()
+                .zip(self.main_candidate_indices(range.clone()))
+            {
                 let draw = &ctx.candidates[index];
                 writeln!(
                     out,
@@ -377,6 +514,12 @@ pub struct WaterReflectionCameraPolicy {
 /// cycles) and must not borrow frame-local buffers across calls.
 pub trait ScenePreparer {
     fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView;
+
+    /// Opt in if the basic pass set and primary traversal hooks supply all
+    /// inputs needed by this policy.
+    fn supports_basic_main_view(&self) -> bool {
+        false
+    }
 
     /// Reuse the scene's visible render roster for windowed Vulkan.
     /// Pre-view hooks must not install rendering on previously non-rendering entities.
@@ -1004,6 +1147,10 @@ pub fn build_default_frame_plan(ctx: &ScenePrepareContext<'_>) -> FramePlan {
 }
 
 impl ScenePreparer for DefaultScenePreparer {
+    fn supports_basic_main_view(&self) -> bool {
+        true
+    }
+
     fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
         let mut secondary_views = Vec::new();
         if let Some(shadow_view) = plan_shadow_cascades(ctx) {
@@ -1032,6 +1179,62 @@ mod tests {
     use super::*;
     use crate::rendering::TEXTURED_NO_LIGHT_PROGRAM;
 
+    #[test]
+    fn primary_traversal_initializes_view_and_preserves_admission_and_pose() {
+        use std::cell::Cell;
+
+        #[derive(Default)]
+        struct Policy {
+            starts: Cell<usize>,
+            visits: Cell<usize>,
+        }
+
+        impl ScenePreparer for Policy {
+            fn prepare_view(&self, ctx: &ScenePrepareContext<'_>) -> PreparedView {
+                DefaultScenePreparer.prepare_view(ctx)
+            }
+
+            fn begin_view_culling(&self, _: &Camera, _: &Frustum) {
+                self.starts.set(self.starts.get() + 1);
+            }
+
+            fn visit_primary_view_entity(
+                &self,
+                index: usize,
+                _: &ComRc<IEntity>,
+                world: &mut Mat44,
+                _: &Frustum,
+            ) -> Option<bool> {
+                assert_eq!(self.starts.get(), 1);
+                self.visits.set(self.visits.get() + 1);
+                match index {
+                    4 => {
+                        world[3][0] = 42.0;
+                        Some(true)
+                    }
+                    6 => Some(false),
+                    _ => None,
+                }
+            }
+        }
+
+        let camera = Camera::new();
+        let frustum = camera.frustum();
+        let policy = Policy::default();
+        let entity = crate::scene::CoreEntity::create("primary traversal".into(), true);
+        let mut world = Mat44::new_identity();
+        let traversal = PrimaryViewTraversal::begin(Some(&policy), &camera, &frustum, true);
+        assert_eq!(traversal.visit(4, &entity, &mut world), Some(true));
+        assert_eq!(world[3][0], 42.0);
+        assert_eq!(traversal.visit(6, &entity, &mut world), Some(false));
+        assert_eq!(traversal.visit(8, &entity, &mut world), None);
+
+        let traversal = PrimaryViewTraversal::begin(Some(&policy), &camera, &frustum, false);
+        assert_eq!(traversal.visit(4, &entity, &mut world), None);
+        assert_eq!(policy.starts.get(), 2);
+        assert_eq!(policy.visits.get(), 3);
+    }
+
     fn sample_candidate(idx: usize, blend: BlendMode, dist: f32) -> RenderCandidate {
         RenderCandidate {
             candidate_index: idx,
@@ -1045,6 +1248,36 @@ mod tests {
             casts_shadow: true,
             world_bounds: None,
             camera_distance_sq: dist,
+        }
+    }
+
+    fn basic_capture_context<'a>(
+        candidates: &'a [RenderCandidate],
+        lighting: &'a SceneLighting,
+    ) -> ScenePrepareContext<'a> {
+        ScenePrepareContext {
+            view_purpose: ViewPurpose::Capture,
+            camera: None,
+            viewport_extent: (32, 32),
+            clocks: FrameClocks::default(),
+            capabilities: BackendCapabilities::BASIC_OFFSCREEN,
+            candidates,
+            lighting,
+            opaque_count: candidates.len(),
+            cutout_count: 0,
+            transparent_count: 0,
+            shadow_cascade_counts: &[],
+            reflection_sky_count: 0,
+            reflection_opaque_count: 0,
+            reflection_cutout_count: 0,
+            reflection_sun_count: 0,
+            reflection_only_count: 0,
+            reflection_deferred_skin_count: 0,
+            primary_water: None,
+            has_water_refraction: false,
+            custom_fullscreen_effect: None,
+            color_visibility_probe: None,
+            shadow_tile_size: None,
         }
     }
 
@@ -1065,6 +1298,32 @@ mod tests {
         // Farther transparent draw (dist 25) precedes nearer draw (dist 4).
         assert_eq!(bucketed.draws[2].candidate_index, 3);
         assert_eq!(bucketed.draws[3].candidate_index, 0);
+    }
+
+    #[test]
+    fn basic_main_order_keeps_opaque_order_and_retains_unknown_transparent_draws() {
+        let mut candidates = [
+            sample_candidate(0, BlendMode::AlphaBlend, f32::NAN),
+            sample_candidate(1, BlendMode::Opaque, 0.0),
+            sample_candidate(2, BlendMode::AlphaTest, 0.0),
+            RenderCandidate {
+                depth: DepthMode::TestOnly,
+                ..sample_candidate(3, BlendMode::Opaque, 0.0)
+            },
+            sample_candidate(4, BlendMode::AlphaBlend, 4.0),
+            sample_candidate(5, BlendMode::AlphaBlend, 8.0),
+            RenderCandidate {
+                entity_index: 5,
+                object_index: 1,
+                ..sample_candidate(6, BlendMode::AlphaBlend, 8.0)
+            },
+        ];
+        candidates.swap(5, 6);
+        candidates.sort_unstable_by(basic_main_order);
+        assert_eq!(
+            candidates.map(|draw| draw.candidate_index),
+            [1, 3, 2, 5, 6, 4, 0]
+        );
     }
 
     #[test]
@@ -1112,28 +1371,10 @@ mod tests {
             },
         ];
         let ctx = ScenePrepareContext {
-            view_purpose: ViewPurpose::Capture,
-            camera: None,
-            viewport_extent: (32, 32),
-            clocks: FrameClocks::default(),
-            capabilities: BackendCapabilities::BASIC_OFFSCREEN,
-            candidates: &candidates,
-            lighting: &lighting,
             opaque_count: 1,
             cutout_count: 1,
             transparent_count: 1,
-            shadow_cascade_counts: &[],
-            reflection_sky_count: 0,
-            reflection_opaque_count: 0,
-            reflection_cutout_count: 0,
-            reflection_sun_count: 0,
-            reflection_only_count: 0,
-            reflection_deferred_skin_count: 0,
-            primary_water: None,
-            has_water_refraction: false,
-            custom_fullscreen_effect: None,
-            color_visibility_probe: None,
-            shadow_tile_size: None,
+            ..basic_capture_context(&candidates, &lighting)
         };
         let selected = prepare_main_view(&Selection(&[2, 1, 2], 3), &ctx).unwrap();
         let draws = selected.resolve_main_draws(
@@ -1192,6 +1433,120 @@ mod tests {
                 )
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn basic_main_passes_keep_attachment_actions_and_pass_local_draw_order() {
+        use crate::rendering::FramePlanError;
+
+        struct FixedView(PreparedView);
+        impl ScenePreparer for FixedView {
+            fn prepare_view(&self, _: &ScenePrepareContext<'_>) -> PreparedView {
+                self.0.clone()
+            }
+        }
+
+        let lighting = SceneLighting::default();
+        let candidates = [0, 1, 2].map(|i| sample_candidate(i, BlendMode::Opaque, 0.0));
+        let ctx = basic_capture_context(&candidates, &lighting);
+        let mut plan = FramePlan::new();
+        let pass = |label, target, load_op, depth, range| FramePass::DrawRange {
+            label,
+            target,
+            reads: vec![],
+            load_op,
+            depth,
+            list: DrawListKind::Main,
+            range,
+        };
+        plan.push(pass(
+            "first",
+            RenderTargetId::PrimaryColor,
+            LoadOp::Clear,
+            DepthPolicy::Clear,
+            1..3,
+        ));
+        plan.push(pass(
+            "replay",
+            RenderTargetId::PrimaryColor,
+            LoadOp::Load,
+            DepthPolicy::Clear,
+            0..2,
+        ));
+        let mut policy = FixedView(PreparedView {
+            custom_draws: Some(
+                [2, 0, 2]
+                    .map(|candidate_index| PreparedDraw { candidate_index })
+                    .to_vec(),
+            ),
+            secondary_views: vec![],
+            plan,
+        });
+        let selected = prepare_main_view(&policy, &ctx).unwrap();
+        let trace: Vec<_> = selected
+            .basic_main_passes()
+            .unwrap()
+            .map(|pass| {
+                (
+                    pass.label,
+                    pass.load,
+                    pass.depth,
+                    pass.candidate_indices().collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            trace,
+            [
+                ("first", LoadOp::Clear, DepthPolicy::Clear, vec![0, 2]),
+                ("replay", LoadOp::Load, DepthPolicy::Clear, vec![2, 0]),
+            ]
+        );
+
+        let mut unsupported_policy = FixedView(policy.0.clone());
+        unsupported_policy.0.plan.push(pass(
+            "intermediate",
+            RenderTargetId::SceneColor,
+            LoadOp::Clear,
+            DepthPolicy::Clear,
+            0..1,
+        ));
+        let unsupported = prepare_main_view(&unsupported_policy, &ctx).unwrap();
+        assert!(matches!(
+            unsupported.basic_main_passes(),
+            Err(FramePlanError::UnsupportedOperation {
+                pass_index: 2,
+                label: "intermediate",
+                ..
+            })
+        ));
+
+        policy.0.secondary_views.push(SecondaryViewRequest {
+            kind: SecondaryViewKind::ShadowCascades {
+                count: 1,
+                tile_size: 256,
+            },
+            purpose: ViewPurpose::Shadow,
+        });
+        assert!(matches!(
+            prepare_main_view(&policy, &ctx)
+                .unwrap()
+                .basic_main_passes(),
+            Err(FramePlanError::UnsupportedSecondaryView {
+                purpose: ViewPurpose::Shadow
+            })
+        ));
+
+        let empty_ctx = basic_capture_context(&[], &lighting);
+        let empty = prepare_main_view(&DefaultScenePreparer, &empty_ctx).unwrap();
+        let mut passes = empty.basic_main_passes().unwrap();
+        let clear = passes.next().unwrap();
+        assert_eq!(
+            (clear.load, clear.depth),
+            (LoadOp::Clear, DepthPolicy::Clear)
+        );
+        assert_eq!(clear.candidate_indices().len(), 0);
+        assert!(passes.next().is_none());
     }
 
     #[test]

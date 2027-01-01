@@ -2,12 +2,14 @@ use std::rc::Rc;
 
 use image::RgbaImage;
 
-use crate::rendering::MaterialDef;
+use crate::rendering::{MaterialDef, MaterialKey, MaterialParams, ProgramSpec};
 
 use super::{shader::VitaGLShader, texture::VitaGLTexture};
 
 pub struct VitaGLMaterial {
-    name: String,
+    key: MaterialKey,
+    params: MaterialParams,
+    program: ProgramSpec,
     shader: Rc<VitaGLShader>,
     textures: Vec<Rc<VitaGLTexture>>,
 }
@@ -32,7 +34,9 @@ impl VitaGLMaterial {
             .collect();
 
         Self {
-            name: def.debug_name().to_string(),
+            key: def.key(),
+            params: *def.params(),
+            program: def.program_spec(),
             shader,
             textures,
         }
@@ -44,6 +48,18 @@ impl VitaGLMaterial {
 
     pub fn textures(&self) -> &[Rc<VitaGLTexture>] {
         &self.textures
+    }
+
+    pub fn key(&self) -> MaterialKey {
+        self.key
+    }
+
+    pub fn params(&self) -> &MaterialParams {
+        &self.params
+    }
+
+    pub fn program_spec(&self) -> ProgramSpec {
+        self.program
     }
 }
 

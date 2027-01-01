@@ -946,7 +946,7 @@ fn load_clump(
     } else {
         None
     };
-    #[cfg(all(feature = "pal4", vulkan))]
+    #[cfg(feature = "pal4")]
     let field_clump = if hooks == DffHooks::Pal4Object && single_clump {
         let mut occupied = vec![false; chunk.frames.len()];
         let rigid_unique_frames = chunk.atomics.iter().all(|atomic| {
@@ -1256,7 +1256,7 @@ fn load_clump(
     });
     let mut helper_only =
         single_clump && config.hide_pal5_percent_helpers && !chunk.atomics.is_empty();
-    #[cfg(all(feature = "pal4", vulkan))]
+    #[cfg(feature = "pal4")]
     let mut has_field_draw = false;
     for (atomic_index, atomic) in chunk.atomics.iter().enumerate() {
         #[cfg(feature = "pal4")]
@@ -1476,7 +1476,7 @@ fn load_clump(
                 .map(|ordinals| ordinals[atomic_index])
         })
         .flatten();
-        #[cfg(all(feature = "pal4", vulkan))]
+        #[cfg(feature = "pal4")]
         let field_entity = field_clump.as_ref().map(|_| entity.clone());
         let captures = || {
             captures
@@ -1544,7 +1544,7 @@ fn load_clump(
                 capture.set(Some(draw.clone()));
             }
         }
-        #[cfg(all(feature = "pal4", vulkan))]
+        #[cfg(feature = "pal4")]
         if let Some((clump, ordinals)) = &field_clump
             && let Some(field_entity) = field_entity
             && field_entity
@@ -1562,7 +1562,7 @@ fn load_clump(
     if helper_only {
         parent.add_tag(PAL5_HIDDEN_HELPER_MODEL_TAG);
     }
-    #[cfg(all(feature = "pal4", vulkan))]
+    #[cfg(feature = "pal4")]
     if let Some((clump, _)) = field_clump
         && has_field_draw
     {
@@ -3223,6 +3223,9 @@ pub(crate) fn create_geometry_internal(
                 || v.material.program() == &crate::programs::PAL5_RIGID_NORMAL_LIT_PROGRAM;
             let colored = v.material.program() == &crate::programs::PAL4_EFFECT_PROGRAM
                 || v.material.program() == &crate::programs::PAL4_LIGHTMAP_PROGRAM;
+            #[cfg(vita)]
+            let colored =
+                colored || v.material.program() == &crate::programs::PAL4_BSP_DIFFUSE_VITA_PROGRAM;
             #[cfg(all(feature = "pal4", vulkan))]
             let colored = colored || v.material.program() == &crate::programs::PAL4_PROP_PRELIT_PROGRAM
                 || v.material.program() == &crate::programs::PAL4_ACTOR_LIT_PROGRAM;
@@ -3994,14 +3997,14 @@ fn load_pal4_bsp_material(
     let sampler = texture.map_or_else(SamplerDef::default, rw_sampler_def);
     // The fixed-function fallback still supplies vertex diffuse with no texture bound.
     let diffuse = texture
-        .and_then(|tex| load_pal4_bsp_texture(tex, "df", vfs, path, texture_resolver))
+        .and_then(|tex| load_pal4_bsp_texture(tex, "df", vfs, path, texture_resolver, true))
         .unwrap_or_else(|| {
             radiance::rendering::TextureStore::get_or_update("pal4-bsp:white", || {
                 Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])))
             })
         });
     #[cfg(vita)]
-    let program = &radiance::rendering::TEXTURED_NO_LIGHT_PROGRAM;
+    let program = &crate::programs::PAL4_BSP_DIFFUSE_VITA_PROGRAM;
     #[cfg(not(vita))]
     let program = &crate::programs::PAL4_EFFECT_PROGRAM;
     MaterialDef::builder(program)
@@ -4021,6 +4024,7 @@ fn load_pal4_bsp_texture(
     vfs: &MiniFs,
     path: &Path,
     resolver: &dyn TextureResolver,
+    straight_alpha: bool,
 ) -> Option<std::sync::Arc<radiance::rendering::TextureDef>> {
     let names = if texture.mask_name.is_empty() {
         texture.name.clone()
@@ -4033,7 +4037,7 @@ fn load_pal4_bsp_texture(
         vfs,
         path,
         resolver,
-        true,
+        straight_alpha,
     )
 }
 
@@ -4060,7 +4064,7 @@ fn load_pal4_texture(
     use radiance::rendering::{ResolvedTexture, TextureStore};
     let name = &texture.name;
     let mask_name = &texture.mask_name;
-    TextureStore::get_or_try_resolve(&request, straight_alpha && cfg!(not(vita)), || {
+    TextureStore::get_or_try_resolve(&request, straight_alpha, || {
         let bytes = resolver
             .resolve_texture(vfs, path, name)
             .with_context(|| format!("resolving PAL4 texture {name} for {path:?}"))?;
@@ -4117,7 +4121,14 @@ pub(crate) fn load_pal4_actor_replacement_texture(
         name,
         ..Default::default()
     };
-    load_pal4_texture(&texture, request, vfs, path, resolver, straight_alpha)
+    load_pal4_texture(
+        &texture,
+        request,
+        vfs,
+        path,
+        resolver,
+        straight_alpha && cfg!(not(vita)),
+    )
 }
 
 #[cfg(all(feature = "pal4", vulkan))]
@@ -4243,8 +4254,23 @@ fn load_lightmap_material_pair(
         ..Default::default()
     };
 
-    let baked = load_pal4_bsp_texture(lightmap, "lm", vfs, model_path, texture_resolver)?;
-    let diffuse = load_pal4_bsp_texture(diffuse, "df", vfs, model_path, texture_resolver)?;
+    let straight_alpha = cfg!(not(vita));
+    let baked = load_pal4_bsp_texture(
+        lightmap,
+        "lm",
+        vfs,
+        model_path,
+        texture_resolver,
+        straight_alpha,
+    )?;
+    let diffuse = load_pal4_bsp_texture(
+        diffuse,
+        "df",
+        vfs,
+        model_path,
+        texture_resolver,
+        straight_alpha,
+    )?;
     #[cfg(vita)]
     let program = &radiance::rendering::TEXTURED_LIGHTMAP_PROGRAM;
     #[cfg(not(vita))]
@@ -6169,17 +6195,32 @@ mod lightmap_cache_key_tests {
     }
 
     #[test]
-    #[cfg(not(vita))]
     fn pal4_bsp_fallback_keeps_diffuse_and_prelight_without_an_atlas() {
-        struct DiffuseOnly(Vec<u8>);
-        impl TextureResolver for DiffuseOnly {
+        struct DiffuseTextures {
+            opaque: Vec<u8>,
+            cutout: Vec<u8>,
+        }
+        impl TextureResolver for DiffuseTextures {
             fn resolve_texture(&self, _: &MiniFs, _: &Path, name: &str) -> Option<Vec<u8>> {
-                (name == "surface").then(|| self.0.clone())
+                match name {
+                    "surface" => Some(self.opaque.clone()),
+                    "cutout" => Some(self.cutout.clone()),
+                    _ => None,
+                }
             }
         }
 
         let vfs = MiniFs::new(false);
-        let resolver = DiffuseOnly(one_by_one_png());
+        let cutout =
+            image::RgbaImage::from_raw(2, 1, vec![120, 180, 240, 0, 120, 180, 240, 255]).unwrap();
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(cutout)
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
+        let resolver = DiffuseTextures {
+            opaque: one_by_one_png(),
+            cutout: encoded.into_inner(),
+        };
         let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
         let vertices = vec![
             Vec3f {
@@ -6190,7 +6231,7 @@ mod lightmap_cache_key_tests {
             3
         ];
         let uvs = vec![vec![TexCoord { u: 0., v: 0. }; 3]; 2];
-        let colors = [u32::from_le_bytes([25, 50, 75, 255]); 3];
+        let colors = [u32::from_le_bytes([25, 50, 75, 199]); 3];
         let triangles = [Triangle {
             index: [0, 1, 2],
             material: 0,
@@ -6203,16 +6244,36 @@ mod lightmap_cache_key_tests {
             saturation: [1.0; 3],
             brightness: 0.0,
         };
-        for (material, mode, has_diffuse) in [
-            (texture_pair.clone(), lightmapped, true),
-            (texture_pair, BspMaterialMode::Diffuse, true),
+        for (material, mode, diffuse, blend) in [
+            (
+                texture_pair.clone(),
+                lightmapped,
+                Some("surface"),
+                BlendMode::Opaque,
+            ),
+            (
+                texture_pair,
+                BspMaterialMode::Diffuse,
+                Some("surface"),
+                BlendMode::Opaque,
+            ),
+            (
+                RwMaterial {
+                    color: u32::MAX,
+                    ..make_material("cutout", "missing-atlas")
+                },
+                lightmapped,
+                Some("cutout"),
+                BlendMode::AlphaTest,
+            ),
             (
                 RwMaterial {
                     color: u32::MAX,
                     ..Default::default()
                 },
                 lightmapped,
-                false,
+                None,
+                BlendMode::Opaque,
             ),
         ] {
             let entity = CoreEntity::create("BSP prelight fallback".into(), true);
@@ -6223,7 +6284,7 @@ mod lightmap_cache_key_tests {
                 None,
                 Some((&colors, fileformats::rwbs::FormatFlag::PRELIT)),
                 &triangles,
-                if has_diffuse { &uvs } else { &[] },
+                if diffuse.is_some() { &uvs } else { &[] },
                 &[material],
                 None,
                 &vfs,
@@ -6247,15 +6308,26 @@ mod lightmap_cache_key_tests {
             let meshes = component.inner::<StaticMeshComponent>().get_geometries();
             let mesh = &meshes[0];
             assert!(mesh.vertices.tex_coord(0).is_some());
-            assert_eq!(
-                mesh.material.program(),
-                &crate::programs::PAL4_EFFECT_PROGRAM
-            );
-            assert_eq!(mesh.material.blend(), BlendMode::Opaque);
+            #[cfg(vita)]
+            let program = &crate::programs::PAL4_BSP_DIFFUSE_VITA_PROGRAM;
+            #[cfg(not(vita))]
+            let program = &crate::programs::PAL4_EFFECT_PROGRAM;
+            assert_eq!(mesh.material.program(), program);
+            assert_eq!(mesh.material.blend(), blend);
             let [texture] = mesh.material.textures() else {
                 panic!("expected a single diffuse binding");
             };
-            assert_eq!(texture.name().ends_with("surface"), has_diffuse);
+            assert!(texture.name().ends_with(diffuse.unwrap_or("white")));
+            if blend == BlendMode::AlphaTest {
+                assert_eq!(
+                    mesh.material.depth(),
+                    radiance::rendering::DepthMode::TestWrite
+                );
+                assert_eq!(mesh.material.params().alpha_ref, 0.5);
+                texture.with_image(|image| {
+                    assert_eq!(image.unwrap().get_pixel(0, 0).0, [120, 180, 240, 0]);
+                });
+            }
             let offset = mesh
                 .vertices
                 .layout()
@@ -6263,7 +6335,7 @@ mod lightmap_cache_key_tests {
                 .unwrap();
             assert_eq!(
                 mesh.vertices.data()[offset..offset + 4],
-                0xff19_324b_u32.to_ne_bytes()
+                0xc719_324b_u32.to_ne_bytes()
             );
         }
     }

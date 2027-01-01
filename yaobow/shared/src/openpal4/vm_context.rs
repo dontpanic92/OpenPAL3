@@ -1846,7 +1846,6 @@ impl Pal4VmContext {
         // `swap_pal4_scene` -> `set_leader`.
         let entity = self.scene.borrow().get_player(player);
         entity.transform().borrow_mut().set_position(pos);
-        #[cfg(vulkan)]
         super::field_order::mark_holder_write(&entity);
     }
 
@@ -1863,7 +1862,6 @@ impl Pal4VmContext {
             let mut transform = transform.borrow_mut();
             if controller.is_some() {
                 transform.set_position(pos);
-                #[cfg(vulkan)]
                 super::field_order::mark_holder_write(&entity);
             }
             transform.position()
@@ -2703,7 +2701,6 @@ impl Pal4VmContext {
         }
         if actor_animation_controller(&entity).is_some() {
             publish_script_absolute_yaw(&mut entity.transform().borrow_mut(), yaw);
-            #[cfg(vulkan)]
             super::field_order::mark_holder_write(&entity);
         }
         if let Some(flight) = self.npc_flights.remove(name) {
@@ -3876,7 +3873,6 @@ impl Pal4VmContext {
         self.restore_object_quakes();
         self.restore_item_callback_visibility();
         self.restore_traversal_controllers();
-        #[cfg(vulkan)]
         self.scene.borrow().finish_cold_field_clumps();
         self.scene.borrow().refresh_authored_minimap_icons();
         // Retail `BGMManager` (`pal4_dump.exe` `0x513a80`) evaluates
@@ -5003,7 +4999,6 @@ fn set_script_player_angle(
     }
     if actor_animation_controller(entity).is_some() {
         publish_script_absolute_yaw(&mut entity.transform().borrow_mut(), yaw);
-        #[cfg(vulkan)]
         super::field_order::mark_holder_write(entity);
     }
 
@@ -5026,7 +5021,6 @@ fn set_script_npc_position(
     };
     if let Some(controller) = actor_animation_controller(&entity) {
         entity.transform().borrow_mut().set_position(position);
-        #[cfg(vulkan)]
         super::field_order::mark_holder_write(&entity);
         if let Err(error) = controller
             .inner::<Pal4ActorAnimationController>()
@@ -5163,7 +5157,6 @@ impl CurrentPlayerMovement {
     fn tick(&mut self, delta_sec: f32) -> bool {
         let position = self.position.advance(delta_sec);
         self.actor.transform().borrow_mut().set_position(&position);
-        #[cfg(vulkan)]
         super::field_order::mark_holder_write(&self.actor);
         !self.position.done.get()
     }
@@ -5227,7 +5220,6 @@ impl NpcFlight {
             .borrow_mut()
             .clear_rotation()
             .rotate_axis_angle_local(&Vec3::UP, direction_yaw(offset, length).to_radians());
-        #[cfg(vulkan)]
         super::field_order::mark_holder_write(&entity);
         Some(Self {
             entity,
@@ -5243,7 +5235,6 @@ impl NpcFlight {
         }
         let position = self.position.advance(delta_sec);
         self.entity.transform().borrow_mut().set_position(&position);
-        #[cfg(vulkan)]
         super::field_order::mark_holder_write(&self.entity);
         !self.position.done.get()
     }

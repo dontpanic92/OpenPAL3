@@ -1,4 +1,5 @@
 use std::rc::Rc;
+use std::time::Instant;
 
 use crosscom::ComRc;
 use imgui_rs_vitagl_renderer::ImguiRenderer;
@@ -7,16 +8,38 @@ use vitagl_sys::*;
 use crate::{
     comdef::IScene,
     imgui::ImguiFrame,
-    math::Mat44,
-    rendering::{ComponentFactory, RenderingEngine},
-    scene::{IEntityExt, ISceneExt, Viewport},
+    math::{Mat44, Rect, Vec3},
+    rendering::{
+        BackendCapabilities, BlendMode, ComponentFactory, CullMode, DefaultScenePreparer,
+        DepthMode, DepthPolicy, FrameClocks, LoadOp, RenderCandidate, RenderingEngine,
+        ScenePrepareContext, VertexComponents, ViewPurpose,
+        scene_preparer::{PrimaryViewTraversal, basic_main_order, prepare_main_view},
+    },
+    scene::{CoreScene, IEntityExt, ISceneExt, SceneLighting, Viewport},
 };
 
-use super::{factory::VitaGLComponentFactory, render_object::VitaGLRenderObject};
+use super::{
+    factory::VitaGLComponentFactory, render_object::VitaGLRenderObject, shader::ATTRIBUTES,
+};
+
+const WIDTH: i32 = 960;
+const HEIGHT: i32 = 544;
+
+struct VitaDraw {
+    candidate: RenderCandidate,
+    object: Rc<VitaGLRenderObject>,
+    model: Mat44,
+}
 
 pub struct VitaGLRenderingEngine {
     factory: Rc<VitaGLComponentFactory>,
     imgui: ImguiRenderer,
+    started: Instant,
+    draws: Vec<VitaDraw>,
+    candidates: Vec<RenderCandidate>,
+    reported_baseline: bool,
+    reported_unknown_transparency: bool,
+    last_view_error: Option<String>,
 }
 
 impl VitaGLRenderingEngine {
@@ -34,139 +57,405 @@ impl VitaGLRenderingEngine {
         Self {
             factory: Rc::new(VitaGLComponentFactory::new()),
             imgui: ImguiRenderer::new(),
+            started: Instant::now(),
+            draws: Vec::new(),
+            candidates: Vec::new(),
+            reported_baseline: false,
+            reported_unknown_transparency: false,
+            last_view_error: None,
+        }
+    }
+
+    fn render_main(
+        &mut self,
+        scene: Option<&ComRc<IScene>>,
+        viewport: Viewport,
+    ) -> anyhow::Result<()> {
+        self.draws.clear();
+        self.candidates.clear();
+        let rect = match viewport {
+            Viewport::FullExtent(_) => Rect::new(0., 0., WIDTH as f32, HEIGHT as f32),
+            Viewport::CustomViewport(rect) => rect,
+        };
+        if !(rect.width >= 1.0
+            && rect.height >= 1.0
+            && rect.x.is_finite()
+            && rect.y.is_finite()
+            && rect.width.is_finite()
+            && rect.height.is_finite())
+        {
+            clear_attachments(LoadOp::Clear, DepthPolicy::Clear);
+            return Ok(());
+        }
+        let width = rect.width as i32;
+        let height = rect.height as i32;
+        let core = scene.map(|scene| scene.inner::<CoreScene>());
+        let camera = core.map(CoreScene::camera);
+        let scene_preparer = core.map(CoreScene::scene_preparer);
+        let preparer = match scene_preparer.as_deref() {
+            Some(preparer) if preparer.supports_basic_main_view() => preparer,
+            Some(_) => {
+                if !self.reported_baseline {
+                    log::error!(
+                        "VitaGL is using baseline scene order without advanced traversal policy"
+                    );
+                    self.reported_baseline = true;
+                }
+                &DefaultScenePreparer
+            }
+            None => &DefaultScenePreparer,
+        };
+        if let (Some(scene), Some(camera)) = (scene, camera.as_deref()) {
+            let frustum = camera.frustum();
+            let traversal = PrimaryViewTraversal::begin(Some(preparer), camera, &frustum, true);
+            let eye = camera.transform().position();
+            for (entity_index, entity) in scene.visible_entities().iter().enumerate() {
+                let Some(component) = entity.get_rendering_component() else {
+                    continue;
+                };
+                let mut model = *entity.world_transform().matrix();
+                if traversal.visit(entity_index, entity, &mut model) == Some(false) {
+                    continue;
+                }
+                for (object_index, object) in component.vitagl_render_objects().iter().enumerate() {
+                    if object.index_count() == 0 {
+                        continue;
+                    }
+                    let material = object.material();
+                    let key = material.key();
+                    let world_bounds = object.world_bounds(&model);
+                    let camera_distance_sq = world_bounds.map_or(f32::NAN, |b| {
+                        Vec3::sub(&Vec3::new(b.center[0], b.center[1], b.center[2]), &eye).norm2()
+                    });
+                    if !self.reported_unknown_transparency
+                        && !matches!(key.blend, BlendMode::Opaque | BlendMode::AlphaTest)
+                        && !camera_distance_sq.is_finite()
+                    {
+                        log::error!(
+                            "VitaGL keeps transparent draws without bounds in traversal order after distance-sorted draws"
+                        );
+                        self.reported_unknown_transparency = true;
+                    }
+                    self.draws.push(VitaDraw {
+                        candidate: RenderCandidate {
+                            candidate_index: 0,
+                            entity_index,
+                            object_index,
+                            program: key.program,
+                            surface_role: material.program_spec().surface_role(),
+                            blend: key.blend,
+                            depth: key.depth,
+                            cull: key.cull,
+                            casts_shadow: material.params().casts_shadow,
+                            world_bounds,
+                            camera_distance_sq,
+                        },
+                        object: object.clone(),
+                        model,
+                    });
+                }
+            }
+        }
+        self.draws
+            .sort_unstable_by(|a, b| basic_main_order(&a.candidate, &b.candidate));
+        self.candidates
+            .extend(
+                self.draws
+                    .iter()
+                    .enumerate()
+                    .map(|(index, draw)| RenderCandidate {
+                        candidate_index: index,
+                        ..draw.candidate
+                    }),
+            );
+        let opaque_count = self
+            .candidates
+            .iter()
+            .take_while(|c| c.blend == BlendMode::Opaque)
+            .count();
+        let cutout_count = self.candidates[opaque_count..]
+            .iter()
+            .take_while(|c| c.blend == BlendMode::AlphaTest)
+            .count();
+
+        let elapsed = core
+            .and_then(CoreScene::capture_elapsed)
+            .unwrap_or_else(|| self.started.elapsed());
+        let default_lighting = SceneLighting::default();
+        let lighting = core.map(CoreScene::lighting);
+        let ctx = ScenePrepareContext {
+            view_purpose: ViewPurpose::Main,
+            camera: camera.as_deref(),
+            viewport_extent: (width as u32, height as u32),
+            clocks: FrameClocks {
+                elapsed_seconds: elapsed.as_secs_f32(),
+                elapsed_ms: elapsed.as_millis() as u64,
+                water_time: core.and_then(CoreScene::water_time),
+            },
+            capabilities: BackendCapabilities::BASIC_OFFSCREEN,
+            candidates: &self.candidates,
+            lighting: lighting.as_deref().unwrap_or(&default_lighting),
+            opaque_count,
+            cutout_count,
+            transparent_count: self.candidates.len() - opaque_count - cutout_count,
+            shadow_cascade_counts: &[],
+            reflection_sky_count: 0,
+            reflection_opaque_count: 0,
+            reflection_cutout_count: 0,
+            reflection_sun_count: 0,
+            reflection_only_count: 0,
+            reflection_deferred_skin_count: 0,
+            primary_water: None,
+            has_water_refraction: false,
+            custom_fullscreen_effect: None,
+            color_visibility_probe: None,
+            shadow_tile_size: None,
+        };
+        let selected = prepare_main_view(preparer, &ctx)?;
+        let passes = selected.basic_main_passes()?;
+        for pass in passes.clone() {
+            for index in pass.candidate_indices() {
+                let draw = &self.draws[index];
+                let missing = draw.object.missing_attributes();
+                anyhow::ensure!(
+                    missing.is_empty(),
+                    "pass {:?}: program {:?} is missing vertex attributes {missing:?}",
+                    pass.label,
+                    draw.candidate.program,
+                );
+            }
+        }
+        let (view, proj) = camera.as_ref().map_or_else(
+            || (Mat44::new_identity(), Mat44::new_identity()),
+            |camera| {
+                (
+                    Mat44::inversed(camera.transform().matrix()),
+                    *camera.projection_matrix(),
+                )
+            },
+        );
+        unsafe {
+            glViewport(
+                rect.x as i32,
+                (HEIGHT as f32 - rect.y - rect.height) as i32,
+                width,
+                height,
+            );
+            glDisable(GL_SCISSOR_TEST);
+        }
+        for pass in passes {
+            clear_attachments(pass.load, pass.depth);
+            for index in pass.candidate_indices() {
+                draw_object(&self.draws[index], &view, &proj);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn clear_attachments(load: LoadOp, depth: DepthPolicy) {
+    let mut mask = 0;
+    unsafe {
+        if load == LoadOp::Clear {
+            glColorMask(GL_TRUE as u8, GL_TRUE as u8, GL_TRUE as u8, GL_TRUE as u8);
+            mask |= GL_COLOR_BUFFER_BIT;
+        }
+        if depth == DepthPolicy::Clear {
+            glDepthMask(GL_TRUE as u8);
+            mask |= GL_DEPTH_BUFFER_BIT;
+        }
+        if mask != 0 {
+            glDisable(GL_SCISSOR_TEST);
+            glClear(mask);
         }
     }
 }
 
-impl RenderingEngine for VitaGLRenderingEngine {
-    fn render(&mut self, scene: Option<ComRc<IScene>>, viewport: Viewport, ui_frame: ImguiFrame) {
-        unsafe {
-            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+fn draw_object(draw: &VitaDraw, view: &Mat44, proj: &Mat44) {
+    let object = &draw.object;
+    let material = object.material();
+    let shader = material.shader();
+    let key = material.key();
+    unsafe {
+        match key.cull {
+            CullMode::None => glDisable(GL_CULL_FACE),
+            CullMode::Front | CullMode::Back => {
+                glEnable(GL_CULL_FACE);
+                glCullFace(if key.cull == CullMode::Front {
+                    GL_FRONT
+                } else {
+                    GL_BACK
+                });
+            }
+        }
+        if key.depth == DepthMode::Disabled {
+            glDisable(GL_DEPTH_TEST);
+        } else {
             glEnable(GL_DEPTH_TEST);
-            glDepthFunc(GL_LESS);
+            glDepthFunc(match key.depth {
+                DepthMode::Skybox
+                | DepthMode::TestOnlyLessEqual
+                | DepthMode::TestWriteLessEqual => GL_LEQUAL,
+                _ => GL_LESS,
+            });
         }
+        glDepthMask(u8::from(matches!(
+            key.depth,
+            DepthMode::TestWrite | DepthMode::TestWriteLessEqual
+        )));
+        glDepthRangef(
+            if key.depth == DepthMode::Skybox {
+                1.0
+            } else {
+                0.0
+            },
+            1.0,
+        );
 
-        if let Some(scene) = scene {
-            let (view, proj) = {
-                let camera = scene.camera();
-                let view = Mat44::inversed(camera.transform().matrix());
-                let proj = *camera.projection_matrix();
-                (view, proj)
-            };
-
-            let rc: Vec<_> = scene
-                .visible_entities()
-                .iter()
-                .filter_map(|e| {
-                    e.get_rendering_component()
-                        .and_then(|c| Some((c, e.world_transform().matrix().clone())))
-                })
-                .collect();
-            let r_objects: Vec<std::rc::Rc<VitaGLRenderObject>> = rc
-                .iter()
-                .flat_map(|(c, m)| {
-                    let m = m.clone();
-                    c.vitagl_render_objects().iter().map(move |vro| {
-                        vro.set_model_matrix(m.clone());
-                        vro.clone()
-                    })
-                })
-                .collect();
-
-            let mut objects_by_material = vec![];
-            for obj in &r_objects {
-                objects_by_material.push((obj.material(), vec![obj.clone()]));
-            }
-            for (material, objects) in objects_by_material {
-                unsafe {
-                    glUseProgram(material.shader().program());
-                    glUniformMatrix4fv(
-                        material.shader().uniform_view_matrix(),
-                        1,
-                        GL_FALSE as u8,
-                        view.floats().as_ptr() as *const _,
-                    );
-                    glUniformMatrix4fv(
-                        material.shader().uniform_projection_matrix(),
-                        1,
-                        GL_FALSE as u8,
-                        proj.floats().as_ptr() as *const _,
-                    );
-
-                    let textures = material.textures();
-                    if textures.len() > 0 {
-                        glActiveTexture(GL_TEXTURE0);
-                        glBindTexture(GL_TEXTURE_2D, textures[0].texture_id());
-                    }
-
-                    if textures.len() > 1 {
-                        glActiveTexture(GL_TEXTURE1);
-                        glBindTexture(GL_TEXTURE_2D, textures[1].texture_id());
-                    }
-
-                    for obj in objects {
-                        glUniformMatrix4fv(
-                            material.shader().uniform_model_matrix(),
-                            1,
-                            GL_FALSE as u8,
-                            obj.model_matrix().floats().as_ptr() as *const _,
-                        );
-
-                        glEnableVertexAttribArray(0);
-                        glBindBuffer(GL_ARRAY_BUFFER, obj.vertex_buffer());
-                        glVertexAttribPointer(
-                            0,
-                            3,
-                            GL_FLOAT,
-                            GL_FALSE as u8,
-                            obj.stride(),
-                            obj.vertex_offset() as *const _,
-                        );
-
-                        glEnableVertexAttribArray(1);
-                        glBindBuffer(GL_ARRAY_BUFFER, obj.vertex_buffer());
-                        glVertexAttribPointer(
-                            1,
-                            2,
-                            GL_FLOAT,
-                            GL_FALSE as u8,
-                            obj.stride(),
-                            obj.tex_coord_offset() as *const _,
-                        );
-
-                        if textures.len() > 1 {
-                            glEnableVertexAttribArray(2);
-                            glBindBuffer(GL_ARRAY_BUFFER, obj.vertex_buffer());
-                            glVertexAttribPointer(
-                                2,
-                                2,
-                                GL_FLOAT,
-                                GL_FALSE as u8,
-                                obj.stride(),
-                                obj.tex_coord2_offset() as *const _,
-                            );
-                        }
-
-                        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, obj.index_buffer());
-                        glDrawElements(
-                            GL_TRIANGLES,
-                            obj.index_count(),
-                            GL_UNSIGNED_INT,
-                            std::ptr::null(),
-                        );
-                    }
+        if key.blend == BlendMode::Opaque
+            || (key.blend == BlendMode::AlphaTest
+                && material.program_spec().alpha_test_disables_blend())
+        {
+            glDisable(GL_BLEND);
+        } else {
+            glEnable(GL_BLEND);
+            glBlendEquation(GL_FUNC_ADD);
+            let factors = match key.blend {
+                BlendMode::Opaque => unreachable!(),
+                BlendMode::AlphaTest | BlendMode::AlphaBlend => (
+                    GL_SRC_ALPHA,
+                    GL_ONE_MINUS_SRC_ALPHA,
+                    GL_ONE,
+                    GL_ONE_MINUS_SRC_ALPHA,
+                ),
+                BlendMode::Additive => (GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE),
+                BlendMode::Multiply => (GL_DST_COLOR, GL_ZERO, GL_ZERO, GL_ONE),
+                BlendMode::MultiplyInverseSourceColor => {
+                    (GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ZERO, GL_ONE)
                 }
-            }
+                BlendMode::Screen => (
+                    GL_ONE,
+                    GL_ONE_MINUS_SRC_COLOR,
+                    GL_ONE,
+                    GL_ONE_MINUS_SRC_ALPHA,
+                ),
+                BlendMode::InverseAlphaBlend => (
+                    GL_ONE_MINUS_SRC_ALPHA,
+                    GL_SRC_ALPHA,
+                    GL_ONE_MINUS_SRC_ALPHA,
+                    GL_SRC_ALPHA,
+                ),
+                BlendMode::SourceDestinationAlpha => {
+                    (GL_SRC_ALPHA, GL_DST_ALPHA, GL_SRC_ALPHA, GL_DST_ALPHA)
+                }
+                BlendMode::AlphaScreen => (
+                    GL_SRC_ALPHA,
+                    GL_ONE_MINUS_SRC_COLOR,
+                    GL_SRC_ALPHA,
+                    GL_ONE_MINUS_SRC_ALPHA,
+                ),
+                BlendMode::ColorScreen => (
+                    GL_SRC_COLOR,
+                    GL_ONE_MINUS_SRC_COLOR,
+                    GL_SRC_ALPHA,
+                    GL_ONE_MINUS_SRC_ALPHA,
+                ),
+            };
+            glBlendFuncSeparate(factors.0, factors.1, factors.2, factors.3);
         }
 
+        glUseProgram(shader.program());
+        for (uniform, matrix) in [
+            (shader.uniform_view_matrix(), view),
+            (shader.uniform_projection_matrix(), proj),
+            (shader.uniform_model_matrix(), &draw.model),
+        ] {
+            if uniform >= 0 {
+                glUniformMatrix4fv(
+                    uniform,
+                    1,
+                    GL_FALSE as u8,
+                    matrix.floats().as_ptr() as *const _,
+                );
+            }
+        }
+        if shader.uniform_alpha_ref() >= 0 {
+            glUniform1f(
+                shader.uniform_alpha_ref(),
+                if key.blend == BlendMode::AlphaTest {
+                    material.params().alpha_ref
+                } else {
+                    -1.0
+                },
+            );
+        }
+        for unit in 0..2 {
+            glActiveTexture(GL_TEXTURE0 + unit as u32);
+            glBindTexture(
+                GL_TEXTURE_2D,
+                material.textures().get(unit).map_or(0, |t| t.texture_id()),
+            );
+        }
+        glActiveTexture(GL_TEXTURE0);
+
+        glBindBuffer(GL_ARRAY_BUFFER, object.vertex_buffer());
+        for (slot, (component, _, size)) in ATTRIBUTES.iter().enumerate() {
+            let slot = slot as u32;
+            if !shader.components().contains(*component) {
+                glDisableVertexAttribArray(slot);
+            } else {
+                let offset = object
+                    .attribute_offset(*component)
+                    .expect("vertex attributes preflighted for this view");
+                let color = *component == VertexComponents::DIFFUSE_ARGB;
+                glEnableVertexAttribArray(slot);
+                glVertexAttribPointer(
+                    slot,
+                    *size,
+                    if color { GL_UNSIGNED_BYTE } else { GL_FLOAT },
+                    u8::from(color),
+                    object.stride(),
+                    offset as *const _,
+                );
+            }
+        }
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, object.index_buffer());
+        glDrawElements(
+            GL_TRIANGLES,
+            object.index_count(),
+            GL_UNSIGNED_INT,
+            std::ptr::null(),
+        );
+    }
+}
+
+impl RenderingEngine for VitaGLRenderingEngine {
+    fn render(&mut self, scene: Option<ComRc<IScene>>, viewport: Viewport, _ui_frame: ImguiFrame) {
+        match self.render_main(scene.as_ref(), viewport) {
+            Ok(()) => self.last_view_error = None,
+            Err(error) => {
+                let error = error.to_string();
+                if self.last_view_error.as_ref() != Some(&error) {
+                    log::error!("VitaGL skipped the main view: {error}");
+                    self.last_view_error = Some(error);
+                }
+                clear_attachments(LoadOp::Clear, DepthPolicy::Clear);
+            }
+        }
+        self.draws.clear();
         unsafe {
+            glDepthRangef(0.0, 1.0);
+            glViewport(0, 0, WIDTH, HEIGHT);
+            for slot in 0..ATTRIBUTES.len() as u32 {
+                glDisableVertexAttribArray(slot);
+            }
             self.imgui.render();
             vglSwapBuffers(GL_FALSE as u8);
         }
     }
 
     fn view_extent(&self) -> (u32, u32) {
-        (960, 544)
+        (WIDTH as u32, HEIGHT as u32)
     }
 
     fn component_factory(&self) -> Rc<dyn ComponentFactory> {

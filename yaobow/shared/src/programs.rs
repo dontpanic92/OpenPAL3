@@ -42,6 +42,16 @@ pub static PAL4_EFFECT_PROGRAM: ProgramDesc = ProgramDesc {
     vitagl: VitaGlProgramArtifacts::Unsupported,
 };
 
+#[cfg(all(feature = "renderware", vita))]
+pub(crate) static PAL4_BSP_DIFFUSE_VITA_PROGRAM: ProgramDesc = ProgramDesc {
+    id: "openpal4.bsp_diffuse_vita",
+    vitagl: VitaGlProgramArtifacts::Cg {
+        vert: include_bytes!("../shaders/openpal4/pal4_bsp_diffuse.vita.vert"),
+        frag: include_bytes!("../shaders/openpal4/pal4_bsp_diffuse.vita.frag"),
+    },
+    ..PAL4_EFFECT_PROGRAM
+};
+
 #[cfg(all(feature = "pal4", vulkan))]
 pub static PAL4_PROP_AMBIENT_PROGRAM: ProgramDesc = ProgramDesc {
     id: "openpal4.prop_ambient",

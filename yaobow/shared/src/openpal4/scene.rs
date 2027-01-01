@@ -763,7 +763,6 @@ struct FieldWeapon {
 struct GobHand {
     prop: Option<ComRc<IEntity>>,
     socket: Option<ComRc<IEntity>>,
-    #[cfg(vulkan)]
     ordered: Option<super::field_order::OrderedHeldClump>,
 }
 
@@ -1302,11 +1301,9 @@ impl Pal4Scene {
                     let component = component
                         .as_ref()
                         .map(|component| component.inner::<Pal4ObjectComponent>());
-                    #[cfg(vulkan)]
                     let ordered = component.is_some_and(|component| {
                         component.obstacle.is_some() && component.uses_field_clump_order()
                     });
-                    #[cfg(vulkan)]
                     if ordered {
                         super::field_order::FieldClump::set_registered(
                             self.scene.inner::<CoreScene>(),
@@ -1325,7 +1322,6 @@ impl Pal4Scene {
                             let mut motion = projectile_motion.borrow_mut();
                             projectile.set_visible(motion.self_visible);
                             motion.relaunch(&projectile, random);
-                            #[cfg(vulkan)]
                             if ordered {
                                 super::field_order::FieldClump::set_registered(
                                     self.scene.inner::<CoreScene>(),
@@ -1416,7 +1412,6 @@ impl Pal4Scene {
             actor_controller_factory,
             [false; 3],
         )?;
-        #[cfg(vulkan)]
         scene.finish_cold_field_clumps();
         scene.start_initial_field_effects();
         Ok(scene)
@@ -2486,7 +2481,6 @@ impl Pal4SceneLoader {
                     let component =
                         Pal4ObjectComponent::create(entry.clone(), object_type, initial_matrix);
                     let object = component.inner::<Pal4ObjectComponent>();
-                    #[cfg(vulkan)]
                     if object.uses_field_clump_order() {
                         super::field_order::FieldClump::stage_cold(
                             scene.inner::<CoreScene>(),
@@ -3384,7 +3378,6 @@ impl Pal4Scene {
                 prop.transform().borrow_mut().set_matrix(*mount.matrix());
                 self.scene.inner::<CoreScene>().unlink_root(prop);
                 socket.attach(prop.clone());
-                #[cfg(vulkan)]
                 super::field_order::FieldClump::set_mounted(prop.inner::<CoreEntity>(), true);
                 prop.set_visible(true);
                 prop.update_world_transform(&socket.world_transform());
@@ -3397,7 +3390,6 @@ impl Pal4Scene {
         } else {
             socket
         };
-        #[cfg(vulkan)]
         let ordered = prop
             .as_ref()
             .filter(|prop| {
@@ -3426,7 +3418,6 @@ impl Pal4Scene {
             GobHand {
                 prop,
                 socket: mounted,
-                #[cfg(vulkan)]
                 ordered,
             },
         );
@@ -3457,7 +3448,6 @@ impl Pal4Scene {
         if let Some(prop) = hand.prop {
             if let Some(socket) = hand.socket {
                 socket.inner::<CoreEntity>().detach_first(&prop.name());
-                #[cfg(vulkan)]
                 super::field_order::FieldClump::set_mounted(prop.inner::<CoreEntity>(), false);
                 // Keep the named object available to Hide/Show and Reset without restoring its pose.
                 self.scene.add_entity(prop.clone());
@@ -5530,7 +5520,6 @@ impl Pal4Scene {
         self.scene.find_entities_by_tag(TAG_OBJECT)
     }
 
-    #[cfg(vulkan)]
     pub(super) fn finish_cold_field_clumps(&self) {
         use super::field_order::FieldClump;
         use std::collections::{BTreeMap, btree_map::Entry};
@@ -5593,6 +5582,17 @@ impl Pal4Scene {
             platforms::update_entity_camera_clip_distance(entity, distance);
         }
         false
+    }
+
+    #[cfg(not(vulkan))]
+    fn sync_ordered_float_clip(
+        &self,
+        _: &ComRc<IEntity>,
+        _: &Pal4ObjectComponent,
+        _: bool,
+    ) -> bool {
+        // Field ordering does not require the optional shared-color clip pass.
+        true
     }
 
     pub(crate) fn object_active(&self, name: &str) -> bool {
@@ -5723,7 +5723,6 @@ impl Pal4Scene {
             }
             entity.set_visible(visible);
             entity.set_enabled(enable);
-            #[cfg(vulkan)]
             if component.uses_field_clump_order()
                 && (super::field_order::FieldClump::cold_pending(entity.inner::<CoreEntity>())
                     || self.sync_ordered_float_clip(&entity, component, visible))
@@ -5787,7 +5786,6 @@ impl Pal4Scene {
             .transform()
             .borrow_mut()
             .set_position(&Vec3::new(x, y, z));
-        #[cfg(vulkan)]
         super::field_order::FieldClump::mark_transform_write(entity.inner::<CoreEntity>());
         true
     }
@@ -5818,7 +5816,6 @@ impl Pal4Scene {
         t.rotate_axis_angle_local(&Vec3::UP, rot_deg.to_radians());
         t.set_position(&Vec3::new(x, y, z));
         drop(t);
-        #[cfg(vulkan)]
         super::field_order::FieldClump::mark_transform_write(entity.inner::<CoreEntity>());
         true
     }

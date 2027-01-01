@@ -1366,7 +1366,6 @@ impl AssetLoader {
             true,
         )?;
         let scene = result.0.inner::<CoreScene>();
-        #[cfg(vulkan)]
         super::field_order::install(scene);
         let mut lighting = scene.lighting().clone();
         lighting.ambient = [1.0; 3];

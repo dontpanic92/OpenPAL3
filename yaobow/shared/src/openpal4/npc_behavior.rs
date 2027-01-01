@@ -344,7 +344,6 @@ pub(super) fn publish_pose(entity: &ComRc<IEntity>, position: Vec3, heading: Vec
         .borrow_mut()
         .set_position(&position)
         .look_at(&facing);
-    #[cfg(vulkan)]
     super::field_order::mark_holder_write(entity);
 }
 

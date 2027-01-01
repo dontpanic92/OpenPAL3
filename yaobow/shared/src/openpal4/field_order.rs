@@ -83,6 +83,7 @@ impl FieldClump {
             .is_some_and(|clump| clump.cold_pending.get())
     }
 
+    #[cfg(vulkan)]
     pub(super) fn release_order(entity: &CoreEntity) {
         if let Some(clump) = entity.user_data::<Self>() {
             clump.cold_pending.set(false);
@@ -270,6 +271,10 @@ pub(super) fn install(scene: &CoreScene) {
 }
 
 impl ScenePreparer for FieldOrderPreparer {
+    fn supports_basic_main_view(&self) -> bool {
+        true
+    }
+
     fn begin_view_culling(&self, camera: &Camera, frustum: &Frustum) {
         let (eye, min, max) = BspView::compute_bounds(camera);
         let ranks = BspView::from_bounds(&self.tree, frustum, eye, min, max)
@@ -406,6 +411,7 @@ mod tests {
         SurfaceRole,
     };
 
+    #[cfg(vulkan)]
     #[test]
     #[ignore = "requires Vulkan"]
     fn overlapping_gob_pixels_follow_same_pose_resync_without_duplicate_draws() {
@@ -442,6 +448,7 @@ mod tests {
             right: leaf(1, 0.0, 1.0),
         });
         install(core);
+        assert!(core.scene_preparer().supports_basic_main_view());
 
         let [red, blue] = [
             ("red field tie", [255, 0, 0, 128]),

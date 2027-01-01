@@ -18,7 +18,6 @@
 //! [`Pal4Scene`]: super::scene::Pal4Scene
 
 use crosscom::ComRc;
-#[cfg(vulkan)]
 use fileformats::pal4::gob::GobParameterBlock;
 use fileformats::pal4::gob::{GobEntry, GobFixedProperty, GobObjectType, GobProperty};
 use radiance::math::Mat44;
@@ -203,7 +202,6 @@ impl Pal4ObjectComponent {
             && Self::numeric_property(&self.entry, GobFixedProperty::CLIP).unwrap_or(1) != 0
     }
 
-    #[cfg(vulkan)]
     pub(super) fn uses_field_clump_order(&self) -> bool {
         match self.object_type {
             GobObjectType::GENERIC | GobObjectType::GET_ITEM => true,

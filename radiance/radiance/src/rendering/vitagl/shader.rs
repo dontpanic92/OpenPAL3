@@ -10,7 +10,18 @@ pub struct VitaGLShader {
     uniform_model_matrix: i32,
     uniform_view_matrix: i32,
     uniform_projection_matrix: i32,
+    uniform_alpha_ref: i32,
+    components: VertexComponents,
 }
+
+pub(super) const ATTRIBUTES: [(VertexComponents, &std::ffi::CStr, i32); 6] = [
+    (VertexComponents::POSITION, c"position", 3),
+    (VertexComponents::TEXCOORD, c"texcoord", 2),
+    (VertexComponents::TEXCOORD2, c"texcoord2", 2),
+    (VertexComponents::DIFFUSE_ARGB, c"diffuse", 4),
+    (VertexComponents::NORMAL, c"normal", 3),
+    (VertexComponents::TANGENT, c"tangent", 3),
+];
 
 impl Shader for VitaGLShader {
     fn name(&self) -> &str {
@@ -31,7 +42,12 @@ impl VitaGLShader {
                 anyhow::bail!("program '{}' has no VitaGL Cg artifacts", desc.id);
             }
         };
-        Self::from_parts(desc.id, vert_src, frag_src, desc.vertex_components)
+        let components = if matches!(desc.vitagl, VitaGlProgramArtifacts::FallbackTextured) {
+            VertexComponents::POSITION | VertexComponents::TEXCOORD
+        } else {
+            desc.vertex_components
+        };
+        Self::from_parts(desc.id, vert_src, frag_src, components)
     }
 
     fn from_parts(
@@ -62,23 +78,20 @@ impl VitaGLShader {
             glAttachShader(program, vertex_shader);
             glAttachShader(program, fragment_shader);
 
-            let position = CString::new("position").unwrap();
-            let texcoord = CString::new("texcoord").unwrap();
-            glBindAttribLocation(program, 0, position.as_ptr());
-            glBindAttribLocation(program, 1, texcoord.as_ptr());
+            for (slot, (component, name, _)) in ATTRIBUTES.iter().enumerate() {
+                if components.contains(*component) {
+                    glBindAttribLocation(program, slot as u32, name.as_ptr());
+                }
+            }
 
             glLinkProgram(program);
 
-            let sampler = CString::new("texSampler").unwrap();
-            glUniform1i(glGetUniformLocation(program, sampler.as_ptr()), 0);
-
+            glUseProgram(program);
+            glUniform1i(glGetUniformLocation(program, c"texSampler".as_ptr()), 0);
             if components.contains(VertexComponents::TEXCOORD2) {
-                let texcoord2 = CString::new("texcoord2").unwrap();
-                glBindAttribLocation(program, 2, texcoord2.as_ptr());
-
-                let sampler2 = CString::new("texSampler2").unwrap();
-                glUniform1i(glGetUniformLocation(program, sampler2.as_ptr()), 1);
+                glUniform1i(glGetUniformLocation(program, c"texSampler2".as_ptr()), 1);
             }
+            glUseProgram(0);
 
             let model_matrix = CString::new("modelMatrix").unwrap();
             let uniform_model_matrix = glGetUniformLocation(program, model_matrix.as_ptr());
@@ -89,6 +102,7 @@ impl VitaGLShader {
             let projection_matrix = CString::new("projectionMatrix").unwrap();
             let uniform_projection_matrix =
                 glGetUniformLocation(program, projection_matrix.as_ptr());
+            let uniform_alpha_ref = glGetUniformLocation(program, c"alphaRef".as_ptr());
 
             Ok(Self {
                 name: name.to_owned(),
@@ -98,6 +112,8 @@ impl VitaGLShader {
                 uniform_model_matrix,
                 uniform_projection_matrix,
                 uniform_view_matrix,
+                uniform_alpha_ref,
+                components,
             })
         }
     }
@@ -116,6 +132,14 @@ impl VitaGLShader {
 
     pub fn uniform_projection_matrix(&self) -> i32 {
         self.uniform_projection_matrix
+    }
+
+    pub fn uniform_alpha_ref(&self) -> i32 {
+        self.uniform_alpha_ref
+    }
+
+    pub fn components(&self) -> VertexComponents {
+        self.components
     }
 }
 

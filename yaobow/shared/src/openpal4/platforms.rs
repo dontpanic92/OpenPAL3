@@ -181,7 +181,6 @@ impl FixedPlatformProgress {
             .transform()
             .borrow_mut()
             .set_matrix(*transform.matrix());
-        #[cfg(vulkan)]
         super::field_order::FieldClump::mark_transform_write(
             entity.inner::<radiance::scene::CoreEntity>(),
         );
