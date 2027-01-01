@@ -44,11 +44,7 @@ impl PreparedLeapHud {
         &self,
         collector: &mut super::agent_ui_inspection::InspectionCollector<'_>,
     ) {
-        collector.add_screen_layer(
-            "hud_leap",
-            &self.tree.inspect_frame(&self.frame),
-            super::agent_ui_inspection::BoundsSpace::Screen,
-        );
+        collector.add_owned_screen_layer("hud_leap", self.tree.inspect_frame(&self.frame));
     }
 }
 

@@ -243,7 +243,7 @@ impl UiInspectionCollector {
         name: impl Into<String>,
         modal: bool,
         collect: impl FnOnce(&mut UiLayerInspection),
-    ) {
+    ) -> usize {
         let mut layer = UiLayerInspection {
             id,
             name: name.into(),
@@ -251,7 +251,23 @@ impl UiInspectionCollector {
             trees: Vec::new(),
         };
         collect(&mut layer);
+        let index = self.frame.layers.len();
         self.frame.layers.push(layer);
+        index
+    }
+
+    /// Resume a layer whose presentation is submitted in more than one pass.
+    pub fn ensure_layer(&mut self, id: UiLayerId, name: &str, modal: bool) -> usize {
+        if let Some(index) = self.frame.layers.iter().position(|layer| layer.id == id) {
+            self.frame.layers[index].modal |= modal;
+            index
+        } else {
+            self.layer(id, name, modal, |_| {})
+        }
+    }
+
+    pub fn layer_mut(&mut self, index: usize) -> &mut UiLayerInspection {
+        &mut self.frame.layers[index]
     }
 
     pub fn finish(self) -> UiInspectionFrame {
@@ -260,6 +276,42 @@ impl UiInspectionCollector {
 }
 
 impl UiLayerInspection {
+    /// Move an already captured tree into this layer without cloning its nodes.
+    pub fn push_tree(&mut self, tree: UiTreeInspection) -> (usize, &mut UiTreeInspection) {
+        let index = self.trees.len();
+        self.trees.push(tree);
+        (index, &mut self.trees[index])
+    }
+
+    /// Append a node to its logical tree, creating the tree on first submission.
+    /// Returns its tree and node positions in the snapshot.
+    pub fn push_node(
+        &mut self,
+        id: UiTreeId,
+        mut node: UiNodeInspection,
+        space: UiInspectionSpace,
+    ) -> (usize, usize) {
+        node.bounds = space.project(node.bounds);
+        node.hit_bounds = node.hit_bounds.map(|bounds| space.project(bounds));
+        node.custom_paint_clip = node.custom_paint_clip.map(|bounds| space.project(bounds));
+        let tree = self
+            .trees
+            .iter()
+            .position(|tree| tree.id == id)
+            .unwrap_or_else(|| {
+                let index = self.trees.len();
+                self.trees.push(UiTreeInspection {
+                    id,
+                    nodes: Vec::new(),
+                });
+                index
+            });
+        let nodes = &mut self.trees[tree].nodes;
+        let index = nodes.len();
+        nodes.push(node);
+        (tree, index)
+    }
+
     /// Paint the tree on the supplied surface and record it in this layer.
     pub fn present_tree(
         &mut self,
@@ -269,8 +321,7 @@ impl UiLayerInspection {
         frame: &UiTreeFrame,
         painter: Option<&UiPainter<'_>>,
     ) {
-        self.trees
-            .push(UiTreeInspection::present(id, surface, tree, frame, painter));
+        self.push_tree(UiTreeInspection::present(id, surface, tree, frame, painter));
     }
 
     pub fn capture_tree(
@@ -284,7 +335,7 @@ impl UiLayerInspection {
             UiInspectionPass::Painted => tree.inspect_frame(frame),
             UiInspectionPass::InputOnly => tree.inspect_input_frame(frame),
         };
-        self.trees.push(UiTreeInspection { id, nodes });
+        self.push_tree(UiTreeInspection { id, nodes });
     }
 }
 

@@ -14,9 +14,7 @@ use crate::loaders::cegui::ui_tree::{build_ui_tree, nine_slice_visual, set_node_
 
 #[cfg(feature = "agent")]
 use super::{
-    agent_ui_inspection::{
-        BoundsSpace, HudDetails, HudMinimapDetails, HudPortraitDetails, InspectionCollector,
-    },
+    agent_ui_inspection::{HudDetails, HudMinimapDetails, HudPortraitDetails, InspectionCollector},
     native_ui::MenuFrameContext,
 };
 use super::{
@@ -300,19 +298,15 @@ impl PreparedHud {
     #[cfg(feature = "agent")]
     fn inspect(&self, collector: &mut InspectionCollector<'_>) {
         let portrait = self.portrait.as_ref().map(|portrait| {
-            collector.add_screen_layer(
+            collector.add_owned_screen_layer(
                 "hud_portrait",
-                &portrait.tree.inspect_frame(&portrait.frame),
-                BoundsSpace::Screen,
+                portrait.tree.inspect_frame(&portrait.frame),
             );
             portrait.details
         });
         let minimap = self.minimap.as_ref().map(|minimap| {
-            collector.add_screen_layer(
-                "hud_minimap",
-                &minimap.tree.inspect_frame(&minimap.frame),
-                BoundsSpace::Screen,
-            );
+            collector
+                .add_owned_screen_layer("hud_minimap", minimap.tree.inspect_frame(&minimap.frame));
             let projection = minimap.projection.as_ref();
             HudMinimapDetails {
                 surface_visible: projection.is_some(),
@@ -338,10 +332,9 @@ impl PreparedHud {
             }
         });
         let hint = self.hint.as_ref().map(|hint| {
-            collector.add_screen_layer(
+            collector.add_owned_screen_layer(
                 "hud_minimap_hint",
-                &hint.art.tree.inspect_frame(&hint.frame),
-                BoundsSpace::Screen,
+                hint.art.tree.inspect_frame(&hint.frame),
             );
             hint.label.to_string()
         });

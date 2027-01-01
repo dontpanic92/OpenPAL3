@@ -351,7 +351,9 @@ impl OpenPAL4Director {
                             .inner::<Pal4ActorAnimationController>()
                             .play_script_ground_idle()
                     {
-                        log::warn!("PAL4 scripted party move: slot {player} has no usable C01 or Z01: {error:#}");
+                        log::warn!(
+                            "PAL4 scripted party move: slot {player} has no usable C01 or Z01: {error:#}"
+                        );
                     }
                 }
                 ActorId::Npc(name) => {
@@ -385,7 +387,6 @@ impl OpenPAL4Director {
         }
 
         *self.rotating_entities.borrow_mut() = kept;
-
     }
 
     /// Install the native debug overlay. Idempotent —
@@ -418,7 +419,7 @@ impl OpenPAL4Director {
         let input = radiance_scripting::services::input::InputService::create(input);
         let menu = factory.make_pal4_game_menu(state.clone(), input);
         #[cfg(feature = "agent")]
-        if self.agent.borrow().is_some() {
+        if self.agent.borrow().is_some() || super::agent_ui_inspection::local_inspector_enabled() {
             state
                 .inner::<super::menu_state::Pal4MenuState>()
                 .ui_inspection
@@ -905,7 +906,12 @@ impl IDirectorImpl for OpenPAL4Director {
         self.vm.borrow().vm_context.sync_camera_render_settings();
         let puzzle_owned_frame = {
             let mut vm = self.vm.borrow_mut();
-            if let Some(board) = vm.vm_context.puzzle.as_mut().filter(|board| !board.closed()) {
+            if let Some(board) = vm
+                .vm_context
+                .puzzle
+                .as_mut()
+                .filter(|board| !board.closed())
+            {
                 if advance {
                     board.tick(effective_dt);
                 }
@@ -1358,7 +1364,9 @@ impl IDirectorImpl for OpenPAL4Director {
                 vm.borrow_mut().vm_context_mut().pause_bgm();
             });
             #[cfg(feature = "agent")]
-            if self.agent.borrow().is_some() {
+            if self.agent.borrow().is_some()
+                || super::agent_ui_inspection::local_inspector_enabled()
+            {
                 battle.enable_ui_inspection();
             }
             return Some(ComRc::<radiance::comdef::IDirector>::from_object(battle));
@@ -2037,6 +2045,26 @@ impl IUiLayerImpl for OpenPAL4Director {
         {
             let vm = self.vm.borrow();
             vm.vm_context.get_actdrop().draw(vm.vm_context.ui.ui());
+        }
+        #[cfg(feature = "agent")]
+        if super::agent_ui_inspection::local_inspector_enabled() {
+            let vm = self.vm.borrow();
+            if let Some(trade) = vm
+                .vm_context
+                .trade
+                .as_ref()
+                .filter(|window| !window.closed())
+            {
+                trade.draw_local_inspector();
+            } else if let Some((state, _)) = &menu {
+                let inspection = state
+                    .inner::<super::menu_state::Pal4MenuState>()
+                    .ui_inspection
+                    .borrow();
+                if let Some(inspection) = inspection.as_ref() {
+                    inspection.draw_local_inspector();
+                }
+            }
         }
 
         if !self.debug_visible.get() {

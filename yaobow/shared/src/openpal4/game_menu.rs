@@ -1440,12 +1440,9 @@ impl Pal4GameMenu {
                                 let mut nodes = None;
                                 preview.paint(preview_frame.ui, nodes.as_mut());
                                 #[cfg(feature = "agent")]
-                                if let (Some(collector), Some(nodes)) = (collector.as_mut(), nodes) {
-                                    collector.add_screen_layer(
-                                        "preview",
-                                        &nodes,
-                                        super::agent_ui_inspection::BoundsSpace::Screen,
-                                    );
+                                if let (Some(collector), Some(nodes)) = (collector.as_mut(), nodes)
+                                {
+                                    collector.add_owned_screen_layer("preview", nodes);
                                 }
                             }
                         }

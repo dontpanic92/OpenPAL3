@@ -156,6 +156,11 @@ does not require `YAOBOW_UI_INSPECT=1`; that flag only shows the full local
 debug overlay. Use the same bearer and instance headers as for other agent
 requests.
 
+With the `agent` build feature, `YAOBOW_UI_INSPECTOR=1 yaobow --pal4` also
+shows the retained snapshot locally without starting the HTTP server. The
+read-only overlay follows the displayed HUD, menu, Trade, or combat snapshot;
+it shows details for hovered widgets and does not capture input.
+
 1. `GET /v1/ui/inspect` returns `{"type":"ui_inspection","data":{…}}`.
    The snapshot contains node names, IDs, layers, logical UI bounds
    `[x, y, width, height]`, binding keys, row indices, visibility, enabled
@@ -173,7 +178,10 @@ requests.
    leaves the compass and caption independently inspectable. `hud.hint` is
    the painted label or `null`. Use `tab >= 0` when waiting for a menu tab.
    The battle director uses `tab: -2`. Combat `nodes` are grouped in layer
-   submission order, with `paint_order` local to each layer. It reports retained
+   submission order, with `paint_order` local to each layer. The wire
+   `tree_index` and `paint_order` are compatibility fields; the retained
+   snapshot identifies trees by logical owner and keeps tree-local paint
+   order. The endpoint reports retained
    layers from the frame actually submitted, including outgoing selectors and
    overlays, not a reconstruction from the current battle state. `active_modal`
    identifies the top painted modal when present. The separate scripted entry

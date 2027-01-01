@@ -259,7 +259,10 @@ impl Pal4BattleDirector {
             presentation: RefCell::new(None),
             hud: RefCell::new(CombatHudState::default()),
             #[cfg(feature = "agent")]
-            ui_inspection: RefCell::new(None),
+            ui_inspection: RefCell::new(
+                crate::openpal4::agent_ui_inspection::local_inspector_enabled()
+                    .then(Default::default),
+            ),
         }
     }
 
@@ -288,6 +291,7 @@ impl Pal4BattleDirector {
         #[cfg(feature = "agent")]
         if let Some(agent) = self.ui_inspection.borrow_mut().as_mut() {
             _frame.publish(agent);
+            agent.draw_local_inspector();
         }
     }
 
@@ -508,7 +512,11 @@ impl Pal4BattleDirector {
 
     fn start_bgm(&self) {
         // Retail bypasses area selection whenever an explicit track is configured.
-        let Some(bgm) = self.bgm_name.clone().or_else(|| self.resolve_area_combat_bgm()) else {
+        let Some(bgm) = self
+            .bgm_name
+            .clone()
+            .or_else(|| self.resolve_area_combat_bgm())
+        else {
             return;
         };
         let stem = crate::openpal4::vm_context::normalize_track_name(&bgm);
@@ -1593,9 +1601,7 @@ mod tests {
             .mount("/gamedata/database", database)
             .mount(
                 "/gamedata/effect/Effect",
-                mini_fs::LocalFs::new(
-                    std::path::Path::new(&assets).join("gamedata/effect/Effect"),
-                ),
+                mini_fs::LocalFs::new(std::path::Path::new(&assets).join("gamedata/effect/Effect")),
             )
             .mount("/gamedata/PALSound", sounds)
             .mount("/gamedata/Music", music);
@@ -1944,7 +1950,10 @@ mod tests {
         assert!(battle.bgm_fade_tail.borrow().is_some());
         battle.bgm_source.borrow_mut().take().unwrap().stop();
         battle.tick_bgm(0.5);
-        assert!(audible(), "the outgoing battle track still plays during the fade");
+        assert!(
+            audible(),
+            "the outgoing battle track still plays during the fade"
+        );
         battle.tick_bgm(0.5);
         assert!(battle.bgm_fade_tail.borrow().is_none());
         assert!(!audible());
@@ -1998,8 +2007,7 @@ mod tests {
             "{}.smp",
             crate::openpal4::vm_context::normalize_track_name(&track)
         );
-        let loader =
-            battle_entry_fixture_loader(&["p10.smp", &authored], Some(music_module));
+        let loader = battle_entry_fixture_loader(&["p10.smp", &authored], Some(music_module));
         let audio = Rc::new(SoftwareAudioEngine::new_headless(44100));
         let input = Rc::new(RefCell::new(NoInput));
         let session = Rc::new(RefCell::new(Pal4Session::new()));
@@ -2009,7 +2017,10 @@ mod tests {
             ("M01", "", true),
             ("NO_SUCH_FIELD", "", false),
         ] {
-            session.borrow_mut().state_mut().set_scene(field.into(), "1".into());
+            session
+                .borrow_mut()
+                .state_mut()
+                .set_scene(field.into(), "1".into());
             let state = session.borrow();
             state.add_staged_combat_monster(2501, 0);
             state.config_staged_combat_bgm(configured.into());

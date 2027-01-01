@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use imgui::{Condition, MouseButton, TreeNodeFlags, Ui};
+use imgui::{Condition, MouseButton, TreeNodeFlags, Ui, WindowFlags};
 
 use super::{
     UiInspectionFrame, UiInspectionHighlight, UiInspectionSpace, UiInspectionTarget,
@@ -28,6 +28,11 @@ enum PickState {
 }
 
 impl UiInspector {
+    /// Display the snapshot without taking pointer input from the presentation.
+    pub fn draw_passive(ui: &Ui, frame: &UiInspectionFrame) {
+        Self::default().draw_window(ui, Some(frame), false);
+    }
+
     pub fn select(&mut self, frame: &UiInspectionFrame, target: UiInspectionTarget) -> bool {
         self.highlight.select(frame, target)
     }
@@ -89,7 +94,34 @@ impl UiInspector {
                 self.pick = PickState::Idle;
             }
         }
-        ui.window("Retained UI inspector")
+        self.draw_window(ui, frame, true);
+        if let Some(node) = frame
+            .zip(self.selected())
+            .and_then(|(frame, target)| frame.node(target))
+        {
+            draw_bounds(ui, to_imgui.project(node.bounds), BOUNDS_COLOR);
+            if let Some(bounds) = node.hit_bounds {
+                draw_bounds(ui, to_imgui.project(bounds), HIT_COLOR);
+            }
+            if let Some(clip) = node.custom_paint_clip {
+                draw_bounds(ui, to_imgui.project(clip), CLIP_COLOR);
+            }
+        }
+    }
+
+    fn draw_window(&mut self, ui: &Ui, frame: Option<&UiInspectionFrame>, interactive: bool) {
+        let title = if interactive {
+            "Retained UI inspector"
+        } else {
+            "Retained UI inspector (read-only)"
+        };
+        let flags = if interactive {
+            WindowFlags::empty()
+        } else {
+            WindowFlags::NO_INPUTS | WindowFlags::NO_SAVED_SETTINGS
+        };
+        ui.window(title)
+            .flags(flags)
             .size([420., 560.], Condition::FirstUseEver)
             .build(|| {
                 let Some(frame) = frame else {
@@ -101,16 +133,28 @@ impl UiInspector {
                     frame.screen.0, frame.frame_id
                 ));
                 ui.text(format!("Viewport: {}", rect_text(frame.viewport)));
-                if ui.button("Clear selection") {
-                    self.highlight.clear();
-                }
-                ui.same_line();
-                if self.pick == PickState::Armed {
-                    if ui.button("Cancel pick") {
-                        self.pick = PickState::Idle;
+                if interactive {
+                    if ui.button("Clear selection") {
+                        self.highlight.clear();
                     }
-                } else if ui.button("Pick widget") {
-                    self.arm_pick();
+                    ui.same_line();
+                    if self.pick == PickState::Armed {
+                        if ui.button("Cancel pick") {
+                            self.pick = PickState::Idle;
+                        }
+                    } else if ui.button("Pick widget") {
+                        self.arm_pick();
+                    }
+                } else if let Some(node) = frame
+                    .layers
+                    .iter()
+                    .rev()
+                    .flat_map(|layer| layer.trees.iter().rev())
+                    .flat_map(|tree| tree.nodes.iter().rev())
+                    .find(|node| node.visible && node.hovered)
+                {
+                    draw_details(ui, node);
+                    ui.separator();
                 }
                 let _screen_id = ui.push_id(frame.screen.0.to_string());
                 for layer in &frame.layers {
@@ -137,7 +181,14 @@ impl UiInspector {
                                             node: 0,
                                             binding: None,
                                         };
-                                        self.draw_nodes(ui, frame, &children, None, target);
+                                        self.draw_nodes(
+                                            ui,
+                                            frame,
+                                            &children,
+                                            None,
+                                            target,
+                                            interactive,
+                                        );
                                     });
                             }
                         });
@@ -147,18 +198,6 @@ impl UiInspector {
                     draw_details(ui, node);
                 }
             });
-        if let Some(node) = frame
-            .zip(self.selected())
-            .and_then(|(frame, target)| frame.node(target))
-        {
-            draw_bounds(ui, to_imgui.project(node.bounds), BOUNDS_COLOR);
-            if let Some(bounds) = node.hit_bounds {
-                draw_bounds(ui, to_imgui.project(bounds), HIT_COLOR);
-            }
-            if let Some(clip) = node.custom_paint_clip {
-                draw_bounds(ui, to_imgui.project(clip), CLIP_COLOR);
-            }
-        }
     }
 
     fn draw_nodes(
@@ -168,6 +207,7 @@ impl UiInspector {
         children: &HashMap<Option<u32>, Vec<&UiNodeInspection>>,
         parent: Option<u32>,
         owner: UiInspectionTarget,
+        interactive: bool,
     ) {
         let Some(nodes) = children.get(&parent) else {
             return;
@@ -181,6 +221,7 @@ impl UiInspector {
             let mut flags = TreeNodeFlags::OPEN_ON_ARROW | TreeNodeFlags::SPAN_FULL_WIDTH;
             flags.set(TreeNodeFlags::LEAF, !children.contains_key(&Some(node.id)));
             flags.set(TreeNodeFlags::SELECTED, self.selected() == Some(target));
+            flags.set(TreeNodeFlags::DEFAULT_OPEN, !interactive);
             let name = if node.visible {
                 &node.name
             } else {
@@ -190,11 +231,11 @@ impl UiInspector {
                 .tree_node_config(format!("{name}###node{}", node.id))
                 .flags(flags)
                 .push();
-            if ui.is_item_clicked() {
+            if interactive && ui.is_item_clicked() {
                 self.select(frame, target);
             }
             if let Some(_open) = open {
-                self.draw_nodes(ui, frame, children, Some(node.id), owner);
+                self.draw_nodes(ui, frame, children, Some(node.id), owner, interactive);
             }
         }
     }

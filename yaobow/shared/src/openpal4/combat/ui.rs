@@ -531,10 +531,9 @@ impl PreparedSelectorChrome<'_> {
         if let Some((tree, frame)) = &self.tabs
             && let Some(collector) = &mut inspection.collector
         {
-            use crate::openpal4::agent_ui_inspection::BoundsSpace;
             let mut nodes = tree.inspect_frame(frame);
             nodes.retain(|node| node.visible);
-            collector.add_screen_layer("selector_tabs", &nodes, BoundsSpace::Screen);
+            collector.add_owned_screen_layer("selector_tabs", nodes);
         }
     }
 
@@ -927,8 +926,7 @@ impl<'a> CombatInspection<'a> {
     pub(super) fn layer(&mut self, _name: &'static str, _tree: &UiTree, _frame: &UiTreeFrame) {
         #[cfg(feature = "agent")]
         if let Some(collector) = &mut self.collector {
-            use crate::openpal4::agent_ui_inspection::BoundsSpace;
-            collector.add_screen_layer(_name, &_tree.inspect_frame(_frame), BoundsSpace::Screen);
+            collector.add_owned_screen_layer(_name, _tree.inspect_frame(_frame));
         }
     }
 
@@ -2094,14 +2092,13 @@ impl<'a> PreparedTargetLabels<'a> {
     fn inspect(&self, _inspection: &mut CombatInspection<'_>) {
         #[cfg(feature = "agent")]
         if let Some(collector) = &mut _inspection.collector {
-            use crate::openpal4::agent_ui_inspection::BoundsSpace;
             let mut nodes = self.tree.inspect_frame(&self.frame);
             if let Some(active) = self.active {
                 for node in &mut nodes {
                     node.selected = node.binding_key == Some(u64::from(active));
                 }
             }
-            collector.add_screen_layer("target_labels", &nodes, BoundsSpace::Screen);
+            collector.add_owned_screen_layer("target_labels", nodes);
         }
     }
 
@@ -8205,13 +8202,9 @@ mod tests {
                 assert_eq!(picked, None);
                 let controls = held.native_controls.as_ref().unwrap();
                 let nodes = controls.tree.inspect_frame(&controls.frame);
-                assert!(
-                    nodes
-                        .iter()
-                        .any(|node| node.id == LIST_BODY
-                            && node.captured
-                            && node.paint_order.is_none())
-                );
+                assert!(nodes.iter().any(|node| node.id == LIST_BODY
+                    && node.captured
+                    && node.paint_order.is_none()));
                 assert!(
                     nodes
                         .iter()

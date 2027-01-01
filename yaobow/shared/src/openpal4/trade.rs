@@ -257,20 +257,16 @@ impl TradeFrame {
             preview_item: None,
         };
         match self {
-            Self::Selector(frame) => collector.add_screen_layer(
-                "trade_selector",
-                &frame.tree.inspect_frame(&frame.frame),
-                BoundsSpace::Screen,
-            ),
+            Self::Selector(frame) => collector
+                .add_owned_screen_layer("trade_selector", frame.tree.inspect_frame(&frame.frame)),
             Self::List(frame) => {
                 let Some(list_details) = frame.inspection else {
                     return;
                 };
                 details = list_details;
-                collector.add_screen_layer(
+                collector.add_owned_screen_layer(
                     "trade_list",
-                    &frame.tree.inspect_frame(&frame.controls),
-                    BoundsSpace::Screen,
+                    frame.tree.inspect_frame(&frame.controls),
                 );
                 if let Some(dialog) = frame.dialog {
                     collector.add_modal("trade_dialog", dialog.kind, &dialog.controls.inspect());
@@ -280,10 +276,9 @@ impl TradeFrame {
                 details.mode = "smith";
                 details.preview_item = frame.preview_item;
                 frame.forging.inspect_shop(&mut collector);
-                collector.add_screen_layer(
+                collector.add_owned_screen_layer(
                     "shop_smith_toolbar",
-                    &frame.toolbar.tree.inspect_frame(&frame.toolbar.frame),
-                    BoundsSpace::Screen,
+                    frame.toolbar.tree.inspect_frame(&frame.toolbar.frame),
                 );
             }
         }
@@ -677,6 +672,13 @@ impl TradeWindow {
     #[cfg(feature = "agent")]
     pub(super) fn enable_inspection(&mut self) {
         self.inspection.get_or_insert_default();
+    }
+
+    #[cfg(feature = "agent")]
+    pub(super) fn draw_local_inspector(&self) {
+        if let Some(inspection) = &self.inspection {
+            inspection.draw_local_inspector();
+        }
     }
 
     #[cfg(feature = "agent")]

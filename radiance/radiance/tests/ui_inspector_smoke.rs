@@ -87,4 +87,15 @@ fn inspector_draws_current_geometry_and_drops_rebound_selection() {
     inspector.draw_in_space(context.frame(), Some(&current), host_to_imgui);
     context.render();
     assert!(!inspector.blocks_pointer());
+
+    context.io_mut().add_mouse_pos_event([80., 80.]);
+    UiInspector::draw_passive(context.frame(), &current);
+    assert!(context.render().total_vtx_count > 0);
+    context
+        .io_mut()
+        .add_mouse_button_event(imgui::MouseButton::Left, true);
+    let ui = context.frame();
+    UiInspector::draw_passive(ui, &current);
+    assert!(!ui.io().want_capture_mouse);
+    context.render();
 }
