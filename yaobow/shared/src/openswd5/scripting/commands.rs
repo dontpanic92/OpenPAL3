@@ -277,18 +277,22 @@ impl SWD5Context {
     }
 
     pub(super) fn set_trap_motion(&mut self, trap_id: f64, motion_id: f64) {
-        if let Some(scene) = self.scene.as_mut() {
-            scene.set_trap_motion(trap_id as i32, motion_id as i32);
+        if let Some(scene) = self.scene.as_ref() {
+            scene.set_trap_motion(&self.asset_loader, trap_id as i32, motion_id as i32);
         }
     }
 
-    pub(super) fn is_trap_motion(&mut self, _trap_id: f64) -> i32 {
-        0
+    pub(super) fn is_trap_motion(&mut self, trap_id: f64) -> i32 {
+        i32::from(
+            self.scene
+                .as_ref()
+                .is_some_and(|scene| scene.is_trap_motion(trap_id as i32)),
+        )
     }
 
     pub(super) fn get_trap_changedir(&mut self, role_id: f64, trap_id: f64) -> f64 {
         self.scene.as_ref().map_or(0., |s| {
-            s.angle_role_to_trap(role_id as i32, trap_id as i32) as f64
+            s.angle_role_to_trap(self.asset_loader.game(), role_id as i32, trap_id as i32)
         })
     }
 

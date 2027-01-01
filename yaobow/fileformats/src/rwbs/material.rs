@@ -65,14 +65,12 @@ pub struct Material {
     /// is present in the EXTENSION chunk. PAL4 water materials stamp the
     /// UV-animation name here (e.g. `"Material #6662438"`); this is the
     /// lookup key into the scene's sibling `.uva` dictionary
-    /// (`crate::rwbs::uva::UvAnimDict::find`). `None` for materials
-    /// without the entry (the typical case for non-water materials).
-    /// PAL5's UV-animation plugin (`0x135`) supplies the same binding key.
+    /// (`crate::rwbs::uva::UvAnimDict::find`). Falls back to `uv_anim_name`
+    /// when the editor name is absent.
     pub userdata_name: Option<String>,
-    /// True when the material carries a valid RenderWare UV-animation
-    /// plugin (`PLUGIN_UVANIM` / `0x135`), indicating its UV transform is
-    /// mutated at runtime and should not share a cached GPU material.
-    pub has_uv_anim: bool,
+    /// Primary binding from RenderWare's `PLUGIN_UVANIM` (`0x135`).
+    /// A bound material needs its own GPU UV transform.
+    pub uv_anim_name: Option<String>,
     /// PAL5 material render tags from the separate `PLUGIN_USERDATA prt` entry.
     pub prt: Option<String>,
     /// Positional PAL5 render tag read independently of the UserData key.
@@ -128,8 +126,7 @@ impl Material {
         // consumed by the renderer rather than retaining all extensions.
         let extensions = Extension::read_data(cursor, header.length, 0)?;
         let uv_anim_name = uv_anim_name_from_extensions(&extensions);
-        let has_uv_anim = uv_anim_name.is_some();
-        let userdata_name = userdata_string(&extensions, "name").or(uv_anim_name);
+        let userdata_name = userdata_string(&extensions, "name").or_else(|| uv_anim_name.clone());
         let prt = userdata_string(&extensions, "prt");
         let first_userdata_string = first_userdata_string(&extensions).map(str::to_owned);
         let matfx_type = extensions.iter().find_map(|extension| match extension {
@@ -153,7 +150,7 @@ impl Material {
             specular,
             diffuse,
             userdata_name,
-            has_uv_anim,
+            uv_anim_name,
             prt,
             first_userdata_string,
             lightmap,

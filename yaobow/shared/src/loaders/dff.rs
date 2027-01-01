@@ -3127,7 +3127,7 @@ pub(crate) fn create_geometry_internal(
                         }
                     }
                 }
-                if material.has_uv_anim {
+                if material.uv_anim_name.is_some() {
                     md = md.make_unique();
                 }
 
@@ -6042,7 +6042,7 @@ mod lightmap_cache_key_tests {
                     name: "water".into(),
                     ..Default::default()
                 }),
-                has_uv_anim,
+                uv_anim_name: has_uv_anim.then(|| "water".into()),
                 ..Default::default()
             };
             create_geometry_internal(

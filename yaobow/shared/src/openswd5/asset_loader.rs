@@ -147,12 +147,12 @@ impl AssetLoader {
 
     fn read_swd_dff(&self, path: &str) -> anyhow::Result<Vec<Clump>> {
         let mut chunks = self.read_unfiltered_dff(path)?;
-        filter_swd_helper_atomics(&mut chunks);
+        prepare_swd_render_clumps(&mut chunks);
         Ok(chunks)
     }
 
     fn load_swd_dff(&self, path: &str, name: String) -> anyhow::Result<ComRc<IEntity>> {
-        Ok(create_entity_from_dff_chunks(
+        let entity = create_entity_from_dff_chunks(
             &self.component_factory,
             &self.vfs,
             Path::new(path),
@@ -160,7 +160,32 @@ impl AssetLoader {
             true,
             &DffLoaderConfig::new(&self.texture_resolver),
             self.read_swd_dff(path)?,
-        ))
+        );
+        self.attach_sibling_uva(&entity, Path::new(path));
+        Ok(entity)
+    }
+
+    fn attach_sibling_uva(&self, entity: &ComRc<IEntity>, dff_path: &Path) {
+        let uva = dff_path.with_extension("uva");
+        let bytes = self.vfs.read_to_end(&uva).or_else(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound
+                && let Some(name) = uva.file_name().and_then(|name| name.to_str())
+                && name.bytes().any(|byte| byte.is_ascii_uppercase())
+            {
+                self.vfs
+                    .read_to_end(uva.with_file_name(name.to_ascii_lowercase()))
+            } else {
+                Err(error)
+            }
+        });
+        match bytes {
+            Ok(bytes) => match UvAnimDict::read_from_bytes(&bytes) {
+                Ok(dict) => attach_swd_uv_anim(entity, &dict),
+                Err(error) => log::warn!("Failed to parse {}: {error:#}", uva.display()),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => log::warn!("Failed to read {}: {error:#}", uva.display()),
+        }
     }
 
     pub(super) fn load_map_scene(
@@ -191,7 +216,7 @@ impl AssetLoader {
                     }
                 }
             }
-            filter_swd_helper_atomics(&mut chunks);
+            prepare_swd_render_clumps(&mut chunks);
             let dff = create_entity_from_dff_chunks(
                 &self.component_factory,
                 &self.vfs,
@@ -202,15 +227,7 @@ impl AssetLoader {
                 chunks,
             );
             dff.transform().borrow_mut().set_matrix(placement);
-            let uva = Path::new(&path).with_extension("uva");
-            match self.vfs.read_to_end(&uva) {
-                Ok(bytes) => match UvAnimDict::read_from_bytes(&bytes) {
-                    Ok(dict) => attach_swd_uv_anim(&dff, &dict),
-                    Err(error) => log::warn!("Failed to parse {}: {error:#}", uva.display()),
-                },
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-                Err(error) => log::warn!("Failed to read {}: {error:#}", uva.display()),
-            }
+            self.attach_sibling_uva(&dff, Path::new(&path));
             scene.add_entity(dff);
         }
         (
@@ -321,7 +338,7 @@ impl AssetLoader {
             .file_stem()
             .and_then(|stem| stem.to_str())
             .and_then(|stem| swd5_face_slot(chunks.first()?, stem));
-        Ok(create_entity_with_material_draw(
+        let result = create_entity_with_material_draw(
             &self.component_factory,
             &self.vfs,
             model_path,
@@ -329,7 +346,9 @@ impl AssetLoader {
             &DffLoaderConfig::new(&self.texture_resolver),
             &chunks,
             face_slot,
-        ))
+        );
+        self.attach_sibling_uva(&result.0, model_path);
+        Ok(result)
     }
 
     pub(super) fn load_role_face_texture(&self, face_id: i32) -> anyhow::Result<Arc<TextureDef>> {
@@ -457,6 +476,17 @@ impl AssetLoader {
             .atp_entry(role_id)
             .ok_or_else(|| anyhow::anyhow!("No ATP entry for role {role_id}"))?;
         self.load_atp_motion(entry, motion_id, &format!("role {role_id}"))
+    }
+
+    pub(super) fn load_trap_motion(
+        &self,
+        resource_id: i32,
+        motion_id: i32,
+    ) -> anyhow::Result<AtpMotion> {
+        let entry = self
+            .atp_entry(resource_id)
+            .ok_or_else(|| anyhow::anyhow!("No ATP entry for trap resource {resource_id}"))?;
+        self.load_atp_motion(entry, motion_id, &format!("trap resource {resource_id}"))
     }
 
     pub fn load_role_hair_motion(&self, role_id: i32, motion_id: i32) -> Option<AtpMotion> {
@@ -796,7 +826,7 @@ fn swd5_face_slot(clump: &Clump, stem: &str) -> Option<(usize, u16)> {
 /// regardless of key name (`name`, `test`, …) and drops helper/collision/portal
 /// atomics tagged with `~<float>`, `#ref`, `#mask`, `#_mask`, `#mask_only`,
 /// `#portal`, or secondary-group `!<n>` (`n - 1 > 0`).
-fn filter_swd_helper_atomics(chunks: &mut [Clump]) {
+fn prepare_swd_render_clumps(chunks: &mut [Clump]) {
     for chunk in chunks {
         let frames = &chunk.frames;
         chunk.atomics.retain(|atomic| {
@@ -804,6 +834,10 @@ fn filter_swd_helper_atomics(chunks: &mut [Clump]) {
                 .get(atomic.frame as usize)
                 .map_or(true, |frame| !is_swd_non_renderable_frame(frame))
         });
+        for material in chunk.geometries.iter_mut().flat_map(|g| &mut g.materials) {
+            // SWD binds through the UV plugin, not the editor name used by the legacy loader.
+            material.userdata_name.clone_from(&material.uv_anim_name);
+        }
     }
 }
 
@@ -1006,6 +1040,112 @@ mod tests {
         for (row, entries) in expected.iter().enumerate() {
             for (col, value) in entries.iter().enumerate() {
                 assert!((matrix[row][col] - value).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "vita"))]
+    #[test]
+    #[ignore = "requires retail SWD5 assets; set SWD5_ASSET_ROOT"]
+    fn stock_swd5_uv_binding_ignores_matching_editor_name_without_plugin() {
+        let root = std::env::var("SWD5_ASSET_ROOT").unwrap();
+        let vfs = packfs::init_virtual_fs(root, None);
+        let path = "/Map/S5_29/S5_29.dff";
+        let dict =
+            UvAnimDict::read_from_bytes(&vfs.read_to_end("/Map/S5_29/S5_29.uva").unwrap()).unwrap();
+        let mut chunks = read_dff(&vfs.read_to_end(path).unwrap()).unwrap();
+        let colliding_names: Vec<_> = chunks
+            .iter()
+            .flat_map(|c| &c.geometries)
+            .flat_map(|g| &g.materials)
+            .filter(|m| m.uv_anim_name.is_none())
+            .filter_map(|m| m.userdata_name.as_deref())
+            .filter(|name| dict.find(name).is_some())
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(colliding_names, ["S5_02-7_sk0001"]);
+
+        prepare_swd_render_clumps(&mut chunks);
+        assert!(
+            chunks
+                .iter()
+                .flat_map(|c| &c.geometries)
+                .flat_map(|g| &g.materials)
+                .all(|m| m.userdata_name == m.uv_anim_name)
+        );
+    }
+
+    #[cfg(not(target_os = "vita"))]
+    #[test]
+    #[ignore = "requires retail assets and Vulkan; set SWD5_ASSET_ROOT, SWDHC_ASSET_ROOT and SWDCF_ASSET_ROOT"]
+    fn stock_swd_field_props_and_traps_animate_sibling_uva_materials() {
+        use radiance::{comdef::ISceneExt, rendering::HeadlessSceneRenderer};
+
+        fn uv_transforms(entity: &ComRc<IEntity>, result: &mut Vec<([f32; 2], [f32; 2])>) {
+            if let Some(component) = entity.get_rendering_component() {
+                for object in component.vulkan_render_objects() {
+                    let params = object.material().params();
+                    result.push((params.uv_scale, params.uv_offset));
+                }
+            }
+            for child in entity.children() {
+                uv_transforms(&child, result);
+            }
+        }
+
+        let renderer = HeadlessSceneRenderer::try_new(320, 240).unwrap();
+        for (game, root_var, props) in [
+            (
+                GameType::SWD5,
+                "SWD5_ASSET_ROOT",
+                [(14036, 10041, false), (14036, 7102, true)],
+            ),
+            (
+                GameType::SWDHC,
+                "SWDHC_ASSET_ROOT",
+                [(81, 10063, false), (20, 7249, true)],
+            ),
+            (
+                GameType::SWDCF,
+                "SWDCF_ASSET_ROOT",
+                [(31, 16092, false), (10, 7346, true)],
+            ),
+        ] {
+            let root = std::env::var(root_var).unwrap();
+            let loader = AssetLoader::new(
+                renderer.factory(),
+                Rc::new(packfs::init_virtual_fs(root, None)),
+                game,
+            );
+            for (map_id, id, trap) in props {
+                let field = super::super::scene::Swd5Scene::load(&loader, map_id).unwrap();
+                let name = if trap {
+                    format!("field_trap_{id}")
+                } else {
+                    let fld = loader.load_fld(map_id).unwrap();
+                    let index = fld
+                        .contents
+                        .static_models
+                        .iter()
+                        .position(|model| model.resource_id == id)
+                        .unwrap();
+                    format!("field_model_{index}_{id}")
+                };
+                field.scene.load();
+                field.scene.update(0.);
+                let entity = field
+                    .scene
+                    .root_entities()
+                    .into_iter()
+                    .find(|entity| entity.name() == name)
+                    .unwrap_or_else(|| panic!("{game:?}: missing {name}"));
+                let mut initial = Vec::new();
+                uv_transforms(&entity, &mut initial);
+                assert!(!initial.is_empty(), "{game:?}: no render objects in {name}");
+                field.scene.update(0.125);
+                let mut updated = Vec::new();
+                uv_transforms(&entity, &mut updated);
+                assert_ne!(initial, updated, "{game:?}: no UV animation on {name}");
             }
         }
     }

@@ -9152,12 +9152,18 @@ loads the full list and applies those transforms in all three titles. This
 covers ground and scenery authored as map DFFs, not the separate terrain
 stream (SWD5 `0x54c290`).
 
-The SWD map model loader also checks for a sibling `.uva` dictionary
-(SWD5 `0x529000`). Yaobow follows the linked UV keyframes and their
+SWD map models and ATP-backed DFFs (including static field props and traps)
+check for a sibling `.uva` dictionary, including members of model FMB archives.
+The three retail loaders are SWD5 `0x529000`, SWDHC `0x59a270`, and SWDCF
+`0x590320`. Yaobow follows the linked UV keyframes and their
 authored scale, offset, and timing on the base material channel; the opening
 `Leaf` track uses an intermediate key rather than a straight interpolation
-between its endpoints. Rotated or skewed tracks, secondary UV channels, and
-scripted effects are not covered.
+between its endpoints. All three titles bind tracks through the material's
+`0x135` UV-animation plugin, not its editor name (stream readers: SWD5
+`0x674c50`, SWDHC `0x710ba0`, SWDCF `0x714370`). For example, SWD5's
+`S5_29.dff` contains an unmarked material named `S5_02-7_sk0001` that matches
+a dictionary entry but should not animate. Rotated or skewed tracks, secondary
+UV channels, and scripted effects are not covered.
 
 SWD map DFFs can contain hidden collision atomics (`#mask` or `#_mask`).
 The last `#mask_only` atomic overrides the other collision candidates in
@@ -9185,8 +9191,20 @@ models by ATP resource ID but addresses them in scripts by the distinct
 instance ID at `+12`. It uses the authored yaw, scale, and final position,
 and applies the hide byte at `+4`. `Hide_Trap(id, 0)` shows the trap and
 nonzero hides it (SWD5 `0x4146a0`, SWDHC `0x417520`, SWDCF `0x429e60`).
-Position and immediate integer direction updates apply to the model. Non-DFF payloads, motion and
-collision for traps are not implemented.
+Position and immediate integer direction updates apply to the model.
+`Get_Trap_ChangeDir` returns an absolute heading in degrees, not a signed
+turn delta. It ignores height and uses the native axis nudges, including the
+extra positive-Z nudge in SWDHC and SWDCF (angle helpers: SWD5 `0x4e4610`,
+SWDHC `0x54a300`, SWDCF `0x55bb00`). Position, direction, and visibility
+commands only update registered trap instances.
+
+`Set_Trap_Motion` selects an ATP motion on the existing trap instance and
+starts its DFF armature at the beginning of the ANM clip (SWD5 `0x412fc0`,
+SWDHC `0x415ea0`, SWDCF `0x428530`). Motion ID `-1` leaves playback unchanged.
+`Is_Trap_Motion` reports active playback for these clips: looping motions
+stay active and finite motions stop and hold their final pose. This covers
+scripted skeletal trap motion, not automatic startup motion, ATP duration
+overrides, non-DFF effects, or dynamic trap collision.
 
 Field distance fog uses the first word after the map ID in `MAPS.DAT`
 as the enable flag (SWD5 `0x422175`, SWDHC `0x429ee5`, SWDCF `0x41d7f5`).

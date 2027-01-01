@@ -47,37 +47,27 @@ pub struct Swd5Role {
 
 struct Swd5Trap {
     entity: Option<ComRc<IEntity>>,
+    armature: Option<ComRc<IArmatureComponent>>,
+    resource_id: i32,
     position: Vec3,
     direction_deg: f32,
     scale: Vec3,
     visible: bool,
-    motion_id: i32,
-}
-
-impl Default for Swd5Trap {
-    fn default() -> Self {
-        Self {
-            entity: None,
-            position: Vec3::new(0., 0., 0.),
-            direction_deg: 0.,
-            scale: Vec3::new(1., 1., 1.),
-            visible: true,
-            motion_id: 0,
-        }
-    }
 }
 
 impl Swd5Trap {
     fn from_field(record: FldTrap, asset_loader: &AssetLoader) -> Self {
         let [x, y, z] = record.position;
         let [sx, sy, sz] = record.scale_percent.map(|percent| percent * 0.01);
+        let entity = asset_loader.load_trap_dff(record.instance_id, record.resource_id);
         let trap = Self {
-            entity: asset_loader.load_trap_dff(record.instance_id, record.resource_id),
+            armature: entity.as_ref().and_then(find_armature),
+            entity,
+            resource_id: record.resource_id,
             position: Vec3::new(x, y, z),
             direction_deg: record.yaw_deg,
             scale: Vec3::new(sx, sy, sz),
             visible: !record.hidden,
-            motion_id: 0,
         };
         trap.apply_transform();
         if let Some(entity) = &trap.entity {
@@ -924,17 +914,19 @@ impl Swd5Scene {
     }
 
     pub fn set_trap_visible(&mut self, trap_id: i32, visible: bool) {
-        let trap = self.traps.entry(trap_id).or_default();
-        trap.visible = visible;
-        if let Some(entity) = &trap.entity {
-            entity.set_visible(visible);
+        if let Some(trap) = self.traps.get_mut(&trap_id) {
+            trap.visible = visible;
+            if let Some(entity) = &trap.entity {
+                entity.set_visible(visible);
+            }
         }
     }
 
     pub fn set_trap_pos(&mut self, trap_id: i32, pos: Vec3) {
-        let trap = self.traps.entry(trap_id).or_default();
-        trap.position = pos;
-        trap.apply_transform();
+        if let Some(trap) = self.traps.get_mut(&trap_id) {
+            trap.position = pos;
+            trap.apply_transform();
+        }
     }
 
     pub fn get_trap_pos(&self, trap_id: i32) -> Vec3 {
@@ -944,21 +936,73 @@ impl Swd5Scene {
     }
 
     pub fn set_trap_dir(&mut self, trap_id: i32, dir_deg: f32) {
-        let trap = self.traps.entry(trap_id).or_default();
-        trap.direction_deg = dir_deg;
-        trap.apply_transform();
+        if let Some(trap) = self.traps.get_mut(&trap_id) {
+            trap.direction_deg = dir_deg;
+            trap.apply_transform();
+        }
     }
 
-    pub fn set_trap_motion(&mut self, trap_id: i32, motion_id: i32) {
-        self.traps.entry(trap_id).or_default().motion_id = motion_id;
+    pub fn set_trap_motion(&self, asset_loader: &AssetLoader, trap_id: i32, motion_id: i32) {
+        if motion_id == -1 {
+            return;
+        }
+        let Some(trap) = self.traps.get(&trap_id) else {
+            return;
+        };
+        let Some(armature) = &trap.armature else {
+            return;
+        };
+        match asset_loader.load_trap_motion(trap.resource_id, motion_id) {
+            Ok(motion) => {
+                armature.set_animation(motion.keyframes, vec![]);
+                armature.set_looping(motion.looping);
+                armature.set_repeat_count(motion.repeat_count);
+                armature.set_hold_end(true);
+            }
+            Err(error) => {
+                log::warn!("Failed to load motion {motion_id} for trap {trap_id}: {error:#}");
+            }
+        }
     }
 
-    pub fn angle_role_to_trap(&self, role_id: i32, trap_id: i32) -> f32 {
-        let Some(src) = self.roles.get(&role_id) else {
+    pub fn is_trap_motion(&self, trap_id: i32) -> bool {
+        self.traps
+            .get(&trap_id)
+            .and_then(|trap| trap.armature.as_ref())
+            .is_some_and(|armature| armature.animation_state() == AnimationState::Playing)
+    }
+
+    pub fn angle_role_to_trap(&self, game: GameType, role_id: i32, trap_id: i32) -> f64 {
+        let (Some(role), Some(trap)) = (self.roles.get(&role_id), self.traps.get(&trap_id)) else {
             return 0.;
         };
-        let dst = self.get_trap_pos(trap_id);
-        yaw_deg_to(src.position, dst)
+        trap_heading(game, role.position, trap.position)
+    }
+}
+
+fn trap_heading(game: GameType, role: Vec3, trap: Vec3) -> f64 {
+    const AXIS_NUDGE: f32 = 0.99999;
+    let mut x = role.x - trap.x;
+    let mut z = role.z - trap.z;
+    let length = x.hypot(z);
+    if length > 0. {
+        x /= length;
+        z /= length;
+    }
+
+    // Retail compares the normalized trap-to-role vector against -Z.
+    if z >= 1. {
+        z = AXIS_NUDGE;
+    } else if z <= -1. && matches!(game, GameType::SWDHC | GameType::SWDCF) {
+        z = -AXIS_NUDGE;
+    }
+    let angle =
+        ((-f64::from(z)).clamp(-1., 1.).acos() * f64::from(x.hypot(z)) * 57.2958).max(1.1e-9);
+    let heading = if x > 0. { 360. - angle } else { angle };
+    if game == GameType::SWDHC {
+        f64::from(heading as f32)
+    } else {
+        heading
     }
 }
 
@@ -1032,6 +1076,111 @@ fn move_toward(current: f32, target: f32, max_delta: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trap_heading_matches_retail_quadrants_and_axis_nudges() {
+        let role = Vec3::new(10., 4., 20.);
+        for (game, forward) in [
+            (GameType::SWD5, 0.),
+            (GameType::SWDHC, 0.2564),
+            (GameType::SWDCF, 0.2564),
+        ] {
+            for (dx, dz, expected) in [
+                (0., 8., forward),
+                (0., -8., 179.7419),
+                (8., 0., 90.),
+                (-8., 0., 270.),
+                (-8., 8., 315.),
+                (0., 0., 0.),
+            ] {
+                let trap = Vec3::new(role.x + dx, 500., role.z + dz);
+                let actual = trap_heading(game, role, trap);
+                assert!((actual - expected).abs() < 0.001, "{game:?}: {actual}");
+            }
+        }
+    }
+
+    #[test]
+    fn trap_commands_do_not_register_missing_instances() {
+        let mut scene = Swd5Scene::new(radiance::scene::CoreScene::create(), vec![], None);
+        scene.set_trap_pos(1, Vec3::new(10., 20., 30.));
+        scene.set_trap_dir(2, 45.);
+        scene.set_trap_visible(3, false);
+        assert!(scene.traps.is_empty());
+    }
+
+    #[cfg(not(target_os = "vita"))]
+    #[test]
+    #[ignore = "requires retail assets and Vulkan; set SWD5_ASSET_ROOT, SWDHC_ASSET_ROOT and SWDCF_ASSET_ROOT"]
+    fn stock_swd_trap_motions_finish_or_loop_as_authored() {
+        use radiance::rendering::HeadlessSceneRenderer;
+        use std::rc::Rc;
+
+        let renderer = HeadlessSceneRenderer::try_new(320, 240).unwrap();
+        for (game, root_var, finite, looping) in [
+            (
+                GameType::SWD5,
+                "SWD5_ASSET_ROOT",
+                (14021, 7665),
+                (14036, 7109),
+            ),
+            (GameType::SWDHC, "SWDHC_ASSET_ROOT", (30, 7607), (20, 7235)),
+            (GameType::SWDCF, "SWDCF_ASSET_ROOT", (300, 7602), (20, 7345)),
+        ] {
+            let root = std::env::var(root_var).unwrap();
+            let loader = AssetLoader::new(
+                renderer.factory(),
+                Rc::new(packfs::init_virtual_fs(root, None)),
+                game,
+            );
+            for ((map_id, trap_id), looping) in [(finite, false), (looping, true)] {
+                let field = Swd5Scene::load(&loader, map_id).unwrap();
+                field.scene.load();
+                assert!(!field.is_trap_motion(trap_id));
+                field.set_trap_motion(&loader, trap_id, 100);
+                assert!(field.is_trap_motion(trap_id), "{game:?} trap {trap_id}");
+                let trap = &field.traps[&trap_id];
+                let armature = trap.armature.as_ref().unwrap();
+                let duration = loader
+                    .load_trap_motion(trap.resource_id, 100)
+                    .unwrap()
+                    .keyframes
+                    .iter()
+                    .filter_map(|track| track.last().map(|key| key.timestamp))
+                    .fold(0., f32::max);
+                assert!(duration > 0.);
+                field.scene.update(0.);
+                let bones = armature.bones();
+                let starting_pose: Vec<_> = bones
+                    .iter()
+                    .map(|bone| *bone.transform().borrow().matrix())
+                    .collect();
+                field.scene.update(duration * 0.5);
+                assert!(
+                    bones.iter().zip(starting_pose).any(|(bone, start)| {
+                        let transform = bone.transform();
+                        let pose = transform.borrow();
+                        (0..3).any(|i| {
+                            (0..4).any(|j| (pose.matrix()[i][j] - start[i][j]).abs() > 1e-4)
+                        })
+                    }),
+                    "{game:?} trap {trap_id} did not animate"
+                );
+                field.set_trap_motion(&loader, trap_id, -1);
+                assert!(field.is_trap_motion(trap_id));
+                field.scene.update(duration);
+                assert_eq!(
+                    field.is_trap_motion(trap_id),
+                    looping,
+                    "{game:?} trap {trap_id}"
+                );
+                if !looping {
+                    field.set_trap_motion(&loader, trap_id, 100);
+                    assert!(field.is_trap_motion(trap_id));
+                }
+            }
+        }
+    }
 
     #[test]
     fn camera_position_tween_keeps_the_look_at_target_and_finishes() {
