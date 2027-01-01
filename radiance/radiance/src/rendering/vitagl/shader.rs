@@ -1,6 +1,8 @@
 use std::ffi::CString;
 
-use crate::rendering::{ProgramSpec, Shader, VertexComponents, VitaGlProgramArtifacts};
+use crate::rendering::{
+    ProgramDesc, ProgramSpec, ProgramSupport, Shader, VertexComponents, VitaGlProgramArtifacts,
+};
 
 pub struct VitaGLShader {
     name: String,
@@ -30,22 +32,36 @@ impl Shader for VitaGLShader {
 }
 
 impl VitaGLShader {
-    pub fn from_spec(spec: ProgramSpec) -> anyhow::Result<Self> {
-        let desc = spec.desc();
-        let (vert_src, frag_src): (&[u8], &[u8]) = match desc.vitagl {
-            VitaGlProgramArtifacts::Cg { vert, frag } => (vert, frag),
-            VitaGlProgramArtifacts::FallbackTextured => (
+    pub(super) fn program_support(desc: &ProgramDesc) -> ProgramSupport {
+        Self::resolve(desc).map_or(ProgramSupport::Unsupported, |(support, ..)| support)
+    }
+
+    fn resolve(
+        desc: &ProgramDesc,
+    ) -> Option<(
+        ProgramSupport,
+        &'static [u8],
+        &'static [u8],
+        VertexComponents,
+    )> {
+        match desc.vitagl {
+            VitaGlProgramArtifacts::Cg { vert, frag } => {
+                Some((ProgramSupport::Native, vert, frag, desc.vertex_components))
+            }
+            VitaGlProgramArtifacts::FallbackTextured => Some((
+                ProgramSupport::TexturedFallback,
                 include_bytes!("shaders/simple_triangle.vert"),
                 include_bytes!("shaders/simple_triangle.frag"),
-            ),
-            VitaGlProgramArtifacts::Unsupported => {
-                anyhow::bail!("program '{}' has no VitaGL Cg artifacts", desc.id);
-            }
-        };
-        let components = if matches!(desc.vitagl, VitaGlProgramArtifacts::FallbackTextured) {
-            VertexComponents::POSITION | VertexComponents::TEXCOORD
-        } else {
-            desc.vertex_components
+                VertexComponents::POSITION | VertexComponents::TEXCOORD,
+            )),
+            VitaGlProgramArtifacts::Unsupported => None,
+        }
+    }
+
+    pub fn from_spec(spec: ProgramSpec) -> anyhow::Result<Self> {
+        let desc = spec.desc();
+        let Some((_, vert_src, frag_src, components)) = Self::resolve(desc) else {
+            anyhow::bail!("program '{}' has no VitaGL Cg artifacts", desc.id);
         };
         Self::from_parts(desc.id, vert_src, frag_src, components)
     }
@@ -57,26 +73,46 @@ impl VitaGLShader {
         components: VertexComponents,
     ) -> anyhow::Result<Self> {
         log::info!("loading shader {}", name);
+        let vert_src_c = CString::new(vert_src)?;
+        let frag_src_c = CString::new(frag_src)?;
+        let vsize = i32::try_from(vert_src.len())?;
+        let fsize = i32::try_from(frag_src.len())?;
         unsafe {
             use vitagl_sys::*;
-            let vertex_shader = glCreateShader(GL_VERTEX_SHADER);
-            let fragment_shader = glCreateShader(GL_FRAGMENT_SHADER);
-            let program = glCreateProgram();
-            let vert_src_c = CString::new(vert_src).unwrap();
-            let frag_src_c = CString::new(frag_src).unwrap();
-            let vsize = vert_src.len() as i32;
-            let fsize = frag_src.len() as i32;
+            let mut shader = Self {
+                name: name.to_owned(),
+                vertex_shader: glCreateShader(GL_VERTEX_SHADER),
+                fragment_shader: glCreateShader(GL_FRAGMENT_SHADER),
+                program: glCreateProgram(),
+                uniform_model_matrix: -1,
+                uniform_projection_matrix: -1,
+                uniform_view_matrix: -1,
+                uniform_alpha_ref: -1,
+                components,
+            };
+            anyhow::ensure!(
+                shader.vertex_shader != 0 && shader.fragment_shader != 0 && shader.program != 0,
+                "VitaGL failed to allocate shader objects"
+            );
 
-            glShaderSource(vertex_shader, 1, &vert_src_c.as_ptr(), &vsize);
-            glCompileShader(vertex_shader);
-            print_shader_log(vertex_shader);
-
-            glShaderSource(fragment_shader, 1, &frag_src_c.as_ptr(), &fsize);
-            glCompileShader(fragment_shader);
-            print_shader_log(fragment_shader);
-
-            glAttachShader(program, vertex_shader);
-            glAttachShader(program, fragment_shader);
+            let vertex_shader = shader.vertex_shader;
+            let fragment_shader = shader.fragment_shader;
+            let program = shader.program;
+            for (stage, handle, source, size) in [
+                ("vertex", vertex_shader, &vert_src_c, vsize),
+                ("fragment", fragment_shader, &frag_src_c, fsize),
+            ] {
+                glShaderSource(handle, 1, &source.as_ptr(), &size);
+                glCompileShader(handle);
+                let mut compiled = 0;
+                glGetShaderiv(handle, GL_COMPILE_STATUS, &mut compiled);
+                anyhow::ensure!(
+                    compiled != 0,
+                    "{stage} shader compilation failed: {}",
+                    shader_log(handle)
+                );
+                glAttachShader(program, handle);
+            }
 
             for (slot, (component, name, _)) in ATTRIBUTES.iter().enumerate() {
                 if components.contains(*component) {
@@ -85,6 +121,9 @@ impl VitaGLShader {
             }
 
             glLinkProgram(program);
+            let mut linked = 0;
+            glGetProgramiv(program, GL_LINK_STATUS, &mut linked);
+            anyhow::ensure!(linked != 0, "VitaGL program link failed");
 
             glUseProgram(program);
             glUniform1i(glGetUniformLocation(program, c"texSampler".as_ptr()), 0);
@@ -93,28 +132,12 @@ impl VitaGLShader {
             }
             glUseProgram(0);
 
-            let model_matrix = CString::new("modelMatrix").unwrap();
-            let uniform_model_matrix = glGetUniformLocation(program, model_matrix.as_ptr());
-
-            let view_matrix = CString::new("viewMatrix").unwrap();
-            let uniform_view_matrix = glGetUniformLocation(program, view_matrix.as_ptr());
-
-            let projection_matrix = CString::new("projectionMatrix").unwrap();
-            let uniform_projection_matrix =
-                glGetUniformLocation(program, projection_matrix.as_ptr());
-            let uniform_alpha_ref = glGetUniformLocation(program, c"alphaRef".as_ptr());
-
-            Ok(Self {
-                name: name.to_owned(),
-                vertex_shader,
-                fragment_shader,
-                program,
-                uniform_model_matrix,
-                uniform_projection_matrix,
-                uniform_view_matrix,
-                uniform_alpha_ref,
-                components,
-            })
+            shader.uniform_model_matrix = glGetUniformLocation(program, c"modelMatrix".as_ptr());
+            shader.uniform_view_matrix = glGetUniformLocation(program, c"viewMatrix".as_ptr());
+            shader.uniform_projection_matrix =
+                glGetUniformLocation(program, c"projectionMatrix".as_ptr());
+            shader.uniform_alpha_ref = glGetUniformLocation(program, c"alphaRef".as_ptr());
+            Ok(shader)
         }
     }
 
@@ -147,18 +170,26 @@ impl Drop for VitaGLShader {
     fn drop(&mut self) {
         unsafe {
             use vitagl_sys::*;
-            glDeleteShader(self.vertex_shader);
-            glDeleteShader(self.fragment_shader);
-            glDeleteProgram(self.program);
+            if self.program != 0 {
+                glDeleteProgram(self.program);
+            }
+            for shader in [self.vertex_shader, self.fragment_shader] {
+                if shader != 0 {
+                    glDeleteShader(shader);
+                }
+            }
         }
     }
 }
 
-fn print_shader_log(shader: u32) {
+fn shader_log(shader: u32) -> String {
     unsafe {
         use vitagl_sys::*;
         let mut log_length = 0;
         glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &mut log_length);
+        if log_length <= 0 {
+            return "no compiler log available".to_owned();
+        }
         let mut log = vec![0u8; log_length as usize];
         glGetShaderInfoLog(
             shader,
@@ -166,6 +197,8 @@ fn print_shader_log(shader: u32) {
             std::ptr::null_mut(),
             log.as_mut_ptr() as *mut _,
         );
-        log::error!("shader log: {}", std::str::from_utf8(&log).unwrap());
+        String::from_utf8_lossy(&log)
+            .trim_end_matches('\0')
+            .to_owned()
     }
 }

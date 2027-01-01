@@ -3,8 +3,9 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use imgui::TextureId;
 
 use crate::rendering::{
-    ComponentFactory, MaterialDef, ProgramDesc, ProgramKey, ProgramSpec, RenderObjectHandle,
-    RenderingComponent, Texture, TextureDef, VertexBuffer, VideoPlayer, VitaGlProgramArtifacts,
+    ComponentFactory, MaterialDef, ProgramDesc, ProgramError, ProgramKey, ProgramSpec,
+    ProgramSupport, RenderObjectHandle, RenderingComponent, Texture, TextureDef, VertexBuffer,
+    VideoPlayer,
 };
 
 use super::{
@@ -13,13 +14,19 @@ use super::{
 };
 
 pub struct VitaGLComponentFactory {
-    shaders: RefCell<HashMap<ProgramKey, Rc<VitaGLShader>>>,
+    shaders: RefCell<HashMap<ProgramKey, (ProgramSpec, Rc<VitaGLShader>)>>,
 }
 
 impl ComponentFactory for VitaGLComponentFactory {
-    fn supports_program(&self, desc: &ProgramDesc) -> bool {
-        matches!(desc.vitagl, VitaGlProgramArtifacts::Cg { .. })
+    fn program_support(&self, desc: &ProgramDesc) -> ProgramSupport {
+        VitaGLShader::program_support(desc)
     }
+
+    fn try_prepare_program(&self, spec: ProgramSpec) -> Result<ProgramSupport, ProgramError> {
+        self.create_shader(spec)?;
+        Ok(self.program_support(spec.desc()))
+    }
+
     fn create_texture(&self, texture_def: &TextureDef) -> Box<dyn Texture> {
         texture_def.with_image(|img| {
             let rgba_image = img.unwrap_or(&TEXTURE_MISSING_IMAGE);
@@ -55,7 +62,8 @@ impl ComponentFactory for VitaGLComponentFactory {
     ) -> RenderObjectHandle {
         let material = Rc::new(VitaGLMaterial::new(
             material_def,
-            self.create_shader(material_def.program_spec()),
+            self.create_shader(material_def.program_spec())
+                .unwrap_or_else(|error| panic!("{error}")),
         ));
         let vro =
             Rc::new(VitaGLRenderObject::new(vertices, indices, material, host_dynamic).unwrap());
@@ -74,17 +82,6 @@ impl ComponentFactory for VitaGLComponentFactory {
     fn create_video_player(&self) -> Box<VideoPlayer> {
         Box::new(VideoPlayer::new())
     }
-
-    fn create_render_target(
-        &self,
-        _width: u32,
-        _height: u32,
-    ) -> Box<dyn crate::rendering::RenderTarget> {
-        // vitagl backend does not yet support offscreen render targets.
-        // Tracked in plan.md under todo `vitagl-stub` — once the editor
-        // ships on Vita this will need a real FBO-backed implementation.
-        unimplemented!("vitagl backend does not yet support offscreen render targets");
-    }
 }
 
 impl VitaGLComponentFactory {
@@ -94,12 +91,30 @@ impl VitaGLComponentFactory {
         }
     }
 
-    fn create_shader(&self, spec: ProgramSpec) -> Rc<VitaGLShader> {
-        self.shaders
-            .borrow_mut()
-            .entry(spec.key())
-            .or_insert_with(|| Rc::new(VitaGLShader::from_spec(spec).unwrap()))
-            .clone()
+    fn create_shader(&self, spec: ProgramSpec) -> Result<Rc<VitaGLShader>, ProgramError> {
+        let desc = spec.desc();
+        if self.program_support(desc) == ProgramSupport::Unsupported {
+            return Err(ProgramError::Unsupported(desc.id));
+        }
+        let key = spec.key();
+        let mut shaders = self.shaders.borrow_mut();
+        if let Some((previous, shader)) = shaders.get(&key) {
+            if previous.desc() != desc {
+                return Err(ProgramError::CreationFailed {
+                    program: desc.id,
+                    reason: format!("conflicting ProgramDesc registered for {key:?}"),
+                });
+            }
+            return Ok(shader.clone());
+        }
+        let shader = Rc::new(VitaGLShader::from_spec(spec).map_err(|error| {
+            ProgramError::CreationFailed {
+                program: desc.id,
+                reason: error.to_string(),
+            }
+        })?);
+        shaders.insert(key, (spec, shader.clone()));
+        Ok(shader)
     }
 }
 

@@ -14,6 +14,61 @@
 //! `imgui::TextureId` value here; the scripting bridge forwards it to
 //! `ui.image(...)` without inspection.
 
+#[derive(Debug)]
+pub enum RenderTargetError {
+    Unsupported,
+    InvalidExtent {
+        width: u32,
+        height: u32,
+    },
+    WrongBackend,
+    WrongDevice,
+    SurfaceUnavailable,
+    Backend {
+        operation: &'static str,
+        source: Box<dyn std::error::Error>,
+    },
+}
+
+impl std::fmt::Display for RenderTargetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported => f.write_str("offscreen previews are not supported"),
+            Self::InvalidExtent { width, height } => {
+                write!(f, "invalid target extent {width}x{height}")
+            }
+            Self::WrongBackend => f.write_str("render target belongs to another backend"),
+            Self::WrongDevice => f.write_str("render target belongs to another device"),
+            Self::SurfaceUnavailable => {
+                f.write_str("presentation surface is temporarily unavailable")
+            }
+            Self::Backend { operation, source } => write!(f, "{operation}: {source}"),
+        }
+    }
+}
+
+impl std::error::Error for RenderTargetError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Backend { source, .. } => Some(source.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+impl RenderTargetError {
+    #[cfg(vulkan)]
+    pub(super) fn backend(
+        operation: &'static str,
+        source: impl Into<Box<dyn std::error::Error>>,
+    ) -> Self {
+        Self::Backend {
+            operation,
+            source: source.into(),
+        }
+    }
+}
+
 pub trait RenderTarget {
     /// Opaque black by default; transparent targets can composite over UI artwork.
     fn clear_color(&self) -> [f32; 4] {
@@ -32,6 +87,10 @@ pub trait RenderTarget {
     /// so callers should re-fetch it every frame rather than caching across
     /// resizes.
     fn resize(&mut self, width: u32, height: u32);
+
+    fn try_resize(&mut self, _width: u32, _height: u32) -> Result<(), RenderTargetError> {
+        Err(RenderTargetError::Unsupported)
+    }
 
     /// Opaque handle the imgui renderer can sample via `ui.image(id, ...)`.
     /// Encodes an `imgui::TextureId` on backends that use imgui-rs (Vulkan

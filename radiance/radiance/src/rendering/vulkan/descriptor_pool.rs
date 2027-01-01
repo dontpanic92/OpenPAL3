@@ -17,6 +17,13 @@ pub struct DescriptorPool {
 
 impl DescriptorPool {
     pub fn new(device: Rc<Device>, create_info: &[DescriptorPoolCreateInfo]) -> Self {
+        Self::try_new(device, create_info).expect("allocate descriptor pool")
+    }
+
+    pub(super) fn try_new(
+        device: Rc<Device>,
+        create_info: &[DescriptorPoolCreateInfo],
+    ) -> ash::prelude::VkResult<Self> {
         let pool_sizes: Vec<vk::DescriptorPoolSize> = create_info
             .iter()
             .map(|info| {
@@ -31,9 +38,9 @@ impl DescriptorPool {
             .pool_sizes(&pool_sizes)
             .max_sets(MAX_DESCRIPTOR_SET_COUNT);
 
-        let pool = device.create_descriptor_pool(&create_info).unwrap();
+        let pool = device.create_descriptor_pool(&create_info)?;
 
-        Self { device, pool }
+        Ok(Self { device, pool })
     }
 
     pub fn reset(&self) {

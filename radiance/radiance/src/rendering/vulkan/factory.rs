@@ -192,12 +192,19 @@ impl ComponentFactory for VulkanComponentFactory {
         }
     }
 
-    fn supports_program(&self, desc: &crate::rendering::ProgramDesc) -> bool {
-        matches!(
-            desc.vulkan,
-            crate::rendering::VulkanProgramArtifacts::Spirv { .. }
-                | crate::rendering::VulkanProgramArtifacts::SpirvWithWeightedSkin { .. }
-        )
+    fn program_support(
+        &self,
+        desc: &crate::rendering::ProgramDesc,
+    ) -> crate::rendering::ProgramSupport {
+        super::shader::VulkanShader::program_support(desc)
+    }
+
+    fn try_prepare_program(
+        &self,
+        spec: crate::rendering::ProgramSpec,
+    ) -> Result<crate::rendering::ProgramSupport, crate::rendering::ProgramError> {
+        self.shader_cache.try_get_or_create(spec)?;
+        Ok(crate::rendering::ProgramSupport::Native)
     }
 
     fn supports_alpha_override(&self, material: &MaterialDef) -> bool {
@@ -314,15 +321,23 @@ impl ComponentFactory for VulkanComponentFactory {
         Box::new(VideoPlayer::new())
     }
 
-    fn create_render_target(
+    fn supports_preview_targets(&self) -> bool {
+        self.imgui.is_some()
+    }
+
+    fn try_create_preview_target(
         &self,
         width: u32,
         height: u32,
-    ) -> Box<dyn crate::rendering::RenderTarget> {
-        Box::new(
-            self.try_create_render_target(width, height, true)
-                .expect("failed to allocate VulkanRenderTarget"),
-        )
+    ) -> Result<Box<dyn crate::rendering::RenderTarget>, crate::rendering::RenderTargetError> {
+        use crate::rendering::RenderTargetError;
+        if !self.supports_preview_targets() {
+            return Err(RenderTargetError::Unsupported);
+        }
+        super::render_target::check_extent(&self.instance, self.physical_device, width, height)?;
+        self.try_create_render_target(width, height, true)
+            .map(|target| Box::new(target) as _)
+            .map_err(|error| RenderTargetError::backend("allocate preview target", error))
     }
 }
 

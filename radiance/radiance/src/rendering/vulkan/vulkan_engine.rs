@@ -4,7 +4,10 @@ use super::helpers;
 use super::imgui::ImguiRenderer;
 use super::shadow_map::ShadowMap;
 use super::swapchain::SwapChain;
-use super::{adhoc_command_runner::AdhocCommandRunner, device::Device};
+use super::{
+    adhoc_command_runner::{AdhocCommandRunner, OwnedCommandPool},
+    device::Device,
+};
 use super::{creation_helpers, instance::Instance};
 use super::{
     factory::VulkanComponentFactory,
@@ -133,11 +136,6 @@ pub struct VulkanRenderingEngine {
     /// `MAX_FRAMES_IN_FLIGHT` after each successful submit).
     current_frame: usize,
 
-    /// Render-finished semaphores from offscreen target submissions that
-    /// the next swapchain submit must wait on before sampling. Populated
-    /// by `render_scene_to_target`, drained by `render`.
-    pending_offscreen_waits: Vec<vk::Semaphore>,
-
     /// Swapchain image index that was most recently `present`ed. `None`
     /// until the first successful present — read by `capture_last_frame`
     /// to know which swapchain image holds the user-visible pixels. Reset
@@ -190,15 +188,17 @@ impl RenderingEngine for VulkanRenderingEngine {
 
     fn render(&mut self, scene: Option<ComRc<IScene>>, viewport: Viewport, ui_frame: ImguiFrame) {
         if self.surface.is_none() {
-            self.pending_quads.clear();
-            self.drain_pending_offscreen();
+            self.end_frame();
             return;
         }
         if self.swapchain.is_none() {
-            self.pending_quads.clear();
-            self.drain_pending_offscreen();
-            if let Err(err) = self.recreate_swapchain() {
-                log::warn!("Cannot recreate swapchain after resize: {err}");
+            self.end_frame();
+            if let Err(error) = self.recreate_swapchain() {
+                if error.downcast_ref::<vk::Result>() == Some(&vk::Result::ERROR_SURFACE_LOST_KHR) {
+                    self.drop_surface();
+                } else {
+                    log::warn!("recreate Vulkan swapchain: {error}");
+                }
             }
             return;
         }
@@ -279,10 +279,12 @@ impl RenderingEngine for VulkanRenderingEngine {
         if let Some(ext) = self.logical_extent.as_ref() {
             return (ext.width, ext.height);
         }
-        (
-            self.get_capabilities().unwrap().current_extent.width,
-            self.get_capabilities().unwrap().current_extent.height,
-        )
+        self.get_capabilities()
+            .map(|caps| (caps.current_extent.width, caps.current_extent.height))
+            .ok()
+            .filter(|&(width, height)| width != 0 && height != 0)
+            .or_else(|| self.confirmed_scene_extent())
+            .unwrap_or((1, 1))
     }
 
     fn confirmed_scene_extent(&self) -> Option<(u32, u32)> {
@@ -355,24 +357,19 @@ impl RenderingEngine for VulkanRenderingEngine {
         self.device.wait_idle();
     }
 
-    fn render_scene_to_target(
+    fn try_render_scene_to_target(
         &mut self,
         scene: ComRc<IScene>,
         target: &mut dyn crate::rendering::RenderTarget,
-    ) {
-        let target = match target.as_vulkan_mut() {
-            Some(t) => t,
-            None => {
-                log::warn!("render_scene_to_target: target is not a VulkanRenderTarget");
-                return;
-            }
-        };
+    ) -> Result<(), crate::rendering::RenderTargetError> {
+        let target = target
+            .as_vulkan_mut()
+            .ok_or(crate::rendering::RenderTargetError::WrongBackend)?;
         self.submit_offscreen(
             scene,
             target,
-            true,
             crate::rendering::ViewPurpose::OffscreenTarget,
-        );
+        )
     }
 
     fn capture_scene(
@@ -386,14 +383,9 @@ impl RenderingEngine for VulkanRenderingEngine {
             .try_create_render_target(width, height, false)
             .map_err(|error| log::warn!("scene capture target allocation failed: {error}"))
             .ok()?;
-        if !self.submit_offscreen(
-            scene,
-            &mut target,
-            false,
-            crate::rendering::ViewPurpose::Capture,
-        ) {
-            return None;
-        }
+        self.submit_offscreen(scene, &mut target, crate::rendering::ViewPurpose::Capture)
+            .map_err(|error| log::warn!("scene capture: {error}"))
+            .ok()?;
         super::readback::capture_color_image(
             &self.device,
             self.allocator.as_ref()?,
@@ -485,22 +477,30 @@ impl VulkanRenderingEngine {
         &mut self,
         scene: ComRc<IScene>,
         target: &mut super::render_target::VulkanRenderTarget,
-        present_dependency: bool,
         view_purpose: crate::rendering::ViewPurpose,
-    ) -> bool {
-        if self.swapchain.is_none() {
+    ) -> Result<(), crate::rendering::RenderTargetError> {
+        use crate::rendering::RenderTargetError;
+        if !target.belongs_to(&self.device) {
+            return Err(RenderTargetError::WrongDevice);
+        }
+        if self.surface.is_none() || self.swapchain.is_none() {
             // No swapchain yet means no command pool / pipeline cache
             // wired up; defer until the first `render` call recreates
             // the swapchain. The script-level previewer will retry on
             // the next frame.
-            return false;
+            return Err(RenderTargetError::SurfaceUnavailable);
         }
 
         let target_fence = target.vk_in_flight_fence();
-        if let Err(e) = self.device.wait_for_fences(&[target_fence], true, u64::MAX) {
-            log::warn!("offscreen fence wait failed: {:?}", e);
-            return false;
+        if let Some(error) = target.submission_error() {
+            return Err(RenderTargetError::backend(
+                "previous offscreen submission failed",
+                error,
+            ));
         }
+        self.device
+            .wait_for_fences(&[target_fence], true, u64::MAX)
+            .map_err(|error| RenderTargetError::backend("wait for offscreen target", error))?;
         let preparer = scene.inner::<CoreScene>().scene_preparer();
         let entities = scene.visible_entities();
 
@@ -561,7 +561,10 @@ impl VulkanRenderingEngine {
         ubo.set_emissive_scale(emissive_scale);
         ubo.set_time(shader_time_seconds(elapsed));
         ubo.set_grass_lighting(grass_lighting);
-        target.uniform_buffer_mut().copy_memory_from(&[ubo]);
+        target
+            .uniform_buffer_mut()
+            .try_copy_memory_from(&[ubo])
+            .map_err(|error| RenderTargetError::backend("write offscreen uniforms", error))?;
 
         // Prepare offscreen / capture view through the scene's ScenePreparer + FramePlan.
         let target_extent = target.vk_extent();
@@ -591,51 +594,43 @@ impl VulkanRenderingEngine {
         let target_cmd = target.vk_command_buffer();
         let target_fb = target.vk_framebuffer();
         let target_descriptor = target.per_frame_descriptor_set();
-        let target_semaphore = target.vk_render_finished_semaphore();
         let clear_color = target.clear_color();
         let (pipelines, draw_frame) = target.draw_resources();
 
         let swapchain = self.swapchain.as_mut().unwrap();
-        if let Err(e) = swapchain.record_to_external_framebuffer(
-            target_cmd,
-            pipelines,
-            target_fb,
-            target_extent,
-            target_descriptor,
-            clear_color,
-            &resolved_draws,
-            &compiled,
-            draw_frame,
-        ) {
-            // Fence is still signaled (we never reset it), so the next
-            // frame's `wait_for_fences` won't deadlock.
-            log::warn!("offscreen record failed: {:?}", e);
-            return false;
-        }
+        swapchain
+            .record_to_external_framebuffer(
+                target_cmd,
+                pipelines,
+                target_fb,
+                target_extent,
+                target_descriptor,
+                clear_color,
+                &resolved_draws,
+                &compiled,
+                draw_frame,
+            )
+            .map_err(|error| RenderTargetError::backend("record offscreen target", error))?;
 
-        let signal = present_dependency.then_some(target_semaphore);
+        // Preview rendering and ImGui use the same queue. The offscreen
+        // pass's external dependencies order color writes and sampling in
+        // both directions, even if no presentation is submitted this frame.
         let commands = [target_cmd];
-        let submit = vk::SubmitInfo::default()
-            .command_buffers(&commands)
-            .signal_semaphores(signal.as_slice());
+        let submit = vk::SubmitInfo::default().command_buffers(&commands);
         // Reset the fence only now that we're certain to submit, so every
         // early-return path above leaves it signaled.
-        if let Err(e) = self.device.reset_fences(&[target_fence]) {
-            log::warn!("offscreen fence reset failed: {:?}", e);
-            return false;
-        }
+        self.device
+            .reset_fences(&[target_fence])
+            .map_err(|error| RenderTargetError::backend("reset offscreen fence", error))?;
         if let Err(e) = self
             .device
             .queue_submit(self.queue, &[submit], target_fence)
         {
-            log::warn!("offscreen submit failed: {:?}", e);
-            return false;
+            target.mark_submission_failed(e);
+            return Err(RenderTargetError::backend("submit offscreen target", e));
         }
 
-        if present_dependency {
-            self.pending_offscreen_waits.push(target_semaphore);
-        }
-        true
+        Ok(())
     }
 
     pub fn new(
@@ -700,18 +695,18 @@ impl VulkanRenderingEngine {
         };
 
         let queue = device.get_device_queue(graphics_queue_family_index, 0);
-        let command_pool = {
-            let create_info = vk::CommandPoolCreateInfo::default()
-                .flags(
-                    vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER
-                        | vk::CommandPoolCreateFlags::TRANSIENT,
-                )
-                .queue_family_index(graphics_queue_family_index);
-            device.create_command_pool(&create_info)?
-        };
-
-        let adhoc_command_runner =
-            Rc::new(AdhocCommandRunner::new(device.clone(), command_pool, queue));
+        let owned_pool = Rc::new(OwnedCommandPool::with_flags(
+            device.clone(),
+            graphics_queue_family_index,
+            vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER
+                | vk::CommandPoolCreateFlags::TRANSIENT,
+        )?);
+        let command_pool = owned_pool.vk_command_pool();
+        let adhoc_command_runner = Rc::new(AdhocCommandRunner::new_with_owned_pool(
+            device.clone(),
+            owned_pool,
+            queue,
+        ));
         let descriptor_manager = Rc::new(
             DescriptorManager::new(
                 device.clone(),
@@ -910,7 +905,6 @@ impl VulkanRenderingEngine {
             images_in_flight,
             current_frame: 0,
             imgui,
-            pending_offscreen_waits: Vec::new(),
             last_presented_image_index: None,
             scratch: super::culling::FrameScratch::new(),
             logical_extent,
@@ -952,12 +946,13 @@ impl VulkanRenderingEngine {
     }
 
     pub fn drop_surface(&mut self) {
-        self.surface = None;
         self.drop_swapchain();
+        if let Some(surface) = self.surface.take() {
+            unsafe { self.surface_entry.destroy_surface(surface, None) };
+        }
     }
 
     pub fn recreate_surface(&mut self, window: &Window) -> Result<(), Box<dyn Error>> {
-        self.device.wait_idle();
         if self.surface.is_none() {
             let surface = creation_helpers::create_surface(
                 self.entry.as_ref(),
@@ -966,17 +961,21 @@ impl VulkanRenderingEngine {
             )?;
 
             self.surface = Some(surface);
-            self.recreate_swapchain().unwrap();
+            self.recreate_swapchain()?;
         }
 
         Ok(())
     }
 
     fn recreate_swapchain(&mut self) -> Result<(), Box<dyn Error>> {
-        self.device.wait_idle();
-
-        self.swapchain = None;
+        let surface = self.surface.ok_or(vk::Result::ERROR_SURFACE_LOST_KHR)?;
         let capabilities = self.get_capabilities()?;
+        if capabilities.current_extent.width == 0 || capabilities.current_extent.height == 0 {
+            return Ok(());
+        }
+        unsafe { self.device.vk_device().device_wait_idle()? };
+        self.swapchain = None;
+        self.last_presented_image_index = None;
         let mut swapchain = SwapChain::new(
             &self.instance,
             self.device.clone(),
@@ -984,7 +983,7 @@ impl VulkanRenderingEngine {
             self.command_pool,
             self.physical_device,
             self.queue,
-            self.surface.unwrap(),
+            surface,
             capabilities,
             self.format,
             self.present_mode,
@@ -1309,16 +1308,12 @@ impl VulkanRenderingEngine {
                 self.drop_surface();
                 return Ok(());
             }
-            // Window resized / fullscreen-window toggled: the swapchain is out
-            // of date. Drop it and rebuild on the next frame instead of
-            // aborting the engine (recreation already waits for the device).
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                 log::info!("Swapchain out of date; recreating after resize");
                 self.drop_swapchain();
-                self.drain_pending_offscreen();
                 return Ok(());
             }
-            Err(e) => panic!("Unable to acquire next image {:?}", e),
+            Err(e) => return Err(e.into()),
         };
 
         // If a previous in-flight frame is still using this swapchain
@@ -1560,17 +1555,8 @@ impl VulkanRenderingEngine {
             let _timer = crate::perf::timer("vulkan.render.submit_ns");
             let commands = [command_buffer];
 
-            // Wait on swapchain image acquisition + any offscreen-target
-            // submits queued earlier this frame (their color images need
-            // to finish writing before the imgui pass samples them).
-            let mut wait_semaphores: Vec<vk::Semaphore> =
-                vec![self.image_available_semaphores[frame]];
-            let mut stage_mask: Vec<vk::PipelineStageFlags> =
-                vec![vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
-            for sem in self.pending_offscreen_waits.drain(..) {
-                wait_semaphores.push(sem);
-                stage_mask.push(vk::PipelineStageFlags::FRAGMENT_SHADER);
-            }
+            let wait_semaphores = [self.image_available_semaphores[frame]];
+            let stage_mask = [vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
 
             let signal_semaphores = [self.render_finished_semaphores[frame]];
             let submit_info = vk::SubmitInfo::default()
@@ -1628,6 +1614,7 @@ impl VulkanRenderingEngine {
                 }
                 Ok(true) => self.drop_swapchain(),
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => self.drop_swapchain(),
+                Err(vk::Result::ERROR_SURFACE_LOST_KHR) => self.drop_surface(),
                 Err(x) => return Err(Box::new(x) as Box<dyn Error>),
             };
         }
@@ -1643,7 +1630,7 @@ impl VulkanRenderingEngine {
     }
 
     fn drop_swapchain(&mut self) {
-        self.device.wait_idle();
+        let _ = unsafe { self.device.vk_device().device_wait_idle() };
         self.swapchain = None;
         // Indices into the old swapchain's image vec are meaningless
         // for the next one; clear so capture_last_frame doesn't try to
@@ -1651,31 +1638,18 @@ impl VulkanRenderingEngine {
         self.last_presented_image_index = None;
     }
 
-    /// If any offscreen render submits were queued but the swapchain pass
-    /// can't run (surface lost, swapchain pending recreate), block on the
-    /// queue so those binary semaphores get signaled-then-discarded by an
-    /// idle wait rather than left dangling for next frame.
-    fn drain_pending_offscreen(&mut self) {
-        if !self.pending_offscreen_waits.is_empty() {
-            let _ = self.device.queue_wait_idle(self.queue);
-            self.pending_offscreen_waits.clear();
-        }
-    }
-
     fn get_capabilities(&self) -> ash::prelude::VkResult<vk::SurfaceCapabilitiesKHR> {
+        let surface = self.surface.ok_or(vk::Result::ERROR_SURFACE_LOST_KHR)?;
         unsafe {
-            self.surface_entry.get_physical_device_surface_capabilities(
-                self.physical_device,
-                self.surface.unwrap(),
-            )
+            self.surface_entry
+                .get_physical_device_surface_capabilities(self.physical_device, surface)
         }
     }
 }
 
 impl Drop for VulkanRenderingEngine {
     fn drop(&mut self) {
-        self.device.wait_idle();
-        self.swapchain = None;
+        self.drop_surface();
         self.descriptor_manager = None;
         self.dub_manager = None;
         self.allocator = None;
@@ -1685,8 +1659,6 @@ impl Drop for VulkanRenderingEngine {
                 debug_entry.destroy_debug_utils_messenger(debug_callback, None);
             }
         }
-        self.device.destroy_command_pool(self.command_pool);
-
         for s in self.image_available_semaphores.iter() {
             self.device.destroy_semaphore(*s);
         }
@@ -1695,10 +1667,6 @@ impl Drop for VulkanRenderingEngine {
         }
         for f in self.in_flight_fences.iter() {
             self.device.destroy_fence(*f);
-        }
-        unsafe {
-            self.surface_entry
-                .destroy_surface(self.surface.unwrap(), None);
         }
     }
 }

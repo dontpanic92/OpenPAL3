@@ -754,6 +754,121 @@ mod tests {
 
     #[test]
     #[ignore = "requires a Vulkan device"]
+    fn preview_target_rejects_invalid_extents_and_preserves_its_ui_handle() {
+        use std::cell::RefCell;
+
+        use crate::rendering::RenderTargetError;
+
+        let renderer = HeadlessSceneRenderer::try_new(4, 4).expect("Vulkan device required");
+        assert!(!renderer.factory.supports_preview_targets());
+        assert!(matches!(
+            renderer.factory.try_create_preview_target(4, 4),
+            Err(RenderTargetError::Unsupported)
+        ));
+        let context = crate::imgui::ImguiContext::new_headless();
+        let imgui = super::super::imgui::ImguiRenderer::new(
+            renderer.instance.clone(),
+            renderer.physical_device,
+            renderer.device.clone(),
+            renderer.runner.queue(),
+            renderer.runner.command_pool(),
+            renderer.render_pass.vk_render_pass(),
+            renderer.descriptors.clone(),
+            1,
+            &context,
+        );
+        let factory = VulkanComponentFactory::new(
+            renderer.instance.clone(),
+            renderer.physical_device,
+            renderer.device.clone(),
+            &renderer._allocator,
+            &renderer.descriptors,
+            &Arc::new(DynamicUniformBufferManager::new(
+                renderer
+                    .instance
+                    .get_physical_device_properties(renderer.physical_device)
+                    .limits
+                    .min_uniform_buffer_offset_alignment,
+            )),
+            &renderer.runner,
+            Rc::new(RefCell::new(imgui)),
+        );
+        assert!(factory.supports_preview_targets());
+        assert!(matches!(
+            factory.try_create_preview_target(0, 4),
+            Err(RenderTargetError::InvalidExtent {
+                width: 0,
+                height: 4
+            })
+        ));
+
+        let mut target = factory.try_create_preview_target(4, 4).unwrap();
+        let id = target.imgui_texture_id();
+        let other = HeadlessSceneRenderer::try_new(4, 4).expect("second Vulkan device required");
+        let vulkan_target = target.as_vulkan_mut().unwrap();
+        assert!(vulkan_target.belongs_to(&renderer.device));
+        assert!(!vulkan_target.belongs_to(&other.device));
+        let image = vulkan_target.color_image();
+
+        assert!(matches!(
+            target.try_resize(4, u32::MAX),
+            Err(RenderTargetError::InvalidExtent {
+                width: 4,
+                height: u32::MAX
+            })
+        ));
+        assert_eq!(target.extent(), (4, 4));
+        assert_eq!(target.imgui_texture_id(), id);
+        assert_eq!(target.as_vulkan_mut().unwrap().color_image(), image);
+
+        target.try_resize(8, 6).unwrap();
+        assert_eq!(target.extent(), (8, 6));
+        assert_eq!(target.imgui_texture_id(), id);
+        assert_ne!(target.as_vulkan_mut().unwrap().color_image(), image);
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn program_preparation_distinguishes_unsupported_from_invalid_artifacts() {
+        use crate::rendering::{
+            ProgramDesc, ProgramError, ProgramSupport, TEXTURED_NO_LIGHT_PROGRAM,
+            VulkanProgramArtifacts,
+        };
+
+        static UNSUPPORTED: ProgramDesc = ProgramDesc {
+            id: "test.unsupported",
+            vulkan: VulkanProgramArtifacts::Unsupported,
+            ..TEXTURED_NO_LIGHT_PROGRAM
+        };
+        static INVALID: ProgramDesc = ProgramDesc {
+            id: TEXTURED_NO_LIGHT_PROGRAM.id,
+            vulkan: VulkanProgramArtifacts::Spirv {
+                vert: &[],
+                frag: &[],
+            },
+            ..TEXTURED_NO_LIGHT_PROGRAM
+        };
+        let renderer = HeadlessSceneRenderer::try_new(4, 4).expect("Vulkan device required");
+        let factory = renderer.factory();
+        assert!(matches!(
+            factory.try_prepare_program((&UNSUPPORTED).into()),
+            Err(ProgramError::Unsupported("test.unsupported"))
+        ));
+        assert_eq!(factory.program_support(&INVALID), ProgramSupport::Native);
+        assert!(matches!(
+            factory.try_prepare_program((&INVALID).into()),
+            Err(ProgramError::CreationFailed { .. })
+        ));
+        assert_eq!(
+            factory
+                .try_prepare_program((&TEXTURED_NO_LIGHT_PROGRAM).into())
+                .unwrap(),
+            ProgramSupport::Native
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
     fn frame_history_gpu_blends_newest_first_and_releases_on_stop() {
         use crate::rendering::{CustomFullscreenEffect, FullscreenSource};
 

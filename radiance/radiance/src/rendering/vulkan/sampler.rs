@@ -114,17 +114,23 @@ impl VulkanSamplerCache {
     /// mipmapped image (e.g. imgui, render-target previews) should
     /// pass `1`.
     pub fn get_or_create_for(&self, def: &SamplerDef, mip_levels: u32) -> Rc<Sampler> {
+        self.try_get_or_create_for(def, mip_levels)
+            .expect("failed to create vk::Sampler from SamplerDef")
+    }
+
+    pub(super) fn try_get_or_create_for(
+        &self,
+        def: &SamplerDef,
+        mip_levels: u32,
+    ) -> ash::prelude::VkResult<Rc<Sampler>> {
         let mip_levels = mip_levels.max(1);
         let key = (*def, mip_levels);
         if let Some(s) = self.samplers.borrow().get(&key) {
-            return s.clone();
+            return Ok(s.clone());
         }
-        let sampler = Rc::new(
-            Sampler::new(self.device.clone(), def, mip_levels)
-                .expect("failed to create vk::Sampler from SamplerDef"),
-        );
+        let sampler = Rc::new(Sampler::new(self.device.clone(), def, mip_levels)?);
         self.samplers.borrow_mut().insert(key, sampler.clone());
-        sampler
+        Ok(sampler)
     }
 
     /// Convenience wrapper: get a sampler matching `def` for a

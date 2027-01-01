@@ -7,7 +7,7 @@ use mini_fs::MiniFs;
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene, ISceneExt},
     math::{Vec3, transform_aabb},
-    rendering::{RenderTarget, RenderingEngine},
+    rendering::{RenderTarget, RenderTargetError, RenderingEngine},
     scene::{Camera, CoreScene},
     ui::{UiControlState, UiNodeInspection, UiPointer, UiRect, UiTree, UiTreeFrame},
 };
@@ -165,6 +165,7 @@ struct ActivePreview {
     key: (PreviewSource, i32),
     center: Vec3,
     radius: f32,
+    ready: bool,
 }
 
 pub struct Pal4MenuPreview {
@@ -219,7 +220,7 @@ impl Pal4MenuPreview {
         });
         self.active
             .as_ref()
-            .filter(|active| active.key == (source, id))
+            .filter(|active| active.ready && active.key == (source, id))
             .map_or(0, |active| active.texture.texture_id())
     }
 
@@ -255,10 +256,20 @@ impl Pal4MenuPreview {
             }
         }
         let active = self.active.as_ref().unwrap();
-        let mut target = active.target.borrow_mut();
-        if target.extent() != request.size {
-            target.resize(request.size.0, request.size.1);
-        }
+        // This frame's UI can already reference the old target. Render a
+        // replacement before publishing it instead of resizing that image.
+        let replacement = if active.target.borrow().extent() != request.size {
+            match self.with_target(active.scene.clone(), request, active.center, active.radius) {
+                Ok(replacement) => Some(replacement),
+                Err(error) => {
+                    self.preview_failed(key, error);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let active = replacement.as_ref().unwrap_or(active);
         let aspect = request.size.0 as f32 / request.size.1 as f32;
         {
             let mut camera = active.scene.camera_mut();
@@ -274,9 +285,27 @@ impl Pal4MenuPreview {
                 .set_position(&eye)
                 .look_at(&active.center);
         }
-        self.engine
+        let result = self
+            .engine
             .borrow_mut()
-            .render_scene_to_target(active.scene.clone(), target.as_mut());
+            .try_render_scene_to_target(active.scene.clone(), active.target.borrow_mut().as_mut());
+        match result {
+            Ok(()) => {
+                if let Some(replacement) = replacement {
+                    self.retire_active();
+                    self.active = Some(replacement);
+                }
+                self.active.as_mut().unwrap().ready = true;
+            }
+            Err(RenderTargetError::SurfaceUnavailable) => {}
+            Err(error) => self.preview_failed(key, error),
+        }
+    }
+
+    fn preview_failed(&mut self, key: (PreviewSource, i32), error: RenderTargetError) {
+        log::warn!("PAL4 menu model {}: {error}", key.1);
+        self.retire_active();
+        self.failed = Some(key);
     }
 
     fn retire_active(&mut self) {
@@ -339,7 +368,21 @@ impl Pal4MenuPreview {
             0.01,
             (radius * 100.0).max(1000.0),
         );
-        let mut target = factory.create_render_target(request.size.0, request.size.1);
+        self.with_target(scene, request, center, radius)
+            .map_err(|error| anyhow::anyhow!("{error}"))
+    }
+
+    fn with_target(
+        &self,
+        scene: ComRc<IScene>,
+        request: Request,
+        center: Vec3,
+        radius: f32,
+    ) -> Result<ActivePreview, RenderTargetError> {
+        let mut target = self
+            .loader
+            .component_factory()
+            .try_create_preview_target(request.size.0, request.size.1)?;
         target.set_clear_color([0.0; 4]);
         let (texture, target) = ScriptedRenderTarget::create(target, self.cache.clone());
         Ok(ActivePreview {
@@ -349,6 +392,7 @@ impl Pal4MenuPreview {
             key: (request.source, request.id),
             center,
             radius,
+            ready: false,
         })
     }
 }

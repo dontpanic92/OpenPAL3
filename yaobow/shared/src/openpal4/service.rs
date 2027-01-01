@@ -1402,8 +1402,9 @@ impl Pal4Service {
         director.set_actor_controller_factory(factory);
         let uploader = self.save_preview_uploader.borrow().clone();
         director.set_save_preview(rendering_engine.clone(), uploader);
-        #[cfg(vulkan)]
-        if let Some(cache) = self.texture_cache.borrow().clone() {
+        if component_factory.supports_preview_targets()
+            && let Some(cache) = self.texture_cache.borrow().clone()
+        {
             let catalog = loader.gameplay_catalog().expect("PAL4 gameplay catalog");
             director.set_menu_preview(super::menu_preview::Pal4MenuPreview::new(
                 loader,

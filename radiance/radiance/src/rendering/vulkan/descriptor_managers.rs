@@ -230,9 +230,14 @@ impl DescriptorManager {
     /// given `image_view` with the UI sampler (CLAMP_TO_EDGE). Used by
     /// render targets to register their color image with
     /// `imgui-rs-vulkan-renderer`.
-    pub fn create_image_view_descriptor_set(&self, image_view: vk::ImageView) -> vk::DescriptorSet {
-        let sampler = self.sampler_cache.ui_sampler();
-        let set = self.allocate_texture_descriptor_set().unwrap();
+    pub(super) fn create_image_view_descriptor_set(
+        &self,
+        image_view: vk::ImageView,
+    ) -> VkResult<vk::DescriptorSet> {
+        let sampler = self
+            .sampler_cache
+            .try_get_or_create_for(&crate::rendering::SamplerDef::UI, 1)?;
+        let set = self.allocate_texture_descriptor_set()?;
         let image_info = [vk::DescriptorImageInfo {
             sampler: sampler.vk_sampler(),
             image_view,
@@ -246,7 +251,7 @@ impl DescriptorManager {
             .image_info(&image_info)];
         self.device.update_descriptor_sets(&writes, &[]);
 
-        set
+        Ok(set)
     }
 
     pub fn allocate_per_object_descriptor_set(
@@ -542,14 +547,15 @@ impl DescriptorManager {
         device.create_descriptor_pool(&create_info)
     }
 
-    pub fn create_frame_material_pool(&self) -> Rc<DescriptorPool> {
-        Rc::new(DescriptorPool::new(
+    pub(super) fn try_create_frame_material_pool(&self) -> VkResult<Rc<DescriptorPool>> {
+        DescriptorPool::try_new(
             self.device.clone(),
             &[DescriptorPoolCreateInfo {
                 ty: vk::DescriptorType::UNIFORM_BUFFER,
                 descriptor_count: MAX_DESCRIPTOR_COUNT,
             }],
-        ))
+        )
+        .map(Rc::new)
     }
 
     fn create_descriptor_set_layout(

@@ -3,9 +3,38 @@ use std::rc::Rc;
 use imgui::TextureId;
 
 use super::{
-    MaterialDef, ProgramDesc, RenderObjectHandle, RenderTarget, RenderingComponent, Texture,
-    VertexBuffer, VideoPlayer, texture::TextureDef,
+    MaterialDef, ProgramDesc, ProgramSpec, RenderObjectHandle, RenderTarget, RenderTargetError,
+    RenderingComponent, Texture, VertexBuffer, VideoPlayer, texture::TextureDef,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramSupport {
+    Native,
+    TexturedFallback,
+    Unsupported,
+}
+
+#[derive(Debug)]
+pub enum ProgramError {
+    Unsupported(&'static str),
+    CreationFailed {
+        program: &'static str,
+        reason: String,
+    },
+}
+
+impl std::fmt::Display for ProgramError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported(program) => write!(f, "program '{program}' is not supported"),
+            Self::CreationFailed { program, reason } => {
+                write!(f, "prepare program '{program}': {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ProgramError {}
 
 pub trait ComponentFactory {
     /// Begin batching GPU buffer/texture upload commands into a single
@@ -19,9 +48,19 @@ pub trait ComponentFactory {
     /// [`begin_upload_batch`](Self::begin_upload_batch).
     fn end_upload_batch(&self) {}
 
-    /// Returns `true` when this backend can compile and bind `desc`.
-    fn supports_program(&self, _desc: &ProgramDesc) -> bool {
-        false
+    /// Reports the declared implementation, not whether native compilation succeeded.
+    fn program_support(&self, _desc: &ProgramDesc) -> ProgramSupport {
+        ProgramSupport::Unsupported
+    }
+
+    fn supports_program(&self, desc: &ProgramDesc) -> bool {
+        self.program_support(desc) == ProgramSupport::Native
+    }
+
+    /// Resolve and cache the shader implementation before creating draw objects.
+    /// This does not compile pipeline variants that depend on render pass state.
+    fn try_prepare_program(&self, spec: ProgramSpec) -> Result<ProgramSupport, ProgramError> {
+        Err(ProgramError::Unsupported(spec.desc().id))
     }
 
     fn supports_camera_clip(&self) -> bool {
@@ -69,9 +108,23 @@ pub trait ComponentFactory {
     /// The returned target is owned by the caller; the engine renders into
     /// it via [`RenderingEngine::render_scene_to_target`](super::RenderingEngine::render_scene_to_target).
     ///
-    /// Backends that don't yet support offscreen rendering (vitagl) panic
-    /// with a clear message — see the per-backend impl for status.
-    fn create_render_target(&self, width: u32, height: u32) -> Box<dyn RenderTarget>;
+    /// Legacy entry point for callers that require preview support.
+    fn create_render_target(&self, width: u32, height: u32) -> Box<dyn RenderTarget> {
+        self.try_create_preview_target(width, height)
+            .expect("create preview target")
+    }
+
+    fn supports_preview_targets(&self) -> bool {
+        false
+    }
+
+    fn try_create_preview_target(
+        &self,
+        _width: u32,
+        _height: u32,
+    ) -> Result<Box<dyn RenderTarget>, RenderTargetError> {
+        Err(RenderTargetError::Unsupported)
+    }
 }
 
 /// RAII scope guard that calls `begin_upload_batch` on creation and

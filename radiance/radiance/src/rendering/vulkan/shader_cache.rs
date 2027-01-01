@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::rendering::{ProgramHandle, ProgramKey, ProgramSpec};
+use crate::rendering::{ProgramError, ProgramHandle, ProgramKey, ProgramSpec, ProgramSupport};
 
 use super::device::Device;
 use super::shader::VulkanShader;
@@ -32,25 +32,39 @@ impl VulkanShaderCache {
     }
 
     pub fn get_or_create(&self, spec: impl Into<ProgramSpec>) -> (ProgramHandle, Rc<VulkanShader>) {
-        let spec = spec.into();
+        self.try_get_or_create(spec.into())
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    pub(super) fn try_get_or_create(
+        &self,
+        spec: ProgramSpec,
+    ) -> Result<(ProgramHandle, Rc<VulkanShader>), ProgramError> {
         let key = spec.key();
         let mut shaders = self.shaders.borrow_mut();
         if let Some(entry) = shaders.get(&key) {
-            assert!(
-                descriptors_match(entry.1, spec),
-                "conflicting ProgramDesc registered for ProgramKey {:?} (existing id={:?}, new id={:?})",
-                key,
-                entry.1.desc().id,
-                spec.desc().id,
-            );
-            return (entry.0, entry.2.clone());
+            if !descriptors_match(entry.1, spec) {
+                return Err(ProgramError::CreationFailed {
+                    program: spec.desc().id,
+                    reason: format!("conflicting ProgramDesc registered for {key:?}"),
+                });
+            }
+            return Ok((entry.0, entry.2.clone()));
         }
 
+        if VulkanShader::program_support(spec.desc()) == ProgramSupport::Unsupported {
+            return Err(ProgramError::Unsupported(spec.desc().id));
+        }
+        let shader = Rc::new(VulkanShader::from_spec(spec, self.device.clone()).map_err(
+            |error| ProgramError::CreationFailed {
+                program: spec.desc().id,
+                reason: error.to_string(),
+            },
+        )?);
         let handle = ProgramHandle(self.next_handle.get());
         self.next_handle.set(handle.0 + 1);
-        let shader = Rc::new(VulkanShader::from_spec(spec, self.device.clone()).unwrap());
         shaders.insert(key, (handle, spec, shader.clone()));
-        (handle, shader)
+        Ok((handle, shader))
     }
 
     #[cfg(test)]

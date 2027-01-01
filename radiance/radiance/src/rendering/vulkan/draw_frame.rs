@@ -123,20 +123,28 @@ impl DrawFrame {
         descriptor_manager: &Rc<DescriptorManager>,
         manager: &DynamicUniformBufferManager,
     ) -> Self {
+        Self::try_new(allocator, descriptor_manager, manager).expect("allocate draw frame")
+    }
+
+    pub(super) fn try_new(
+        allocator: &Rc<vk_mem::Allocator>,
+        descriptor_manager: &Rc<DescriptorManager>,
+        manager: &DynamicUniformBufferManager,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let material_pool = descriptor_manager.try_create_frame_material_pool()?;
         let models = Buffer::new_dynamic_buffer(
             allocator,
             BufferType::Uniform,
             manager.alignment() as usize,
             64,
-        )
-        .expect("allocate frame model buffer");
+        )?;
         let descriptor_set = descriptor_manager
             .dub_descriptor_manager()
-            .allocate_descriptor_sets(&models);
-        Self {
+            .try_allocate_descriptor_sets(&models)?;
+        Ok(Self {
             allocator: allocator.clone(),
             descriptor_manager: descriptor_manager.clone(),
-            material_pool: descriptor_manager.create_frame_material_pool(),
+            material_pool,
             models,
             shadow_palette_buffer: None,
             shadow_palette_set: None,
@@ -163,7 +171,7 @@ impl DrawFrame {
             mirror_immediate_alpha: Vec::new(),
             #[cfg(test)]
             quad_failure: None,
-        }
+        })
     }
 
     pub(super) fn set_elapsed_ms(&mut self, elapsed_ms: u64) {

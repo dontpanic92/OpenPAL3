@@ -16,7 +16,7 @@ use std::sync::Arc;
 use ash::vk;
 use imgui::TextureId;
 
-use crate::rendering::RenderTarget;
+use crate::rendering::{RenderTarget, RenderTargetError};
 
 use super::adhoc_command_runner::AdhocCommandRunner;
 use super::buffer::{Buffer, BufferType};
@@ -42,10 +42,10 @@ pub(super) const COLOR_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 /// script code holding the id stays valid without having to re-fetch
 /// it through the texture cache after every resize.
 struct Attachments {
-    color_image: Image,
     color_view: ImageView,
-    _depth_image: Image,
+    color_image: Image,
     _depth_view: ImageView,
+    _depth_image: Image,
     framebuffer: vk::Framebuffer,
 }
 
@@ -81,7 +81,6 @@ pub struct VulkanRenderTarget {
     per_frame_descriptor_set: vk::DescriptorSet,
 
     command_buffer: vk::CommandBuffer,
-    render_finished_semaphore: vk::Semaphore,
 
     /// Completion fence for the offscreen submit that uses
     /// `command_buffer`. Created signaled so the first frame's
@@ -91,6 +90,32 @@ pub struct VulkanRenderTarget {
     /// never overwritten — without this the command buffer is reused
     /// while still executing, which loses the device under load.
     in_flight_fence: vk::Fence,
+    submission_error: Option<vk::Result>,
+}
+
+pub(super) fn check_extent(
+    instance: &Instance,
+    physical_device: vk::PhysicalDevice,
+    width: u32,
+    height: u32,
+) -> Result<(), RenderTargetError> {
+    let limits = instance
+        .get_physical_device_properties(physical_device)
+        .limits;
+    if width == 0
+        || height == 0
+        || width
+            > limits
+                .max_image_dimension2_d
+                .min(limits.max_framebuffer_width)
+        || height
+            > limits
+                .max_image_dimension2_d
+                .min(limits.max_framebuffer_height)
+    {
+        return Err(RenderTargetError::InvalidExtent { width, height });
+    }
+    Ok(())
 }
 
 impl VulkanRenderTarget {
@@ -106,9 +131,12 @@ impl VulkanRenderTarget {
         command_runner: Rc<AdhocCommandRunner>,
         imgui: Option<Rc<RefCell<ImguiRenderer>>>,
     ) -> Result<Self, Box<dyn Error>> {
+        let w = width.max(1);
+        let h = height.max(1);
+        check_extent(instance, physical_device, w, h)?;
         let command_pool = command_runner.command_pool();
         let depth_fmt = probe_depth_format(&instance.vk_instance(), physical_device, &allocator)?;
-        let render_pass = RenderPass::new_offscreen(device.clone(), COLOR_FORMAT, depth_fmt);
+        let render_pass = RenderPass::try_new_offscreen(device.clone(), COLOR_FORMAT, depth_fmt)?;
 
         let uniform_buffer = Buffer::new_dynamic_buffer(
             &allocator,
@@ -117,38 +145,7 @@ impl VulkanRenderTarget {
             1,
         )?;
 
-        let per_frame_descriptor_set = descriptor_manager
-            .allocate_per_frame_descriptor_sets(std::slice::from_ref(&uniform_buffer))?[0];
-
-        let alloc_info = vk::CommandBufferAllocateInfo::default()
-            .command_pool(command_pool)
-            .command_buffer_count(1)
-            .level(vk::CommandBufferLevel::PRIMARY);
-        let command_buffer = device.allocate_command_buffers(&alloc_info)?[0];
-
-        let render_finished_semaphore =
-            device.create_semaphore(&vk::SemaphoreCreateInfo::default())?;
-
-        let in_flight_fence = device.create_fence(true)?;
-
-        let w = width.max(1);
-        let h = height.max(1);
-        let attachments = build_attachments(
-            &device,
-            &allocator,
-            &instance.vk_instance(),
-            physical_device,
-            &render_pass,
-            w,
-            h,
-        )?;
-        let preview_texture = imgui.map(|imgui| {
-            let set = descriptor_manager
-                .create_image_view_descriptor_set(attachments.color_view.vk_image_view());
-            let id = imgui.borrow_mut().upsert_texture(None, set);
-            (imgui, id)
-        });
-        let draw_frame = DrawFrame::new(&allocator, &descriptor_manager, &dub_manager);
+        let draw_frame = DrawFrame::try_new(&allocator, &descriptor_manager, &dub_manager)?;
         let pipelines = PipelineManager::with_render_pass(
             device.clone(),
             &descriptor_manager,
@@ -161,7 +158,7 @@ impl VulkanRenderTarget {
             render_pass,
         );
 
-        Ok(Self {
+        let mut target = Self {
             device,
             descriptor_manager,
             allocator,
@@ -174,15 +171,59 @@ impl VulkanRenderTarget {
             height: h,
             clear_color: [0., 0., 0., 1.],
             pipelines,
-            attachments: Some(attachments),
-            preview_texture,
+            attachments: None,
+            preview_texture: None,
             uniform_buffer,
             draw_frame,
-            per_frame_descriptor_set,
-            command_buffer,
-            render_finished_semaphore,
-            in_flight_fence,
-        })
+            per_frame_descriptor_set: vk::DescriptorSet::null(),
+            command_buffer: vk::CommandBuffer::null(),
+            in_flight_fence: vk::Fence::null(),
+            submission_error: None,
+        };
+        target.per_frame_descriptor_set = target
+            .descriptor_manager
+            .allocate_per_frame_descriptor_sets(std::slice::from_ref(&target.uniform_buffer))?[0];
+        let alloc_info = vk::CommandBufferAllocateInfo::default()
+            .command_pool(command_pool)
+            .command_buffer_count(1)
+            .level(vk::CommandBufferLevel::PRIMARY);
+        target.command_buffer = target.device.allocate_command_buffers(&alloc_info)?[0];
+        target.in_flight_fence = target.device.create_fence(true)?;
+        let attachments = target.build_attachments(w, h)?;
+        let color_view = attachments.color_view.vk_image_view();
+        target.attachments = Some(attachments);
+        if let Some(imgui) = imgui {
+            let set = target
+                .descriptor_manager
+                .create_image_view_descriptor_set(color_view)?;
+            let id = imgui.borrow_mut().upsert_texture(None, set);
+            target.preview_texture = Some((imgui, id));
+        }
+        Ok(target)
+    }
+
+    fn build_attachments(&self, width: u32, height: u32) -> Result<Attachments, Box<dyn Error>> {
+        build_attachments(
+            &self.device,
+            &self.allocator,
+            &self.instance.vk_instance(),
+            self.physical_device,
+            self.pipelines.render_pass(),
+            width,
+            height,
+        )
+    }
+
+    pub(super) fn belongs_to(&self, device: &Rc<Device>) -> bool {
+        Rc::ptr_eq(&self.device, device)
+    }
+
+    pub(super) fn submission_error(&self) -> Option<vk::Result> {
+        self.submission_error
+    }
+
+    pub(super) fn mark_submission_failed(&mut self, error: vk::Result) {
+        self.submission_error = Some(error);
     }
 
     pub fn clear_color(&self) -> [f32; 4] {
@@ -202,10 +243,6 @@ impl VulkanRenderTarget {
 
     pub fn vk_command_buffer(&self) -> vk::CommandBuffer {
         self.command_buffer
-    }
-
-    pub fn vk_render_finished_semaphore(&self) -> vk::Semaphore {
-        self.render_finished_semaphore
     }
 
     pub fn vk_in_flight_fence(&self) -> vk::Fence {
@@ -250,42 +287,47 @@ impl RenderTarget for VulkanRenderTarget {
     }
 
     fn resize(&mut self, width: u32, height: u32) {
-        let w = width.max(1);
-        let h = height.max(1);
-        if w == self.width && h == self.height {
-            return;
+        if let Err(error) = self.try_resize(width.max(1), height.max(1)) {
+            log::warn!("resize offscreen target: {error}");
         }
-        self.device.wait_idle();
+    }
 
-        if let Some(old) = self.attachments.take() {
-            // Don't remove_texture here — we want to KEEP the imgui
-            // TextureId stable across resizes. The new attachments
-            // build below will `upsert_texture(Some(id), new_descriptor)`
-            // which replaces the underlying descriptor in place.
-            self.device.destroy_framebuffer(old.framebuffer);
+    fn try_resize(&mut self, width: u32, height: u32) -> Result<(), RenderTargetError> {
+        check_extent(&self.instance, self.physical_device, width, height)?;
+        if (width, height) == self.extent() {
+            return Ok(());
         }
+        unsafe { self.device.vk_device().device_wait_idle() }.map_err(|error| {
+            RenderTargetError::backend("wait to resize offscreen target", error)
+        })?;
 
-        let new_attachments = build_attachments(
-            &self.device,
-            &self.allocator,
-            &self.instance.vk_instance(),
-            self.physical_device,
-            self.pipelines.render_pass(),
-            w,
-            h,
-        )
-        .expect("VulkanRenderTarget: failed to recreate attachments on resize");
+        let new_attachments = self
+            .build_attachments(width, height)
+            .map_err(|error| RenderTargetError::backend("resize offscreen attachments", error))?;
         if let Some((imgui, id)) = &self.preview_texture {
-            let set = self
+            let set = match self
                 .descriptor_manager
-                .create_image_view_descriptor_set(new_attachments.color_view.vk_image_view());
+                .create_image_view_descriptor_set(new_attachments.color_view.vk_image_view())
+            {
+                Ok(set) => set,
+                Err(error) => {
+                    self.device.destroy_framebuffer(new_attachments.framebuffer);
+                    return Err(RenderTargetError::backend(
+                        "bind resized preview image",
+                        error,
+                    ));
+                }
+            };
             imgui.borrow_mut().upsert_texture(Some(*id), set);
         }
 
-        self.attachments = Some(new_attachments);
-        self.width = w;
-        self.height = h;
+        if let Some(old) = self.attachments.replace(new_attachments) {
+            self.device.destroy_framebuffer(old.framebuffer);
+        }
+        self.width = width;
+        self.height = height;
         self.pipelines.set_extent(self.vk_extent());
+        Ok(())
     }
 
     fn imgui_texture_id(&self) -> u64 {
@@ -303,16 +345,12 @@ impl RenderTarget for VulkanRenderTarget {
 
 impl Drop for VulkanRenderTarget {
     fn drop(&mut self) {
-        self.device.wait_idle();
+        let _ = unsafe { self.device.vk_device().device_wait_idle() };
         if let Some((imgui, id)) = &self.preview_texture {
             imgui.borrow_mut().remove_texture(Some(*id));
         }
         if let Some(old) = self.attachments.take() {
             self.device.destroy_framebuffer(old.framebuffer);
-        }
-        if self.render_finished_semaphore != vk::Semaphore::null() {
-            self.device
-                .destroy_semaphore(self.render_finished_semaphore);
         }
         if self.in_flight_fence != vk::Fence::null() {
             self.device.destroy_fence(self.in_flight_fence);

@@ -187,7 +187,10 @@ pub(super) fn capture_color_image(
         }
     };
 
-    device.wait_idle();
+    if let Err(error) = unsafe { device.vk_device().device_wait_idle() } {
+        log::warn!("image readback: wait for device failed: {error}");
+        return None;
+    }
 
     let copy_extent = vk::Extent3D {
         width,

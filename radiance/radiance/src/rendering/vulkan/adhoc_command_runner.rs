@@ -28,8 +28,22 @@ pub struct OwnedCommandPool {
 
 impl OwnedCommandPool {
     pub fn new(device: Rc<Device>, queue_family_index: u32) -> VkResult<Self> {
+        Self::with_flags(
+            device,
+            queue_family_index,
+            vk::CommandPoolCreateFlags::empty(),
+        )
+    }
+
+    pub(super) fn with_flags(
+        device: Rc<Device>,
+        queue_family_index: u32,
+        flags: vk::CommandPoolCreateFlags,
+    ) -> VkResult<Self> {
         let pool = device.create_command_pool(
-            &vk::CommandPoolCreateInfo::default().queue_family_index(queue_family_index),
+            &vk::CommandPoolCreateInfo::default()
+                .queue_family_index(queue_family_index)
+                .flags(flags),
         )?;
         Ok(Self { pool, device })
     }
@@ -41,7 +55,7 @@ impl OwnedCommandPool {
 
 impl Drop for OwnedCommandPool {
     fn drop(&mut self) {
-        self.device.wait_idle();
+        let _ = unsafe { self.device.vk_device().device_wait_idle() };
         self.device.destroy_command_pool(self.pool);
     }
 }

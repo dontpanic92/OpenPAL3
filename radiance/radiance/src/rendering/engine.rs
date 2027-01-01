@@ -1,6 +1,6 @@
 use crosscom::ComRc;
 
-use super::{ComponentFactory, RenderTarget};
+use super::{ComponentFactory, RenderTarget, RenderTargetError};
 use crate::{comdef::IScene, imgui::ImguiContext, imgui::ImguiFrame, scene::Viewport};
 use std::rc::Rc;
 
@@ -113,7 +113,21 @@ pub trait RenderingEngine {
     /// Should be called *before* `render` within the same frame; the
     /// backend is free to chain submissions via semaphores so the swapchain
     /// pass observes finished offscreen content.
-    fn render_scene_to_target(&mut self, scene: ComRc<IScene>, target: &mut dyn RenderTarget);
+    fn render_scene_to_target(&mut self, scene: ComRc<IScene>, target: &mut dyn RenderTarget) {
+        if let Err(error) = self.try_render_scene_to_target(scene, target)
+            && !matches!(error, RenderTargetError::SurfaceUnavailable)
+        {
+            log::warn!("offscreen preview: {error}");
+        }
+    }
+
+    fn try_render_scene_to_target(
+        &mut self,
+        _scene: ComRc<IScene>,
+        _target: &mut dyn RenderTarget,
+    ) -> Result<(), RenderTargetError> {
+        Err(RenderTargetError::Unsupported)
+    }
 
     /// Render a one-off scene image without presenting or drawing UI.
     fn capture_scene(

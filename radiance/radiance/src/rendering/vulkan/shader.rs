@@ -1,6 +1,6 @@
 use super::device::Device;
 use crate::rendering::vertex_buffer::{VertexComponents, VertexComponentsLayout};
-use crate::rendering::{ProgramDesc, ProgramSpec, Shader, VulkanProgramArtifacts};
+use crate::rendering::{ProgramDesc, ProgramSpec, ProgramSupport, Shader, VulkanProgramArtifacts};
 use ash::vk;
 use std::cell::OnceCell;
 use std::error::Error;
@@ -57,18 +57,35 @@ impl Shader for VulkanShader {
 }
 
 impl VulkanShader {
-    pub fn from_desc(desc: &ProgramDesc, device: Rc<Device>) -> Result<Self, Box<dyn Error>> {
-        let (vert, frag, weighted) = match desc.vulkan {
-            VulkanProgramArtifacts::Spirv { vert, frag } => (vert, frag, None),
+    pub(super) fn program_support(desc: &ProgramDesc) -> ProgramSupport {
+        if Self::artifacts(desc).is_some() {
+            ProgramSupport::Native
+        } else {
+            ProgramSupport::Unsupported
+        }
+    }
+
+    fn artifacts(
+        desc: &ProgramDesc,
+    ) -> Option<(&'static [u8], &'static [u8], Option<&'static [u8]>)> {
+        match desc.vulkan {
+            VulkanProgramArtifacts::Spirv { vert, frag } => Some((vert, frag, None)),
             VulkanProgramArtifacts::SpirvWithWeightedSkin {
                 vert,
                 frag,
                 weighted_vert,
-            } => (vert, frag, Some(weighted_vert)),
-            VulkanProgramArtifacts::Unsupported => {
-                return Err(format!("program '{}' has no Vulkan SPIR-V artifacts", desc.id).into());
-            }
+            } => Some((vert, frag, Some(weighted_vert))),
+            VulkanProgramArtifacts::Unsupported => None,
+        }
+    }
+
+    pub fn from_desc(desc: &ProgramDesc, device: Rc<Device>) -> Result<Self, Box<dyn Error>> {
+        let Some((vert, frag, weighted)) = Self::artifacts(desc) else {
+            return Err(format!("program '{}' has no Vulkan SPIR-V artifacts", desc.id).into());
         };
+        if let Some(weighted) = weighted {
+            Self::validate_spirv_header(weighted)?;
+        }
         let mut shader = Self::from_parts(desc.id, vert, frag, desc.vertex_components, device)?;
         shader.weighted_vert = weighted;
         if let Some(weighted_vert) = weighted {
@@ -93,7 +110,13 @@ impl VulkanShader {
         device: Rc<Device>,
     ) -> Result<Self, Box<dyn Error>> {
         let vert_shader = Self::create_shader_module_from_memory(&device, vert_src)?;
-        let frag_shader = Self::create_shader_module_from_memory(&device, frag_src)?;
+        let frag_shader = match Self::create_shader_module_from_memory(&device, frag_src) {
+            Ok(shader) => shader,
+            Err(error) => {
+                device.destroy_shader_module(vert_shader);
+                return Err(error);
+            }
+        };
         log::debug!(
             "[PIPE] shader '{}' vert={:?} frag={:?}",
             name,
@@ -234,6 +257,13 @@ impl VulkanShader {
         self.frag_shader
     }
 
+    fn validate_spirv_header(code: &[u8]) -> Result<(), Box<dyn Error>> {
+        if code.len() < 20 || code.len() % 4 != 0 || !code.starts_with(&[3, 2, 35, 7]) {
+            return Err("invalid SPIR-V header or length".into());
+        }
+        Ok(())
+    }
+
     fn create_shader_module_from_memory(
         device: &Rc<Device>,
         code: &[u8],
@@ -247,10 +277,7 @@ impl VulkanShader {
         // into an owned `Vec<u32>` — guaranteed `u32`-aligned —
         // before handing to `ShaderModuleCreateInfo`. The cost is a
         // few KB per shader at startup, paid once.
-        assert!(
-            code.len() % std::mem::size_of::<u32>() == 0,
-            "SPIR-V blob length must be a multiple of 4 bytes",
-        );
+        Self::validate_spirv_header(code)?;
         let mut code_u32: Vec<u32> = vec![0; code.len() / 4];
         // SAFETY: dst is u32-aligned (Vec); src is any-aligned u8.
         // copy_nonoverlapping does not require alignment of src.

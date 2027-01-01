@@ -70,7 +70,9 @@ pub fn create_radiance_engine(
                     rendering_engine.drop_surface();
                 }
                 LifecycleEvent::Resumed => {
-                    rendering_engine.recreate_surface(&w).unwrap();
+                    if let Err(error) = rendering_engine.recreate_surface(&w) {
+                        log::warn!("recreate Vulkan surface: {error}");
+                    }
                 }
             }
         }));
