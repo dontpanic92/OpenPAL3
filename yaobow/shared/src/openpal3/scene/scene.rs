@@ -565,6 +565,21 @@ impl ScnScene {
             .loading_cursor
             .get()
             .expect("scene loading not deferred");
+        let objects_end = 2 + self.scn_file.nodes.len();
+        let total = objects_end + 6 + self.scn_file.roles.len();
+        let progress_at = |cursor: usize| {
+            if cursor == 0 {
+                0.
+            } else if cursor == total {
+                1.
+            } else if cursor < objects_end {
+                // The main POL is the native 0..80% phase. Placed objects and
+                // trigger setup occupy 80..85%; actors occupy the final 15%.
+                0.8 + 0.05 * (cursor - 1) as f32 / (1 + self.scn_file.nodes.len()) as f32
+            } else {
+                0.85 + 0.15 * (cursor - objects_end) as f32 / (6 + self.scn_file.roles.len()) as f32
+            }
+        };
         // Every texture/mesh created in this loading slice goes through one
         // batched upload command buffer instead of one `vkQueueSubmit` +
         // `vkQueueWaitIdle` per upload. A scene load uploads hundreds of
@@ -574,9 +589,13 @@ impl ScnScene {
         // the driver's shader compiler can crash (SIGSEGV in
         // libbishenggpucompiler) on the next pipeline creation.
         let factory = self.asset_mgr.component_factory();
-        let _upload_batch = radiance::rendering::UploadBatchGuard::new(&factory);
-        let objects_end = 2 + self.scn_file.nodes.len();
-        let total = objects_end + 6 + self.scn_file.roles.len();
+        let batch = match radiance::rendering::UploadBatchGuard::try_new(&factory) {
+            Ok(batch) => batch,
+            Err(error) => {
+                log::warn!("begin PAL3 scene upload: {error}");
+                return progress_at(cursor).min(1. - f32::EPSILON);
+            }
+        };
         let start = Instant::now();
         // Native progress callbacks present at most once per 50ms. Yield at
         // those intervals and at phase boundaries, never to fill an animation.
@@ -611,15 +630,11 @@ impl ScnScene {
             }
         }
         self.loading_cursor.set(Some(cursor));
-        if cursor == total {
-            1.
-        } else if cursor < objects_end {
-            // The main POL is the native 0..80% phase. Placed objects and
-            // trigger setup occupy 80..85%; actors occupy the final 15%.
-            0.8 + 0.05 * (cursor - 1) as f32 / (1 + self.scn_file.nodes.len()) as f32
-        } else {
-            0.85 + 0.15 * (cursor - objects_end) as f32 / (6 + self.scn_file.roles.len()) as f32
+        if let Err(error) = batch.finish() {
+            log::warn!("finish PAL3 scene upload: {error}");
+            return progress_at(cursor).min(1. - f32::EPSILON);
         }
+        progress_at(cursor)
     }
 
     pub(crate) fn bind_role_presence(&self, state: &mut PersistentState) {
