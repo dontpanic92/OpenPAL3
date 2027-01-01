@@ -1498,6 +1498,102 @@ mod tests {
 
     #[test]
     #[ignore = "requires original PAL4 monster data; set PAL4_ASSET_ROOT"]
+    fn retained_ui_acceptance_pal4_stock_director_commits_one_defend_per_press() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let loader = battle_entry_fixture_loader(&[], None);
+        let battle = Pal4BattleDirector::new(
+            loader.clone(),
+            ComRc::from_object(DefaultSceneManager::new()),
+            Rc::new(RefCell::new(NoInput)),
+            loader.audio_engine(),
+            Rc::new(RefCell::new(Pal4Session::new())),
+            ComRc::from_object(ReturnDirector),
+            PendingBattleRequest {
+                config: super::super::BattleConfig::default(),
+                monsters: vec![super::super::EncounterMonster::new(2501, 0)],
+                source_monster_names: vec![],
+                seed: Some(1),
+            },
+        );
+        let await_command = || {
+            let mut sim = battle.sim_mut();
+            let actor = sim.combatants.first_mut().unwrap();
+            assert_eq!(actor.side, super::super::CombatSide::Player);
+            actor.hp = 100;
+            actor.defending = false;
+            let actor_id = actor.id;
+            sim.phase = BattlePhase::AwaitingPlayerCommand(actor_id);
+            actor_id
+        };
+        let actor = await_command();
+        let pres = CombatPresentation::build(&battle.sim(), loader.clone(), loader.audio_engine());
+        *battle.presentation.borrow_mut() = Some(pres);
+        let finish_presentation = || {
+            let mut pres = battle.presentation.borrow_mut();
+            let pres = pres.as_mut().unwrap();
+            for _ in 0..200 {
+                if !pres.is_action_busy() {
+                    return;
+                }
+                pres.update(0.05, false, &battle.sim());
+            }
+            panic!("combat presentation never returned to input");
+        };
+        finish_presentation();
+        let (recording, ui) = RecordingUiHost::create();
+        recording.set_display_size(800, 600);
+        *recording.mouse_pos.borrow_mut() = (118., 516.);
+        let draw = |clicked, down| {
+            recording.calls.borrow_mut().clear();
+            recording.mouse_clicked_buttons.borrow_mut()[0] = clicked;
+            recording.set_mouse_down(down);
+            battle.render(ui.clone(), 0.);
+        };
+        let defend_count = || {
+            battle
+                .event_log
+                .borrow()
+                .iter()
+                .filter(|event| matches!(event, CombatEvent::DefendStarted { actor: id } if *id == actor))
+                .count()
+        };
+        let console_painted = || {
+            recording
+                .calls
+                .borrow()
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "防御 [D]"))
+        };
+        draw(false, false);
+        assert!(
+            console_painted(),
+            "the actor must start at the command console"
+        );
+        assert_eq!(defend_count(), 0);
+        draw(true, true);
+        assert!(
+            console_painted(),
+            "the submission frame must still paint the outgoing command console: {:?}",
+            *battle.event_log.borrow()
+        );
+        assert_eq!(defend_count(), 1);
+        assert!(battle.sim().combatant(actor).unwrap().defending);
+
+        // Make the next turn eligible while the old button is still held.
+        assert_eq!(await_command(), actor);
+        finish_presentation();
+        draw(false, true);
+        assert!(console_painted());
+        draw(false, false);
+        assert_eq!(defend_count(), 1);
+        assert!(!battle.sim().combatant(actor).unwrap().defending);
+        draw(true, true);
+        assert_eq!(defend_count(), 2);
+    }
+
+    #[test]
+    #[ignore = "requires original PAL4 monster data; set PAL4_ASSET_ROOT"]
     fn reserve_picker_consumes_combat_hotkeys_until_escape() {
         use super::super::ui::CommandSubmenu;
 

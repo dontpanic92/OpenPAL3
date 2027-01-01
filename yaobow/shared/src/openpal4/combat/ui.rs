@@ -6511,7 +6511,7 @@ mod tests {
     use super::super::cegui_layouts::{draw_layout_filtered, draw_named_widget};
 
     #[test]
-    fn prepared_combat_frame_replays_the_outgoing_command_after_battle_changes() {
+    fn retained_ui_acceptance_pal4_replays_the_outgoing_command_after_battle_changes() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
 
@@ -6629,7 +6629,7 @@ mod tests {
     }
 
     #[test]
-    fn combat_dialogue_owns_activation_without_removing_the_underlying_console() {
+    fn retained_ui_acceptance_pal4_dialogue_owns_activation_over_the_console() {
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use radiance_scripting::services::ui_host_recording::RecordingUiHost;
 
@@ -6682,7 +6682,7 @@ mod tests {
     #[cfg(feature = "agent")]
     #[test]
     #[ignore = "requires original PAL4 UI assets; set PAL4_ASSET_ROOT"]
-    fn stock_combat_frame_keeps_selector_replay_and_inspection_across_turns() {
+    fn retained_ui_acceptance_pal4_stock_selector_replays_and_inspects_across_turns() {
         use crate::openpal4::agent_ui_inspection::{AgentUiInspection, COMBAT_TAB};
         use crate::openpal4::object_blend::tests::eft_fixture_loader;
         use crate::openpal4::platforms::tests::UnrenderedFactory;

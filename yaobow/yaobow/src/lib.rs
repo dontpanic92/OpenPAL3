@@ -5,6 +5,10 @@
 pub mod comdef {
     include!(concat!(env!("OUT_DIR"), "/yaobow_comdef.rs"));
 
+    // The title fixture instantiates Radiance's application CCW in this crate.
+    #[cfg(all(test, feature = "pal5-runtime"))]
+    pub(crate) use radiance::comdef::*;
+
     pub mod services {
         pub use radiance_scripting::comdef::services::*;
     }

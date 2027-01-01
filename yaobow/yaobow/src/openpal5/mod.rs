@@ -24,6 +24,9 @@ mod transition;
 pub mod ui;
 mod world;
 
+#[cfg(test)]
+static IMGUI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub use director::Pal5StoryDirector;
 pub use service::Pal5Service;
 

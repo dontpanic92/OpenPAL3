@@ -1601,7 +1601,6 @@ mod dialog_tests {
 
     use super::*;
 
-    static IMGUI_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn portrait_size_changes_both_sides_without_replacing_the_layout_origins() {
@@ -1654,7 +1653,7 @@ mod dialog_tests {
     }
 
     fn check_dialog_glyph_sizes(native: Option<&[u8]>) {
-        let _lock = IMGUI_LOCK.lock().unwrap();
+        let _lock = crate::openpal5::IMGUI_TEST_LOCK.lock().unwrap();
         let mut context = imgui::Context::create();
         context.set_ini_filename(None);
         context.io_mut().display_size = [1280.0, 800.0];
@@ -1727,7 +1726,7 @@ mod dialog_tests {
 
     #[test]
     fn wrapped_and_explicit_rows_start_at_the_dialog_body_left_edge() {
-        let _lock = IMGUI_LOCK.lock().unwrap();
+        let _lock = crate::openpal5::IMGUI_TEST_LOCK.lock().unwrap();
         let mut context = imgui::Context::create();
         context.set_ini_filename(None);
         context.io_mut().display_size = [1280.0, 800.0];

@@ -693,7 +693,11 @@ impl Pal5StartMenuDirector {
                 && (input.get_key_state(Key::Enter).pressed()
                     || input.get_key_state(Key::Space).pressed()))
                 || input.get_key_state(Key::GamePadSouth).pressed());
-        let mut pressed_action = self.pressed_action.get();
+        let mut pressed_action = if modal_panel.is_some() {
+            None
+        } else {
+            self.pressed_action.get()
+        };
         let mut runtimes = self.button_runtime.borrow_mut();
         let pointer_focus = if pointer_ready {
             layout.buttons.iter().position(|button| {
@@ -1650,6 +1654,236 @@ impl IUiLayerImpl for Pal5StartMenuDirector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct TitleTestApplication;
+    radiance::ComObject_Application!(super::TitleTestApplication);
+
+    impl radiance::comdef::IComponentContainerImpl for TitleTestApplication {
+        fn add_component(&self, _: uuid::Uuid, _: ComRc<radiance::comdef::IComponent>) {
+            unreachable!()
+        }
+        fn get_component(&self, _: uuid::Uuid) -> Option<ComRc<radiance::comdef::IComponent>> {
+            unreachable!()
+        }
+        fn remove_component(&self, _: uuid::Uuid) -> Option<ComRc<radiance::comdef::IComponent>> {
+            unreachable!()
+        }
+    }
+
+    impl radiance::comdef::IApplicationImpl for TitleTestApplication {
+        fn initialize(&self) {
+            unreachable!()
+        }
+        fn run(&self) {
+            unreachable!()
+        }
+        fn request_exit(&self) {
+            unreachable!()
+        }
+        fn dpi_scale(&self) -> f32 {
+            1.
+        }
+    }
+
+    struct TitleTestFactory;
+
+    impl ComponentFactory for TitleTestFactory {
+        fn create_texture(
+            &self,
+            _: &radiance::rendering::TextureDef,
+        ) -> Box<dyn radiance::rendering::Texture> {
+            unreachable!()
+        }
+        fn create_imgui_texture(
+            &self,
+            _: &[u8],
+            _: u32,
+            _: u32,
+            _: u32,
+            _: Option<imgui::TextureId>,
+        ) -> (Box<dyn radiance::rendering::Texture>, imgui::TextureId) {
+            unreachable!()
+        }
+        fn remove_imgui_texture(&self, _: Option<imgui::TextureId>) {
+            unreachable!()
+        }
+        fn create_render_object(
+            &self,
+            _: radiance::rendering::VertexBuffer,
+            _: Vec<u32>,
+            _: &radiance::rendering::MaterialDef,
+            _: bool,
+        ) -> radiance::rendering::RenderObjectHandle {
+            unreachable!()
+        }
+        fn create_rendering_component(
+            &self,
+            _: Vec<radiance::rendering::RenderObjectHandle>,
+        ) -> radiance::rendering::RenderingComponent {
+            unreachable!()
+        }
+        fn create_video_player(&self) -> Box<VideoPlayer> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn retained_ui_acceptance_pal5q_title_cancels_background_press_across_gallery() {
+        use radiance::{
+            audio::SoftwareAudioEngine,
+            input::{Axis, AxisState, KeyState, SyntheticInputBridge},
+            scene::DefaultSceneManager,
+        };
+        use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+
+        let _imgui = crate::openpal5::IMGUI_TEST_LOCK.lock().unwrap();
+
+        struct NoInput;
+        impl InputEngine for NoInput {
+            fn get_key_state(&self, _: Key) -> KeyState {
+                KeyState::default()
+            }
+            fn get_axis_state(&self, _: Axis) -> AxisState {
+                AxisState::default()
+            }
+        }
+
+        let panel = layout::parse_music_panel(
+            br#"<Head><Planemusic Left="50" Top="50" Width="400" Height="300">
+                <ButtonReturn Left="20" Top="20" Width="80" Height="40" Enabled="1"/>
+                </Planemusic></Head>"#,
+        )
+        .unwrap();
+        let button = |action, x| layout::MenuButton {
+            action,
+            rect: Rect::new(x, 450., 100., 60.),
+            pictures: layout::PictureStates {
+                normal: 1,
+                hover: 1,
+                down: 1,
+                disabled: 1,
+            },
+            enabled: true,
+            down_sound: 0,
+        };
+        let layout = MenuLayout {
+            width: 800.,
+            height: 600.,
+            buttons: vec![
+                button(MenuAction::NewGame, 600.),
+                button(MenuAction::Music, 100.),
+            ],
+            panels: vec![panel],
+            save_load: None,
+            ask_box: None,
+        };
+        let vfs = Rc::new(MiniFs::new(false));
+        let input = Rc::new(RefCell::new(SyntheticInputBridge::new(Rc::new(
+            RefCell::new(NoInput),
+        ))));
+        let menu = Pal5StartMenuDirector {
+            app: ComRc::from_object(TitleTestApplication),
+            scene_manager: ComRc::from_object(DefaultSceneManager::new()),
+            input: input.clone(),
+            audio: Pal5AudioPlayer::new(
+                vfs.clone(),
+                Rc::new(SoftwareAudioEngine::new_headless(44100)),
+            ),
+            ui: Rc::new(UiManager::new_headless()),
+            vfs: vfs.clone(),
+            component_factory: Rc::new(TitleTestFactory),
+            video_player: RefCell::new(Box::new(VideoPlayer::new())),
+            movie_texture: RefCell::default(),
+            movie_bgm_paused: Cell::default(),
+            asset_path: String::new(),
+            game: GameType::PAL5Q,
+            widescreen_layout: layout.clone(),
+            standard_layout: layout,
+            title_scene: RefCell::default(),
+            world: None,
+            returning: false,
+            texture_cache: None,
+            scene_pushed: Cell::default(),
+            scene_frame_started: Cell::default(),
+            harbor_hull_capture: Cell::default(),
+            harbor_hull_frozen: Cell::default(),
+            logo: None,
+            fade_overlay: None,
+            button_masks: HashMap::new(),
+            flash: None,
+            splash: None,
+            intro_elapsed: Cell::new(Some(1.)),
+            sprites: HashMap::new(),
+            _textures: Vec::new(),
+            button_runtime: RefCell::new(vec![ButtonRuntime::default(), ButtonRuntime::default()]),
+            root_button_fade: Cell::default(),
+            flash_dissolves: RefCell::default(),
+            pressed_action: Cell::default(),
+            panel_state: RefCell::default(),
+            cg_available: Cell::default(),
+            dlc_chapters: Vec::new(),
+            focused_button: Cell::default(),
+            keyboard_focus: Cell::default(),
+            screen: Cell::new(MenuScreen::Root),
+            pending_dlc: Cell::default(),
+            pending_load_slot: Cell::default(),
+            music_gallery: Some(music::MusicGallery::load(&vfs)),
+            save_slots: RefCell::default(),
+            save_portraits: HashMap::new(),
+            save_thumbnail_uploader: None,
+            new_game: Cell::default(),
+            new_game_fade: Cell::default(),
+        };
+        let (recording, ui) = RecordingUiHost::create();
+        recording.set_display_size(800, 600);
+        let frame = |point, clicked, held, key| {
+            *recording.mouse_pos.borrow_mut() = point;
+            recording.mouse_clicked_buttons.borrow_mut()[0] = clicked;
+            recording.set_mouse_down(held);
+            if let Some(key) = key {
+                input.borrow().tap(key);
+            }
+            menu.render_menu(&ui, 0.016);
+            input.borrow().end_frame();
+        };
+        let new_game = (650., 480.);
+        frame(new_game, true, true, None);
+        assert_eq!(menu.pressed_action.get(), Some(MenuAction::NewGame));
+        frame((0., 0.), false, true, Some(Key::GamePadDPadRight));
+        frame((0., 0.), false, true, Some(Key::GamePadSouth));
+        assert!(matches!(
+            menu.screen.get(),
+            MenuScreen::Panel(PanelKind::Music)
+        ));
+
+        frame(new_game, false, true, Some(Key::GamePadEast));
+        assert!(matches!(menu.screen.get(), MenuScreen::Root));
+        frame(new_game, false, false, None);
+        assert!(
+            !menu.new_game.get(),
+            "the old title press must not survive the gallery"
+        );
+
+        frame((150., 480.), true, true, None);
+        frame((150., 480.), false, false, None);
+        assert!(matches!(
+            menu.screen.get(),
+            MenuScreen::Panel(PanelKind::Music)
+        ));
+        frame(new_game, true, true, None);
+        frame(new_game, false, false, None);
+        assert!(
+            !menu.new_game.get(),
+            "the title must not receive clicks under the gallery"
+        );
+        frame((0., 0.), false, false, Some(Key::GamePadEast));
+        frame(new_game, true, true, None);
+        frame(new_game, false, false, None);
+        assert!(
+            menu.new_game.get(),
+            "a new press works after the gallery closes"
+        );
+    }
 
     #[test]
     fn save_thumbnail_rejects_bad_data_and_unexpected_dimensions() {

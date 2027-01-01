@@ -213,6 +213,28 @@ fn paint_divider(ui: &ComRc<IUiHost>, ctx: UiPaintContext) {
 }
 
 impl State {
+    fn commit(
+        &mut self,
+        commands: Vec<GalleryCommand>,
+        screen: &Cell<MenuScreen>,
+        audio: &crate::openpal5::audio::Pal5AudioPlayer,
+        theme_music: u32,
+    ) {
+        for command in commands {
+            match command {
+                GalleryCommand::Sound(id) if id != 0 => audio.play_sound(id),
+                GalleryCommand::Sound(_) => {}
+                GalleryCommand::Play(id) => audio.play_music_if_changed(id),
+                GalleryCommand::Return => {
+                    audio.play_music_if_changed(theme_music);
+                    screen.set(MenuScreen::Root);
+                }
+                GalleryCommand::SelectTab(tab) => self.select_tab(tab),
+                GalleryCommand::SelectTrack(track) => self.selected = Some(track),
+            }
+        }
+    }
+
     fn select_tab(&mut self, tab: usize) {
         self.tab = tab;
         self.selected = None;
@@ -403,18 +425,7 @@ impl MusicGallery {
             (inspector, frame_id)
         });
         prepared.present(&canvas, ui, inspection);
-        for command in commands {
-            match command {
-                GalleryCommand::Sound(id) => canvas.play_sound(id),
-                GalleryCommand::Play(id) => menu.audio.play_music_if_changed(id),
-                GalleryCommand::Return => {
-                    menu.audio.play_music_if_changed(menu.theme_music());
-                    menu.screen.set(MenuScreen::Root);
-                }
-                GalleryCommand::SelectTab(tab) => state.select_tab(tab),
-                GalleryCommand::SelectTrack(track) => state.selected = Some(track),
-            }
-        }
+        state.commit(commands, &menu.screen, &menu.audio, menu.theme_music());
     }
 
     fn prepare<'a>(
@@ -492,6 +503,7 @@ impl MusicGallery {
         .enumerate()
         {
             if let Some(list) = tree.find_mut(name) {
+                list.set_binding_key(tracks.first().map(|(id, _)| u64::from(*id)));
                 let selected_row = tracks.iter().position(|(id, _)| selected_id == Some(*id));
                 list.set_list_items(
                     tracks.iter().map(|(_, label)| label.clone()).collect(),
@@ -556,8 +568,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prepared_gallery_paints_and_inspects_the_outgoing_tab_before_switching() {
+    fn retained_ui_acceptance_pal5q_gallery_moves_and_replays_the_outgoing_tab() {
         use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let _imgui = crate::openpal5::IMGUI_TEST_LOCK.lock().unwrap();
 
         let panel = crate::openpal5::start_menu::layout::parse_music_panel(
             br#"<Head><Planemusic Left="10" Top="15" Width="780" Height="400" NormalPic="10">
@@ -573,37 +587,67 @@ mod tests {
             inspection_frame: Cell::default(),
         };
         let (recording, ui) = RecordingUiHost::create();
+        let manager = radiance::radiance::UiManager::new_headless();
+        let draw_symbol = |id, rect| UiSurface::draw_texture(&ui, id as i32, rect);
+        let canvas = UiCanvas::new(&ui, &manager, &draw_symbol, &|_| {});
         let mut state = State::default();
-        let point = [132., 91.];
         let input = |pointer| GalleryInput {
             pointer,
             ..GalleryInput::default()
         };
         let offset = [50., 25.];
         let scale = 1.5;
-        gallery.prepare(
+        let commands_at = |state: &mut State, pointer| {
+            gallery
+                .prepare(state, &canvas, &panel.tree, offset, scale, input(pointer))
+                .1
+        };
+        let take = || std::mem::take(&mut *recording.calls.borrow_mut());
+        let (initial, _) = gallery.prepare(
             &mut state,
-            &ui,
+            &canvas,
             &panel.tree,
             offset,
             scale,
-            input(UiPointer::new(point, true, true)),
+            GalleryInput::default(),
         );
-        let release = UiPointer {
-            x: point[0],
-            y: point[1],
+        initial.present(&canvas, &ui, None);
+        let original = take();
+        let old_bounds = initial.controls.find("Button2").unwrap().rect;
+        state
+            .trees
+            .as_mut()
+            .unwrap()
+            .controls
+            .find_mut("Button2")
+            .unwrap()
+            .rect
+            .x += 140.;
+        let old_point = [132., 91.];
+        let point = [old_point[0] + 140. * scale, old_point[1]];
+        let release = |[x, y]: [f32; 2]| UiPointer {
+            x,
+            y,
             released: true,
             ..UiPointer::default()
         };
-        let (prepared, commands) =
-            gallery.prepare(&mut state, &ui, &panel.tree, offset, scale, input(release));
+        assert!(commands_at(&mut state, UiPointer::new(old_point, true, true)).is_empty());
+        assert!(commands_at(&mut state, release(old_point)).is_empty());
+        assert!(commands_at(&mut state, UiPointer::new(point, true, true)).is_empty());
+        let (prepared, commands) = gallery.prepare(
+            &mut state,
+            &canvas,
+            &panel.tree,
+            offset,
+            scale,
+            input(release(point)),
+        );
         assert_eq!(commands, [GalleryCommand::SelectTab(1)]);
-        recording.calls.borrow_mut().clear();
-        prepared.present(&ui, &ui, None);
-        let normal_calls = std::mem::take(&mut *recording.calls.borrow_mut());
+        prepared.present(&canvas, &ui, None);
+        let normal_calls = take();
         let mut capture =
             UiInspectionCollector::new(UiScreenId(1), 1, Rect::new(0., 0., 1440., 900.), [1.; 2]);
-        prepared.paint_inspected(&ui, &mut capture, &|_, ctx| paint_divider(&ui, ctx));
+        prepared.paint_inspected(&canvas, &mut capture, &|_, ctx| paint_divider(&ui, ctx));
         let snapshot = capture.finish();
         assert_eq!(*recording.calls.borrow(), normal_calls);
         let nodes = &snapshot.layers[0].trees[0].nodes;
@@ -632,7 +676,23 @@ mod tests {
         assert_eq!(tab.layer, UiLayerId(1));
         let outgoing = snapshot.node(tab).unwrap();
         assert_eq!(outgoing.name, "Button2");
-        assert!(outgoing.hit_bounds.is_some());
+        assert_eq!(outgoing.hit_bounds, Some(outgoing.bounds));
+        let [x0, y0, x1, y1] = [
+            outgoing.bounds.x,
+            outgoing.bounds.y,
+            outgoing.bounds.x + outgoing.bounds.width,
+            outgoing.bounds.y + outgoing.bounds.height,
+        ];
+        let has_tab_art = |calls: &[UiCall], left, right| {
+            calls.iter().any(|call| {
+                matches!(call, UiCall::ImageRect { texture_com_id: 11, x0, y0: top, x1, y1: bottom, .. }
+                    if (*x0, *top, *x1, *bottom) == (left, y0, right, y1))
+            })
+        };
+        let dx = (prepared.controls.find("Button2").unwrap().rect.x - old_bounds.x) * scale;
+        assert_eq!(dx, 210.);
+        assert!(has_tab_art(&original, x0 - dx, x1 - dx));
+        assert!(has_tab_art(&normal_calls, x0, x1));
         let artwork_pick = snapshot
             .pick([85., 120.], UiInspectionSpace::Screen)
             .unwrap();
@@ -641,10 +701,18 @@ mod tests {
             "Music panel background"
         );
 
-        state.select_tab(1);
+        assert_ne!(state.tab, 1, "presentation must not switch tabs");
+        assert!(
+            commands_at(&mut state, release(point)).is_empty(),
+            "a repeated release cannot issue another command even before the tab changes"
+        );
+        let [GalleryCommand::SelectTab(tab_index)] = commands.as_slice() else {
+            unreachable!()
+        };
+        state.select_tab(*tab_index);
         let (incoming, _) = gallery.prepare(
             &mut state,
-            &ui,
+            &canvas,
             &panel.tree,
             offset,
             scale,
@@ -656,8 +724,158 @@ mod tests {
             snapshot.viewport,
             snapshot.framebuffer_scale,
         );
-        incoming.paint_inspected(&ui, &mut capture, &|_, ctx| paint_divider(&ui, ctx));
+        incoming.paint_inspected(&canvas, &mut capture, &|_, ctx| paint_divider(&ui, ctx));
         assert!(capture.finish().node(tab).unwrap().hit_bounds.is_none());
+    }
+
+    #[test]
+    fn retained_ui_acceptance_pal5q_gallery_blocks_background_picks_and_rebinds_lists() {
+        use radiance::ui::UiInspectionHighlight;
+        use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+
+        let panel = crate::openpal5::start_menu::layout::parse_music_panel(
+            br#"<Head><Planemusic Width="760" Height="400" NormalPic="10">
+                <ListBoxlLeft Left="20" Top="60" Width="350" Height="220"
+                    InBPic="100" ItemShowCount="5" CapFontSize="18"/>
+                </Planemusic></Head>"#,
+        )
+        .unwrap();
+        let gallery = MusicGallery {
+            labels: HashMap::new(),
+            state: RefCell::default(),
+            inspector: None,
+            inspection_frame: Cell::default(),
+        };
+        let (_, ui) = RecordingUiHost::create();
+        let viewport = Rect::new(0., 0., 800., 600.);
+        let behind = UiTree::from_roots(vec![UiNode::new(
+            1,
+            "Title button",
+            Rect::new(660., 470., 100., 60.),
+            ControlKind::Button {
+                hover_sound: None,
+                click_sound: None,
+                selected: false,
+            },
+        )]);
+        let behind_frame = behind.artwork_frame([0.; 2], 1., None, None);
+        let collect = |frame, gallery: Option<&PreparedGallery<'_>>| {
+            let mut capture = UiInspectionCollector::new(UiScreenId(1), frame, viewport, [1.; 2]);
+            capture.layer(UiLayerId(3), "Title menu", false, |layer| {
+                layer.present_tree(UiTreeId(1), &ui, &behind, &behind_frame, None);
+            });
+            if let Some(gallery) = gallery {
+                gallery.paint_inspected(&ui, &mut capture, &|_, ctx| paint_divider(&ui, ctx));
+            }
+            capture.finish()
+        };
+        let space = UiInspectionSpace::Screen;
+        let background_point = [700., 500.];
+        let list_point = [60., 90.];
+        let background = collect(0, None);
+        let target = background.pick(background_point, space).unwrap();
+        assert_eq!(background.node(target).unwrap().name, "Title button");
+
+        let mut state = State::default();
+        let snapshot = |state: &mut State, frame| {
+            let (prepared, _) = gallery.prepare(
+                state,
+                &ui,
+                &panel.tree,
+                [0.; 2],
+                1.,
+                GalleryInput::default(),
+            );
+            collect(frame, Some(&prepared))
+        };
+        let outgoing = snapshot(&mut state, 1);
+        assert!(outgoing.node(target).is_some(), "the title still paints");
+        assert!(outgoing.pick(background_point, space).is_none());
+        let old_list = outgoing.pick(list_point, space).unwrap();
+        assert_eq!(outgoing.node(old_list).unwrap().name, "ListBoxlLeft");
+        let mut highlight = UiInspectionHighlight::default();
+        assert!(highlight.select(&outgoing, old_list));
+
+        state.select_tab(1);
+        let incoming = snapshot(&mut state, 2);
+        let new_list = incoming.pick(list_point, space).unwrap();
+        assert_eq!(new_list.tree, old_list.tree);
+        assert_eq!(new_list.node, old_list.node);
+        assert_ne!(new_list.binding, old_list.binding);
+        assert!(highlight.update(&incoming).is_none());
+        state.select_tab(0);
+        let restored = snapshot(&mut state, 3);
+        assert_eq!(restored.pick(list_point, space), Some(old_list));
+        assert!(highlight.update(&restored).is_none());
+    }
+
+    #[test]
+    fn retained_ui_acceptance_pal5q_return_commits_navigation_and_theme_after_replay() {
+        use radiance::audio::SoftwareAudioEngine;
+        use radiance_scripting::services::ui_host_recording::RecordingUiHost;
+        use std::rc::Rc;
+
+        let panel = crate::openpal5::start_menu::layout::parse_music_panel(
+            br#"<Head><Planemusic Width="760" Height="400">
+                <ButtonReturn Left="30" Top="20" Width="120" Height="50"
+                    NormalPic="10" Enabled="1"/>
+                </Planemusic></Head>"#,
+        )
+        .unwrap();
+        let gallery = MusicGallery {
+            labels: HashMap::new(),
+            state: RefCell::default(),
+            inspector: None,
+            inspection_frame: Cell::default(),
+        };
+        let mut config = mini_fs::RamFs::new();
+        config.touch("music.lst", b"1,theme.wav\n".to_vec());
+        let mut music = mini_fs::RamFs::new();
+        // One 16-bit mono PCM sample; no retail music is needed.
+        music.touch(
+            "theme.wav",
+            b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x44\xac\0\0\x88\x58\x01\0\x02\0\x10\0data\x02\0\0\0\0\x40".to_vec(),
+        );
+        let audio = crate::openpal5::audio::Pal5AudioPlayer::new(
+            Rc::new(
+                MiniFs::new(false)
+                    .mount("/Config/Data", config)
+                    .mount("/Music", music),
+            ),
+            Rc::new(SoftwareAudioEngine::new_headless(44100)),
+        );
+        let screen = Cell::new(MenuScreen::Panel(PanelKind::Music));
+        let (_, ui) = RecordingUiHost::create();
+        let mut state = State::default();
+        let point = [60., 40.];
+        let input = |pointer| GalleryInput {
+            pointer,
+            ..GalleryInput::default()
+        };
+        let commands_at = |state: &mut State, pointer| {
+            gallery
+                .prepare(state, &ui, &panel.tree, [0.; 2], 1., input(pointer))
+                .1
+        };
+        assert!(commands_at(&mut state, UiPointer::new(point, true, true)).is_empty());
+        let release = UiPointer {
+            x: point[0],
+            y: point[1],
+            released: true,
+            ..UiPointer::default()
+        };
+        let (frame, commands) =
+            gallery.prepare(&mut state, &ui, &panel.tree, [0.; 2], 1., input(release));
+        assert_eq!(commands, [GalleryCommand::Return]);
+        frame.present(&ui, &ui, None);
+        frame.present(&ui, &ui, None);
+        assert!(matches!(screen.get(), MenuScreen::Panel(PanelKind::Music)));
+        assert_eq!(audio.music_id(), None);
+        assert!(commands_at(&mut state, release).is_empty());
+
+        state.commit(commands, &screen, &audio, 1);
+        assert!(matches!(screen.get(), MenuScreen::Root));
+        assert_eq!(audio.music_id(), Some(1));
     }
 
     #[test]

@@ -1629,7 +1629,7 @@ mod tests {
     }
 
     #[test]
-    fn pal3_inspector_presents_the_same_draws_and_tracks_slot_rebinding_and_modals() {
+    fn retained_ui_acceptance_pal3_replays_and_tracks_slot_rebinding_and_modals() {
         let (recorder, ui) = RecordingUiHost::create();
         recorder.set_display_size(1200, 720);
         let canvas = Canvas::fitted(&ui, None).unwrap();
@@ -1816,7 +1816,7 @@ mod tests {
     }
 
     #[test]
-    fn prepared_pal3_frame_replays_the_outgoing_modal_before_committing_its_answer() {
+    fn retained_ui_acceptance_pal3_replays_the_outgoing_modal_before_committing() {
         let (recorder, ui) = RecordingUiHost::create();
         recorder.set_display_size(800, 600);
         let canvas = Canvas::fitted(&ui, None).unwrap();

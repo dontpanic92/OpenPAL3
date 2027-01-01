@@ -1280,7 +1280,7 @@ fn native_cover_intro_credits_dismissal_and_closing() {
 }
 
 #[test]
-fn native_cover_load_browser_and_deferred_load_failures() {
+fn retained_ui_acceptance_pal3_title_load_commits_once_after_presentation() {
     use radiance::input::Key;
     for kind in [CoverKind::Pal3, CoverKind::Pal3a] {
         let native = CoverHarness::new(Some(kind), false);
@@ -1346,6 +1346,12 @@ fn native_cover_load_browser_and_deferred_load_failures() {
         );
         assert!(!cover_update(&native));
         assert_eq!(*native.calls.loads.borrow(), [1]);
+        assert!(!cover_update(&native));
+        assert_eq!(
+            *native.calls.loads.borrow(),
+            [1],
+            "a failed load is consumed, not retried on the next update"
+        );
         native.frame(0., 0., false, 0.016);
         if kind == CoverKind::Pal3 {
             for _ in 0..35 {
