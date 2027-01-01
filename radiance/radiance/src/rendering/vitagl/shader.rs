@@ -4,7 +4,7 @@ use crate::rendering::{
     BlendMode, DepthMode, MaterialParams, ProgramDesc, ProgramSpec, ProgramSupport, Shader,
     VertexComponents, VitaGlProgramArtifacts,
 };
-use crate::scene::{Fog, FogFalloff};
+use crate::scene::{FogFalloff, SceneLighting};
 use vitagl_sys::*;
 
 pub struct VitaGLShader {
@@ -23,7 +23,11 @@ pub struct VitaGLShader {
 struct DrawUniforms {
     uv_transform: i32,
     material_tint: i32,
+    vertex_tint: i32,
     material_params: i32,
+    material_surface: i32,
+    fragment_surface: i32,
+    scene_ambient: i32,
     fog_color: i32,
     fog_params: i32,
 }
@@ -32,7 +36,11 @@ impl DrawUniforms {
     const UNBOUND: Self = Self {
         uv_transform: -1,
         material_tint: -1,
+        vertex_tint: -1,
         material_params: -1,
+        material_surface: -1,
+        fragment_surface: -1,
+        scene_ambient: -1,
         fog_color: -1,
         fog_params: -1,
     };
@@ -43,13 +51,23 @@ impl DrawUniforms {
         Self {
             uv_transform: location(c"uvTransform"),
             material_tint: location(c"materialTint"),
+            vertex_tint: location(c"vertexTint"),
             material_params: location(c"materialParams"),
+            material_surface: location(c"materialSurface"),
+            fragment_surface: location(c"fragmentSurface"),
+            scene_ambient: location(c"sceneAmbient"),
             fog_color: location(c"fogColor"),
             fog_params: location(c"fogParams"),
         }
     }
 
-    fn bind(&self, params: &MaterialParams, blend: BlendMode, depth: DepthMode, fog: Option<Fog>) {
+    fn bind(
+        &self,
+        params: &MaterialParams,
+        blend: BlendMode,
+        depth: DepthMode,
+        lighting: &SceneLighting,
+    ) {
         let set = |location, value: [f32; 4]| {
             if location >= 0 {
                 unsafe { glUniform4fv(location, 1, value.as_ptr()) };
@@ -59,6 +77,7 @@ impl DrawUniforms {
         let [ox, oy] = params.uv_offset;
         set(self.uv_transform, [sx, sy, ox, oy]);
         set(self.material_tint, params.tint);
+        set(self.vertex_tint, params.tint);
         set(
             self.material_params,
             [
@@ -72,7 +91,11 @@ impl DrawUniforms {
                 ) as f32,
             ],
         );
-        if let Some(fog) = fog.filter(|_| !params.fog_exempt) {
+        set(self.material_surface, params.ambient);
+        set(self.fragment_surface, params.ambient);
+        let [r, g, b] = params.ambient_override.unwrap_or(lighting.ambient);
+        set(self.scene_ambient, [r, g, b, 0.]);
+        if let Some(fog) = lighting.fog.filter(|_| !params.fog_exempt) {
             let [r, g, b] = fog.color;
             set(self.fog_color, [r, g, b, 0.]);
             let fog_params = match fog.falloff {
@@ -86,6 +109,9 @@ impl DrawUniforms {
         }
     }
 }
+
+const MATERIAL_SAMPLERS: [&std::ffi::CStr; 3] = [c"texSampler", c"texSampler2", c"texSampler3"];
+pub(super) const MATERIAL_TEXTURE_UNITS: usize = MATERIAL_SAMPLERS.len();
 
 pub(super) const ATTRIBUTES: [(VertexComponents, &std::ffi::CStr, i32); 6] = [
     (VertexComponents::POSITION, c"position", 3),
@@ -197,9 +223,11 @@ impl VitaGLShader {
             anyhow::ensure!(linked != 0, "VitaGL program link failed");
 
             glUseProgram(program);
-            glUniform1i(glGetUniformLocation(program, c"texSampler".as_ptr()), 0);
-            if components.contains(VertexComponents::TEXCOORD2) {
-                glUniform1i(glGetUniformLocation(program, c"texSampler2".as_ptr()), 1);
+            for (unit, name) in MATERIAL_SAMPLERS.iter().enumerate() {
+                let location = glGetUniformLocation(program, name.as_ptr());
+                if location >= 0 {
+                    glUniform1i(location, unit as i32);
+                }
             }
             glUseProgram(0);
 
@@ -238,9 +266,9 @@ impl VitaGLShader {
         params: &MaterialParams,
         blend: BlendMode,
         depth: DepthMode,
-        fog: Option<Fog>,
+        lighting: &SceneLighting,
     ) {
-        self.draw_uniforms.bind(params, blend, depth, fog);
+        self.draw_uniforms.bind(params, blend, depth, lighting);
     }
 
     pub fn components(&self) -> VertexComponents {

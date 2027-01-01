@@ -5,7 +5,10 @@ use crate::rendering::{
 };
 use vitagl_sys::*;
 
-use super::{shader::VitaGLShader, texture::VitaGLTexture};
+use super::{
+    shader::{MATERIAL_TEXTURE_UNITS, VitaGLShader},
+    texture::VitaGLTexture,
+};
 
 pub struct VitaGLMaterial {
     key: MaterialKey,
@@ -46,7 +49,7 @@ impl VitaGLMaterial {
 
     pub(super) fn bind_textures(&self, stage_zero_address: &mut [AddressMode; 2]) {
         unsafe {
-            for unit in 0..2 {
+            for unit in 0..MATERIAL_TEXTURE_UNITS {
                 glActiveTexture(GL_TEXTURE0 + unit as u32);
                 let texture = self.textures.get(unit);
                 glBindTexture(GL_TEXTURE_2D, texture.map_or(0, |t| t.texture_id()));

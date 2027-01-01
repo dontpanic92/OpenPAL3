@@ -1,12 +1,16 @@
 uniform float4 fogColor;
 uniform float4 fogParams;
 
-float4 applyFog(float4 color, float depth) {
+float4 applyFogTo(float4 color, float depth, float3 target) {
     if (fogParams.x > 0.5f) {
         float visibility = fogParams.x > 1.5f
             ? exp(-pow(max(depth, 0.0f) * fogParams.y, fogParams.z))
             : saturate((fogParams.z - depth) / max(fogParams.z - fogParams.y, 0.0001f));
-        color.rgb = lerp(fogColor.rgb, color.rgb, visibility);
+        color.rgb = lerp(target, color.rgb, visibility);
+    }
+
+    float4 applyFog(float4 color, float depth) {
+        return applyFogTo(color, depth, fogColor.rgb);
     }
     return color;
 }

@@ -15,11 +15,12 @@ use crate::{
         RenderCandidate, RenderingEngine, ScenePrepareContext, VertexComponents, ViewPurpose,
         scene_preparer::{PrimaryViewTraversal, basic_main_order, prepare_main_view},
     },
-    scene::{CoreScene, Fog, IEntityExt, ISceneExt, SceneLighting, Viewport},
+    scene::{CoreScene, IEntityExt, ISceneExt, SceneLighting, Viewport},
 };
 
 use super::{
-    factory::VitaGLComponentFactory, render_object::VitaGLRenderObject, shader::ATTRIBUTES,
+    factory::VitaGLComponentFactory, material::VitaGLMaterial, render_object::VitaGLRenderObject,
+    shader::ATTRIBUTES,
 };
 
 const WIDTH: i32 = 960;
@@ -230,14 +231,16 @@ impl VitaGLRenderingEngine {
         let passes = selected.basic_main_passes()?;
         for pass in passes.clone() {
             for index in pass.candidate_indices() {
-                let draw = &self.draws[index];
-                let missing = draw.object.missing_attributes();
-                anyhow::ensure!(
-                    missing.is_empty(),
-                    "pass {:?}: program {:?} is missing vertex attributes {missing:?}",
-                    pass.label,
-                    draw.candidate.program,
-                );
+                let object = &self.draws[index].object;
+                for material in std::iter::once(object.material()).chain(object.follow_up()) {
+                    let missing = object.missing_attributes(material);
+                    anyhow::ensure!(
+                        missing.is_empty(),
+                        "pass {:?}: program {:?} is missing vertex attributes {missing:?}",
+                        pass.label,
+                        material.key().program,
+                    );
+                }
             }
         }
         let (view, proj) = camera.as_ref().map_or_else(
@@ -258,18 +261,23 @@ impl VitaGLRenderingEngine {
             );
             glDisable(GL_SCISSOR_TEST);
         }
-        let fog = ctx.lighting.fog;
         let mut stage_zero_address = [AddressMode::Repeat; 2];
         for pass in passes {
             clear_attachments(pass.load, pass.depth);
             for index in pass.candidate_indices() {
-                draw_object(
-                    &self.draws[index],
-                    &view,
-                    &proj,
-                    fog,
-                    &mut stage_zero_address,
-                );
+                let draw = &self.draws[index];
+                for material in
+                    std::iter::once(draw.object.material()).chain(draw.object.follow_up())
+                {
+                    draw_object(
+                        draw,
+                        material,
+                        &view,
+                        &proj,
+                        ctx.lighting,
+                        &mut stage_zero_address,
+                    );
+                }
             }
         }
         Ok(())
@@ -296,13 +304,13 @@ fn clear_attachments(load: LoadOp, depth: DepthPolicy) {
 
 fn draw_object(
     draw: &VitaDraw,
+    material: &VitaGLMaterial,
     view: &Mat44,
     proj: &Mat44,
-    fog: Option<Fog>,
+    lighting: &SceneLighting,
     stage_zero_address: &mut [AddressMode; 2],
 ) {
     let object = &draw.object;
-    let material = object.material();
     let shader = material.shader();
     let key = material.key();
     unsafe {
@@ -418,7 +426,7 @@ fn draw_object(
                 },
             );
         }
-        shader.bind_material(material.params(), key.blend, key.depth, fog);
+        shader.bind_material(material.params(), key.blend, key.depth, lighting);
         material.bind_textures(stage_zero_address);
 
         glBindBuffer(GL_ARRAY_BUFFER, object.vertex_buffer());

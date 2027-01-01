@@ -54,17 +54,17 @@ pub(super) fn clump_textures_match(
 
 pub(crate) enum Pal4Reflection {
     Bump(Pal4BumpReflection),
-    #[cfg(all(feature = "pal4", vulkan))]
+    #[cfg(all(feature = "pal4", any(vulkan, vita)))]
     Environment(Pal4Environment),
 }
 
 pub(crate) enum GeometryReflection<'a> {
     Bump(&'a Pal4BumpReflection, &'a [super::Vec3f], bool),
-    #[cfg(all(feature = "pal4", vulkan))]
+    #[cfg(all(feature = "pal4", any(vulkan, vita)))]
     Environment(&'a Pal4Environment, fileformats::rwbs::FormatFlag),
 }
 
-#[cfg(all(feature = "pal4", vulkan))]
+#[cfg(all(feature = "pal4", any(vulkan, vita)))]
 pub(crate) struct Pal4Environment {
     name: String,
     textures: [Arc<TextureDef>; 2],
@@ -73,7 +73,7 @@ pub(crate) struct Pal4Environment {
     base_has_alpha: bool,
 }
 
-#[cfg(all(feature = "pal4", vulkan))]
+#[cfg(all(feature = "pal4", any(vulkan, vita)))]
 impl Pal4Environment {
     pub(super) fn material(
         &self,
@@ -192,8 +192,8 @@ impl Pal4BumpReflection {
     }
 }
 
-#[cfg(all(feature = "pal4", vulkan))]
-mod vulkan {
+#[cfg(all(feature = "pal4", any(vulkan, vita)))]
+mod companion {
     use std::{io::ErrorKind, path::Path};
 
     use anyhow::{Context, Result, ensure};
@@ -269,7 +269,8 @@ mod vulkan {
                 texture.name
             )
         })?;
-        let normal_mips = generated_normal_has_mips(&diffuse_bytes, texture.filter_mode);
+        let normal_mips =
+            cfg!(not(vita)) && generated_normal_has_mips(&diffuse_bytes, texture.filter_mode);
         if !clump_textures_match(clump, vfs, model, resolver, &texture.name)? {
             return Ok(None);
         }
@@ -587,8 +588,8 @@ mod vulkan {
     }
 }
 
-#[cfg(all(feature = "pal4", vulkan))]
-pub(super) use vulkan::load;
+#[cfg(all(feature = "pal4", any(vulkan, vita)))]
+pub(super) use companion::load;
 
 #[cfg(all(test, feature = "pal4", vulkan))]
 mod tests {

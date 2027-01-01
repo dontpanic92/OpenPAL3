@@ -404,7 +404,7 @@ impl DffMaterialDraw {
 
     #[cfg(feature = "pal4")]
     pub(crate) fn uses_straight_alpha(&self) -> bool {
-        #[cfg(vulkan)]
+        #[cfg(any(vulkan, vita))]
         if self.material.program() == &crate::programs::PAL4_ACTOR_LIT_PROGRAM {
             return true;
         }
@@ -621,7 +621,7 @@ impl DffHooks {
 
     fn uses_pal4_ordinary_prop(self) -> bool {
         match self {
-            #[cfg(all(feature = "pal4", vulkan))]
+            #[cfg(all(feature = "pal4", any(vulkan, vita)))]
             Self::Pal4Object | Self::Pal4FieldWorldLayer => true,
             _ => false,
         }
@@ -629,7 +629,7 @@ impl DffHooks {
 
     fn uses_pal4_field_skin_lighting(self) -> bool {
         match self {
-            #[cfg(all(feature = "pal4", vulkan))]
+            #[cfg(all(feature = "pal4", any(vulkan, vita)))]
             Self::Pal4FieldActor => true,
             _ => false,
         }
@@ -879,7 +879,7 @@ pub(crate) struct SkinnedMeshInfo {
     armature: ComRc<IArmatureComponent>,
     keep_atomic: bool,
     pal5_lighting: bool,
-    #[cfg(all(feature = "pal4", vulkan))]
+    #[cfg(all(feature = "pal4", any(vulkan, vita)))]
     pal4_lighting: Option<fileformats::rwbs::FormatFlag>,
     v_weights: Vec<[f32; 4]>,
     v_bone_indices: Vec<[u8; 4]>,
@@ -930,7 +930,7 @@ fn load_clump(
     } else {
         config.texture_resolver
     };
-    #[cfg(all(feature = "pal4", vulkan))]
+    #[cfg(all(feature = "pal4", any(vulkan, vita)))]
     let reflection = if matches!(hooks, DffHooks::Pal4Object | DffHooks::Pal4Weapon) {
         pal4_reflection::load(chunk, vfs, path, config.texture_resolver).unwrap_or_else(|error| {
             log::warn!("PAL4 material reflection skipped for {path:?}: {error:#}");
@@ -939,7 +939,7 @@ fn load_clump(
     } else {
         None
     };
-    #[cfg(not(all(feature = "pal4", vulkan)))]
+    #[cfg(not(all(feature = "pal4", any(vulkan, vita))))]
     let reflection = None;
     let atomic_ordinals = if hooks.uses_eft_bin_mesh() && single_clump {
         deferred_atomic_ordinals(chunk)
@@ -2157,7 +2157,7 @@ fn create_geometry(
             armature,
             keep_atomic: use_eft_bin_mesh,
             pal5_lighting: pal5_skin_lighting,
-            #[cfg(all(feature = "pal4", vulkan))]
+            #[cfg(all(feature = "pal4", any(vulkan, vita)))]
             pal4_lighting: (_pal4_skin_lighting
                 && !texcoord_sets.is_empty()
                 && geometry.flags.contains(fileformats::rwbs::FormatFlag::LIGHT))
@@ -2178,12 +2178,12 @@ fn create_geometry(
             .flags
             .contains(fileformats::rwbs::FormatFlag::PRELIT)
         && !texcoord_sets.is_empty();
-    #[cfg(all(feature = "pal4", vulkan))]
+    #[cfg(all(feature = "pal4", any(vulkan, vita)))]
     let pal4_skin_prelight = skin_info
         .as_ref()
         .and_then(|skin| skin.pal4_lighting)
         .is_some_and(|flags| flags.contains(fileformats::rwbs::FormatFlag::PRELIT));
-    #[cfg(not(all(feature = "pal4", vulkan)))]
+    #[cfg(not(all(feature = "pal4", any(vulkan, vita))))]
     let pal4_skin_prelight = false;
     let regular_prelight = pal5_material_rules && skin_info.is_none();
     let gloss = (cfg!(not(vita))
@@ -2204,7 +2204,7 @@ fn create_geometry(
     let is_rigid = skin_info.is_none();
     let replaces_atomic =
         use_eft_bin_mesh && entity.get_component(IStaticMeshComponent::uuid()).is_some();
-    #[cfg(all(feature = "pal4", vulkan))]
+    #[cfg(all(feature = "pal4", any(vulkan, vita)))]
     let reflection_tangents = reflection.and_then(|reflection| {
         let Pal4Reflection::Bump(reflection) = reflection else {
             return None;
@@ -2221,7 +2221,7 @@ fn create_geometry(
             }
         }
     });
-    #[cfg(not(all(feature = "pal4", vulkan)))]
+    #[cfg(not(all(feature = "pal4", any(vulkan, vita))))]
     let reflection_tangents: Option<(&pal4_reflection::Pal4BumpReflection, Vec<Vec3f>)> = None;
     let geometry_reflection = reflection_tangents.as_ref().map(|(bump, tangents)| {
         GeometryReflection::Bump(
@@ -2232,7 +2232,7 @@ fn create_geometry(
                 .contains(fileformats::rwbs::FormatFlag::MODULATE_MATERIAL_COLOR),
         )
     });
-    #[cfg(all(feature = "pal4", vulkan))]
+    #[cfg(all(feature = "pal4", any(vulkan, vita)))]
     let geometry_reflection = geometry_reflection.or_else(|| match reflection? {
         Pal4Reflection::Environment(environment) => {
             if !normals.is_some_and(|normals| normals.len() == vertices.len()) {
@@ -2243,10 +2243,10 @@ fn create_geometry(
         }
         Pal4Reflection::Bump(_) => None,
     });
-    #[cfg(all(feature = "pal4", vulkan))]
+    #[cfg(all(feature = "pal4", any(vulkan, vita)))]
     let environment_prelight = matches!(geometry_reflection, Some(GeometryReflection::Environment(_, flags))
         if flags.contains(fileformats::rwbs::FormatFlag::PRELIT));
-    #[cfg(not(all(feature = "pal4", vulkan)))]
+    #[cfg(not(all(feature = "pal4", any(vulkan, vita))))]
     let environment_prelight = false;
     create_geometry_internal(
         entity.clone(),
@@ -2599,19 +2599,19 @@ pub(crate) fn create_geometry_internal(
         }
         _ => None,
     };
-    #[cfg(all(feature = "pal4", vulkan))]
+    #[cfg(all(feature = "pal4", any(vulkan, vita)))]
     let environment = match reflection.as_ref() {
         Some(GeometryReflection::Environment(environment, flags)) => Some((*environment, *flags)),
         _ => None,
     };
-    #[cfg(all(feature = "pal4", vulkan))]
+    #[cfg(all(feature = "pal4", any(vulkan, vita)))]
     let environment_normals = environment.and_then(|_| normals).map(|normals| {
         normals
             .iter()
             .map(|normal| Vec3::new(normal.x, normal.y, normal.z))
             .collect::<Vec<_>>()
     });
-    #[cfg(not(all(feature = "pal4", vulkan)))]
+    #[cfg(not(all(feature = "pal4", any(vulkan, vita))))]
     let environment_normals: Option<Vec<Vec3>> = None;
     let mut r_vertices = vec![];
     let prelit = prelit.filter(|(colors, _)| colors.len() == vertices.len());
@@ -2719,7 +2719,7 @@ pub(crate) fn create_geometry_internal(
                 // `detect_blend` below.
                 let special_material = bump
                     .and_then(|(reflection, _, modulate)| reflection.material(material, modulate));
-                #[cfg(all(feature = "pal4", vulkan))]
+                #[cfg(all(feature = "pal4", any(vulkan, vita)))]
                 let special_material = special_material.or_else(|| {
                     let (environment, flags) = environment?;
                     Some(environment.material(
@@ -2729,7 +2729,7 @@ pub(crate) fn create_geometry_internal(
                         !texcoord_sets.is_empty(),
                     ))
                 });
-                #[cfg(all(feature = "pal4", vulkan))]
+                #[cfg(all(feature = "pal4", any(vulkan, vita)))]
                 let special_material = special_material.or_else(|| {
                     if material.matfx_type.is_some() {
                         return None;
@@ -2743,7 +2743,11 @@ pub(crate) fn create_geometry_internal(
                         }
                         (flags, true)
                     } else if let Some(flags) = _pal4_lit_prop_flags {
-                        prelit?;
+                        if !cfg!(vita) || flags.contains(fileformats::rwbs::FormatFlag::PRELIT) {
+                            prelit?;
+                        } else if texcoord_sets.is_empty() {
+                            return None;
+                        }
                         (flags, false)
                     } else {
                         return None;
@@ -2888,7 +2892,7 @@ pub(crate) fn create_geometry_internal(
                 } else {
                     detect_blend(material, &md)
                 };
-                #[cfg(all(feature = "pal4", vulkan))]
+                #[cfg(all(feature = "pal4", any(vulkan, vita)))]
                 if md.program() == &crate::programs::PAL4_ACTOR_LIT_PROGRAM
                     && prelit.is_some_and(|(colors, _)| colors.iter().any(|rgba| rgba >> 24 < 255))
                 {
@@ -3112,7 +3116,7 @@ pub(crate) fn create_geometry_internal(
                     md = md.with_params(p);
                 }
 
-                #[cfg(all(feature = "pal4", vulkan))]
+                #[cfg(all(feature = "pal4", any(vulkan, vita)))]
                 if md.program() == &crate::programs::PAL4_ENVIRONMENT_PROGRAM {
                     md = pal4_reflection::Pal4Environment::finish_material(md);
                 }
@@ -3222,12 +3226,12 @@ pub(crate) fn create_geometry_internal(
                 || v.material.program() == &crate::programs::PAL5_RIGID_NORMAL_LIT_PROGRAM;
             let colored = v.material.program() == &crate::programs::PAL4_EFFECT_PROGRAM
                 || v.material.program() == &crate::programs::PAL4_LIGHTMAP_PROGRAM;
-            #[cfg(all(feature = "pal4", vulkan))]
+            #[cfg(all(feature = "pal4", any(vulkan, vita)))]
             let colored = colored || v.material.program() == &crate::programs::PAL4_PROP_PRELIT_PROGRAM
                 || v.material.program() == &crate::programs::PAL4_ACTOR_LIT_PROGRAM;
-            #[cfg(all(feature = "pal4", vulkan))]
+            #[cfg(all(feature = "pal4", any(vulkan, vita)))]
             let pal4_environment = v.material.program() == &crate::programs::PAL4_ENVIRONMENT_PROGRAM;
-            #[cfg(not(all(feature = "pal4", vulkan)))]
+            #[cfg(not(all(feature = "pal4", any(vulkan, vita))))]
             let pal4_environment = false;
             #[cfg(not(vita))]
             let colored = colored
@@ -4114,17 +4118,10 @@ pub(crate) fn load_pal4_actor_replacement_texture(
         name,
         ..Default::default()
     };
-    load_pal4_texture(
-        &texture,
-        request,
-        vfs,
-        path,
-        resolver,
-        straight_alpha && cfg!(not(vita)),
-    )
+    load_pal4_texture(&texture, request, vfs, path, resolver, straight_alpha)
 }
 
-#[cfg(all(feature = "pal4", vulkan))]
+#[cfg(all(feature = "pal4", any(vulkan, vita)))]
 fn load_pal4_ordinary_lit_material(
     material: &Material,
     flags: fileformats::rwbs::FormatFlag,
@@ -4133,7 +4130,20 @@ fn load_pal4_ordinary_lit_material(
     path: &Path,
     resolver: &dyn TextureResolver,
 ) -> Option<MaterialDef> {
-    use radiance::rendering::{MaterialParams, TextureStore};
+    use crate::programs::{
+        PAL4_ACTOR_LIT_PROGRAM, PAL4_PROP_AMBIENT_PROGRAM, PAL4_PROP_PRELIT_PROGRAM,
+    };
+    use fileformats::rwbs::FormatFlag;
+    use radiance::rendering::{BlendAlphaPolicy, MaterialParams, TextureStore};
+    let prelit = flags.contains(FormatFlag::PRELIT);
+    let (program, mode) = if skin {
+        (&PAL4_ACTOR_LIT_PROGRAM, if prelit { 2.0 } else { 1.0 })
+    } else if prelit {
+        (&PAL4_PROP_PRELIT_PROGRAM, 0.0)
+    } else {
+        (&PAL4_PROP_AMBIENT_PROGRAM, 0.0)
+    };
+    let straight = program.blend_alpha == BlendAlphaPolicy::StraightAlpha;
     let (name, diffuse, sampler) = match material.texture.as_ref() {
         Some(texture) => {
             let request = format!(
@@ -4144,7 +4154,7 @@ fn load_pal4_ordinary_lit_material(
             );
             (
                 texture.name.as_str(),
-                load_pal4_texture(texture, request, vfs, path, resolver, true)?,
+                load_pal4_texture(texture, request, vfs, path, resolver, straight)?,
                 resolved_dff_sampler(texture, resolver),
             )
         }
@@ -4157,7 +4167,7 @@ fn load_pal4_ordinary_lit_material(
         ),
         None => return None,
     };
-    let tint = if flags.contains(fileformats::rwbs::FormatFlag::MODULATE_MATERIAL_COLOR) {
+    let tint = if flags.contains(FormatFlag::MODULATE_MATERIAL_COLOR) {
         material
             .color
             .to_le_bytes()
@@ -4165,22 +4175,10 @@ fn load_pal4_ordinary_lit_material(
     } else {
         [1.0; 4]
     };
-    let ambient = if flags.contains(fileformats::rwbs::FormatFlag::LIGHT) {
+    let ambient = if flags.contains(FormatFlag::LIGHT) {
         material.ambient
     } else {
         0.0
-    };
-    let (program, mode) = if skin {
-        (
-            &crate::programs::PAL4_ACTOR_LIT_PROGRAM,
-            if flags.contains(fileformats::rwbs::FormatFlag::PRELIT) {
-                2.0
-            } else {
-                1.0
-            },
-        )
-    } else {
-        (&crate::programs::PAL4_PROP_PRELIT_PROGRAM, 0.0)
     };
     Some(
         MaterialDef::builder(program)
@@ -4189,8 +4187,7 @@ fn load_pal4_ordinary_lit_material(
             .params(MaterialParams {
                 tint,
                 ambient: [ambient, mode, 0.0, 0.0],
-                shared_clip_depth_write: !skin
-                    && flags.contains(fileformats::rwbs::FormatFlag::LIGHT),
+                shared_clip_depth_write: !skin && flags.contains(FormatFlag::LIGHT),
                 ..Default::default()
             })
             .build()
@@ -5137,6 +5134,177 @@ mod lightmap_cache_key_tests {
         }
     }
 
+    #[cfg(all(feature = "pal4", any(vulkan, vita)))]
+    #[test]
+    fn pal4_reflection_companions_select_mesh_layout_and_passes() {
+        use crate::programs::{PAL4_BUMP_REFLECTION_PROGRAM, PAL4_ENVIRONMENT_PROGRAM};
+        use fileformats::rwbs::{
+            ChunkHeader, ChunkType, FormatFlag, geometry::GeometryMorphTarget,
+        };
+        use mini_fs::RamFs;
+        use radiance::rendering::{DepthMode, VertexComponents};
+
+        let png = one_by_one_png();
+        let resolver = ConstResolver(png.clone());
+        let factory: Rc<dyn ComponentFactory> = Rc::new(UnrenderedFactory);
+        let point = |x, y, z| Vec3f { x, y, z };
+        let mut clump = Clump {
+            header: ChunkHeader {
+                ty: ChunkType::CLUMP,
+                length: 0,
+                build_number: 0,
+                version: 0,
+            },
+            light_count: 0,
+            camera_count: 0,
+            camera_frames: vec![],
+            frames: vec![Frame {
+                right: point(1., 0., 0.),
+                up: point(0., 1., 0.),
+                at: point(0., 0., 1.),
+                pos: point(0., 0., 0.),
+                parent: -1,
+                matrix_flags: 0,
+                extensions: vec![],
+            }],
+            geometries: vec![fileformats::rwbs::geometry::Geometry {
+                flags: FormatFlag(
+                    FormatFlag::LIGHT.0
+                        | FormatFlag::PRELIT.0
+                        | FormatFlag::MODULATE_MATERIAL_COLOR.0,
+                ),
+                vertices_count: 3,
+                prelit: Some(vec![u32::from_le_bytes([20, 40, 60, 255]); 3]),
+                texcoord_sets: vec![vec![
+                    TexCoord { u: 0., v: 0. },
+                    TexCoord { u: 1., v: 0. },
+                    TexCoord { u: 0., v: 1. },
+                ]],
+                triangles: vec![Triangle {
+                    index: [0, 1, 2],
+                    material: 0,
+                }],
+                materials: vec![RwMaterial {
+                    ambient: 0.25,
+                    diffuse: 0.75,
+                    texture: Some(RwTexture {
+                        name: "diffuse".into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }],
+                morph_targets: vec![GeometryMorphTarget {
+                    bounding_sphere_x: 0.,
+                    bounding_sphere_y: 0.,
+                    bounding_sphere_z: 0.,
+                    radius: 1.,
+                    vertices: Some(vec![
+                        point(0., 0., 0.),
+                        point(1., 0., 0.),
+                        point(0., 1., 0.),
+                    ]),
+                    normals: Some(vec![point(0., 0., 1.); 3]),
+                }],
+                extensions: vec![],
+            }],
+            atomics: vec![fileformats::rwbs::atomic::Atomic {
+                frame: 0,
+                geometry: 0,
+                unknown: 0,
+                unknown2: 0,
+                extensions: vec![],
+            }],
+            extensions: vec![],
+        };
+        let path = Path::new("/pal4-reflection-fixture.dff");
+        for (bump, alpha) in [(false, 255), (false, 128), (true, 255)] {
+            clump.geometries[0].materials[0].color = u32::from_le_bytes([255, 255, 255, alpha]);
+            let mut effect: Vec<_> = [
+                0u32,
+                0,
+                u32::from(bump),
+                0,
+                u32::from(!bump),
+                0.25_f32.to_bits(),
+                0.5_f32.to_bits(),
+                1,
+            ]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+            for name in [
+                if bump {
+                    &b"fixture-normal.png\0"[..]
+                } else {
+                    &[]
+                },
+                &b"fixture-reflection.png\0"[..],
+                &[],
+            ] {
+                effect.extend((name.len() as u32).to_le_bytes());
+                effect.extend_from_slice(name);
+            }
+            let mut files = RamFs::new();
+            files.touch(
+                Path::new("pal4-reflection-fixture_diffuse.eff"),
+                effect.as_slice(),
+            );
+            files.touch(Path::new("fixture-reflection.png"), png.as_slice());
+            let vfs = MiniFs::new(false).mount("/", files);
+            let root = create_pal4_object_entity_from_dff_chunks(
+                &factory,
+                &vfs,
+                path,
+                "reflection".into(),
+                &DffLoaderConfig::new(&resolver),
+                std::slice::from_ref(&clump),
+            );
+            let mut entities = vec![root];
+            let mesh = loop {
+                let entity = entities.pop().expect("reflection should produce a mesh");
+                if let Some(component) = entity.get_component(IStaticMeshComponent::uuid()) {
+                    break component;
+                }
+                entities.extend(entity.children());
+            };
+            let meshes = mesh.inner::<StaticMeshComponent>().get_geometries();
+            let [mesh] = &*meshes else {
+                panic!("expected a single reflective mesh")
+            };
+            let material = &mesh.material;
+            if bump {
+                assert_eq!(material.program(), &PAL4_BUMP_REFLECTION_PROGRAM);
+                assert!(mesh.vertices.tangent(0).unwrap().norm2() > 0.5);
+                assert_eq!(material.textures().len(), 3);
+                assert!(material.textures()[1].name().contains(":derived-normal:"));
+                assert!(
+                    material.textures()[2]
+                        .name()
+                        .ends_with("fixture-reflection.png")
+                );
+                assert!(material.follow_up().is_none());
+            } else {
+                assert_eq!(material.program(), &PAL4_ENVIRONMENT_PROGRAM);
+                assert!(
+                    mesh.vertices
+                        .components()
+                        .contains(VertexComponents::DIFFUSE_ARGB)
+                );
+                assert!(mesh.vertices.normal(0).is_some());
+                assert!(
+                    material.textures()[1]
+                        .name()
+                        .ends_with("fixture-reflection.png")
+                );
+                let overlay = material.follow_up().unwrap();
+                assert_eq!(overlay.blend(), BlendMode::Additive);
+                assert_eq!(overlay.depth(), DepthMode::TestOnlyLessEqual);
+                assert_eq!(material.follow_up_requires_translucency(), alpha == 255);
+                assert_eq!(material.params().ambient[1], f32::from(alpha == 255));
+            }
+        }
+    }
+
     #[cfg(all(feature = "pal4", vulkan))]
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
@@ -5765,7 +5933,7 @@ mod lightmap_cache_key_tests {
                 )),
                 keep_atomic,
                 pal5_lighting: false,
-                #[cfg(all(feature = "pal4", vulkan))]
+                #[cfg(all(feature = "pal4", any(vulkan, vita)))]
                 pal4_lighting: None,
                 v_weights: vec![],
                 v_bone_indices: vec![],
@@ -6167,6 +6335,66 @@ mod lightmap_cache_key_tests {
         assert!(
             load_lightmap_material_pair(&material, [1.0; 3], 0.0, &vfs, path, &resolver).is_none()
         );
+    }
+
+    #[cfg(all(feature = "pal4", any(vulkan, vita)))]
+    #[test]
+    fn pal4_ordinary_lighting_preserves_material_and_texture_alpha() {
+        use crate::programs::{
+            PAL4_ACTOR_LIT_PROGRAM, PAL4_PROP_AMBIENT_PROGRAM, PAL4_PROP_PRELIT_PROGRAM,
+        };
+        use fileformats::rwbs::FormatFlag;
+        use radiance::rendering::{BlendAlphaPolicy, StageZeroAddressing};
+
+        let rgba = [120, 180, 240, 128];
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(1, 1, image::Rgba(rgba)))
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
+        let resolver = ConstResolver(encoded.into_inner());
+        let vfs = MiniFs::new(false);
+        let path = Path::new("pal4-ordinary-lighting.dff");
+        let material = RwMaterial {
+            color: u32::from_le_bytes([64, 128, 192, 224]),
+            ambient: 0.625,
+            texture: Some(fileformats::rwbs::material::Texture {
+                name: "fixture".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        for (skin, prelit, program, mode) in [
+            (false, false, &PAL4_PROP_AMBIENT_PROGRAM, 0.0),
+            (false, true, &PAL4_PROP_PRELIT_PROGRAM, 0.0),
+            (true, false, &PAL4_ACTOR_LIT_PROGRAM, 1.0),
+            (true, true, &PAL4_ACTOR_LIT_PROGRAM, 2.0),
+        ] {
+            let prelit_flag = if prelit { FormatFlag::PRELIT.0 } else { 0 };
+            let flags = FormatFlag(
+                FormatFlag::LIGHT.0 | FormatFlag::MODULATE_MATERIAL_COLOR.0 | prelit_flag,
+            );
+            let draw =
+                load_pal4_ordinary_lit_material(&material, flags, skin, &vfs, path, &resolver)
+                    .unwrap();
+            assert_eq!(draw.program(), program);
+            assert_eq!(draw.params().ambient, [0.625, mode, 0., 0.]);
+            assert_eq!(
+                draw.params().tint,
+                material
+                    .color
+                    .to_le_bytes()
+                    .map(|value| f32::from(value) / 255.)
+            );
+            assert_eq!(draw.stage_zero_addressing(), StageZeroAddressing::Authored);
+            if program.blend_alpha == BlendAlphaPolicy::StraightAlpha {
+                draw.textures()[0].with_image(|image| {
+                    assert_eq!(image.unwrap().get_pixel(0, 0).0, rgba);
+                });
+            }
+        }
+        let replacement =
+            load_pal4_actor_replacement_texture(&vfs, path, &resolver, "expression", true).unwrap();
+        replacement.with_image(|image| assert_eq!(image.unwrap().get_pixel(0, 0).0, rgba));
     }
 
     #[test]

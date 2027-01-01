@@ -79,29 +79,21 @@ impl ComponentFactory for VitaGLComponentFactory {
         material_def: &MaterialDef,
         host_dynamic: bool,
     ) -> Result<RenderObjectHandle, Box<dyn std::error::Error>> {
-        let shader = self.create_shader(material_def.program_spec())?;
-        let textures = material_def
-            .textures()
-            .iter()
-            .zip(material_def.samplers())
-            .enumerate()
-            .map(|(unit, (texture, sampler))| {
-                self.material_texture(
-                    texture,
-                    *sampler,
-                    unit == 0
-                        && material_def.stage_zero_addressing() == StageZeroAddressing::Inherited,
-                )
+        let material = self.create_material(material_def)?;
+        let follow_up = material_def
+            .follow_up()
+            .map(|def| {
+                self.create_material(def)
+                    .map(|material| (material, material_def.follow_up_requires_translucency()))
             })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
-        let material = Rc::new(VitaGLMaterial::new(material_def, shader, textures));
+            .transpose()?;
         let vro = Rc::new(
             VitaGLRenderObject::new(
                 self.owner.clone(),
                 vertices,
                 indices,
                 material,
+                follow_up,
                 host_dynamic,
             )
             .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?,
@@ -134,6 +126,25 @@ impl VitaGLComponentFactory {
 
     pub(super) fn resource_owner(&self) -> &Rc<VitaGlResourceOwner> {
         &self.owner
+    }
+
+    fn create_material(&self, def: &MaterialDef) -> anyhow::Result<Rc<VitaGLMaterial>> {
+        let shader = self.create_shader(def.program_spec())?;
+        let textures = def
+            .textures()
+            .iter()
+            .zip(def.samplers())
+            .take(super::shader::MATERIAL_TEXTURE_UNITS)
+            .enumerate()
+            .map(|(unit, (texture, sampler))| {
+                self.material_texture(
+                    texture,
+                    *sampler,
+                    unit == 0 && def.stage_zero_addressing() == StageZeroAddressing::Inherited,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Rc::new(VitaGLMaterial::new(def, shader, textures)))
     }
 
     fn material_texture(

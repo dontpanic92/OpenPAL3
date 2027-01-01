@@ -15,6 +15,7 @@ pub struct VitaGLRenderObject {
     buffers: [u32; 2],
     vertices: RefCell<VertexBuffer>,
     material: Rc<VitaGLMaterial>,
+    follow_up: Option<(Rc<VitaGLMaterial>, bool)>,
     indices: Vec<u32>,
 
     local_bounds: Cell<Option<(Vec3, Vec3)>>,
@@ -45,6 +46,7 @@ impl VitaGLRenderObject {
         vertices: VertexBuffer,
         indices: Vec<u32>,
         material: Rc<VitaGLMaterial>,
+        follow_up: Option<(Rc<VitaGLMaterial>, bool)>,
         host_dynamic: bool,
     ) -> anyhow::Result<Self> {
         let mut buffers = [0; 2];
@@ -94,6 +96,7 @@ impl VitaGLRenderObject {
             buffers,
             vertices: RefCell::new(vertices),
             material,
+            follow_up,
             indices,
             local_bounds,
         })
@@ -107,6 +110,15 @@ impl VitaGLRenderObject {
         &self.material
     }
 
+    pub(super) fn follow_up(&self) -> Option<&VitaGLMaterial> {
+        self.follow_up
+            .as_ref()
+            .filter(|(_, requires_translucency)| {
+                !*requires_translucency || self.material.params().tint[3] < 1.0
+            })
+            .map(|(material, _)| material.as_ref())
+    }
+
     pub fn stride(&self) -> i32 {
         self.vertices.borrow().layout().size() as i32
     }
@@ -115,8 +127,8 @@ impl VitaGLRenderObject {
         self.vertices.borrow().layout().get_offset(component)
     }
 
-    pub fn missing_attributes(&self) -> VertexComponents {
-        self.material.shader().components() - self.vertices.borrow().components()
+    pub(super) fn missing_attributes(&self, material: &VitaGLMaterial) -> VertexComponents {
+        material.shader().components() - self.vertices.borrow().components()
     }
 
     pub fn vertex_buffer(&self) -> u32 {

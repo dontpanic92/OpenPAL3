@@ -52,41 +52,72 @@ pub static PAL4_EFFECT_PROGRAM: ProgramDesc = ProgramDesc {
     vitagl: VitaGlProgramArtifacts::Unsupported,
 };
 
-#[cfg(all(feature = "pal4", vulkan))]
+#[cfg(feature = "pal4")]
 pub static PAL4_PROP_AMBIENT_PROGRAM: ProgramDesc = ProgramDesc {
     id: "openpal4.prop_ambient",
     color_override: ColorOverridePolicy::MaterialTint,
     custom_spec_constants: &[(2, 1)],
+    #[cfg(vita)]
+    blend_alpha: BlendAlphaPolicy::StraightAlpha,
+    #[cfg(vita)]
+    vitagl: VitaGlProgramArtifacts::Cg {
+        vert: include_bytes!("../shaders/openpal4/pal4_prop_ambient.vita.vert"),
+        frag: concat!(
+            include_str!("../shaders/openpal4/fog.vita.cg"),
+            include_str!("../shaders/openpal4/pal4_effect.vita.frag"),
+        )
+        .as_bytes(),
+    },
     ..radiance::rendering::TEXTURED_NO_LIGHT_PROGRAM
 };
 
-#[cfg(all(feature = "pal4", vulkan))]
+#[cfg(feature = "pal4")]
 pub static PAL4_PROP_PRELIT_PROGRAM: ProgramDesc = ProgramDesc {
     id: "openpal4.prop_prelit",
     color_override: ColorOverridePolicy::MaterialTint,
+    #[cfg(vulkan)]
     vulkan: VulkanProgramArtifacts::Spirv {
         vert: include_bytes!(concat!(env!("OUT_DIR"), "/pal4_prop_prelit.vert.spv")),
         frag: PAL4_EFFECT_FRAG,
     },
+    #[cfg(vita)]
+    vitagl: VitaGlProgramArtifacts::Cg {
+        vert: include_bytes!("../shaders/openpal4/pal4_prop_prelit.vita.vert"),
+        frag: concat!(
+            include_str!("../shaders/openpal4/fog.vita.cg"),
+            include_str!("../shaders/openpal4/pal4_effect.vita.frag"),
+        )
+        .as_bytes(),
+    },
     ..PAL4_EFFECT_PROGRAM
 };
 
-#[cfg(all(feature = "pal4", vulkan))]
+#[cfg(feature = "pal4")]
 pub static PAL4_ACTOR_LIT_PROGRAM: ProgramDesc = ProgramDesc {
     id: "openpal4.actor_lit",
     color_override: ColorOverridePolicy::PrelitTintFlag,
     ..PAL4_PROP_PRELIT_PROGRAM
 };
 
-#[cfg(all(feature = "pal4", vulkan))]
+#[cfg(feature = "pal4")]
 pub static PAL4_ENVIRONMENT_PROGRAM: ProgramDesc = ProgramDesc {
     id: "openpal4.environment",
     vertex_components: PAL4_EFFECT_PROGRAM
         .vertex_components
         .union(VertexComponents::NORMAL),
+    #[cfg(vulkan)]
     vulkan: VulkanProgramArtifacts::Spirv {
         vert: include_bytes!(concat!(env!("OUT_DIR"), "/pal4_environment.vert.spv")),
         frag: include_bytes!(concat!(env!("OUT_DIR"), "/pal4_environment.frag.spv")),
+    },
+    #[cfg(vita)]
+    vitagl: VitaGlProgramArtifacts::Cg {
+        vert: include_bytes!("../shaders/openpal4/pal4_environment.vita.vert"),
+        frag: concat!(
+            include_str!("../shaders/openpal4/fog.vita.cg"),
+            include_str!("../shaders/openpal4/pal4_environment.vita.frag"),
+        )
+        .as_bytes(),
     },
     ..PAL4_PROP_PRELIT_PROGRAM
 };
@@ -173,6 +204,16 @@ pub static PAL4_BUMP_REFLECTION_PROGRAM: ProgramDesc = ProgramDesc {
     },
     #[cfg(not(vulkan))]
     vulkan: VulkanProgramArtifacts::Unsupported,
+    #[cfg(vita)]
+    vitagl: VitaGlProgramArtifacts::Cg {
+        vert: include_bytes!("../shaders/openpal4/pal4_bump_reflection.vita.vert"),
+        frag: concat!(
+            include_str!("../shaders/openpal4/fog.vita.cg"),
+            include_str!("../shaders/openpal4/pal4_bump_reflection.vita.frag"),
+        )
+        .as_bytes(),
+    },
+    #[cfg(not(vita))]
     vitagl: VitaGlProgramArtifacts::Unsupported,
 };
 
