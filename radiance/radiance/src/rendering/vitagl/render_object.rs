@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use crate::{
     math::{BoundingSphere, Mat44, Vec3},
-    rendering::{RenderObject, VertexBuffer, VertexComponents},
+    rendering::{MaterialParams, RenderObject, VertexBuffer, VertexComponents},
 };
 
 use super::material::VitaGLMaterial;
@@ -17,11 +17,17 @@ pub struct VitaGLRenderObject {
     material: Rc<VitaGLMaterial>,
     follow_up: Option<(Rc<VitaGLMaterial>, bool)>,
     indices: Vec<u32>,
+    uv_transform: Cell<Option<([f32; 2], [f32; 2])>>,
 
     local_bounds: Cell<Option<(Vec3, Vec3)>>,
+    light_centroid: Cell<Vec3>,
 }
 
 impl RenderObject for VitaGLRenderObject {
+    fn set_uv_xform(&self, scale: [f32; 2], offset: [f32; 2]) {
+        self.uv_transform.set(Some((scale, offset)));
+    }
+
     fn local_aabb(&self) -> Option<([f32; 3], [f32; 3])> {
         self.local_bounds
             .get()
@@ -33,6 +39,12 @@ impl RenderObject for VitaGLRenderObject {
         let vertices = self.vertices.borrow();
         // The upload invalidates the static bounds; do not walk deformed vertices again.
         self.local_bounds.set(None);
+        if self.material.program_spec().uses_instance_lights()
+            && self.material.params().light_sample_point.is_none()
+        {
+            self.light_centroid
+                .set(centroid(local_bounds(&vertices, &self.indices)));
+        }
         unsafe {
             use vitagl_sys::*;
             glBindBuffer(GL_ARRAY_BUFFER, self.buffers[0]);
@@ -96,7 +108,7 @@ impl VitaGLRenderObject {
             }
         }
 
-        let local_bounds = Cell::new(local_bounds(&vertices, &indices));
+        let bounds = local_bounds(&vertices, &indices);
         Ok(Self {
             owner,
             buffers,
@@ -104,7 +116,9 @@ impl VitaGLRenderObject {
             material,
             follow_up,
             indices,
-            local_bounds,
+            uv_transform: Cell::new(None),
+            local_bounds: Cell::new(bounds),
+            light_centroid: Cell::new(centroid(bounds)),
         })
     }
 
@@ -114,6 +128,15 @@ impl VitaGLRenderObject {
 
     pub fn material(&self) -> &VitaGLMaterial {
         &self.material
+    }
+
+    pub(super) fn draw_params(&self, material: &VitaGLMaterial) -> MaterialParams {
+        let mut params = *material.params();
+        if let Some((scale, offset)) = self.uv_transform.get() {
+            params.uv_scale = scale;
+            params.uv_offset = offset;
+        }
+        params
     }
 
     pub(super) fn follow_up(&self) -> Option<&VitaGLMaterial> {
@@ -149,6 +172,10 @@ impl VitaGLRenderObject {
         self.indices.len() as i32
     }
 
+    pub(super) fn light_sample_point(&self) -> Vec3 {
+        self.light_centroid.get()
+    }
+
     pub fn world_bounds(&self, model: &Mat44) -> Option<BoundingSphere> {
         let (min, max) = self.local_bounds.get()?;
         let center = Vec3::scalar_mul(0.5, &Vec3::add(&min, &max));
@@ -166,6 +193,12 @@ impl VitaGLRenderObject {
                 radius,
             })
     }
+}
+
+fn centroid(bounds: Option<(Vec3, Vec3)>) -> Vec3 {
+    bounds.map_or(Vec3::new(0., 0., 0.), |(min, max)| {
+        Vec3::scalar_mul(0.5, &Vec3::add(&min, &max))
+    })
 }
 
 fn local_bounds(vertices: &VertexBuffer, indices: &[u32]) -> Option<(Vec3, Vec3)> {

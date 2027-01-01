@@ -15,6 +15,7 @@ use super::{
     native_buffer::{NativeBuffer, NativeVertexArray},
     render_target::{ColorFramebuffer, ColorTexture, PreviewDrawState, check_gl},
     shader::{VitaGLShader, cg_source, has_uniform},
+    texture::VitaGLTexture,
 };
 
 pub(super) const VERTEX: &CStr = cg_source(concat!(include_str!("shaders/fullscreen.vert"), "\0"));
@@ -35,7 +36,7 @@ struct FullscreenGeometry {
 pub(super) struct FullscreenPass {
     target: Option<ColorFramebuffer>,
     history: Option<History>,
-    stock: HashMap<&'static str, Result<VitaGLShader, String>>,
+    stock: HashMap<&'static str, Result<(VitaGLShader, Option<VitaGLTexture>), String>>,
     history_program: Option<Result<(VitaGLShader, i32), String>>,
     geometry: Option<FullscreenGeometry>,
 }
@@ -45,7 +46,7 @@ impl FullscreenPass {
         effect.push_constant_bytes == 0
             && matches!(
                 effect.source,
-                FullscreenSource::VitaCg(_) | FullscreenSource::History(_)
+                FullscreenSource::VitaCg { .. } | FullscreenSource::History(_)
             )
     }
 
@@ -85,20 +86,35 @@ impl FullscreenPass {
         let target = self.target.as_ref().unwrap();
         let geometry = self.geometry.as_ref().unwrap();
         match &effect.source {
-            FullscreenSource::VitaCg(fragment) => {
+            FullscreenSource::VitaCg {
+                fragment,
+                auxiliary,
+            } => {
                 if self.history.is_some() {
                     target.attach(&target.texture)?;
                     self.history = None;
                 }
-                let program = self
+                let (program, auxiliary) = self
                     .stock
                     .entry(effect.id)
                     .or_insert_with(|| {
-                        CString::new(fragment.as_ref())
-                            .map_err(|error| error.to_string())
-                            .and_then(|fragment| {
-                                compile(effect.id, &fragment).map_err(|error| error.to_string())
+                        let source =
+                            CString::new(fragment.as_ref()).map_err(|error| error.to_string())?;
+                        let shader =
+                            compile(effect.id, &source).map_err(|error| error.to_string())?;
+                        let texture = auxiliary
+                            .as_ref()
+                            .map(|(image, sampler)| {
+                                VitaGLTexture::try_with_sampler(
+                                    image.width(),
+                                    image.height(),
+                                    image,
+                                    *sampler,
+                                )
+                                .map_err(|error| error.to_string())
                             })
+                            .transpose()?;
+                        Ok((shader, texture))
                     })
                     .as_ref()
                     .map_err(|error| {
@@ -109,7 +125,14 @@ impl FullscreenPass {
                     })?;
                 copy_display(target, width, height)?;
                 geometry.bind(program, width, height);
-                unsafe { glDisable(GL_BLEND) };
+                unsafe {
+                    glDisable(GL_BLEND);
+                    if let Some(texture) = auxiliary {
+                        glActiveTexture(GL_TEXTURE1);
+                        glBindTexture(GL_TEXTURE_2D, texture.texture_id());
+                        glActiveTexture(GL_TEXTURE0);
+                    }
+                }
                 draw_texture(&target.texture);
             }
             FullscreenSource::History(request) => {

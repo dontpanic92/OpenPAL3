@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{num::NonZeroU32, rc::Rc};
 
 use crate::rendering::{
     AddressMode, MaterialDef, MaterialKey, MaterialParams, ProgramSpec, StageZeroAddressing,
@@ -16,8 +16,15 @@ pub struct VitaGLMaterial {
     program: ProgramSpec,
     shader: Rc<VitaGLShader>,
     textures: Vec<Rc<VitaGLTexture>>,
+    animation: Option<NativeTextureAnimation>,
     stage_zero_addressing: StageZeroAddressing,
     stage_zero_address: Option<[AddressMode; 2]>,
+}
+
+pub(super) struct NativeTextureAnimation {
+    pub slot: usize,
+    pub frame_ms: NonZeroU32,
+    pub frames: Vec<Rc<VitaGLTexture>>,
 }
 
 impl std::fmt::Debug for VitaGLMaterial {
@@ -31,6 +38,7 @@ impl VitaGLMaterial {
         def: &MaterialDef,
         shader: Rc<VitaGLShader>,
         textures: Vec<Rc<VitaGLTexture>>,
+        animation: Option<NativeTextureAnimation>,
     ) -> Self {
         Self {
             key: def.key(),
@@ -38,6 +46,7 @@ impl VitaGLMaterial {
             program: def.program_spec(),
             shader,
             textures,
+            animation,
             stage_zero_addressing: def.stage_zero_addressing(),
             stage_zero_address: def.samplers().first().map(|s| [s.address_u, s.address_v]),
         }
@@ -47,11 +56,22 @@ impl VitaGLMaterial {
         &self.shader
     }
 
-    pub(super) fn bind_textures(&self, stage_zero_address: &mut [AddressMode; 2]) {
+    pub(super) fn bind_textures(&self, stage_zero_address: &mut [AddressMode; 2], elapsed_ms: u64) {
+        let animated = self.animation.as_ref().and_then(|animation| {
+            let frame = (elapsed_ms / u64::from(animation.frame_ms.get()))
+                % (animation.frames.len() as u64 + 1);
+            Some((
+                animation.slot,
+                animation.frames.get(frame.checked_sub(1)? as usize)?,
+            ))
+        });
         unsafe {
             for unit in 0..MATERIAL_TEXTURE_UNITS {
                 glActiveTexture(GL_TEXTURE0 + unit as u32);
-                let texture = self.textures.get(unit);
+                let texture = animated
+                    .filter(|(slot, _)| *slot == unit)
+                    .map(|(_, texture)| texture)
+                    .or_else(|| self.textures.get(unit));
                 glBindTexture(GL_TEXTURE_2D, texture.map_or(0, |t| t.texture_id()));
                 if unit == 0
                     && let (Some(texture), Some(authored)) = (texture, self.stage_zero_address)

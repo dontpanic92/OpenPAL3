@@ -7,6 +7,56 @@ use radiance::rendering::{
     SurfaceRole, VertexComponents, VitaGlProgramArtifacts, VulkanProgramArtifacts,
 };
 
+#[cfg(vitagl)]
+macro_rules! world_cg {
+    ($variant:literal, $vert:literal, $frag:literal) => {
+        VitaGlProgramArtifacts::Cg {
+            vert: concat!(
+                $variant,
+                include_str!("../../../shaders/openpal3/world.vita.cg"),
+                include_str!("../../../shaders/openpal3/lighting.vita.cg"),
+                include_str!($vert),
+            )
+            .as_bytes(),
+            frag: concat!(
+                $variant,
+                include_str!("../../../shaders/openpal3/fog.vita.cg"),
+                include_str!($frag),
+            )
+            .as_bytes(),
+        }
+    };
+}
+
+#[cfg(vitagl)]
+macro_rules! object_cg {
+    ($variant:literal) => {
+        world_cg!(
+            $variant,
+            "../../../shaders/openpal3/object.vita.vert",
+            "../../../shaders/openpal3/object.vita.frag"
+        )
+    };
+}
+
+#[cfg(vitagl)]
+macro_rules! sprite_cg {
+    ($variant:literal) => {
+        VitaGlProgramArtifacts::Cg {
+            vert: concat!(
+                include_str!("../../../shaders/openpal3/world.vita.cg"),
+                include_str!("../../../shaders/openpal3/sprite.vita.vert"),
+            )
+            .as_bytes(),
+            frag: concat!(
+                $variant,
+                include_str!("../../../shaders/openpal3/sprite.vita.frag")
+            )
+            .as_bytes(),
+        }
+    };
+}
+
 #[cfg(vulkan)]
 static PAL3_ACTOR_VERT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal3_actor.vert.spv"));
 #[cfg(vulkan)]
@@ -68,6 +118,9 @@ pub static PAL3_ACTOR_PROGRAM: ProgramDesc = ProgramDesc {
     },
     #[cfg(not(vulkan))]
     vulkan: VulkanProgramArtifacts::Unsupported,
+    #[cfg(vitagl)]
+    vitagl: object_cg!("#define ACTOR\n"),
+    #[cfg(not(vitagl))]
     vitagl: VitaGlProgramArtifacts::FallbackTextured,
 };
 
@@ -80,6 +133,8 @@ pub static PAL3_MSH_ACTOR_PROGRAM: ProgramDesc = ProgramDesc {
 pub static PAL3_MV3_ACTOR_PROGRAM: ProgramDesc = ProgramDesc {
     id: "openpal3.actor.mv3",
     custom_spec_constants: &[(10, 1), (11, 1)],
+    #[cfg(vitagl)]
+    vitagl: object_cg!("#define ACTOR\n#define MV3\n"),
     ..PAL3_ACTOR_PROGRAM
 };
 
@@ -105,6 +160,9 @@ pub static PAL3_GEOM_PROGRAM: ProgramDesc = ProgramDesc {
     },
     #[cfg(not(vulkan))]
     vulkan: VulkanProgramArtifacts::Unsupported,
+    #[cfg(vitagl)]
+    vitagl: object_cg!("#define PRELIT\n"),
+    #[cfg(not(vitagl))]
     vitagl: VitaGlProgramArtifacts::FallbackTextured,
 };
 
@@ -130,6 +188,13 @@ pub static PAL3_LIGHTMAP_PROGRAM: ProgramDesc = ProgramDesc {
     },
     #[cfg(not(vulkan))]
     vulkan: VulkanProgramArtifacts::Unsupported,
+    #[cfg(vitagl)]
+    vitagl: world_cg!(
+        "",
+        "../../../shaders/openpal3/lightmap.vita.vert",
+        "../../../shaders/openpal3/lightmap.vita.frag"
+    ),
+    #[cfg(not(vitagl))]
     vitagl: VitaGlProgramArtifacts::Unsupported,
 };
 
@@ -154,6 +219,9 @@ pub static PAL3_PROP_PROGRAM: ProgramDesc = ProgramDesc {
     },
     #[cfg(not(vulkan))]
     vulkan: VulkanProgramArtifacts::Unsupported,
+    #[cfg(vitagl)]
+    vitagl: object_cg!(""),
+    #[cfg(not(vitagl))]
     vitagl: VitaGlProgramArtifacts::FallbackTextured,
 };
 
@@ -200,6 +268,9 @@ pub static PAL3A_SHADOW_PROGRAM: ProgramDesc = ProgramDesc {
     },
     #[cfg(not(vulkan))]
     vulkan: VulkanProgramArtifacts::Unsupported,
+    #[cfg(vitagl)]
+    vitagl: sprite_cg!("#define ROLE_SHADOW\n"),
+    #[cfg(not(vitagl))]
     vitagl: VitaGlProgramArtifacts::Unsupported,
 };
 
@@ -222,6 +293,9 @@ pub static PAL3_SCENE_SPRITE_PROGRAM: ProgramDesc = ProgramDesc {
     },
     #[cfg(not(vulkan))]
     vulkan: VulkanProgramArtifacts::Unsupported,
+    #[cfg(vitagl)]
+    vitagl: sprite_cg!(""),
+    #[cfg(not(vitagl))]
     vitagl: VitaGlProgramArtifacts::Unsupported,
 };
 

@@ -1,6 +1,7 @@
 [env]
 TITLE = "妖弓"
 TITLEID = "YAOBOW000"
+VITA_GAME = { value = "pal4", condition = { env_not_set = ["VITA_GAME"] } }
 
 # Directory holding optional static files, such as LiveArea artwork in sce_sys.
 # You can find sample assets for that on $VITASDK/share/gcc-arm-vita-eabi/samples/hello_world/sce_sys/
@@ -19,7 +20,7 @@ TARGET_CXXFLAGS = "-fno-pic -fno-plt"
 [tasks.build]
 description = "Build the project using `cargo`."
 command = "cargo"
-args = ["build", "--locked", "--bin", "yaobow", "--no-default-features", "--features", "pal4,video-bink", "-Z", "build-std=std,panic_abort", "--target=${RUST_TARGET}", "--profile", "${CARGO_MAKE_CARGO_PROFILE}"]
+args = ["build", "--locked", "--bin", "yaobow", "--no-default-features", "--features", "${VITA_GAME},video-bink", "-Z", "build-std=std,panic_abort", "--target=${RUST_TARGET}", "--profile", "${CARGO_MAKE_CARGO_PROFILE}"]
 
 [tasks.strip]
 description = "Strip the produced ELF executable."
@@ -41,8 +42,16 @@ args = ["-s", '${CARGO_OUT_DIR}/${CARGO_MAKE_CRATE_NAME}.velf', '${CARGO_OUT_DIR
 
 [tasks.param-sfo]
 description = "Build the `param.sfo` manifest using with given TITLE and TITLEID."
-command = "vita-mksfoex"
-args = ["-s", 'TITLE_ID=${TITLEID}', '${TITLE}', '${CARGO_OUT_DIR}/param.sfo']
+script_runner = "bash"
+script = '''
+case "$VITA_GAME" in
+  pal3) title="$TITLE (PAL3)"; title_id=YAOBOW003 ;;
+  pal3a) title="$TITLE (PAL3A)"; title_id=YAOBOW03A ;;
+  pal4) title="$TITLE"; title_id="$TITLEID" ;;
+  *) printf 'Unsupported Vita game: %s\n' "$VITA_GAME" >&2; exit 1 ;;
+esac
+vita-mksfoex -s "TITLE_ID=$title_id" "$title" "$CARGO_OUT_DIR/param.sfo"
+'''
 
 [tasks.manifest]
 description = "List all static resources into a manifest file."
@@ -67,5 +76,5 @@ args=(-s "$CARGO_OUT_DIR/param.sfo" -b "$CARGO_OUT_DIR/eboot.bin")
 while IFS= read -r -d '' file; do
   args+=(--add "$file=${file#"$STATIC_DIR"/}")
 done < "$CARGO_OUT_DIR/MANIFEST"
-vita-pack-vpk "${args[@]}" "$CARGO_OUT_DIR/$CARGO_MAKE_CRATE_NAME.vpk"
+vita-pack-vpk "${args[@]}" "$CARGO_OUT_DIR/psvita-open${VITA_GAME}-yaobow.vpk"
 '''

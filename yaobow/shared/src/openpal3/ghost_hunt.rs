@@ -1984,24 +1984,24 @@ const COUNTED_TOOLS: [u32; 4] = [6702, 6703, 6704, 6705];
 /// Counted tools and their presentation for one Ghost Hunt run. Slot zero is
 /// the separate, uncounted action; its mechanics belong to the arena controller.
 pub struct GhostHuntToolSession {
-    #[cfg(vulkan)]
+    #[cfg(any(vulkan, vitagl))]
     assets: Rc<AssetManager>,
     role: ComRc<IEntity>,
     selected_slot: usize,
     mirror_left: f32,
-    #[cfg(vulkan)]
+    #[cfg(any(vulkan, vitagl))]
     shadow: Option<super::scene::Pal3aShadowFrames>,
 }
 
 impl GhostHuntToolSession {
     pub fn new(assets: Rc<AssetManager>, role: ComRc<IEntity>) -> Option<Self> {
         (assets.game() == crate::GameType::PAL3A).then(|| Self {
-            #[cfg(vulkan)]
+            #[cfg(any(vulkan, vitagl))]
             assets,
             role,
             selected_slot: 0,
             mirror_left: 0.,
-            #[cfg(vulkan)]
+            #[cfg(any(vulkan, vitagl))]
             shadow: None,
         })
     }
@@ -2027,7 +2027,7 @@ impl GhostHuntToolSession {
         if item_id == SHADOW_TOOL {
             self.mirror_left = MIRROR_SECONDS;
         }
-        #[cfg(vulkan)]
+        #[cfg(any(vulkan, vitagl))]
         if item_id == SHADOW_TOOL && !self.shadow.as_mut().is_some_and(|frames| frames.refresh()) {
             self.shadow = self.assets.start_ghost_hunt_shadow(&self.role);
         }
@@ -2044,7 +2044,7 @@ impl GhostHuntToolSession {
 
     fn clear_shadow(&mut self) {
         self.mirror_left = 0.;
-        #[cfg(vulkan)]
+        #[cfg(any(vulkan, vitagl))]
         {
             self.shadow = None;
         }
@@ -2053,7 +2053,7 @@ impl GhostHuntToolSession {
     /// Advance only while the Ghost Hunt simulation is running.
     pub fn update(&mut self, _delta: f32) {
         self.mirror_left = (self.mirror_left - _delta).max(0.);
-        #[cfg(vulkan)]
+        #[cfg(any(vulkan, vitagl))]
         if self
             .shadow
             .as_mut()

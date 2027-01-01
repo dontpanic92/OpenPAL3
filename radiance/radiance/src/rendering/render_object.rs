@@ -19,7 +19,8 @@ pub enum SharedColorClipDepth {
     Blended { alpha_ref: f32 },
 }
 
-pub type SharedColorClipEvaluator = fn(&Mat44, &Vec3, [f32; 3], f32, bool) -> SharedColorClipDecision;
+pub type SharedColorClipEvaluator =
+    fn(&Mat44, &Vec3, [f32; 3], f32, bool) -> SharedColorClipDecision;
 
 #[derive(Clone, Copy)]
 pub struct SharedColorClipPolicy {
@@ -78,10 +79,7 @@ pub trait RenderObject {
     /// `uv = inTexCoord * scale + offset` produces the requested
     /// transform on the next draw.
     ///
-    /// Default implementation is a no-op so backends that don't yet
-    /// support per-material UV animation (vitagl, dummy) silently ignore
-    /// it; the runtime PAL4 `UvAnimComponent` calls this unconditionally
-    /// against every render object it knows about.
+    /// The default implementation is a no-op for backends without UV animation.
     fn set_uv_xform(&self, _scale: [f32; 2], _offset: [f32; 2]) {}
 
     /// Restart a material UV clock that consumes a tick only after a color draw.

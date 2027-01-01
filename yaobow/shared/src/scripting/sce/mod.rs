@@ -2467,7 +2467,6 @@ impl SceState {
 
     pub(super) fn render_screen_effects(&mut self) {
         let effects = self.global_state.persistent_state().screen_effects();
-        #[cfg(not(vita))]
         if let Some(engine) = self.global_state.rendering_engine() {
             Pal3ScreenBump::set_enabled(&mut *engine.borrow_mut(), effects.effect);
         }

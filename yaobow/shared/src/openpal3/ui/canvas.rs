@@ -262,12 +262,10 @@ impl<'a> Canvas<'a> {
         self.emit(Draw::Clip(self.rect(rect), commands.into()));
     }
 
-    pub fn defer(&self, paint: impl FnOnce(&Self)) -> impl FnOnce() + '_ {
-        let commands = self.capture(paint);
-        move || {
-            for command in commands {
-                self.emit(command);
-            }
+    pub fn defer(&self, paint: impl FnOnce(&Self)) -> DeferredDraw<'_, 'a> {
+        DeferredDraw {
+            canvas: self,
+            commands: self.capture(paint),
         }
     }
 
@@ -295,6 +293,19 @@ impl<'a> Canvas<'a> {
             pending.borrow_mut().push(draw);
         } else {
             draw.paint(self.ui);
+        }
+    }
+}
+
+pub(super) struct DeferredDraw<'canvas, 'ui> {
+    canvas: &'canvas Canvas<'ui>,
+    commands: Vec<Draw>,
+}
+
+impl DeferredDraw<'_, '_> {
+    pub(super) fn paint(self) {
+        for command in self.commands {
+            self.canvas.emit(command);
         }
     }
 }

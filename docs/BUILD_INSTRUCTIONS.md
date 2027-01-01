@@ -241,7 +241,7 @@ cargo build --workspace --release
 
 ## PlayStation Vita 构建
 
-Vita VPK 使用 `armv7-sony-vita-newlibeabihf` 目标，仅包含 PAL4 和内置 Bink 解码器，不需要 FFmpeg。不要用桌面端的默认功能集：其中 PAL5 的 Lua 构建不支持此目标。以下步骤以 Ubuntu 24.04 为例。
+Vita VPK 使用 `armv7-sony-vita-newlibeabihf` 目标，每个安装包仅包含一个游戏和内置 Bink 解码器，不需要 FFmpeg。不要用桌面端的默认功能集：其中 PAL5 的 Lua 构建不支持此目标。以下步骤以 Ubuntu 24.04 为例。
 
 ### 1. 准备环境
 
@@ -276,7 +276,18 @@ cd yaobow/yaobow
 cargo +nightly make vpk
 ```
 
-构建成功后，`yaobow.vpk` 将位于 `$CARGO_TARGET_DIR/armv7-sony-vita-newlibeabihf/vita-release/` 目录下。
+构建成功后，`psvita-openpal4-yaobow.vpk` 将位于 `$CARGO_TARGET_DIR/armv7-sony-vita-newlibeabihf/vita-release/` 目录下。
+
+默认构建 PAL4。也可以在 `yaobow/yaobow` 目录下单独构建 PAL3 或 PAL3A：
+
+```bash
+VITA_GAME=pal3 cargo +nightly make vpk
+VITA_GAME=pal3a cargo +nightly make vpk
+```
+
+输出分别为 `psvita-openpal3-yaobow.vpk` 和 `psvita-openpal3a-yaobow.vpk`，可以并存安装。游戏资源分别放在 `ux0:games/PAL3` 和 `ux0:games/PAL3A`。
+
+如果 VitaSDK 在链接调试信息时报错，请在构建命令前加上 `CARGO_PROFILE_VITA_RELEASE_DEBUG=0`。
 
 ---
 

@@ -41,7 +41,10 @@ impl Shaders {
         Some(CustomFullscreenEffect {
             id,
             source: if cfg!(vitagl) {
-                FullscreenSource::VitaCg(binary.clone())
+                FullscreenSource::VitaCg {
+                    fragment: binary.clone(),
+                    auxiliary: None,
+                }
             } else {
                 FullscreenSource::OwnedShader(binary.clone())
             },

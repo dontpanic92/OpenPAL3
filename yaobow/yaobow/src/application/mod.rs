@@ -643,6 +643,7 @@ pub fn resolve_asset_path(game: GameType) -> Option<String> {
     {
         return match game {
             GameType::PAL3 => Some("ux0:games/PAL3".to_string()),
+            GameType::PAL3A => Some("ux0:games/PAL3A".to_string()),
             GameType::PAL4 => Some("ux0:games/PAL4".to_string()),
             _ => None,
         };

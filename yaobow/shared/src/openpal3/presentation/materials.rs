@@ -97,7 +97,7 @@ impl Pal3ActorMaterialDef {
         sampler: SamplerDef,
     ) -> MaterialDef {
         let material = single_texture_material(program, debug_name, texture, sampler);
-        #[cfg(vulkan)]
+        #[cfg(any(vulkan, vitagl))]
         let material = material.with_blend(BlendMode::Opaque);
         material
     }
@@ -107,9 +107,9 @@ impl Pal3ActorMaterialDef {
         get_reader: impl FnOnce(&str) -> Option<R>,
     ) -> Arc<TextureDef> {
         let load = || decode_texture_reader(get_reader(texture_name));
-        #[cfg(vulkan)]
+        #[cfg(any(vulkan, vitagl))]
         return TextureStore::get_or_update_straight(texture_name, load);
-        #[cfg(not(vulkan))]
+        #[cfg(not(any(vulkan, vitagl)))]
         return TextureStore::get_or_update(texture_name, load);
     }
 
@@ -131,9 +131,9 @@ impl Pal3GeomMaterialDef {
         get_reader: impl FnOnce(&str) -> Option<R>,
     ) -> MaterialDef {
         let load = || decode_texture_reader(get_reader(texture_name));
-        #[cfg(vulkan)]
+        #[cfg(any(vulkan, vitagl))]
         let texture = TextureStore::get_or_update_straight(texture_name, load);
-        #[cfg(not(vulkan))]
+        #[cfg(not(any(vulkan, vitagl)))]
         let texture = TextureStore::get_or_update(texture_name, load);
         Self::from_texture(texture)
     }

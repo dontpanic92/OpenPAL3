@@ -1,0 +1,15 @@
+uniform float4 customFogFragmentParams;
+uniform float4 customFogColor;
+uniform float4 fogColor;
+uniform float4 fogParams;
+
+float3 applyFog(float3 rgb, float depth, float vertexVisibility) {
+    if (customFogFragmentParams.x > 0.0) {
+        return lerp(customFogColor.rgb, rgb, vertexVisibility);
+    }
+    if (fogParams.x > 0.5) {
+        float visibility = saturate((fogParams.z - depth) / max(fogParams.z - fogParams.y, 0.0001));
+        return lerp(fogColor.rgb, rgb, visibility);
+    }
+    return rgb;
+}

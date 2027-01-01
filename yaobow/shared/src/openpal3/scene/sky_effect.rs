@@ -98,10 +98,13 @@ impl SkyAtlas {
                 (i / cols * height).into(),
             );
         }
+        let texture_name = format!("pal3a-sky-effect:{name}");
+        #[cfg(vitagl)]
+        let texture = TextureStore::get_or_update_straight(&texture_name, || Some(image));
+        #[cfg(not(vitagl))]
+        let texture = TextureStore::get_or_update(&texture_name, || Some(image));
         Ok(Self {
-            texture: TextureStore::get_or_update(&format!("pal3a-sky-effect:{name}"), || {
-                Some(image)
-            }),
+            texture,
             dimensions: [width, height],
             grid,
             frames: count,

@@ -91,7 +91,6 @@ pub struct ScnScene {
     paper_spirits: RefCell<[Option<PaperSpirit>; 3]>,
     #[cfg(not(vita))]
     emitters: RefCell<super::scene_emitters::SceneEmitters>,
-    #[cfg(not(vita))]
     sky_effects: RefCell<super::sky_effect::SceneSkyEffects>,
 }
 
@@ -264,10 +263,8 @@ impl IComponentImpl for ScnScene {
             }
         }
         #[cfg(not(vita))]
-        {
-            self.emitters.take();
-            self.sky_effects.take();
-        }
+        self.emitters.take();
+        self.sky_effects.take();
         self.source_role_entities.borrow_mut().fill(None);
         self.paper_spirits.take();
         self.adventure_camera.borrow_mut().take();
@@ -434,7 +431,6 @@ impl ScnScene {
             paper_spirits: RefCell::default(),
             #[cfg(not(vita))]
             emitters: RefCell::default(),
-            #[cfg(not(vita))]
             sky_effects: RefCell::default(),
         };
         scene.initialize_script_groups();
@@ -463,7 +459,6 @@ impl ScnScene {
         self.emitters.borrow_mut().clear_round_effects(&self.scene);
     }
 
-    #[cfg(not(vita))]
     pub(crate) fn add_sky_effect(
         &self,
         name: &str,
@@ -472,6 +467,10 @@ impl ScnScene {
         self.sky_effects
             .borrow_mut()
             .add(&self.asset_mgr, &self.scene, name, spec)
+    }
+
+    pub(crate) fn update_sky_effects(&self, delta: f32) {
+        self.sky_effects.borrow_mut().update(delta);
     }
 
     #[cfg(not(vita))]
@@ -497,7 +496,6 @@ impl ScnScene {
         delta: f32,
         state: &mut crate::openpal3::states::global_state::GlobalState,
     ) {
-        self.sky_effects.borrow_mut().update(delta);
         {
             let persistent = state.persistent_state();
             let position = self

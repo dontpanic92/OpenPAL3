@@ -107,7 +107,6 @@ impl SceCommand for SceCommandSkyEffect {
             log::warn!("SCE 167: unresolved sky effect operands: {self:?}");
             return true;
         };
-        #[cfg(not(vita))]
         if let Some(scene) = scene_manager.scn_scene() {
             use crate::openpal3::scene::{ScnScene, SkyEffectSpec};
             let float = |value| f32::from_bits(value as u32);
@@ -124,8 +123,6 @@ impl SceCommand for SceCommandSkyEffect {
                 log::warn!("SCE 167: cannot start sky effect {}: {error:#}", self.name);
             }
         }
-        #[cfg(vita)]
-        log::warn!("SCE 167: sky effects are not supported on Vita");
         true
     }
 }

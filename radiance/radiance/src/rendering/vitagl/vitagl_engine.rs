@@ -10,14 +10,14 @@ use crate::{
     imgui::ImguiFrame,
     math::{Mat44, Rect, Vec3},
     rendering::{
-        AddressMode, BackendCapabilities, BlendMode, ComponentFactory, CullMode,
-        CustomFullscreenEffect, DefaultScenePreparer, DepthMode, DepthPolicy, FrameClocks,
-        FrameOutcome, LoadOp, Pal4WorldShadow, Pal4WorldShadowSource, RenderCandidate,
-        RenderTarget, RenderTargetError, RenderingEngine, ScenePrepareContext, VertexComponents,
-        ViewPurpose,
+        AddressMode, BackendCapabilities, BillboardMode, BlendAlphaPolicy, BlendMode,
+        ComponentFactory, CullMode, CustomFullscreenEffect, DefaultScenePreparer, DepthMode,
+        DepthPolicy, FrameClocks, FrameOutcome, LoadOp, Pal4WorldShadow, Pal4WorldShadowSource,
+        RenderCandidate, RenderTarget, RenderTargetError, RenderingEngine, ScenePrepareContext,
+        VertexComponents, ViewPurpose,
         scene_preparer::{PrimaryViewTraversal, basic_main_order, prepare_main_view},
     },
-    scene::{CoreScene, IEntityExt, ISceneExt, SceneLighting, Viewport},
+    scene::{CoreScene, IEntityExt, ISceneExt, SceneLightShading, SceneLighting, Viewport},
 };
 
 use super::{
@@ -165,6 +165,16 @@ impl VitaGLRenderingEngine {
                         continue;
                     }
                     let material = object.material();
+                    let model =
+                        if material.program_spec().billboard_mode() == BillboardMode::ViewAligned {
+                            let mut billboard = *camera.transform().matrix();
+                            for row in 0..3 {
+                                billboard[row][3] = model[row][3];
+                            }
+                            billboard
+                        } else {
+                            model
+                        };
                     let key = material.key();
                     let world_bounds = object.world_bounds(&model);
                     let camera_distance_sq = world_bounds.map_or(f32::NAN, |b| {
@@ -339,6 +349,12 @@ impl VitaGLRenderingEngine {
             }
         }
         let mut stage_zero_address = [AddressMode::Repeat; 2];
+        let scene_lights: Vec<_> = ctx
+            .lighting
+            .lights
+            .iter()
+            .filter_map(|light| light.shading)
+            .collect();
         for pass in passes {
             clear_attachments(pass.load, pass.depth);
             for index in pass.candidate_indices() {
@@ -352,12 +368,32 @@ impl VitaGLRenderingEngine {
                 for material in
                     std::iter::once(draw.object.material()).chain(draw.object.follow_up())
                 {
+                    let params = material.params();
+                    let instance_lights =
+                        material.program_spec().uses_instance_lights().then(|| {
+                            if params.uses_vertex_color || scene_lights.is_empty() {
+                                return [None; 2];
+                            }
+                            let local = params.light_sample_point.map_or_else(
+                                || draw.object.light_sample_point(),
+                                |[x, y, z]| Vec3::new(x, y, z),
+                            );
+                            preparer.select_instance_lights(
+                                material.program_spec().key(),
+                                material.key().blend,
+                                Vec3::crossed_mat(&local, &draw.model),
+                                &scene_lights,
+                                [0., params.custom_opacity.unwrap_or(1.), 0., 0.],
+                            )
+                        });
                     draw_object(
                         draw,
                         material,
                         &view,
                         &proj,
                         ctx.lighting,
+                        instance_lights,
+                        ctx.clocks.elapsed_ms,
                         &mut stage_zero_address,
                         !primary,
                     );
@@ -437,6 +473,8 @@ fn draw_object(
     view: &Mat44,
     proj: &Mat44,
     lighting: &SceneLighting,
+    instance_lights: Option<[Option<SceneLightShading>; 2]>,
+    elapsed_ms: u64,
     stage_zero_address: &mut [AddressMode; 2],
     premultiply: bool,
 ) {
@@ -496,7 +534,17 @@ fn draw_object(
                     GL_ONE,
                     GL_ONE_MINUS_SRC_ALPHA,
                 ),
-                BlendMode::Additive => (GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE),
+                BlendMode::Additive => {
+                    let src = if matches!(
+                        material.program_spec().blend_alpha_policy(),
+                        BlendAlphaPolicy::AdditiveOne | BlendAlphaPolicy::StraightAlphaAdditiveOne
+                    ) {
+                        GL_ONE
+                    } else {
+                        GL_SRC_ALPHA
+                    };
+                    (src, GL_ONE, GL_ZERO, GL_ONE)
+                }
                 BlendMode::Multiply => (GL_DST_COLOR, GL_ZERO, GL_ZERO, GL_ONE),
                 BlendMode::MultiplyInverseSourceColor => {
                     (GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ZERO, GL_ONE)
@@ -557,8 +605,15 @@ fn draw_object(
                 },
             );
         }
-        shader.bind_material(material.params(), key.blend, key.depth, lighting);
-        material.bind_textures(stage_zero_address);
+        shader.bind_material(
+            &object.draw_params(material),
+            key.blend,
+            key.depth,
+            lighting,
+            &draw.model,
+            instance_lights,
+        );
+        material.bind_textures(stage_zero_address, elapsed_ms);
 
         glBindBuffer(GL_ARRAY_BUFFER, object.vertex_buffer());
         for (slot, (component, _, size)) in ATTRIBUTES.iter().enumerate() {

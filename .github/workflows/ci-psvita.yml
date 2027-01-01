@@ -12,6 +12,10 @@ env:
 jobs:
   psvita-build:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        game: [pal3, pal3a, pal4]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,10 +38,13 @@ jobs:
           echo "$VITASDK/bin" >> "$GITHUB_PATH"
       - name: Build VPK
         working-directory: yaobow/yaobow
+        env:
+          VITA_GAME: ${{ matrix.game }}
+          CARGO_PROFILE_VITA_RELEASE_DEBUG: "0"
         run: |
           CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo +nightly make vpk
       - uses: actions/upload-artifact@v4
         with:
-          name: yaobow-vpk
-          path: target/armv7-sony-vita-newlibeabihf/vita-release/yaobow.vpk
+          name: psvita-open${{ matrix.game }}-yaobow
+          path: target/armv7-sony-vita-newlibeabihf/vita-release/psvita-open${{ matrix.game }}-yaobow.vpk
           if-no-files-found: error

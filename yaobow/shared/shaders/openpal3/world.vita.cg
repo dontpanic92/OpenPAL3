@@ -1,0 +1,16 @@
+uniform float4x4 modelMatrix;
+uniform float4x4 viewMatrix;
+uniform float4x4 projectionMatrix;
+uniform float4 uvTransform;
+uniform float4 customFogParams;
+
+float vertexFog(float height, float depth, bool allowHeightFog) {
+    if (customFogParams.x == 2.0 && allowHeightFog) {
+        return saturate(1.0 - (height + customFogParams.y) / customFogParams.z);
+    }
+    if (customFogParams.x == 1.0) {
+        float visibility = (customFogParams.z - depth) / (customFogParams.z - customFogParams.y);
+        return saturate(visibility * customFogParams.w) * customFogParams.w;
+    }
+    return 1.0;
+}

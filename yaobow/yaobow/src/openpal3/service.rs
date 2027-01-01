@@ -565,7 +565,6 @@ impl Pal3Service {
         let audio_engine = engine.audio_engine();
         let scene_manager = engine.scene_manager().clone();
         let ui = engine.ui_manager();
-        #[cfg(not(target_os = "vita"))]
         let rendering_engine = engine.rendering_engine();
         drop(engine);
         let input_engine = self.input_engine_for_director();
@@ -583,7 +582,6 @@ impl Pal3Service {
             self.fades.clone(),
             completion,
         );
-        #[cfg(not(target_os = "vita"))]
         adv.set_rendering_engine(rendering_engine);
         #[cfg(feature = "agent")]
         if let Some(bridge) = self.agent_bridge.borrow().as_ref() {
@@ -672,7 +670,6 @@ impl IPal3ServiceImpl for Pal3Service {
         let audio_engine = engine.audio_engine();
         let scene_manager = engine.scene_manager().clone();
         let ui = engine.ui_manager();
-        #[cfg(not(target_os = "vita"))]
         let rendering_engine = engine.rendering_engine();
         drop(engine);
         let input_engine = self.input_engine_for_director();
@@ -690,7 +687,6 @@ impl IPal3ServiceImpl for Pal3Service {
             status_renderer,
             self.fades.clone(),
         )?;
-        #[cfg(not(target_os = "vita"))]
         adv.set_rendering_engine(rendering_engine);
         #[cfg(feature = "agent")]
         if let Some(bridge) = self.agent_bridge.borrow().as_ref() {
@@ -851,7 +847,6 @@ impl IPal3ServiceImpl for Pal3Service {
         let audio_engine = engine.audio_engine();
         let scene_manager = engine.scene_manager().clone();
         let ui = engine.ui_manager();
-        #[cfg(not(target_os = "vita"))]
         let rendering_engine = engine.rendering_engine();
         drop(engine);
         let input_engine = self.input_engine_for_director();
@@ -868,7 +863,6 @@ impl IPal3ServiceImpl for Pal3Service {
             status_renderer,
             self.fades.clone(),
         );
-        #[cfg(not(target_os = "vita"))]
         adv.set_rendering_engine(rendering_engine);
         #[cfg(feature = "agent")]
         if let Some(bridge) = self.agent_bridge.borrow().as_ref() {

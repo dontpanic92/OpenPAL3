@@ -145,7 +145,10 @@ pub enum VitaGlProgramArtifacts {
 pub enum FullscreenSource {
     StaticShader(&'static [u8]),
     OwnedShader(Rc<[u8]>),
-    VitaCg(Rc<[u8]>),
+    VitaCg {
+        fragment: Rc<[u8]>,
+        auxiliary: Option<(std::sync::Arc<image::RgbaImage>, super::SamplerDef)>,
+    },
     History(FullscreenHistory),
 }
 
@@ -154,7 +157,7 @@ impl FullscreenSource {
         match self {
             Self::StaticShader(bytes) => Some(bytes),
             Self::OwnedShader(bytes) => Some(bytes),
-            Self::VitaCg(_) | Self::History(_) => None,
+            Self::VitaCg { .. } | Self::History(_) => None,
         }
     }
 }

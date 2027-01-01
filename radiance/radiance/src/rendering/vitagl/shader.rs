@@ -4,7 +4,10 @@ use crate::rendering::{
     BlendMode, DepthMode, MaterialParams, ProgramDesc, ProgramSpec, ProgramSupport, Shader,
     VertexComponents, VitaGlProgramArtifacts,
 };
-use crate::scene::{FogFalloff, SceneLighting};
+use crate::{
+    math::{Mat44, Vec3},
+    scene::{FogFalloff, SceneLightShading, SceneLighting},
+};
 use vitagl_sys::*;
 
 pub struct VitaGLShader {
@@ -30,6 +33,14 @@ struct DrawUniforms {
     scene_ambient: i32,
     fog_color: i32,
     fog_params: i32,
+    custom_fog_color: i32,
+    custom_fog_params: i32,
+    custom_fog_fragment_params: i32,
+    draw_params: i32,
+    fragment_draw_params: i32,
+    material_diffuse: i32,
+    material_emissive: i32,
+    local_light: [[i32; 4]; 2],
 }
 
 impl DrawUniforms {
@@ -43,6 +54,14 @@ impl DrawUniforms {
         scene_ambient: -1,
         fog_color: -1,
         fog_params: -1,
+        custom_fog_color: -1,
+        custom_fog_params: -1,
+        custom_fog_fragment_params: -1,
+        draw_params: -1,
+        fragment_draw_params: -1,
+        material_diffuse: -1,
+        material_emissive: -1,
+        local_light: [[-1; 4]; 2],
     };
 
     fn new(program: u32) -> Self {
@@ -58,6 +77,28 @@ impl DrawUniforms {
             scene_ambient: location(c"sceneAmbient"),
             fog_color: location(c"fogColor"),
             fog_params: location(c"fogParams"),
+            custom_fog_color: location(c"customFogColor"),
+            custom_fog_params: location(c"customFogParams"),
+            custom_fog_fragment_params: location(c"customFogFragmentParams"),
+            draw_params: location(c"drawParams"),
+            fragment_draw_params: location(c"fragmentDrawParams"),
+            material_diffuse: location(c"materialDiffuse"),
+            material_emissive: location(c"materialEmissive"),
+            local_light: [
+                [
+                    c"localLightPos0",
+                    c"lightDiffuse0",
+                    c"lightAmbient0",
+                    c"lightAttenuation0",
+                ],
+                [
+                    c"localLightPos1",
+                    c"lightDiffuse1",
+                    c"lightAmbient1",
+                    c"lightAttenuation1",
+                ],
+            ]
+            .map(|fields| fields.map(location)),
         }
     }
 
@@ -67,6 +108,8 @@ impl DrawUniforms {
         blend: BlendMode,
         depth: DepthMode,
         lighting: &SceneLighting,
+        model: &Mat44,
+        instance_lights: Option<[Option<SceneLightShading>; 2]>,
     ) {
         let set = |location, value: [f32; 4]| {
             if has_uniform(location) {
@@ -95,6 +138,73 @@ impl DrawUniforms {
         set(self.fragment_surface, params.ambient);
         let [r, g, b] = params.ambient_override.unwrap_or(lighting.ambient);
         set(self.scene_ambient, [r, g, b, 0.]);
+        set(self.custom_fog_color, lighting.custom_fog_color);
+        let custom_fog = if params.fog_exempt {
+            [0.; 4]
+        } else {
+            lighting.custom_fog_params
+        };
+        set(self.custom_fog_params, custom_fog);
+        set(self.custom_fog_fragment_params, custom_fog);
+        let draw_params = [
+            f32::from(u8::from(blend == BlendMode::AlphaBlend)),
+            params.custom_opacity.unwrap_or(-1.),
+            f32::from(u8::from(params.uses_vertex_color)),
+            0.,
+        ];
+        set(self.draw_params, draw_params);
+        set(self.fragment_draw_params, draw_params);
+        set(self.material_diffuse, params.custom_diffuse);
+        let [r, g, b, scale] = params.emissive;
+        set(
+            self.material_emissive,
+            [
+                r,
+                g,
+                b,
+                if instance_lights.is_some() {
+                    lighting.emissive_scale
+                } else {
+                    scale
+                },
+            ],
+        );
+        if has_uniform(self.local_light[0][0]) {
+            let inverse = Mat44::inversed(model);
+            for (i, [position, diffuse, ambient, attenuation]) in
+                self.local_light.into_iter().enumerate()
+            {
+                let [pos, color, amb, att] = match instance_lights {
+                    Some(lights) => lights[i].map_or([[0.; 4]; 4], |light| {
+                        let [r, g, b] = light.diffuse;
+                        let [ar, ag, ab] = light.ambient;
+                        let [c, l, q] = light.attenuation;
+                        [
+                            [light.position.x, light.position.y, light.position.z, 1.],
+                            [r, g, b, 0.],
+                            [ar, ag, ab, 0.],
+                            [c, l, q, 0.],
+                        ]
+                    }),
+                    None => [
+                        params.light_positions[i],
+                        params.light_colors[i],
+                        params.light_ambient[i],
+                        params.light_attenuation[i],
+                    ],
+                };
+                let [x, y, z, w] = pos;
+                let local = if w != 0. {
+                    Vec3::crossed_mat(&Vec3::new(x, y, z), &inverse)
+                } else {
+                    Vec3::new(0., 0., 0.)
+                };
+                set(position, [local.x, local.y, local.z, w]);
+                set(diffuse, color);
+                set(ambient, amb);
+                set(attenuation, att);
+            }
+        }
         if let Some(fog) = lighting.fog.filter(|_| !params.fog_exempt) {
             let [r, g, b] = fog.color;
             set(self.fog_color, [r, g, b, 0.]);
@@ -291,8 +401,11 @@ impl VitaGLShader {
         blend: BlendMode,
         depth: DepthMode,
         lighting: &SceneLighting,
+        model: &Mat44,
+        instance_lights: Option<[Option<SceneLightShading>; 2]>,
     ) {
-        self.draw_uniforms.bind(params, blend, depth, lighting);
+        self.draw_uniforms
+            .bind(params, blend, depth, lighting, model, instance_lights);
     }
 
     pub fn components(&self) -> VertexComponents {

@@ -11,7 +11,7 @@ use radiance::math::{Mat44, Vec3};
 use radiance::rendering::{
     BlendMode, ComponentFactory, MaterialDef, SimpleMaterialDef, TextureStore,
 };
-#[cfg(vulkan)]
+#[cfg(any(vulkan, vitagl))]
 use radiance::rendering::{CullMode, MaterialParams, RenderingComponent, UploadBatchGuard};
 use radiance::scene::CoreEntity;
 
@@ -58,9 +58,9 @@ pub fn build_role_shadow(
 
     let material = if game == GameType::PAL3A {
         let texture = TextureStore::get_or_update_straight("pal3a_role_shadow", || Some(image));
-        #[cfg(vulkan)]
+        #[cfg(any(vulkan, vitagl))]
         let program = &crate::openpal3::presentation::PAL3A_SHADOW_PROGRAM;
-        #[cfg(not(vulkan))]
+        #[cfg(not(any(vulkan, vitagl)))]
         let program = &radiance::rendering::TEXTURED_NO_LIGHT_PROGRAM;
         MaterialDef::builder(program)
             .textures(vec![texture])
@@ -87,7 +87,7 @@ pub fn build_role_shadow(
 
 /// One Ghost Hunt action 6705. The frame effect replaces the controlled role's
 /// blob until it expires, and uses the same quad and inherited role transform.
-#[cfg(vulkan)]
+#[cfg(any(vulkan, vitagl))]
 pub struct Pal3aShadowFrames {
     shadow: ComRc<IEntity>,
     authored: Option<Rc<RenderingComponent>>,
@@ -97,7 +97,7 @@ pub struct Pal3aShadowFrames {
     remaining: f32,
 }
 
-#[cfg(vulkan)]
+#[cfg(any(vulkan, vitagl))]
 impl Pal3aShadowFrames {
     const DURATION: f32 = 2.5;
 
@@ -218,7 +218,7 @@ impl Pal3aShadowFrames {
     }
 }
 
-#[cfg(vulkan)]
+#[cfg(any(vulkan, vitagl))]
 impl Drop for Pal3aShadowFrames {
     fn drop(&mut self) {
         self.restore();

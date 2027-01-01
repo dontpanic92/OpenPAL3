@@ -23,7 +23,6 @@ mod script_path;
 mod script_route;
 mod script_switch;
 mod shadow;
-#[cfg(not(vita))]
 mod sky_effect;
 mod treasure_mouse;
 
@@ -77,11 +76,10 @@ pub use script_route::{
 pub use script_switch::{
     ScriptSwitchLinked, ScriptSwitchNavigation, ScriptSwitchObject, ScriptSwitchRaster,
 };
-#[cfg(vulkan)]
+#[cfg(any(vulkan, vitagl))]
 pub use shadow::Pal3aShadowFrames;
 pub use shadow::build_role_shadow;
 pub(crate) use shadow::{
     ROLE_SHADOW_ENTITY_NAME, fit_battle_role_shadow, place_battle_role_shadow,
 };
-#[cfg(not(vita))]
 pub(crate) use sky_effect::SkyEffectSpec;

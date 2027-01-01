@@ -164,7 +164,32 @@ impl VitaGLComponentFactory {
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Rc::new(VitaGLMaterial::new(def, shader, textures)))
+        let animation = def
+            .texture_animation()
+            .filter(|animation| animation.slot < textures.len() && !animation.frames.is_empty())
+            .map(|animation| -> anyhow::Result<_> {
+                let frames = animation
+                    .frames
+                    .iter()
+                    .map(|texture| {
+                        self.material_texture(
+                            texture,
+                            def.samplers()[animation.slot],
+                            animation.slot == 0
+                                && def.stage_zero_addressing() == StageZeroAddressing::Inherited,
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(super::material::NativeTextureAnimation {
+                    slot: animation.slot,
+                    frame_ms: animation.frame_ms,
+                    frames,
+                })
+            })
+            .transpose()?;
+        Ok(Rc::new(VitaGLMaterial::new(
+            def, shader, textures, animation,
+        )))
     }
 
     fn material_texture(

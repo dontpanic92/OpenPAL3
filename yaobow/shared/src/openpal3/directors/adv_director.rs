@@ -1005,7 +1005,6 @@ impl AdventureDirector {
         self.props.borrow_mut().agent_bridge = Some(bridge);
     }
 
-    #[cfg(not(vita))]
     pub fn set_rendering_engine(
         &self,
         rendering_engine: Rc<RefCell<dyn radiance::rendering::RenderingEngine>>,
@@ -1873,11 +1872,11 @@ impl AdventureDirectorProps {
             return;
         }
         self.sce_vm.global_state_mut().update(delta_sec);
-        #[cfg(not(vita))]
         if let Some(scene) = self.scene_manager.scn_scene() {
-            scene
-                .inner::<super::super::scene::ScnScene>()
-                .update_scene_emitters(delta_sec, self.sce_vm.global_state_mut());
+            let scene = scene.inner::<super::super::scene::ScnScene>();
+            scene.update_sky_effects(delta_sec);
+            #[cfg(not(vita))]
+            scene.update_scene_emitters(delta_sec, self.sce_vm.global_state_mut());
         }
         if exit {
             arena.refund_setup(&mut self.sce_vm.global_state_mut().persistent_state_mut());
@@ -3883,6 +3882,7 @@ impl AdventureDirectorProps {
             let scene = scene.inner::<crate::openpal3::scene::ScnScene>();
             scene.update_hy_follow(delta_sec);
             scene.update_paper_spirit();
+            scene.update_sky_effects(delta_sec);
             #[cfg(not(vita))]
             scene.update_scene_emitters(delta_sec, self.sce_vm.global_state_mut());
             let player = self

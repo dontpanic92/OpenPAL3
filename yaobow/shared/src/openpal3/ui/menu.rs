@@ -2452,7 +2452,7 @@ impl Menu {
         {
             c.image(texture, [0., 0., 800., 600.], [0., 0., 1., 1.]);
         }
-        paint_overlay();
+        paint_overlay.paint();
     }
 
     fn paint_lineup_favor(
