@@ -299,6 +299,13 @@ impl AssetLoader {
         self.load_swd_dff(&path, name)
     }
 
+    pub(super) fn load_weapon_dff(&self, id: i32) -> anyhow::Result<ComRc<IEntity>> {
+        let entry = self
+            .atp_entry(id)
+            .with_context(|| format!("No ATP entry for weapon {id}"))?;
+        self.load_atp_dff(entry, format!("weapon_{id}"))
+    }
+
     pub(super) fn load_trap_dff(
         &self,
         instance_id: i32,

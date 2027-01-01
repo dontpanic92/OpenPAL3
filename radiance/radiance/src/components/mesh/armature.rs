@@ -606,6 +606,13 @@ impl ArmatureComponent {
         self.detached_pose_observer.replace(observer);
     }
 
+    /// Publish local bone edits without advancing the animation clock.
+    pub fn refresh_detached_pose(&self) {
+        if !self.frame_driven {
+            self.publish_detached_pose();
+        }
+    }
+
     /// Set how many complete cycles a non-looping clip plays before
     /// stopping or holding at the end. Values `< 1` clamp to `1`.
     pub fn set_repeat_count(&self, count: u32) {

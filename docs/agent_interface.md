@@ -9142,6 +9142,12 @@ has finished. Check the end-of-cutscene mission prompt and verify that
 the player's position responds to movement afterward. The native SWD5
 title menu, interactive props, and full collision parity are outside this opening support.
 
+`Dark` and `Undark` on SWD5 change the current black overlay alpha by an
+integer step per frame, defaulting to five for a nonpositive argument
+(`0x414cc0`, `0x414cf0`, `0x45cc20`). SWDHC and SWDCF instead fade between
+the transparent and opaque endpoints over half a second and ignore the
+script's speed argument (`0x417d30` / `0x417db0`, `0x42a7e0` / `0x42a860`).
+
 #### Shared SWD field loading
 
 The retail `TERRAFORM` loader reads a model count after the texture and
@@ -9219,6 +9225,36 @@ and `0x100`. Yaobow follows the native renderer's caps: half the camera far
 plane for the start and the far plane for the end (SWD5 `0x4f4291`, SWDHC
 `0x55ec71`, SWDCF `0x558e21`). This does not change the camera clip plane
 or implement other field lighting or the `FL3` extension.
+
+#### SWD field weapons
+
+`Set_Role_Weapon` resolves the selected ATP model and replaces the attachment
+at HAnim socket `5003`, preserving its visibility. ID zero is a no-op.
+`Use_Role_Weapon` controls visibility separately. SWDCF takes an optional
+third argument on both commands: nonzero selects the independent `5004`
+socket. The corresponding retail role helpers are SWD5 `0x408580`/`0x4085c0`,
+SWDHC `0x40a130`/`0x40a170`, and SWDCF `0x418ad0`/`0x418b50`.
+The mounted model follows the animated socket; a missing socket is not
+replaced with the actor root. In particular, SWD5's opening selects weapon
+3021 for role 46, but the stock `dm0038.dff` has no `5003` frame, so the
+command does not mount a weapon on that model.
+
+#### SWD field head turns
+
+The watch commands layer a turn on HAnim head node `5400` without rotating
+the role or interrupting its animation. `Set_Role_Watch_Role` samples the
+target's head once, rather than following it continuously (SWD5 `0x415080`,
+SWDHC `0x418380`, SWDCF `0x42ad90`). `Set_Role_Watch_Move` modes 1 and 2
+sample a point ten units from the role at its current head height, offset
+from its heading by ±30° in SWD5 or ±40° in SWDHC and SWDCF. The expansions
+also have forward modes 3 and 4, five units above or below the head.
+
+The local turn follows the retail easing and limits: each model update
+moves one sixth of the remaining angle and snaps within one degree.
+`Set_Role_Watch_Back` eases the offset to zero without restarting the
+animation. The separate face mesh uses the same published pose as the
+body skin (native model updates: SWD5 `0x4c590e`, SWDHC `0x52b232`, SWDCF
+`0x52b21f`).
 
 #### SWD opening prompt text
 

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 use crosscom::ComRc;
 use fileformats::swd5::{
@@ -10,11 +10,17 @@ use radiance::{
         IArmatureComponent, IArmatureComponentExt, IEntity, IEntityExt, IHAnimBoneComponent,
         IHAnimBoneComponentExt, IScene, ISceneExt,
     },
-    components::mesh::skinned_mesh::AnimationState,
+    components::mesh::{
+        armature::ArmatureComponent, hanim_bone::HAnimBoneComponent, skinned_mesh::AnimationState,
+    },
     math::{Transform, Vec3},
+    scene::CoreEntity,
 };
 
-use super::asset_loader::AssetLoader;
+use super::{
+    asset_loader::AssetLoader,
+    head_watch::{HeadWatch, watch_move_point},
+};
 use crate::{GameType, loaders::dff::DffMaterialDraw};
 
 const SWDHC_HEAD_BONE_ID: u32 = 5400;
@@ -43,6 +49,15 @@ pub struct Swd5Role {
     pub current_motion_id: Option<i32>,
     pub current_face_motion_id: Option<i32>,
     face_material: Option<DffMaterialDraw>,
+    weapons: [RoleWeapon; 2],
+    head_watch: HeadWatch,
+    face_pose_observer: Option<Rc<dyn Fn()>>,
+}
+
+#[derive(Default)]
+struct RoleWeapon {
+    visible: bool,
+    entity: Option<ComRc<IEntity>>,
 }
 
 struct Swd5Trap {
@@ -109,6 +124,39 @@ impl Swd5Role {
         }
     }
 
+    fn head_position(&self) -> Option<Vec3> {
+        let head = self.head_bone.as_ref()?.world_transform().position();
+        Some(Vec3::crossed_mat(
+            &head,
+            self.entity.transform().borrow().matrix(),
+        ))
+    }
+
+    fn update_head_watch(&mut self, game: GameType) {
+        if !self.head_watch.is_active() {
+            return;
+        }
+        let (Some(armature), Some(head), Some(position)) =
+            (&self.armature, &self.head_bone, self.head_position())
+        else {
+            return;
+        };
+        let Some(rotation) = self.head_watch.tick(game, position, self.direction_deg) else {
+            return;
+        };
+        if let Some(bone) = head
+            .get_component(IHAnimBoneComponent::uuid())
+            .and_then(|component| component.query_interface::<IHAnimBoneComponent>())
+        {
+            bone.inner::<HAnimBoneComponent>()
+                .set_local_rotation_offset(rotation);
+            let armature = armature.inner::<ArmatureComponent>();
+            if armature.animation_state() != AnimationState::Playing {
+                armature.refresh_detached_pose();
+            }
+        }
+    }
+
     /// Returns `true` if a `move_target` was active and finished this tick.
     fn update(&mut self, delta_sec: f32) -> bool {
         let mut dirty = false;
@@ -150,7 +198,9 @@ impl Swd5Role {
         if dirty {
             self.apply_transform();
         }
-        self.sync_face_to_head_bone();
+        if self.face_pose_observer.is_none() {
+            self.sync_face_to_head_bone();
+        }
         arrived
     }
 
@@ -360,6 +410,7 @@ impl Swd5Scene {
         for (&role_id, role) in &mut self.roles {
             let was_moving = role.move_target.is_some();
             let arrived = role.update(delta_sec);
+            role.update_head_watch(asset_loader.game());
             if arrived {
                 motion_transitions.push((role_id, SWDHC_MOTION_IDLE));
             } else if was_moving
@@ -605,6 +656,25 @@ impl Swd5Scene {
                     None => (None, None),
                 };
 
+                let face_pose_observer = match (&armature, &head_bone, &face_entity) {
+                    (Some(armature), Some(head), Some(face)) => {
+                        let armature = armature.inner::<ArmatureComponent>();
+                        if armature.is_frame_driven() {
+                            None
+                        } else {
+                            let (head, face) = (head.clone(), face.clone());
+                            let sync: Rc<dyn Fn()> = Rc::new(move || {
+                                face.transform()
+                                    .borrow_mut()
+                                    .set_matrix(*head.world_transform().matrix());
+                            });
+                            armature.set_detached_pose_observer(Some(Rc::downgrade(&sync)));
+                            Some(sync)
+                        }
+                    }
+                    _ => None,
+                };
+
                 entity.set_visible(true);
                 let role = Swd5Role {
                     entity: entity.clone(),
@@ -623,6 +693,9 @@ impl Swd5Scene {
                     current_motion_id: None,
                     current_face_motion_id: None,
                     face_material,
+                    weapons: Default::default(),
+                    head_watch: HeadWatch::default(),
+                    face_pose_observer,
                 };
                 role.apply_transform();
                 role.sync_face_to_head_bone();
@@ -902,14 +975,87 @@ impl Swd5Scene {
     }
 
     pub fn set_role_watch_role(&mut self, role_id: i32, target_role_id: i32) {
-        let dir = self.angle_between_roles(role_id, target_role_id);
-        self.set_role_dir(role_id, dir, false);
+        let target = self
+            .roles
+            .get(&target_role_id)
+            .and_then(Swd5Role::head_position);
+        if let (Some(role), Some(target)) = (self.roles.get_mut(&role_id), target) {
+            role.head_watch.target = Some(target);
+        }
+    }
+
+    pub fn set_role_watch_move(&mut self, game: GameType, role_id: i32, mode: i32) {
+        if let Some(role) = self.roles.get_mut(&role_id)
+            && let Some(head) = role.head_position()
+        {
+            role.head_watch.target = Some(watch_move_point(
+                game,
+                mode,
+                role.position,
+                head.y,
+                role.direction_deg,
+            ));
+        }
+    }
+
+    pub fn set_role_watch_back(&mut self, role_id: i32) {
+        if let Some(role) = self.roles.get_mut(&role_id) {
+            role.head_watch.target = None;
+        }
     }
 
     pub fn set_role_visible(&mut self, role_id: i32, visible: bool) {
         if let Some(role) = self.roles.get_mut(&role_id) {
             role.visible = visible;
             role.entity.set_visible(visible);
+        }
+    }
+
+    pub fn set_role_weapon(
+        &mut self,
+        loader: &AssetLoader,
+        role_id: i32,
+        weapon_id: i32,
+        secondary: bool,
+    ) {
+        let Some(role) = self.roles.get_mut(&role_id) else {
+            return;
+        };
+        let socket_id = 5003 + u32::from(secondary);
+        let Some(socket) = role.armature.as_ref().and_then(|armature| {
+            armature
+                .inner::<ArmatureComponent>()
+                .frame_for_bone_id(socket_id)
+        }) else {
+            log::debug!("SWD role {role_id} has no weapon socket {socket_id}");
+            return;
+        };
+        let slot = &mut role.weapons[usize::from(secondary)];
+        match loader.load_weapon_dff(weapon_id) {
+            Ok(entity) => {
+                entity.set_visible(slot.visible);
+                if let Some(old) = slot.entity.replace(entity.clone()) {
+                    socket.inner::<CoreEntity>().replace_child(&old, entity);
+                } else {
+                    socket.attach(entity);
+                }
+            }
+            Err(error) => {
+                if let Some(old) = slot.entity.take() {
+                    socket.inner::<CoreEntity>().detach_first(&old.name());
+                }
+                log::warn!("Failed to mount SWD weapon {weapon_id} on role {role_id}: {error:#}");
+            }
+        }
+    }
+
+    pub fn use_role_weapon(&mut self, role_id: i32, visible: bool, secondary: bool) {
+        if let Some(role) = self.roles.get_mut(&role_id) {
+            let slot = &mut role.weapons[usize::from(secondary)];
+            slot.visible = visible;
+            if let Some(entity) = &slot.entity {
+                entity.set_visible(visible);
+            }
         }
     }
 
@@ -976,21 +1122,21 @@ impl Swd5Scene {
         let (Some(role), Some(trap)) = (self.roles.get(&role_id), self.traps.get(&trap_id)) else {
             return 0.;
         };
-        trap_heading(game, role.position, trap.position)
+        swd_heading_deg(game, role.position, trap.position)
     }
 }
 
-fn trap_heading(game: GameType, role: Vec3, trap: Vec3) -> f64 {
+pub(super) fn swd_heading_deg(game: GameType, source: Vec3, target: Vec3) -> f64 {
     const AXIS_NUDGE: f32 = 0.99999;
-    let mut x = role.x - trap.x;
-    let mut z = role.z - trap.z;
+    let mut x = source.x - target.x;
+    let mut z = source.z - target.z;
     let length = x.hypot(z);
     if length > 0. {
         x /= length;
         z /= length;
     }
 
-    // Retail compares the normalized trap-to-role vector against -Z.
+    // Retail compares the normalized target-to-source vector against -Z.
     if z >= 1. {
         z = AXIS_NUDGE;
     } else if z <= -1. && matches!(game, GameType::SWDHC | GameType::SWDCF) {
@@ -1016,7 +1162,7 @@ fn yaw_deg_to(src: Vec3, dst: Vec3) -> f32 {
     }
 }
 
-fn shortest_angle_diff(current_deg: f32, target_deg: f32) -> f32 {
+pub(super) fn shortest_angle_diff(current_deg: f32, target_deg: f32) -> f32 {
     let mut diff = (target_deg - current_deg) % 360.0;
     if diff > 180.0 {
         diff -= 360.0;
@@ -1077,6 +1223,190 @@ fn move_toward(current: f32, target: f32, max_delta: f32) -> f32 {
 mod tests {
     use super::*;
 
+    #[cfg(not(target_os = "vita"))]
+    #[test]
+    #[ignore = "requires retail SWD assets and Vulkan; set SWD5_ASSET_ROOT, SWDHC_ASSET_ROOT and SWDCF_ASSET_ROOT"]
+    fn stock_swd_head_turns_leave_the_body_facing_and_restore_the_sample() {
+        use radiance::{rendering::HeadlessSceneRenderer, scene::CoreScene};
+
+        let renderer = HeadlessSceneRenderer::try_new(320, 240).unwrap();
+        for (game, root_var) in [
+            (GameType::SWD5, "SWD5_ASSET_ROOT"),
+            (GameType::SWDHC, "SWDHC_ASSET_ROOT"),
+            (GameType::SWDCF, "SWDCF_ASSET_ROOT"),
+        ] {
+            let loader = AssetLoader::new(
+                renderer.factory(),
+                Rc::new(packfs::init_virtual_fs(
+                    std::env::var(root_var).unwrap(),
+                    None,
+                )),
+                game,
+            );
+            let make_scene = || {
+                let mut field = Swd5Scene::new(CoreScene::create(), vec![], None);
+                field.spawn_or_move_role(&loader, 1, Vec3::new(0., 0., 0.));
+                field.spawn_or_move_role(&loader, 4, Vec3::new(7., 0., 20.));
+                field.scene.load();
+                field.scene.update(0.);
+                field
+            };
+            let mut field = make_scene();
+            let mut reference = make_scene();
+            let role = &field.roles[&1];
+            let head = role.head_bone.clone().unwrap();
+            let body = role.entity.clone();
+            let body_pose = *body.transform().borrow().matrix().floats();
+            let reference_head = reference.roles[&1].head_bone.clone().unwrap();
+            let socket = role
+                .armature
+                .as_ref()
+                .unwrap()
+                .inner::<ArmatureComponent>()
+                .frame_for_bone_id(SWDHC_HEAD_BONE_ID)
+                .unwrap();
+            let head_matrix = |head: &ComRc<IEntity>| *head.world_transform().matrix().floats();
+            let target = field.roles[&4].head_position().unwrap();
+            field.set_role_watch_role(1, 4);
+            field.spawn_or_move_role(&loader, 4, Vec3::new(-20., 0., 7.));
+            let sampled = field.roles[&1].head_watch.target.unwrap();
+            assert!((Vec3::sub(&target, &sampled)).norm2() < 1e-8, "{game:?}");
+            for f in [&mut field, &mut reference] {
+                f.update(&loader, 1. / 60.);
+                f.scene.update(1. / 60.);
+            }
+            assert_eq!(field.get_role_dir(1), 0.);
+            assert_eq!(*body.transform().borrow().matrix().floats(), body_pose);
+            assert_ne!(head_matrix(&head), head_matrix(&reference_head), "{game:?}");
+            assert_eq!(
+                head_matrix(&head),
+                *socket.world_transform().matrix().floats()
+            );
+            if let Some(face) = &field.roles[&1].face_entity {
+                assert_eq!(
+                    head_matrix(&head),
+                    *face.transform().borrow().matrix().floats()
+                );
+            }
+
+            field.set_role_watch_move(game, 1, 2);
+            field.update(&loader, 1. / 60.);
+            field.scene.update(1. / 60.);
+            reference.update(&loader, 1. / 60.);
+            reference.scene.update(1. / 60.);
+            field.set_role_watch_back(1);
+            for _ in 0..30 {
+                for f in [&mut field, &mut reference] {
+                    f.update(&loader, 1. / 60.);
+                    f.scene.update(1. / 60.);
+                }
+            }
+            assert_eq!(head_matrix(&head), head_matrix(&reference_head), "{game:?}");
+        }
+    }
+
+    #[cfg(not(target_os = "vita"))]
+    #[test]
+    #[ignore = "requires retail SWD assets and Vulkan; set SWD5_ASSET_ROOT, SWDHC_ASSET_ROOT and SWDCF_ASSET_ROOT"]
+    fn stock_swd_weapon_mount_follows_the_animated_socket() {
+        use radiance::{rendering::HeadlessSceneRenderer, scene::CoreScene};
+        use std::rc::Rc;
+
+        let renderer = HeadlessSceneRenderer::try_new(320, 240).unwrap();
+        for (game, root_var, role_id, secondary) in [
+            (GameType::SWD5, "SWD5_ASSET_ROOT", 1, false),
+            (GameType::SWDHC, "SWDHC_ASSET_ROOT", 46, false),
+            (GameType::SWDCF, "SWDCF_ASSET_ROOT", 1, true),
+        ] {
+            let root = std::env::var(root_var).unwrap();
+            let loader = AssetLoader::new(
+                renderer.factory(),
+                Rc::new(packfs::init_virtual_fs(root, None)),
+                game,
+            );
+            let mut field = Swd5Scene::new(CoreScene::create(), vec![], None);
+            if game == GameType::SWD5 {
+                field.spawn_or_move_role(&loader, 46, Vec3::new(0., 0., 0.));
+                field.set_role_weapon(&loader, 46, 3021, false);
+                field.use_role_weapon(46, true, false);
+                assert!(field.roles[&46].weapons[0].entity.is_none());
+            }
+            field.spawn_or_move_role(&loader, role_id, Vec3::new(0., 0., 0.));
+            let role = &field.roles[&role_id];
+            let socket = role
+                .armature
+                .as_ref()
+                .unwrap()
+                .inner::<ArmatureComponent>()
+                .frame_for_bone_id(5003 + u32::from(secondary))
+                .unwrap_or_else(|| panic!("{game:?}: missing weapon socket"));
+            field.set_role_weapon(&loader, role_id, 3021, secondary);
+            let weapon = field.roles[&role_id].weapons[usize::from(secondary)]
+                .entity
+                .clone()
+                .unwrap_or_else(|| panic!("{game:?}: weapon did not mount"));
+            assert!(
+                socket
+                    .children()
+                    .iter()
+                    .any(|child| child.name() == weapon.name())
+            );
+            assert!(!weapon.visible());
+            field.use_role_weapon(role_id, true, secondary);
+            assert!(weapon.visible());
+            if secondary {
+                field.set_role_weapon(&loader, role_id, 3021, false);
+                assert!(
+                    !field.roles[&role_id].weapons[0]
+                        .entity
+                        .as_ref()
+                        .unwrap()
+                        .visible()
+                );
+                assert!(weapon.visible());
+            }
+            field.scene.load();
+            field.scene.update(0.);
+            let before = *weapon.world_transform().matrix().floats();
+            for _ in 0..5 {
+                field.scene.update(0.1);
+            }
+            assert_eq!(
+                weapon.world_transform().matrix().floats(),
+                socket.world_transform().matrix().floats()
+            );
+            assert_ne!(
+                *weapon.world_transform().matrix().floats(),
+                before,
+                "{game:?}"
+            );
+            field.set_role_weapon(&loader, role_id, 3021, secondary);
+            assert!(
+                field.roles[&role_id].weapons[usize::from(secondary)]
+                    .entity
+                    .as_ref()
+                    .unwrap()
+                    .visible()
+            );
+            assert_eq!(
+                socket
+                    .children()
+                    .iter()
+                    .filter(|child| child.name() == weapon.name())
+                    .count(),
+                1
+            );
+            field.use_role_weapon(role_id, false, secondary);
+            assert!(
+                !field.roles[&role_id].weapons[usize::from(secondary)]
+                    .entity
+                    .as_ref()
+                    .unwrap()
+                    .visible()
+            );
+        }
+    }
+
     #[test]
     fn trap_heading_matches_retail_quadrants_and_axis_nudges() {
         let role = Vec3::new(10., 4., 20.);
@@ -1094,7 +1424,7 @@ mod tests {
                 (0., 0., 0.),
             ] {
                 let trap = Vec3::new(role.x + dx, 500., role.z + dz);
-                let actual = trap_heading(game, role, trap);
+                let actual = swd_heading_deg(game, role, trap);
                 assert!((actual - expected).abs() < 0.001, "{game:?}: {actual}");
             }
         }

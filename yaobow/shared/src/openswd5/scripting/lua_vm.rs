@@ -74,8 +74,8 @@ pub fn create_lua_vm(
     vm.register("set_role_watch_role", Some(set_role_watch_role_lua));
     def_func!(vm, set_role_watch_move, role_id: number, mode: number);
     def_func!(vm, set_role_watch_back, role_id: number);
-    def_func!(vm, use_role_weapon, role_id: number, enabled: number);
-    def_func!(vm, set_role_weapon, role_id: number, weapon_id: number);
+    vm.register("use_role_weapon", Some(use_role_weapon_lua));
+    vm.register("set_role_weapon", Some(set_role_weapon_lua));
     def_func!(vm, get_role_weapon, role_id: number -> number);
     def_func!(vm, is_role_weapon, role_id: number -> number);
     def_func!(vm, hide_trap, trap_id: number, flag: number);
@@ -380,6 +380,27 @@ extern "C" fn set_role_watch_role_lua(state: *mut lua_State) -> i32 {
         context
             .borrow_mut()
             .set_role_watch_role(role_id, target_id, mode);
+    }
+    0
+}
+
+extern "C" fn set_role_weapon_lua(state: *mut lua_State) -> i32 {
+    unsafe { role_weapon_lua(state, SWD5Context::set_role_weapon) }
+}
+
+extern "C" fn use_role_weapon_lua(state: *mut lua_State) -> i32 {
+    unsafe { role_weapon_lua(state, SWD5Context::use_role_weapon) }
+}
+
+unsafe fn role_weapon_lua(
+    state: *mut lua_State,
+    command: fn(&mut SWD5Context, f64, f64, f64),
+) -> i32 {
+    unsafe {
+        let v = lua50_32_sys::lua_touserdata(state, lua50_32_sys::LUA_GLOBALSINDEX - 1);
+        let context = &*(v as *const RefCell<SWD5Context>);
+        let arg = |index| lua50_32_sys::lua_tonumber(state, index);
+        command(&mut context.borrow_mut(), arg(1), arg(2), arg(3));
     }
     0
 }

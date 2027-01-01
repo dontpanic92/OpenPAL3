@@ -6,7 +6,7 @@ use std::{
 use crosscom::ComRc;
 
 use crate::{
-    comdef::{IComponent, IComponentImpl, IEntity, IEntityExt, IHAnimBoneComponentImpl},
+    comdef::{IComponent, IComponentImpl, IEntity, IHAnimBoneComponentImpl},
     math::{Mat44, Quaternion, Transform, Vec3},
     scene::CoreEntity,
 };
@@ -59,6 +59,7 @@ pub struct CompactBoneTick(ComRc<IComponent>);
 
 pub(super) struct BoneTickSnapshot {
     local: Transform,
+    unoffset_local: Option<Mat44>,
     time: f32,
     cursor: Option<usize>,
 }
@@ -106,6 +107,7 @@ impl CompactBoneTick {
         let props = bone.props.borrow();
         BoneTickSnapshot {
             local: bone.local_transform().borrow().clone(),
+            unoffset_local: props.unoffset_local,
             time: props.last_time,
             cursor: props.track.sorted_cursor.get(),
         }
@@ -115,6 +117,7 @@ impl CompactBoneTick {
         let bone = self.0.inner::<HAnimBoneComponent>();
         let mut props = bone.props.borrow_mut();
         *bone.local_transform().borrow_mut() = snapshot.local;
+        props.unoffset_local = snapshot.unoffset_local;
         props.last_time = snapshot.time;
         props.track.sorted_cursor.set(snapshot.cursor);
     }
@@ -123,6 +126,7 @@ impl CompactBoneTick {
 struct HAnimBoneProps {
     bond_pose: Mat44,
     local_rotation_offset: Option<Mat44>,
+    unoffset_local: Option<Mat44>,
     track: BoneKeyframeTrack,
     last_time: f32,
     max_time: f32,
@@ -245,15 +249,16 @@ fn pose_to_matrix(pose: &AnimKeyFrame) -> Mat44 {
     mat
 }
 
-fn publish_pose(entity: &ComRc<IEntity>, pose: &AnimKeyFrame, offset: Option<&Mat44>) {
-    let mut mat = pose_to_matrix(pose);
-    if let Some(offset) = offset {
-        mat.multiply(offset);
-    }
-    entity.transform().borrow_mut().set_matrix(mat);
-}
-
 impl HAnimBoneProps {
+    fn publish_local(&mut self, transform: &RefCell<Transform>, mut matrix: Mat44) {
+        self.unoffset_local = self.local_rotation_offset.map(|offset| {
+            let base = matrix;
+            matrix.multiply(&offset);
+            base
+        });
+        transform.borrow_mut().set_matrix(matrix);
+    }
+
     fn update(&mut self, transform: &RefCell<Transform>, delta_sec: f32) {
         // `clear_animation` installs an empty track, and some shipped
         // animations carry fewer tracks than the armature has bones.
@@ -275,14 +280,11 @@ impl HAnimBoneProps {
             self.last_time = self.max_time;
         }
 
-        if let Some(mut matrix) = self
+        if let Some(matrix) = self
             .interpolator
             .sample_matrix_on_track(&self.track, self.last_time)
         {
-            if let Some(offset) = &self.local_rotation_offset {
-                matrix.multiply(offset);
-            }
-            transform.borrow_mut().set_matrix(matrix);
+            self.publish_local(transform, matrix);
         }
     }
 }
@@ -319,10 +321,9 @@ impl HAnimBoneComponent {
     }
 
     pub(super) fn publish_blended_pose(&self, from: &AnimKeyFrame, to: &AnimKeyFrame, weight: f32) {
-        publish_pose(
-            &self.entity,
-            &blend_pose(from, to, weight),
-            self.props.borrow().local_rotation_offset.as_ref(),
+        self.props.borrow_mut().publish_local(
+            self.local_transform(),
+            pose_to_matrix(&blend_pose(from, to, weight)),
         );
     }
 
@@ -335,6 +336,7 @@ impl HAnimBoneComponent {
             props: RefCell::new(HAnimBoneProps {
                 bond_pose: Mat44::new_identity(),
                 local_rotation_offset: None,
+                unoffset_local: None,
                 track: BoneKeyframeTrack::default(),
                 last_time: 0.,
                 max_time: 0.,
@@ -351,8 +353,15 @@ impl IHAnimBoneComponentImpl for HAnimBoneComponent {
 }
 
 impl HAnimBoneComponent {
-    pub fn set_local_rotation_offset(&self, rotation: Mat44) {
-        self.props.borrow_mut().local_rotation_offset = Some(rotation);
+    /// Layer a local rotation over the sampled or held pose without restarting the track.
+    pub fn set_local_rotation_offset(&self, rotation: Option<Mat44>) {
+        let transform = self.local_transform();
+        let mut props = self.props.borrow_mut();
+        let base = props
+            .unoffset_local
+            .unwrap_or_else(|| *transform.borrow().matrix());
+        props.local_rotation_offset = rotation;
+        props.publish_local(transform, base);
     }
 
     /// Inherent counterpart to the formerly-IDL `set_keyframes`.
@@ -440,6 +449,35 @@ impl IComponentImpl for HAnimBoneComponent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::comdef::IEntityExt;
+
+    #[test]
+    fn rotation_offset_can_retarget_and_clear_a_held_pose() {
+        let entity = CoreEntity::create("head".into(), false);
+        let bone = HAnimBoneComponent::new(entity.clone(), 1);
+        let sample = AnimKeyFrame {
+            rotation: Quaternion::new(0., 0., 0., 1.),
+            position: Vec3::new(1., 2., 3.),
+            timestamp: 0.,
+        };
+        bone.set_keyframes(vec![sample]);
+        bone.sample_at(0.);
+        let base = *entity.transform().borrow().matrix();
+        let mut offset = Transform::new();
+        offset.rotate_axis_angle_local(&Vec3::UP, 0.6);
+        bone.set_local_rotation_offset(Some(*offset.matrix()));
+        assert_ne!(entity.transform().borrow().matrix().floats(), base.floats());
+        bone.sample_at(0.);
+        offset.rotate_axis_angle_local(&Vec3::BACK, 0.3);
+        bone.set_local_rotation_offset(Some(*offset.matrix()));
+        let expected = Mat44::multiplied(&base, offset.matrix());
+        assert_eq!(
+            entity.transform().borrow().matrix().floats(),
+            expected.floats()
+        );
+        bone.set_local_rotation_offset(None);
+        assert_eq!(entity.transform().borrow().matrix().floats(), base.floats());
+    }
 
     #[test]
     fn track_cursor_preserves_legacy_segments() {

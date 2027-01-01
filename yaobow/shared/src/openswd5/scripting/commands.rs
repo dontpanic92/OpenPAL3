@@ -1,6 +1,6 @@
 use std::{cell::RefCell, ffi::CString, os::raw::c_char};
 
-use radiance::{audio::Codec, math::Vec3, utils::interp_value::InterpValue};
+use radiance::{audio::Codec, math::Vec3};
 
 use super::super::prompt_text::{StoryPosition, plain_text};
 use super::super::scene::Swd5Scene;
@@ -36,13 +36,13 @@ impl SWD5Context {
     }
 
     pub(super) fn dark(&mut self, speed: f64) {
-        self.actdrop
-            .set_darkness(InterpValue::new(0., 1., 0.1 * speed as f32));
+        self.screen_fade
+            .start(self.asset_loader.game(), true, speed);
     }
 
     pub(super) fn undark(&mut self, speed: f64) {
-        self.actdrop
-            .set_darkness(InterpValue::new(1., 0., 0.1 * speed as f32));
+        self.screen_fade
+            .start(self.asset_loader.game(), false, speed);
     }
 
     pub(super) fn chang_map(&mut self, map_id: f64, x: f64, y: f64, z: f64) {
@@ -229,14 +229,37 @@ impl SWD5Context {
         }
     }
 
-    pub(super) fn set_role_watch_move(&mut self, _role_id: f64, _mode: f64) {}
+    pub(super) fn set_role_watch_move(&mut self, role_id: f64, mode: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_role_watch_move(self.asset_loader.game(), role_id as i32, mode as i32);
+        }
+    }
 
-    pub(super) fn set_role_watch_back(&mut self, _role_id: f64) {}
+    pub(super) fn set_role_watch_back(&mut self, role_id: f64) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_role_watch_back(role_id as i32);
+        }
+    }
 
-    pub(super) fn use_role_weapon(&mut self, _role_id: f64, _enabled: f64) {}
+    pub(super) fn use_role_weapon(&mut self, role_id: f64, enabled: f64, hand: f64) {
+        let secondary = self.asset_loader.game() == crate::GameType::SWDCF && hand != 0.;
+        if let Some(scene) = self.scene.as_mut() {
+            scene.use_role_weapon(role_id as i32, enabled != 0., secondary);
+        }
+    }
 
-    pub(super) fn set_role_weapon(&mut self, role_id: f64, weapon_id: f64) {
-        self.role_weapons.insert(role_id as i32, weapon_id as i32);
+    pub(super) fn set_role_weapon(&mut self, role_id: f64, weapon_id: f64, hand: f64) {
+        let (role_id, weapon_id) = (role_id as i32, weapon_id as i32);
+        if weapon_id == 0 {
+            return;
+        }
+        let secondary = self.asset_loader.game() == crate::GameType::SWDCF && hand != 0.;
+        if !secondary {
+            self.role_weapons.insert(role_id, weapon_id);
+        }
+        if let Some(scene) = self.scene.as_mut() {
+            scene.set_role_weapon(&self.asset_loader, role_id, weapon_id, secondary);
+        }
     }
 
     pub(super) fn get_role_weapon(&mut self, role_id: f64) -> i32 {

@@ -20,7 +20,7 @@ use radiance::{
     math::Vec3,
     radiance::UiManager,
     rendering::{ComponentFactory, Sprite, VideoPlayer},
-    utils::act_drop::ActDrop,
+    utils::{act_drop::ActDrop, interp_value::InterpValue},
 };
 
 use super::{
@@ -34,6 +34,62 @@ use ui::{
     BIG_MAP_AREA_COUNT, BIG_MAP_DEST_CANCEL, BIG_MAP_DEST_PENDING, BigMapState, IntroPic,
     SelectMsg, StoryMsg, TalkMsg,
 };
+
+enum ScreenFadeClock {
+    Idle,
+    FrameStep(i16),
+    StartElapsed,
+    Elapsed,
+}
+
+struct ScreenFade {
+    overlay: ActDrop,
+    clock: ScreenFadeClock,
+}
+
+impl ScreenFade {
+    fn new() -> Self {
+        Self {
+            overlay: ActDrop::new(),
+            clock: ScreenFadeClock::Idle,
+        }
+    }
+
+    fn start(&mut self, game: crate::GameType, dark: bool, speed: f64) {
+        if game == crate::GameType::SWD5 {
+            let speed = speed as i32;
+            let step = if speed <= 0 { 5 } else { speed.min(255) } as i16;
+            self.clock = ScreenFadeClock::FrameStep(if dark { step } else { -step });
+        } else if !dark || (self.overlay.is_finished() && self.overlay.current() == 0.) {
+            let (start, end) = if dark { (0., 1.) } else { (1., 0.) };
+            self.overlay.set_darkness(InterpValue::new(start, end, 0.5));
+            self.clock = ScreenFadeClock::StartElapsed;
+        }
+    }
+
+    fn advance(&mut self, delta_sec: f32) {
+        match self.clock {
+            ScreenFadeClock::Idle => (),
+            ScreenFadeClock::FrameStep(step) => {
+                let alpha = (self.overlay.current() * 255.).round() as i16;
+                let next = (alpha + step).clamp(0, 255);
+                let opacity = f32::from(next) / 255.;
+                self.overlay
+                    .set_darkness(InterpValue::new(opacity, opacity, 0.));
+                if next == if step > 0 { 255 } else { 0 } {
+                    self.clock = ScreenFadeClock::Idle;
+                }
+            }
+            ScreenFadeClock::StartElapsed => self.clock = ScreenFadeClock::Elapsed,
+            ScreenFadeClock::Elapsed => {
+                self.overlay.advance(delta_sec);
+                if self.overlay.is_finished() {
+                    self.clock = ScreenFadeClock::Idle;
+                }
+            }
+        }
+    }
+}
 
 pub struct SWD5Context {
     asset_loader: Rc<AssetLoader>,
@@ -83,7 +139,7 @@ pub struct SWD5Context {
     big_map_dest: i32,
 
     movie_texture: Option<TextureId>,
-    actdrop: ActDrop,
+    screen_fade: ScreenFade,
     anykey_down: bool,
 
     follow_cam_yaw: f32,
@@ -147,7 +203,7 @@ impl SWD5Context {
             big_map: None,
             big_map_dest: BIG_MAP_DEST_PENDING,
             movie_texture: None,
-            actdrop: ActDrop::new(),
+            screen_fade: ScreenFade::new(),
             anykey_down: false,
             follow_cam_yaw: 0.,
             follow_cam_pitch: 22.,
@@ -891,9 +947,9 @@ impl SWD5Context {
             scene.update(&self.asset_loader, delta_sec);
         }
 
-        self.actdrop.advance(delta_sec);
+        self.screen_fade.advance(delta_sec);
         if !self.story_presentation.active() {
-            self.actdrop.draw(self.ui.ui());
+            self.screen_fade.overlay.draw(self.ui.ui());
         }
 
         self.story_presentation.update(delta_sec);
@@ -975,6 +1031,51 @@ pub(crate) fn parse_bigmap_choice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swd5_screen_fade_steps_from_current_alpha_on_each_frame() {
+        let mut fade = ScreenFade::new();
+        fade.start(crate::GameType::SWD5, true, 10.9);
+        fade.advance(0.01);
+        assert_eq!(fade.overlay.current(), 10. / 255.);
+        fade.advance(0.2);
+        assert_eq!(fade.overlay.current(), 20. / 255.);
+
+        fade.start(crate::GameType::SWD5, false, 0.);
+        fade.advance(0.01);
+        assert_eq!(fade.overlay.current(), 15. / 255.);
+        for _ in 0..4 {
+            fade.advance(0.01);
+        }
+        assert_eq!(fade.overlay.current(), 0.);
+        fade.start(crate::GameType::SWD5, true, 300.);
+        fade.advance(0.01);
+        assert_eq!(fade.overlay.current(), 1.);
+    }
+
+    #[test]
+    fn swd_expansion_screen_fades_ignore_speed_and_hold_black_until_undark() {
+        for game in [crate::GameType::SWDHC, crate::GameType::SWDCF] {
+            let mut fade = ScreenFade::new();
+            fade.start(game, true, 99.);
+            fade.advance(0.1);
+            assert_eq!(fade.overlay.current(), 0.);
+            fade.advance(0.25);
+            assert_eq!(fade.overlay.current(), 0.5);
+            fade.start(game, true, 0.);
+            fade.advance(0.25);
+            assert_eq!(fade.overlay.current(), 1.);
+            fade.start(game, true, 0.);
+            fade.advance(0.25);
+            assert_eq!(fade.overlay.current(), 1.);
+
+            fade.start(game, false, 0.);
+            fade.advance(0.1);
+            assert_eq!(fade.overlay.current(), 1.);
+            fade.advance(0.5);
+            assert_eq!(fade.overlay.current(), 0.);
+        }
+    }
 
     #[test]
     fn bigmap_open_clears_origin_slot() {
