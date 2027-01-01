@@ -29,6 +29,7 @@ pub struct Device {
     instance: Rc<Instance>,
     physical_device: PhysicalDevice,
     device: ash::Device,
+    owned: bool,
     pipeline_cache: Cell<PipelineCache>,
     pipeline_cache_path: Option<PathBuf>,
     #[cfg(test)]
@@ -93,6 +94,7 @@ impl Device {
             instance,
             physical_device,
             device,
+            owned: true,
             pipeline_cache: Cell::new(pipeline_cache),
             pipeline_cache_path,
             #[cfg(test)]
@@ -102,11 +104,30 @@ impl Device {
         })
     }
 
+    pub(super) fn hosted(
+        instance: Rc<Instance>,
+        physical_device: PhysicalDevice,
+        device: ash::Device,
+    ) -> Self {
+        Self {
+            instance,
+            physical_device,
+            device,
+            owned: false,
+            pipeline_cache: Cell::new(PipelineCache::null()),
+            pipeline_cache_path: None,
+            #[cfg(test)]
+            framebuffer_failure_after: Cell::new(None),
+            #[cfg(test)]
+            live_framebuffers: Cell::new(0),
+        }
+    }
+
     pub fn vk_device(&self) -> &ash::Device {
         &self.device
     }
 
-    pub(super) fn instance(&self) -> &Instance {
+    pub(super) fn instance(&self) -> &Rc<Instance> {
         &self.instance
     }
 
@@ -770,7 +791,9 @@ impl Drop for Device {
                 }
                 self.device.destroy_pipeline_cache(cache, None);
             }
-            self.device.destroy_device(None);
+            if self.owned {
+                self.device.destroy_device(None);
+            }
         }
     }
 }

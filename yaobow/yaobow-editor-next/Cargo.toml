@@ -1,0 +1,22 @@
+[package]
+name = "yaobow-editor-next"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+anyhow = "1"
+ash = { version = "0.38", default-features = false }
+crosscom = { path = "../../crosscom/runtime/rust" }
+env_logger = "0.11"
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "e7aeb804605e8b220d0213e47617e23a5c258b3b" }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "e7aeb804605e8b220d0213e47617e23a5c258b3b", default-features = false, features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
+gpui_renderer_wgpu = { git = "https://github.com/zed-industries/gpui", rev = "e7aeb804605e8b220d0213e47617e23a5c258b3b" }
+image = { version = "0.23", default-features = false }
+radiance = { path = "../../radiance/radiance" }
+send_wrapper = "0.6"
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "vulkan-portability", "wgsl"] }

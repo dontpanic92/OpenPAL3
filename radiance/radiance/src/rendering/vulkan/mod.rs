@@ -52,7 +52,7 @@ mod uniform_buffers;
 mod vulkan_engine;
 mod water_reflection;
 
-pub use headless::HeadlessSceneRenderer;
+pub use headless::{HeadlessSceneRenderer, HostSceneRenderer};
 pub use vulkan_engine::VulkanRenderingEngine;
 
 // Backend-typed handles surfaced to sibling rendering modules

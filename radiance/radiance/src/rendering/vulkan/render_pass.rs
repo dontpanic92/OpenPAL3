@@ -16,6 +16,20 @@ pub(super) enum SceneSplit {
 }
 
 impl RenderPass {
+    pub(super) fn try_new_host_color(
+        device: Rc<Device>,
+        color_format: vk::Format,
+        depth_format: vk::Format,
+    ) -> VkResult<Self> {
+        Self::new_with_color_final_layout(
+            device,
+            color_format,
+            depth_format,
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+            false,
+        )
+    }
+
     pub fn try_new(
         device: Rc<Device>,
         color_format: vk::Format,
@@ -324,6 +338,8 @@ impl RenderPass {
         let resume = split == Some(SceneSplit::Resume);
         let capture = split == Some(SceneSplit::Capture);
         let composite = split == Some(SceneSplit::Composite);
+        let hosted =
+            split.is_none() && color_final_layout == vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
         let load = if resume || composite {
             vk::AttachmentLoadOp::LOAD
         } else {
@@ -336,7 +352,7 @@ impl RenderPass {
             .store_op(vk::AttachmentStoreOp::STORE)
             .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
             .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
-            .initial_layout(if resume || composite {
+            .initial_layout(if resume || composite || hosted {
                 vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
             } else {
                 vk::ImageLayout::UNDEFINED
@@ -364,7 +380,7 @@ impl RenderPass {
             })
             .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
             .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
-            .initial_layout(if resume || composite || load_depth {
+            .initial_layout(if resume || composite || load_depth || hosted {
                 vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
             } else {
                 vk::ImageLayout::UNDEFINED

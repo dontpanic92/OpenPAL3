@@ -1,0 +1,318 @@
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
+    time::Instant,
+};
+
+use anyhow::{Context, Result, anyhow};
+use ash::vk;
+use crosscom::ComRc;
+use gpui::{DevicePixels, Size};
+use gpui_renderer_wgpu::{PreparedGpuSurface, WgpuGpuSurface};
+use radiance::{
+    comdef::IScene,
+    math::Vec3,
+    rendering::{
+        BlendMode, CullMode, HostSceneRenderer, MipmapMode, SamplerDef, SimpleMaterialDef,
+        TEXTURED_NO_LIGHT_PROGRAM, VertexBuffer, VertexComponents,
+    },
+    scene::{CoreEntity, CoreScene, IEntityExt, ISceneExt},
+};
+use send_wrapper::SendWrapper;
+use wgpu::hal::api::Vulkan;
+
+use crate::vulkan_viewport::{create_target, encoder, extent, tracked_clear};
+
+const PENDING: u8 = 0;
+const COMPLETE: u8 = 1;
+const DISCARDED: u8 = 2;
+
+struct Completion(Arc<AtomicU8>);
+
+impl Completion {
+    fn complete(self) {
+        self.0.store(COMPLETE, Ordering::Release);
+    }
+}
+
+impl Drop for Completion {
+    fn drop(&mut self) {
+        // A GPUI frame can be discarded after preparation but before submit.
+        let _ = self
+            .0
+            .compare_exchange(PENDING, DISCARDED, Ordering::Release, Ordering::Relaxed);
+    }
+}
+
+struct Frame {
+    renderer: HostSceneRenderer,
+    scene: ComRc<IScene>,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    device: wgpu::Device,
+    initialized: bool,
+    completion: Option<Arc<AtomicU8>>,
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        if self
+            .completion
+            .as_ref()
+            .is_some_and(|state| state.load(Ordering::Acquire) == PENDING)
+        {
+            // Only window teardown can reach this with submitted work pending.
+            if let Err(error) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+                eprintln!("retire Radiance viewport at teardown: {error}");
+            }
+        }
+    }
+}
+
+pub fn new() -> Arc<WgpuGpuSurface> {
+    let start = Instant::now();
+    // GPUI's desktop window renderer invokes and releases the retained
+    // surface on the UI thread. Radiance scene state must stay there.
+    let frame = SendWrapper::new(RefCell::new(None));
+    Arc::new(WgpuGpuSurface(Box::new(move |device, size| {
+        prepare(
+            device,
+            size,
+            &mut frame.borrow_mut(),
+            start.elapsed().as_secs_f32(),
+        )
+    })))
+}
+
+fn prepare(
+    device: &wgpu::Device,
+    size: Size<DevicePixels>,
+    slot: &mut Option<Frame>,
+    seconds: f32,
+) -> Result<PreparedGpuSurface> {
+    let (width, height) = extent(device, size)?;
+    if slot.as_ref().is_some_and(|frame| frame.device != *device) {
+        *slot = None;
+    }
+    if let Some(frame) = slot.as_mut() {
+        device
+            .poll(wgpu::PollType::Poll)
+            .context("poll Radiance viewport")?;
+        match frame
+            .completion
+            .as_ref()
+            .map(|state| state.load(Ordering::Acquire))
+        {
+            Some(PENDING) => {
+                return Ok(PreparedGpuSurface {
+                    commands: Vec::new(),
+                    view: frame.view.clone(),
+                    on_complete: None,
+                });
+            }
+            Some(COMPLETE) if !frame.initialized => {
+                // SAFETY: the completion callback follows the submission
+                // containing both the initialization and the first draw.
+                unsafe { frame.renderer.release_staging() };
+                frame.initialized = true;
+            }
+            _ => {}
+        }
+        if !frame.initialized || (frame.texture.width(), frame.texture.height()) != (width, height)
+        {
+            *slot = None;
+        }
+    }
+
+    let mut raw = encoder(device, "record Radiance scene");
+    // SAFETY: all raw work uses GPUI's device and queue family, and the
+    // prepared commands are submitted together by GPUI. The slot retains
+    // the scene, attachments and uniforms until wgpu signals completion.
+    let ash_device = unsafe {
+        device
+            .as_hal::<Vulkan>()
+            .context("Radiance viewport requires Vulkan")?
+            .raw_device()
+            .clone()
+    };
+    let frame = unsafe {
+        raw.as_hal_mut::<Vulkan, _, _>(|raw| -> Result<&mut Frame> {
+            let commands = raw
+                .context("Radiance viewport encoder is not Vulkan")?
+                .raw_handle();
+            if slot.is_none() {
+                *slot = Some(create_frame(device, width, height, commands)?);
+            }
+            let frame = slot.as_mut().context("missing Radiance viewport frame")?;
+            let mut camera = frame.scene.camera_mut();
+            let angle = seconds * 0.65;
+            camera
+                .transform_mut()
+                .set_position(&Vec3::new(5. * angle.cos(), 3., 5. * angle.sin()))
+                .look_at(&Vec3::new(0., 0., 0.));
+            drop(camera);
+
+            // The tracked clear and raw pass use the same color layout. Order
+            // those writes explicitly, as well as reuse of the raw depth image.
+            let depth = vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+                | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
+            let stages = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | depth;
+            ash_device.cmd_pipeline_barrier(
+                commands,
+                stages,
+                stages,
+                vk::DependencyFlags::empty(),
+                &[vk::MemoryBarrier::default()
+                    .src_access_mask(
+                        vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                            | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                    )
+                    .dst_access_mask(
+                        vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                            | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE
+                            | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ,
+                    )],
+                &[],
+                &[],
+            );
+            frame
+                .renderer
+                .record_scene(&frame.scene, [0.025, 0.045, 0.075, 1.], commands)
+                .map_err(|error| anyhow!("record Radiance viewport: {error}"))?;
+            Ok(frame)
+        })?
+    };
+
+    let state = Arc::new(AtomicU8::new(PENDING));
+    let completion = Completion(state.clone());
+    frame.completion = Some(state);
+    let view = frame.view.clone();
+    // wgpu tracks COLOR_TARGET across the raw pass and performs the barrier
+    // from the raw attachment write to GPUI's subsequent sampled read.
+    Ok(PreparedGpuSurface {
+        commands: vec![tracked_clear(device, &view).finish(), raw.finish()],
+        view,
+        on_complete: Some(Box::new(move || completion.complete())),
+    })
+}
+
+unsafe fn create_frame(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    commands: vk::CommandBuffer,
+) -> Result<Frame> {
+    let texture = create_target(device, width, height, wgpu::TextureUsages::empty());
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let (instance, physical, raw_device, image) = unsafe {
+        let host = device
+            .as_hal::<Vulkan>()
+            .context("missing host Vulkan device")?;
+        let image = texture
+            .as_hal::<Vulkan>()
+            .context("missing host Vulkan image")?;
+        (
+            host.shared_instance().raw_instance().clone(),
+            host.raw_physical_device(),
+            host.raw_device().clone(),
+            image.raw_handle(),
+        )
+    };
+    let renderer = unsafe {
+        HostSceneRenderer::new(
+            instance,
+            physical,
+            raw_device,
+            Rc::new((device.clone(), texture.clone())),
+            image,
+            vk::Extent2D { width, height },
+            commands,
+        )
+    }
+    .map_err(|error| anyhow!("create Radiance viewport: {error}"))?;
+    let scene = cube(&renderer, width as f32 / height as f32)?;
+    renderer.finish_initialization();
+    Ok(Frame {
+        renderer,
+        scene,
+        texture,
+        view,
+        device: device.clone(),
+        initialized: false,
+        completion: None,
+    })
+}
+
+fn cube(renderer: &HostSceneRenderer, aspect: f32) -> Result<ComRc<IScene>> {
+    let scene = CoreScene::create();
+    {
+        let mut camera = scene.camera_mut();
+        camera.set_aspect(aspect);
+        camera.set_clip_planes(0.1, 100.);
+        camera.set_perspective_vertical_half_tan(0.42);
+    }
+    let entity = CoreEntity::create("Viewport cube".into(), true);
+    let factory = renderer.factory();
+    let mut objects = Vec::new();
+    for (face, (axis, side, color)) in [
+        (0, 1., [245, 108, 59, 255]),
+        (0, -1., [228, 80, 115, 255]),
+        (1, 1., [255, 210, 87, 255]),
+        (1, -1., [146, 110, 227, 255]),
+        (2, 1., [64, 190, 246, 255]),
+        (2, -1., [70, 215, 166, 255]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut vertices = VertexBuffer::new(TEXTURED_NO_LIGHT_PROGRAM.vertex_components, 4);
+        for (index, uv) in [[0., 0.], [1., 0.], [1., 1.], [0., 1.]]
+            .into_iter()
+            .enumerate()
+        {
+            let mut position = [0.; 3];
+            position[axis] = side;
+            position[(axis + 1) % 3] = 2. * uv[0] - 1.;
+            position[(axis + 2) % 3] = 2. * uv[1] - 1.;
+            vertices.set_component(index, VertexComponents::POSITION, |p: &mut [f32; 3]| {
+                *p = position
+            });
+            vertices.set_component(index, VertexComponents::TEXCOORD, |p: &mut [f32; 2]| {
+                *p = uv
+            });
+        }
+        let texture = image::RgbaImage::from_fn(32, 32, |x, y| {
+            let mut pixel = color;
+            if (x / 8 + y / 8) % 2 != 0 {
+                for channel in &mut pixel[..3] {
+                    *channel /= 2;
+                }
+            }
+            image::Rgba(pixel)
+        });
+        let material = SimpleMaterialDef::create_with_image_and_sampler(
+            &format!("Viewport face {face}"),
+            Some(texture),
+            SamplerDef {
+                anisotropy: false,
+                mipmap_mode: MipmapMode::Disabled,
+                ..SamplerDef::DEFAULT
+            },
+        )
+        .with_blend(BlendMode::Opaque)
+        .with_cull(CullMode::None);
+        objects.push(
+            factory
+                .try_create_render_object(vertices, vec![0, 1, 2, 0, 2, 3], &material, false)
+                .map_err(|error| anyhow!("upload viewport cube face: {error}"))?,
+        );
+    }
+    entity.set_rendering_component(Some(Rc::new(factory.create_rendering_component(objects))));
+    scene.add_entity(entity);
+    scene.update(0.);
+    Ok(scene)
+}

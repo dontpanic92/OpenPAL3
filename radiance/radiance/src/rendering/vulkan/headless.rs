@@ -6,8 +6,8 @@
 //! swapchain.
 
 use super::allocator::DeviceAllocator;
-use std::rc::Rc;
 use std::sync::Arc;
+use std::{any::Any, rc::Rc};
 
 use ash::vk;
 use crosscom::ComRc;
@@ -59,14 +59,84 @@ pub struct HeadlessSceneRenderer {
     render_pass: RenderPass,
     _color_view: ImageView,
     _depth_view: ImageView,
-    color: Image,
+    readback: Option<ReadbackTarget>,
     _depth: Image,
-    readback: Buffer,
     runner: Rc<AdhocCommandRunner>,
     _allocator: Rc<DeviceAllocator>,
     device: Rc<Device>,
     instance: Rc<Instance>,
     physical_device: vk::PhysicalDevice,
+}
+
+struct ReadbackTarget {
+    color: Image,
+    buffer: Buffer,
+}
+
+/// Basic offscreen scene recording on a host-owned Vulkan device and color image.
+pub struct HostSceneRenderer(HeadlessSceneRenderer);
+
+impl HostSceneRenderer {
+    /// Creates a renderer for one RGBA8 UNORM color attachment. Factory uploads
+    /// are encoded into `initialization` until [`Self::finish_initialization`].
+    ///
+    /// # Safety
+    /// The owner must keep the instance, device and single-sampled color image
+    /// alive. `initialization` must be recording outside a render pass on the
+    /// device's graphics queue family. Submit only after successful creation and
+    /// uploads, before any draws; discard this recording if initialization fails.
+    /// Retain the renderer and scene until GPU completion. Use only scene
+    /// features supported by the host's enabled Vulkan device features.
+    pub unsafe fn new(
+        instance: ash::Instance,
+        physical: vk::PhysicalDevice,
+        device: ash::Device,
+        owner: Rc<dyn Any>,
+        color: vk::Image,
+        extent: vk::Extent2D,
+        initialization: vk::CommandBuffer,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let instance = Rc::new(Instance::hosted(instance, owner));
+        let device = Rc::new(Device::hosted(instance, physical, device));
+        let runner = Rc::new(AdhocCommandRunner::hosted(device.clone(), initialization));
+        HeadlessSceneRenderer::new_for_target(device, runner, extent, Some((color, initialization)))
+            .map(Self)
+    }
+
+    pub fn factory(&self) -> Rc<dyn ComponentFactory> {
+        self.0.factory()
+    }
+
+    /// Closes the upload recording scope. New staged uploads are not supported
+    /// after this point.
+    pub fn finish_initialization(&self) {
+        self.0.runner.finish_host_uploads();
+    }
+
+    /// # Safety
+    /// The initialization commands must have completed or been discarded.
+    pub unsafe fn release_staging(&self) {
+        self.0.runner.release_host_staging();
+    }
+
+    /// Records a frame with no queue submit or pixel readback.
+    ///
+    /// # Safety
+    /// No prior recording from this renderer may be pending or executable for
+    /// later submission. The color image must be synchronized for attachment
+    /// writes and in `COLOR_ATTACHMENT_OPTIMAL` (which this leaves unchanged).
+    /// `commands` must be recording outside a render pass on the graphics queue
+    /// family. Keep the renderer and scene alive until completion, and discard
+    /// the recording if this returns an error.
+    pub unsafe fn record_scene(
+        &mut self,
+        scene: &ComRc<IScene>,
+        clear_color: [f32; 4],
+        commands: vk::CommandBuffer,
+    ) -> Result<(), FramePlanError> {
+        self.0
+            .render_scene(scene, clear_color, None, Some(commands))
+    }
 }
 
 impl HeadlessSceneRenderer {
@@ -92,17 +162,33 @@ impl HeadlessSceneRenderer {
             as u32;
 
         let device = Rc::new(Device::try_new(instance.clone(), physical, family, None).ok()?);
-        let allocator = DeviceAllocator::new(device.clone()).ok()?;
         let command_pool = Rc::new(OwnedCommandPool::new(device.clone(), family).ok()?);
         let runner = Rc::new(AdhocCommandRunner::new_with_owned_pool(
             device.clone(),
             command_pool,
             device.get_device_queue(family, 0),
         ));
-        let descriptors = Rc::new(
-            DescriptorManager::new(device.clone(), &instance, physical, &allocator, &runner)
-                .ok()?,
-        );
+        Self::new_for_target(device, runner, vk::Extent2D { width, height }, None).ok()
+    }
+
+    fn new_for_target(
+        device: Rc<Device>,
+        runner: Rc<AdhocCommandRunner>,
+        extent: vk::Extent2D,
+        hosted: Option<(vk::Image, vk::CommandBuffer)>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let vk::Extent2D { width, height } = extent;
+        let instance = device.instance().clone();
+        let physical = device.physical_device();
+        let allocator = DeviceAllocator::new(device.clone())?;
+        let descriptors = Rc::new(DescriptorManager::new_with_initialization(
+            device.clone(),
+            &instance,
+            physical,
+            &allocator,
+            &runner,
+            hosted.map(|(_, cb)| cb),
+        )?);
         let dub_manager = Arc::new(DynamicUniformBufferManager::new(
             instance
                 .get_physical_device_properties(physical)
@@ -119,63 +205,65 @@ impl HeadlessSceneRenderer {
             &runner,
         ));
 
-        let extent = vk::Extent2D { width, height };
-        let color = Image::new_color_attachment_image_with(
-            &allocator,
-            width,
-            height,
-            vk::Format::R8G8B8A8_UNORM,
-            vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
-        )
-        .ok()?;
-        let depth =
-            Image::new_depth_image(instance.vk_instance(), physical, &allocator, width, height)
-                .ok()?;
-        let color_view =
-            ImageView::new_color_image_view(device.clone(), color.vk_image(), color.vk_format(), 1)
-                .ok()?;
+        let format = vk::Format::R8G8B8A8_UNORM;
+        let (color, readback) = if let Some((image, _)) = hosted {
+            (image, None)
+        } else {
+            let color = Image::new_color_attachment_image_with(
+                &allocator,
+                width,
+                height,
+                format,
+                vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
+            )?;
+            let buffer = Buffer::new_staging_dst(&allocator, width as usize * height as usize * 4)?;
+            (color.vk_image(), Some(ReadbackTarget { color, buffer }))
+        };
+        let mut depth =
+            Image::new_depth_image(instance.vk_instance(), physical, &allocator, width, height)?;
+        if let Some((_, cb)) = hosted {
+            depth.record_transit_layout(
+                vk::ImageLayout::UNDEFINED,
+                vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                &device,
+                &cb,
+            );
+        }
+        let color_view = ImageView::new_color_image_view(device.clone(), color, format, 1)?;
         let depth_view =
-            ImageView::new_depth_image_view(device.clone(), depth.vk_image(), depth.vk_format())
-                .ok()?;
-        let render_pass = RenderPass::new_offscreen_blit_src(
-            device.clone(),
-            color.vk_format(),
-            depth.vk_format(),
-        )
-        .ok()?;
+            ImageView::new_depth_image_view(device.clone(), depth.vk_image(), depth.vk_format())?;
+        let render_pass = if hosted.is_some() {
+            RenderPass::try_new_host_color(device.clone(), format, depth.vk_format())?
+        } else {
+            RenderPass::new_offscreen_blit_src(device.clone(), format, depth.vk_format())?
+        };
         let attachments = [color_view.vk_image_view(), depth_view.vk_image_view()];
         let pipelines = PipelineManager::try_new(
             device.clone(),
             &descriptors,
-            color.vk_format(),
+            format,
             depth.vk_format(),
             extent,
-        )
-        .ok()?;
+        )?;
         let identity = crate::math::Mat44::new_identity();
         let ubo = Buffer::new_dynamic_buffer_with_data(
             &allocator,
             BufferType::Uniform,
             &[PerFrameUniformBuffer::new(&identity, &identity)],
-        )
-        .ok()?;
-        let frame_sets = descriptors
-            .allocate_per_frame_descriptor_sets(std::slice::from_ref(&ubo))
-            .ok()?;
-        let readback = Buffer::new_staging_dst(&allocator, readback_bytes).ok()?;
-        let draw_frame = DrawFrame::try_new(&allocator, &descriptors, &dub_manager).ok()?;
-        let framebuffer = device
-            .create_framebuffer(
-                &vk::FramebufferCreateInfo::default()
-                    .render_pass(render_pass.vk_render_pass())
-                    .attachments(&attachments)
-                    .width(width)
-                    .height(height)
-                    .layers(1),
-            )
-            .ok()?;
+        )?;
+        let draw_frame = DrawFrame::try_new(&allocator, &descriptors, &dub_manager)?;
+        let frame_sets =
+            descriptors.allocate_per_frame_descriptor_sets(std::slice::from_ref(&ubo))?;
+        let framebuffer = device.create_framebuffer(
+            &vk::FramebufferCreateInfo::default()
+                .render_pass(render_pass.vk_render_pass())
+                .attachments(&attachments)
+                .width(width)
+                .height(height)
+                .layers(1),
+        )?;
 
-        Some(Self {
+        Ok(Self {
             extent,
             factory,
             scratch: FrameScratch::for_owner(&descriptors),
@@ -189,7 +277,6 @@ impl HeadlessSceneRenderer {
             render_pass,
             _color_view: color_view,
             _depth_view: depth_view,
-            color,
             _depth: depth,
             readback,
             runner,
@@ -203,6 +290,10 @@ impl HeadlessSceneRenderer {
     /// Returns the component factory backed by this headless Vulkan device.
     pub fn factory(&self) -> Rc<dyn ComponentFactory> {
         self.factory.as_component_factory()
+    }
+
+    fn readback_target(&self) -> &ReadbackTarget {
+        self.readback.as_ref().expect("owned readback target")
     }
 
     /// Render a synthetic two-color scene through the production fullscreen pipeline.
@@ -222,7 +313,7 @@ impl HeadlessSceneRenderer {
             self.device.clone(),
             &self._allocator,
             &self.descriptors,
-            self.color.vk_format(),
+            self.readback_target().color.vk_format(),
             self._depth.vk_format(),
             self.extent,
             self.render_pass.vk_render_pass(),
@@ -311,9 +402,9 @@ impl HeadlessSceneRenderer {
                 unsafe {
                     device.vk_device().cmd_copy_image_to_buffer(
                         *cb,
-                        self.color.vk_image(),
+                        self.readback_target().color.vk_image(),
                         vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                        self.readback.vk_buffer(),
+                        self.readback_target().buffer.vk_buffer(),
                         &[vk::BufferImageCopy::default()
                             .image_subresource(
                                 vk::ImageSubresourceLayers::default()
@@ -330,6 +421,9 @@ impl HeadlessSceneRenderer {
             })
             .unwrap();
         self.readback
+            .as_mut()
+            .expect("owned readback target")
+            .buffer
             .read_into_vec((extent.width * extent.height * 4) as usize)
     }
 
@@ -359,6 +453,22 @@ impl HeadlessSceneRenderer {
         clear_color: [f32; 4],
         shadow: Option<(&Pal4WorldShadowDraw, &Mat44)>,
     ) -> Result<Vec<u8>, FramePlanError> {
+        self.render_scene(scene, clear_color, shadow, None)?;
+        Ok(self
+            .readback
+            .as_mut()
+            .expect("owned readback target")
+            .buffer
+            .read_into_vec((self.extent.width * self.extent.height * 4) as usize))
+    }
+
+    fn render_scene(
+        &mut self,
+        scene: &ComRc<IScene>,
+        clear_color: [f32; 4],
+        shadow: Option<(&Pal4WorldShadowDraw, &Mat44)>,
+        host_commands: Option<vk::CommandBuffer>,
+    ) -> Result<(), FramePlanError> {
         self.runner
             .prepare_uploads_for_render()
             .map_err(FramePlanError::UploadBatch)?;
@@ -470,8 +580,6 @@ impl HeadlessSceneRenderer {
         let render_pass = self.render_pass.vk_render_pass();
         let extent = self.extent;
         let viewport = Rect::new(0.0, 0.0, extent.width as f32, extent.height as f32);
-        let color_image = self.color.vk_image();
-        let readback_buf = self.readback.vk_buffer();
         let projections = shadow
             .is_none()
             .then(|| Pal4WorldShadow::for_scene(core_scene))
@@ -491,100 +599,106 @@ impl HeadlessSceneRenderer {
             &self.descriptors,
         );
 
-        self.runner
-            .try_run_commands_one_shot(|device, cb| {
-                if let Some((shadow, actor_to_clip)) = shadow {
-                    shadow.record_mask(*cb, actor_to_clip);
-                }
-                self.pal4_world_shadows.record_masks(0, *cb);
-                let begin_info = vk::RenderPassBeginInfo::default()
-                    .render_pass(render_pass)
-                    .framebuffer(framebuffer)
-                    .render_area(vk::Rect2D::default().extent(extent))
-                    .clear_values(&clear_values);
-                device.cmd_begin_render_pass(*cb, &begin_info, vk::SubpassContents::INLINE);
+        let mut record = |device: &Rc<Device>, cb: &vk::CommandBuffer| {
+            if let Some((shadow, actor_to_clip)) = shadow {
+                shadow.record_mask(*cb, actor_to_clip);
+            }
+            self.pal4_world_shadows.record_masks(0, *cb);
+            let begin_info = vk::RenderPassBeginInfo::default()
+                .render_pass(render_pass)
+                .framebuffer(framebuffer)
+                .render_area(vk::Rect2D::default().extent(extent))
+                .clear_values(&clear_values);
+            device.cmd_begin_render_pass(*cb, &begin_info, vk::SubpassContents::INLINE);
+            device.cmd_set_viewport(*cb, viewport);
+
+            super::swapchain::SwapChain::bind_scene_set(
+                device,
+                &mut self.pipelines,
+                *cb,
+                frame_set,
+                [&draw_list, &[], &[]],
+            )?;
+            let record_receivers = || {
                 device.cmd_set_viewport(*cb, viewport);
+                self.pal4_world_shadows
+                    .record_receivers(0, *cb, &world_to_clip, scissor)
+            };
+            let projected = self.pal4_world_shadows.projected_bindings(0);
+            super::swapchain::SwapChain::record_main_ops(
+                device,
+                &mut self.pipelines,
+                *cb,
+                frame_set,
+                &compiled.main_before_refraction,
+                &draw_list,
+                &self.draw_frame,
+                viewport,
+                &clear_values,
+                (!projections.is_empty()).then_some((
+                    compiled.pal4_shadow_before.unwrap_or(usize::MAX),
+                    &record_receivers as &dyn Fn() -> bool,
+                )),
+                &mut super::material::StageZeroAddressState::default(),
+                (!projected.is_empty()).then_some(&projected),
+            )?;
+            if let Some((shadow, _)) = shadow {
+                device.cmd_set_viewport(*cb, viewport);
+                shadow.record_receivers(*cb, &world_to_clip, scissor);
+            }
+            device.cmd_end_render_pass(*cb);
 
-                super::swapchain::SwapChain::bind_scene_set(
-                    device,
-                    &mut self.pipelines,
+            let Some(readback) = &self.readback else {
+                return Ok(());
+            };
+            device.cmd_pipeline_barrier(
+                *cb,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[vk::MemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ)],
+                &[],
+                &[],
+            );
+            unsafe {
+                device.vk_device().cmd_copy_image_to_buffer(
                     *cb,
-                    frame_set,
-                    [&draw_list, &[], &[]],
-                )?;
-                let record_receivers = || {
-                    device.cmd_set_viewport(*cb, viewport);
-                    self.pal4_world_shadows
-                        .record_receivers(0, *cb, &world_to_clip, scissor)
-                };
-                let projected = self.pal4_world_shadows.projected_bindings(0);
-                super::swapchain::SwapChain::record_main_ops(
-                    device,
-                    &mut self.pipelines,
-                    *cb,
-                    frame_set,
-                    &compiled.main_before_refraction,
-                    &draw_list,
-                    &self.draw_frame,
-                    viewport,
-                    &clear_values,
-                    (!projections.is_empty()).then_some((
-                        compiled.pal4_shadow_before.unwrap_or(usize::MAX),
-                        &record_receivers as &dyn Fn() -> bool,
-                    )),
-                    &mut super::material::StageZeroAddressState::default(),
-                    (!projected.is_empty()).then_some(&projected),
-                )?;
-                if let Some((shadow, _)) = shadow {
-                    device.cmd_set_viewport(*cb, viewport);
-                    shadow.record_receivers(*cb, &world_to_clip, scissor);
-                }
-                device.cmd_end_render_pass(*cb);
-
-                device.cmd_pipeline_barrier(
-                    *cb,
-                    vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                    vk::PipelineStageFlags::TRANSFER,
-                    vk::DependencyFlags::empty(),
-                    &[vk::MemoryBarrier::default()
-                        .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
-                        .dst_access_mask(vk::AccessFlags::TRANSFER_READ)],
-                    &[],
-                    &[],
+                    readback.color.vk_image(),
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    readback.buffer.vk_buffer(),
+                    &[vk::BufferImageCopy::default()
+                        .image_subresource(
+                            vk::ImageSubresourceLayers::default()
+                                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                .layer_count(1),
+                        )
+                        .image_extent(vk::Extent3D {
+                            width: extent.width,
+                            height: extent.height,
+                            depth: 1,
+                        })],
                 );
-                unsafe {
-                    device.vk_device().cmd_copy_image_to_buffer(
-                        *cb,
-                        color_image,
-                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                        readback_buf,
-                        &[vk::BufferImageCopy::default()
-                            .image_subresource(
-                                vk::ImageSubresourceLayers::default()
-                                    .aspect_mask(vk::ImageAspectFlags::COLOR)
-                                    .layer_count(1),
-                            )
-                            .image_extent(vk::Extent3D {
-                                width: extent.width,
-                                height: extent.height,
-                                depth: 1,
-                            })],
-                    );
-                }
-                Ok(())
-            })
-            .map_err(|error| FramePlanError::BackendRecording(error.to_string()))?;
+            }
+            Ok(())
+        };
+        let result = if let Some(cb) = host_commands {
+            record(&self.device, &cb)
+        } else {
+            self.runner.try_run_commands_one_shot(record)
+        };
+        result.map_err(|error| FramePlanError::BackendRecording(error.to_string()))?;
         self.draw_frame.commit_uv_draws();
-
-        Ok(self
-            .readback
-            .read_into_vec((extent.width * extent.height * 4) as usize))
+        Ok(())
     }
 }
 
 impl Drop for HeadlessSceneRenderer {
     fn drop(&mut self) {
-        self.device.wait_idle();
+        if self.readback.is_some() {
+            self.device.wait_idle();
+        }
         self.descriptors
             .free_per_frame_descriptor_sets(&self.frame_sets);
         self.device.destroy_framebuffer(self.framebuffer);
@@ -1216,7 +1330,7 @@ mod tests {
             assert!(pass.prepare_history(
                 Some(history),
                 &renderer._allocator,
-                renderer.color.vk_format(),
+                renderer.readback_target().color.vk_format(),
                 renderer.extent
             ));
             renderer.render_fullscreen_fixture_frame(pass, effect, [color; 2])
@@ -1259,7 +1373,7 @@ mod tests {
         assert!(!pass.prepare_history(
             None,
             &renderer._allocator,
-            renderer.color.vk_format(),
+            renderer.readback_target().color.vk_format(),
             renderer.extent
         ));
         at(

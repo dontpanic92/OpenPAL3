@@ -80,6 +80,12 @@ pub struct AdhocCommandRunner {
     command_pool: vk::CommandPool,
     _owned_pool: Option<Rc<OwnedCommandPool>>,
     device: Rc<Device>,
+    host_uploads: Option<RefCell<HostUploads>>,
+}
+
+struct HostUploads {
+    command_buffer: Option<vk::CommandBuffer>,
+    staging: Vec<(Buffer, UploadDestination)>,
 }
 
 impl AdhocCommandRunner {
@@ -88,6 +94,7 @@ impl AdhocCommandRunner {
             device,
             command_pool,
             _owned_pool: None,
+            host_uploads: None,
             queue,
             batch: RefCell::new(None),
             retryable_batch: RefCell::new(None),
@@ -109,6 +116,7 @@ impl AdhocCommandRunner {
             device,
             command_pool,
             _owned_pool: Some(owned_pool),
+            host_uploads: None,
             queue,
             batch: RefCell::new(None),
             retryable_batch: RefCell::new(None),
@@ -120,7 +128,45 @@ impl AdhocCommandRunner {
         }
     }
 
+    pub(super) fn hosted(device: Rc<Device>, initialization: vk::CommandBuffer) -> Self {
+        let mut runner = Self::new(device, vk::CommandPool::null(), vk::Queue::null());
+        runner.host_uploads = Some(RefCell::new(HostUploads {
+            command_buffer: Some(initialization),
+            staging: Vec::new(),
+        }));
+        runner
+    }
+
+    pub(super) fn finish_host_uploads(&self) {
+        if let Some(uploads) = &self.host_uploads {
+            if let Some(cb) = uploads.borrow_mut().command_buffer.take() {
+                self.device.cmd_pipeline_barrier(
+                    cb,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::VERTEX_INPUT,
+                    vk::DependencyFlags::empty(),
+                    &[vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                        .dst_access_mask(
+                            vk::AccessFlags::INDEX_READ | vk::AccessFlags::VERTEX_ATTRIBUTE_READ,
+                        )],
+                    &[],
+                    &[],
+                );
+            }
+        }
+    }
+
+    pub(super) fn release_host_staging(&self) {
+        if let Some(uploads) = &self.host_uploads {
+            uploads.borrow_mut().staging.clear();
+        }
+    }
+
     fn allocate_and_begin_primary(&self) -> VkResult<vk::CommandBuffer> {
+        if self.host_uploads.is_some() {
+            return Err(vk::Result::ERROR_FEATURE_NOT_PRESENT);
+        }
         let allocation_info = vk::CommandBufferAllocateInfo::default()
             .command_pool(self.command_pool)
             .level(vk::CommandBufferLevel::PRIMARY)
@@ -351,6 +397,15 @@ impl AdhocCommandRunner {
         destination: UploadDestination,
         record_command: F,
     ) -> VkResult<()> {
+        if let Some(uploads) = &self.host_uploads {
+            let mut uploads = uploads.borrow_mut();
+            let cb = uploads
+                .command_buffer
+                .ok_or(vk::Result::ERROR_FEATURE_NOT_PRESENT)?;
+            record_command(&self.device, &cb, &staging);
+            uploads.staging.push((staging, destination));
+            return Ok(());
+        }
         let old = {
             let mut slot = self.batch.borrow_mut();
             if let Some(batch) = slot.as_mut() {

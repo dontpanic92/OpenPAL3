@@ -1,0 +1,1046 @@
+diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
+index 4f368b1..f5592b7 100644
+--- a/crates/gpui/src/gpui.rs
++++ b/crates/gpui/src/gpui.rs
+@@ -296,6 +296,7 @@ pub use profiler::{
+     record_frame_event,
+ };
+ pub use queue::{PriorityQueueReceiver, PriorityQueueSender};
++pub use scene::PaintSurfaceSource;
+ pub use scene::{
+     BorderStyle, ContentMask, DrawOrder, HitboxId, MonochromeSprite, NativeViewId, PaddedBool32,
+     PaintNativeView, PaintSurface, PaintedPath, PathPaint, PolychromeSprite, Primitive,
+diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
+index ca5dafa..99057fd 100644
+--- a/crates/gpui/src/scene.rs
++++ b/crates/gpui/src/scene.rs
+@@ -1215,14 +1215,21 @@ impl From<PolychromeSprite> for Primitive {
+     }
+ }
+ 
++#[derive(Clone, Debug)]
++#[allow(missing_docs)]
++pub enum PaintSurfaceSource {
++    #[cfg(any(target_os = "macos", target_os = "ios"))]
++    AppleVideo(objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>),
++    Gpu(std::sync::Arc<dyn std::any::Any + Send + Sync>),
++}
++
+ #[derive(Clone, Debug)]
+ #[allow(missing_docs)]
+ pub struct PaintSurface {
+     pub order: DrawOrder,
+     pub bounds: Bounds<ScaledPixels>,
+     pub content_mask: ContentMask<ScaledPixels>,
+-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+-    pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
++    pub source: PaintSurfaceSource,
+ }
+ 
+ impl From<PaintSurface> for Primitive {
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index b9c5d96..aa61265 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -5883,6 +5883,19 @@ impl Window {
+         bounds: Bounds<Pixels>,
+         image_buffer: CFRetained<CVPixelBuffer>,
+     ) {
++        self.paint_surface_source(bounds, crate::PaintSurfaceSource::AppleVideo(image_buffer));
++    }
++
++    /// Paint a renderer-specific GPU surface at the current z-index during element painting.
++    pub fn paint_gpu_surface(
++        &mut self,
++        bounds: Bounds<Pixels>,
++        source: std::sync::Arc<dyn std::any::Any + Send + Sync>,
++    ) {
++        self.paint_surface_source(bounds, crate::PaintSurfaceSource::Gpu(source));
++    }
++
++    fn paint_surface_source(&mut self, bounds: Bounds<Pixels>, source: crate::PaintSurfaceSource) {
+         use crate::PaintSurface;
+ 
+         self.invalidator.debug_assert_paint();
+@@ -5893,7 +5906,7 @@ impl Window {
+             order: 0,
+             bounds,
+             content_mask,
+-            image_buffer,
++            source,
+         });
+     }
+ 
+diff --git a/crates/gpui_platform/Cargo.toml b/crates/gpui_platform/Cargo.toml
+index 463cab3..282cec1 100644
+--- a/crates/gpui_platform/Cargo.toml
++++ b/crates/gpui_platform/Cargo.toml
+@@ -121,13 +121,13 @@ inventory.workspace = true
+ libtest-mimic = "0.8.2"
+ 
+ [target.'cfg(target_os = "macos")'.dependencies]
+-gpui_platform_macos.workspace = true
++gpui_platform_macos = { workspace = true, features = ["vulkan"] }
+ 
+ [target.'cfg(target_os = "ios")'.dependencies]
+ gpui_platform_ios.workspace = true
+ 
+ [target.'cfg(target_os = "windows")'.dependencies]
+-gpui_platform_windows = { workspace = true, features = ["d3d11", "windows-manifest"] }
++gpui_platform_windows = { workspace = true, features = ["d3d11", "vulkan-window", "windows-manifest"] }
+ 
+ [target.'cfg(all(any(target_os = "linux", target_os = "freebsd", target_os = "illumos"), not(target_env = "ohos")))'.dependencies]
+ gpui_platform_linux.workspace = true
+diff --git a/crates/gpui_platform_macos/Cargo.toml b/crates/gpui_platform_macos/Cargo.toml
+index 79c9998..312bafe 100644
+--- a/crates/gpui_platform_macos/Cargo.toml
++++ b/crates/gpui_platform_macos/Cargo.toml
+@@ -29,6 +29,7 @@ bench-support = ["gpui/bench-support", "headless-renderer", "gpui_renderer_metal
+ test-support = ["gpui/test-support", "headless-renderer", "gpui_renderer_metal/test-support"]
+ headless-renderer = ["gpui/headless-renderer", "gpui_renderer_metal/headless-renderer"]
+ runtime_shaders = ["gpui_renderer_metal/runtime_shaders"]
++vulkan = ["dep:gpui_renderer_wgpu", "gpui_renderer_wgpu/vulkan-portability"]
+ font-kit = ["gpui_platform_apple/font-kit"]
+ 
+ [dependencies]
+@@ -48,6 +49,7 @@ foreign-types.workspace = true
+ futures.workspace = true
+ gpui_platform_apple.workspace = true
+ gpui_renderer_metal.workspace = true
++gpui_renderer_wgpu = { workspace = true, optional = true }
+ gpui_util.workspace = true
+ log.workspace = true
+ objc2.workspace = true
+diff --git a/crates/gpui_platform_macos/src/gpui_platform_macos.rs b/crates/gpui_platform_macos/src/gpui_platform_macos.rs
+index 0326f06..1b66269 100644
+--- a/crates/gpui_platform_macos/src/gpui_platform_macos.rs
++++ b/crates/gpui_platform_macos/src/gpui_platform_macos.rs
+@@ -30,6 +30,7 @@ pub mod metal_renderer {
+ mod platform;
+ mod window;
+ mod window_appearance;
++mod window_renderer;
+ 
+ use objc2::{
+     Encode, Encoding, RefEncode,
+diff --git a/crates/gpui_platform_macos/src/window.rs b/crates/gpui_platform_macos/src/window.rs
+index 1d29f1d..cdc9d17 100644
+--- a/crates/gpui_platform_macos/src/window.rs
++++ b/crates/gpui_platform_macos/src/window.rs
+@@ -7,6 +7,7 @@ use crate::{
+     main_thread_marker, ns_string,
+     pasteboard::read_external_paths,
+     renderer,
++    window_renderer::WindowRenderer,
+ };
+ use anyhow::Result;
+ use block2::RcBlock;
+@@ -681,7 +682,7 @@ struct MacWindowState {
+     cursor_style: CursorStyle,
+     cursor_visible: Arc<AtomicBool>,
+     frame_source: FrameSource,
+-    renderer: renderer::Renderer,
++    renderer: WindowRenderer,
+     drawable: DrawableRequest,
+     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+     event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
+@@ -1030,6 +1031,40 @@ pub(crate) struct MacWindow(
+ );
+ 
+ impl MacWindow {
++    #[cfg(feature = "vulkan")]
++    fn initialize_vulkan_renderer(&self) -> Result<()> {
++        use gpui_renderer_wgpu::{WgpuRenderer, WgpuSurfaceConfig};
++
++        let (view, config) = {
++            let state = self.0.lock();
++            let WindowRenderer::Vulkan { layer, .. } = &state.renderer else {
++                return Ok(());
++            };
++            let scale = state.scale_factor();
++            layer.setContentsScale(scale.into());
++            (
++                rwh::AppKitWindowHandle::new(state.native_view.cast()),
++                WgpuSurfaceConfig {
++                    size: state.content_size().to_device_pixels(scale),
++                    transparent: false,
++                    preferred_present_mode: None,
++                },
++            )
++        };
++
++        // The view is attached and has its backing layer. It outlives the
++        // swapchain, which MacWindow::drop destroys before closing the view.
++        let wgpu = unsafe {
++            WgpuRenderer::new_vulkan(view.into(), rwh::AppKitDisplayHandle::new().into(), config)?
++        };
++        let mut state = self.0.lock();
++        let WindowRenderer::Vulkan { renderer, .. } = &mut state.renderer else {
++            unreachable!();
++        };
++        *renderer = Some(Box::new(wgpu));
++        Ok(())
++    }
++
+     pub(crate) fn open(
+         handle: AnyWindowHandle,
+         WindowParams {
+@@ -1055,7 +1090,7 @@ impl MacWindow {
+     ) -> Result<Self> {
+         let bounds = window_bounds.get_bounds();
+         autoreleasepool(|_| unsafe {
+-            let renderer = renderer::new_renderer(renderer_context, false, use_display_p3)?;
++            let renderer = WindowRenderer::new(renderer_context, use_display_p3)?;
+             let allows_automatic_window_tabbing = tabbing_identifier.is_some();
+             if allows_automatic_window_tabbing {
+                 let () = msg_send![class!(NSWindow), setAllowsAutomaticWindowTabbing: Bool::YES];
+@@ -1323,6 +1358,8 @@ impl MacWindow {
+ 
+             let native_view: *mut AnyObject = msg_send![native_view, autorelease];
+             let _: () = msg_send![content_view, addSubview: native_view];
++            #[cfg(feature = "vulkan")]
++            window.initialize_vulkan_renderer()?;
+             let _: Bool = msg_send![native_window, makeFirstResponder: native_view];
+ 
+             // Zoom a window opened maximized before anything orders it front. AppKit
+@@ -2364,9 +2401,9 @@ impl PlatformWindow for MacWindow {
+ 
+     fn draw(&self, scene: &gpui::Scene) -> gpui::DrawOutcome {
+         let mut this = self.0.lock();
+-        let acquired = if let Some(view_link) = &self.2 {
++        let acquired = if let (Some(view_link), Some(metal)) = (&self.2, this.renderer.metal()) {
+             let result = this.drawable.for_draw(
+-                &this.renderer,
++                metal,
+                 &this.foreground_executor.background_executor(),
+             );
+             if matches!(result, Acquired::Pending) {
+@@ -2384,15 +2421,35 @@ impl PlatformWindow for MacWindow {
+         let native_view_layout = native_views::plan_layout(&this, scene);
+         native_views::update_background(&mut this, scene);
+         native_views::scene_drawn(&mut this, scene);
+-        match acquired {
+-            Acquired::Drawable(drawable) => this.renderer.draw_with_drawable(scene, Some(drawable)),
+-            Acquired::Synchronous => this.renderer.draw(scene),
+-            Acquired::Failed => log::error!("failed to retrieve next drawable"),
+-            Acquired::Pending => unreachable!("deferred above"),
+-        }
++        let presented = match &mut this.renderer {
++            WindowRenderer::Metal(renderer) => {
++                match acquired {
++                    Acquired::Drawable(drawable) => renderer.draw_with_drawable(scene, Some(drawable)),
++                    Acquired::Synchronous => renderer.draw(scene),
++                    Acquired::Failed => log::error!("failed to retrieve next drawable"),
++                    Acquired::Pending => unreachable!("deferred above"),
++                }
++                true
++            }
++            #[cfg(feature = "vulkan")]
++            WindowRenderer::Vulkan { renderer, .. } => {
++                let renderer = renderer.as_mut().expect("renderer initialized");
++                let presented = renderer.draw(scene);
++                if presented {
++                    if let Some(link) = &self.2 {
++                        link.did_present();
++                    }
++                }
++                presented
++            }
++        };
+         drop(this);
+         native_views::apply_layout(&self.0, native_view_layout);
+-        gpui::DrawOutcome::Presented
++        if presented {
++            gpui::DrawOutcome::Presented
++        } else {
++            gpui::DrawOutcome::Deferred
++        }
+     }
+ 
+     unsafe fn attach_native_view(
+@@ -2442,11 +2499,11 @@ impl PlatformWindow for MacWindow {
+     }
+ 
+     fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas> {
+-        self.0.lock().renderer.sprite_atlas().clone()
++        self.0.lock().renderer.sprite_atlas()
+     }
+ 
+     fn gpu_specs(&self) -> Option<gpui::GpuSpecs> {
+-        Some(self.0.lock().renderer.gpu_specs())
++        self.0.lock().renderer.gpu_specs()
+     }
+ 
+     fn debug_state(&self) -> serde_json::Value {
+@@ -2728,7 +2785,11 @@ impl PlatformWindow for MacWindow {
+     #[cfg(any(test, feature = "test-support"))]
+     fn render_to_image(&self, scene: &gpui::Scene) -> Result<gpui::BgraImage> {
+         let mut this = self.0.lock();
+-        this.renderer.render_to_image(scene)
++        match &mut this.renderer {
++            WindowRenderer::Metal(renderer) => renderer.render_to_image(scene),
++            #[cfg(feature = "vulkan")]
++            WindowRenderer::Vulkan { .. } => anyhow::bail!("Vulkan window readback is not supported"),
++        }
+     }
+ 
+     fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
+@@ -3992,9 +4053,11 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
+     // Acquire at most one frame ahead, and only while GPUI wants another frame.
+     // Without that demand, return the drawable so a window that went idle
+     // doesn't hold one of the layer's three.
+-    if frames.has_pending_wake() {
++    if let Some(layer) = lock.renderer.metal().and_then(|renderer| renderer.layer())
++        && frames.has_pending_wake()
++    {
+         lock.drawable.prefetch(
+-            lock.renderer.layer().expect("window renderer has a layer"),
++            layer,
+             &lock.foreground_executor.background_executor(),
+         );
+     } else {
+diff --git a/crates/gpui_platform_windows/Cargo.toml b/crates/gpui_platform_windows/Cargo.toml
+index bf83330..999837f 100644
+--- a/crates/gpui_platform_windows/Cargo.toml
++++ b/crates/gpui_platform_windows/Cargo.toml
+@@ -23,8 +23,9 @@ default = ["gpui/default", "d3d11", "windows-manifest"]
+ windows-manifest = ["dep:embed-resource"]
+ # Without a renderer, the Windows platform can only run headless, with windows that show nothing.
+ d3d11 = ["dep:gpui_renderer_d3d11"]
++vulkan-window = ["dep:gpui_renderer_wgpu"]
+ bench-support = ["gpui/bench-support", "headless-renderer", "gpui_renderer_d3d11?/bench-support"]
+-test-support = ["gpui/test-support", "headless-renderer", "gpui_renderer_d3d11?/test-support"]
++test-support = ["gpui/test-support", "headless-renderer", "gpui_renderer_d3d11?/test-support", "gpui_renderer_wgpu?/test-support"]
+ headless-renderer = ["gpui/headless-renderer", "gpui_renderer_d3d11?/headless-renderer"]
+ 
+ [build-dependencies]
+@@ -38,6 +39,7 @@ dunce.workspace = true
+ futures.workspace = true
+ gpui.workspace = true
+ gpui_renderer_d3d11 = { workspace = true, optional = true }
++gpui_renderer_wgpu = { workspace = true, optional = true }
+ gpui_util.workspace = true
+ itertools.workspace = true
+ log.workspace = true
+diff --git a/crates/gpui_platform_windows/src/graphics.rs b/crates/gpui_platform_windows/src/graphics.rs
+index d35c798..04e4e75 100644
+--- a/crates/gpui_platform_windows/src/graphics.rs
++++ b/crates/gpui_platform_windows/src/graphics.rs
+@@ -35,6 +35,8 @@ impl GraphicsSession {
+ #[derive(Clone)]
+ pub(crate) enum WindowGraphics {
+     D3D11(GraphicsSession),
++    #[cfg(feature = "vulkan-window")]
++    Vulkan,
+     #[cfg(test)]
+     Unrendered,
+ }
+@@ -43,6 +45,8 @@ impl WindowGraphics {
+     pub(crate) fn uses_direct_composition(&self) -> bool {
+         match *self {
+             Self::D3D11(ref session) => session.uses_direct_composition(),
++            #[cfg(feature = "vulkan-window")]
++            Self::Vulkan => false,
+             #[cfg(test)]
+             Self::Unrendered => false,
+         }
+@@ -50,6 +54,34 @@ impl WindowGraphics {
+ 
+     pub(crate) fn create_renderer(&self, _hwnd: HWND) -> Result<GraphicsRenderer> {
+         match *self {
++            #[cfg(feature = "vulkan-window")]
++            Self::Vulkan => {
++                use gpui_renderer_wgpu::{WgpuRenderer, WgpuSurfaceConfig};
++                use raw_window_handle::{Win32WindowHandle, WindowsDisplayHandle};
++                use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::GetClientRect};
++
++                let mut client = RECT::default();
++                unsafe { GetClientRect(_hwnd, &mut client)? };
++                let hwnd = std::num::NonZeroIsize::new(_hwnd.0 as isize)
++                    .ok_or_else(|| anyhow::anyhow!("missing Win32 window handle"))?;
++                let config = WgpuSurfaceConfig {
++                    size: gpui::size(
++                        DevicePixels((client.right - client.left).max(1)),
++                        DevicePixels((client.bottom - client.top).max(1)),
++                    ),
++                    transparent: false,
++                    preferred_present_mode: None,
++                };
++                // Released by the window's WM_DESTROY handler before the HWND is invalidated.
++                let renderer = unsafe {
++                    WgpuRenderer::new_vulkan(
++                        Win32WindowHandle::new(hwnd).into(),
++                        WindowsDisplayHandle::new().into(),
++                        config,
++                    )?
++                };
++                Ok(GraphicsRenderer::Vulkan(Box::new(renderer)))
++            }
+             #[cfg(feature = "d3d11")]
+             Self::D3D11(ref session) => {
+                 let params = crate::direct_write::system_font_rendering_params();
+@@ -66,6 +98,8 @@ impl WindowGraphics {
+ }
+ 
+ pub(crate) enum GraphicsRenderer {
++    #[cfg(feature = "vulkan-window")]
++    Vulkan(Box<gpui_renderer_wgpu::WgpuRenderer>),
+     #[cfg(feature = "d3d11")]
+     D3D11(gpui_renderer_d3d11::D3D11Renderer),
+     #[cfg(test)]
+@@ -73,10 +107,19 @@ pub(crate) enum GraphicsRenderer {
+ }
+ 
+ impl GraphicsRenderer {
++    pub(crate) fn release_surface(&mut self) {
++        #[cfg(feature = "vulkan-window")]
++        if let Self::Vulkan(renderer) = self {
++            renderer.destroy();
++        }
++    }
++
+     #[cfg(feature = "d3d11")]
+     pub(crate) fn recover(&mut self, session: &GraphicsSession) -> Option<Result<()>> {
+         match self {
+             Self::D3D11(renderer) => Some(session.recover_renderer(renderer)),
++            #[cfg(feature = "vulkan-window")]
++            Self::Vulkan(_) => None,
+             #[cfg(test)]
+             Self::Unrendered => None,
+         }
+@@ -84,6 +127,8 @@ impl GraphicsRenderer {
+ 
+     pub(crate) fn mark_drawable(&mut self) {
+         match *self {
++            #[cfg(feature = "vulkan-window")]
++            Self::Vulkan(_) => {}
+             #[cfg(feature = "d3d11")]
+             Self::D3D11(ref mut renderer) => renderer.mark_drawable(),
+             #[cfg(test)]
+@@ -93,6 +138,8 @@ impl GraphicsRenderer {
+ 
+     pub(crate) fn resize(&mut self, _size: Size<DevicePixels>) {
+         match *self {
++            #[cfg(feature = "vulkan-window")]
++            Self::Vulkan(ref mut renderer) => renderer.update_drawable_size(_size),
+             #[cfg(feature = "d3d11")]
+             Self::D3D11(ref mut renderer) => renderer.resize(_size),
+             #[cfg(test)]
+@@ -104,12 +151,18 @@ impl GraphicsRenderer {
+         &mut self,
+         _scene: &Scene,
+         _background: WindowBackgroundAppearance,
+-    ) -> Result<()> {
++    ) -> Result<bool> {
+         match *self {
++            #[cfg(feature = "vulkan-window")]
++            Self::Vulkan(ref mut renderer) => {
++                anyhow::ensure!(!renderer.device_lost(), "Windows Vulkan device lost");
++                renderer.update_transparency(_background != WindowBackgroundAppearance::Opaque);
++                Ok(renderer.draw(_scene))
++            }
+             #[cfg(feature = "d3d11")]
+-            Self::D3D11(ref mut renderer) => renderer.draw(_scene, _background),
++            Self::D3D11(ref mut renderer) => renderer.draw(_scene, _background).map(|()| true),
+             #[cfg(test)]
+-            Self::Unrendered => Ok(()),
++            Self::Unrendered => Ok(true),
+         }
+     }
+ 
+@@ -120,6 +173,8 @@ impl GraphicsRenderer {
+         _background: WindowBackgroundAppearance,
+     ) -> Result<gpui::BgraImage> {
+         match *self {
++            #[cfg(feature = "vulkan-window")]
++            Self::Vulkan(ref mut renderer) => renderer.render_to_image(_scene, _background),
+             #[cfg(feature = "d3d11")]
+             Self::D3D11(ref mut renderer) => renderer.render_to_image(_scene, _background),
+             #[cfg(test)]
+@@ -129,6 +184,8 @@ impl GraphicsRenderer {
+ 
+     pub(crate) fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas> {
+         match *self {
++            #[cfg(feature = "vulkan-window")]
++            Self::Vulkan(ref renderer) => renderer.sprite_atlas().clone(),
+             #[cfg(feature = "d3d11")]
+             Self::D3D11(ref renderer) => renderer.sprite_atlas(),
+             #[cfg(test)]
+@@ -138,6 +195,8 @@ impl GraphicsRenderer {
+ 
+     pub(crate) fn gpu_specs(&self) -> Option<GpuSpecs> {
+         match *self {
++            #[cfg(feature = "vulkan-window")]
++            Self::Vulkan(ref renderer) => renderer.gpu_specs(),
+             #[cfg(feature = "d3d11")]
+             Self::D3D11(ref renderer) => gpui_util::ResultExt::log_err(renderer.gpu_specs()),
+             #[cfg(test)]
+diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
+index c3c43b9..c168a09 100644
+--- a/crates/gpui_platform_windows/src/platform.rs
++++ b/crates/gpui_platform_windows/src/platform.rs
+@@ -419,6 +419,14 @@ impl WindowsPlatform {
+             .unwrap_or_else(|error| panic!("failed to initialize graphics: {error:#}"));
+     }
+ 
++    #[cfg(feature = "vulkan-window")]
++    fn attach_gpu(&self) -> Result<()> {
++        *self.inner.state.graphics.borrow_mut() = Some(WindowGraphics::Vulkan);
++        self.inner.begin_vsync(Arc::new(Mutex::new(|| Ok(()))));
++        Ok(())
++    }
++
++    #[cfg(not(feature = "vulkan-window"))]
+     fn attach_gpu(&self) -> Result<()> {
+         let graphics = GraphicsSession::new(self.disable_direct_composition)?;
+         let platform_window: SafeHwnd = self.handle.into();
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 911e01b..a5d7fc1 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -1524,16 +1524,21 @@ impl PlatformWindow for WindowsWindow {
+     }
+ 
+     fn draw(&self, scene: &Scene) -> gpui::DrawOutcome {
+-        self.state
++        let presented = self.state
+             .renderer
+             .borrow_mut()
+             .draw(scene, self.state.background_appearance.get())
+-            .log_err();
++            .log_err()
++            .unwrap_or(false);
+         // As with the display link on macOS, the window goes idle only after a
+         // frame that neither presents nor asks for another. This keeps the
+         // presentation GPUI sustains after high-rate input going.
+         self.request_vsync_frame();
+-        gpui::DrawOutcome::Presented
++        if presented {
++            gpui::DrawOutcome::Presented
++        } else {
++            gpui::DrawOutcome::Deferred
++        }
+     }
+ 
+     fn schedule_frame(&self) {
+diff --git a/crates/gpui_platform_windows/src/window/events.rs b/crates/gpui_platform_windows/src/window/events.rs
+index 0db3910..3fc6762 100644
+--- a/crates/gpui_platform_windows/src/window/events.rs
++++ b/crates/gpui_platform_windows/src/window/events.rs
+@@ -305,6 +305,7 @@ impl WindowsWindowInner {
+ 
+     fn handle_destroy_msg(&self) -> Option<isize> {
+         self.destroyed.set(true);
++        self.state.renderer.borrow_mut().release_surface();
+         self.unregister();
+         // SAFETY: WM_DESTROY runs while the HWND is still valid, including when
+         // Windows destroys owned windows without going through WindowsWindow::drop.
+diff --git a/crates/gpui_renderer_metal/src/metal_renderer.rs b/crates/gpui_renderer_metal/src/metal_renderer.rs
+index c5c5903..556680c 100644
+--- a/crates/gpui_renderer_metal/src/metal_renderer.rs
++++ b/crates/gpui_renderer_metal/src/metal_renderer.rs
+@@ -1226,7 +1226,9 @@ impl MetalRenderer {
+         }
+ 
+         for (index, surface) in surfaces.iter().enumerate() {
+-            let image_buffer = &surface.image_buffer;
++            let gpui::PaintSurfaceSource::AppleVideo(image_buffer) = &surface.source else {
++                anyhow::bail!("Metal does not support this GPU surface source");
++            };
+             let texture_size = size(
+                 DevicePixels::from(CVPixelBufferGetWidth(image_buffer) as i32),
+                 DevicePixels::from(CVPixelBufferGetHeight(image_buffer) as i32),
+@@ -1889,7 +1891,7 @@ mod tests {
+             order: 0,
+             bounds,
+             content_mask: ContentMask { bounds },
+-            image_buffer: image_buffer.clone(),
++            source: gpui::PaintSurfaceSource::AppleVideo(image_buffer.clone()),
+         });
+         drop(image_buffer);
+         scene.finish();
+diff --git a/crates/gpui_renderer_wgpu/Cargo.toml b/crates/gpui_renderer_wgpu/Cargo.toml
+index 4168438..03c63e5 100644
+--- a/crates/gpui_renderer_wgpu/Cargo.toml
++++ b/crates/gpui_renderer_wgpu/Cargo.toml
+@@ -20,6 +20,7 @@ doctest = false
+ 
+ [features]
+ default = []
++vulkan-portability = ["wgpu/vulkan-portability"]
+ bench-support = ["gpui/bench-support", "headless-renderer"]
+ font-kit = ["dep:font-kit"]
+ test-support = ["gpui/test-support", "headless-renderer"]
+diff --git a/crates/gpui_renderer_wgpu/src/gpui_renderer_wgpu.rs b/crates/gpui_renderer_wgpu/src/gpui_renderer_wgpu.rs
+index e45f809..a23a22d 100644
+--- a/crates/gpui_renderer_wgpu/src/gpui_renderer_wgpu.rs
++++ b/crates/gpui_renderer_wgpu/src/gpui_renderer_wgpu.rs
+@@ -11,4 +11,4 @@ pub use wgpu_atlas::*;
+ pub use wgpu_context::*;
+ #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+ pub use wgpu_renderer::WgpuHeadlessRenderer;
+-pub use wgpu_renderer::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};
++pub use wgpu_renderer::{GpuContext, PreparedGpuSurface, WgpuGpuSurface, WgpuRenderer, WgpuSurfaceConfig};
+diff --git a/crates/gpui_renderer_wgpu/src/shaders.wgsl b/crates/gpui_renderer_wgpu/src/shaders.wgsl
+index 5b8768d..f9529bf 100644
+--- a/crates/gpui_renderer_wgpu/src/shaders.wgsl
++++ b/crates/gpui_renderer_wgpu/src/shaders.wgsl
+@@ -1545,16 +1545,8 @@ struct SurfaceParams {
+ }
+ 
+ @group(1) @binding(0) var<uniform> surface_locals: SurfaceParams;
+-@group(1) @binding(1) var t_y: texture_2d<f32>;
+-@group(1) @binding(2) var t_cb_cr: texture_2d<f32>;
+-@group(1) @binding(3) var s_surface: sampler;
+-
+-const ycbcr_to_RGB = mat4x4<f32>(
+-    vec4<f32>( 1.0000f,  1.0000f,  1.0000f, 0.0),
+-    vec4<f32>( 0.0000f, -0.3441f,  1.7720f, 0.0),
+-    vec4<f32>( 1.4020f, -0.7141f,  0.0000f, 0.0),
+-    vec4<f32>(-0.7010f,  0.5291f, -0.8860f, 1.0),
+-);
++@group(1) @binding(1) var t_surface: texture_2d<f32>;
++@group(1) @binding(2) var s_surface: sampler;
+ 
+ struct SurfaceVarying {
+     @builtin(position) position: vec4<f32>,
+@@ -1568,17 +1560,13 @@ fn vs_surface(@builtin(vertex_index) vertex_id: u32) -> SurfaceVarying {
+     var out = SurfaceVarying();
+     let clipped = clip_to_mask(unit_vertex, surface_locals.bounds, surface_locals.content_mask);
+     out.position = to_device_position_impl(clipped.position);
+-    // The whole texture is copied, so sample at the vertex's position within the unclipped bounds.
++    // Clipping trims the quad, not its original UV mapping.
+     out.texture_position = clipped.unit_vertex;
+     return out;
+ }
+ 
+ @fragment
+ fn fs_surface(input: SurfaceVarying) -> @location(0) vec4<f32> {
+-    let y_cb_cr = vec4<f32>(
+-        textureSampleLevel(t_y, s_surface, input.texture_position, 0.0).r,
+-        textureSampleLevel(t_cb_cr, s_surface, input.texture_position, 0.0).rg,
+-        1.0);
+-
+-    return ycbcr_to_RGB * y_cb_cr;
++    let color = textureSampleLevel(t_surface, s_surface, input.texture_position, 0.0);
++    return vec4<f32>(select(color.rgb, color.rgb * color.a, globals.premultiplied_alpha != 0u), color.a);
+ }
+diff --git a/crates/gpui_renderer_wgpu/src/wgpu_context.rs b/crates/gpui_renderer_wgpu/src/wgpu_context.rs
+index c416a0b..0d98108 100644
+--- a/crates/gpui_renderer_wgpu/src/wgpu_context.rs
++++ b/crates/gpui_renderer_wgpu/src/wgpu_context.rs
+@@ -481,7 +481,7 @@ impl WgpuContext {
+ 
+     #[cfg(not(target_family = "wasm"))]
+     pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
+-        Self::instance_with_backends(display, wgpu::Backends::VULKAN | wgpu::Backends::GL)
++        Self::instance_with_backends(display, wgpu::Backends::VULKAN)
+     }
+ 
+     #[cfg(not(target_family = "wasm"))]
+@@ -498,21 +498,15 @@ impl WgpuContext {
+         })
+     }
+ 
+-    /// Creates a context for a window's surface, loading as few graphics drivers as it can.
++    /// Creates a Vulkan context for a window's surface, first trying a hardware adapter:
+     ///
+-    /// Creating a `VULKAN | GL` instance (see [`WgpuContext::instance`]) maps every installed
+-    /// Vulkan driver, and the GL backend loads EGL and Mesa's software stack, tens of MB that
+-    /// a machine with a hardware Vulkan GPU never uses. So this first tries an instance that
+-    /// has the Vulkan backend only, and keeps it when adapter selection on it settles on the
+-    /// adapter that selection on a `VULKAN | GL` instance would have picked:
+-    ///
+-    /// - `GPUI_DEVICE_ID` isn't set, because it can name an adapter only the GL backend lists.
++    /// - `GPUI_DEVICE_ID` isn't set.
+     /// - The adapter is a discrete, integrated or "other" GPU. [`Self::sort_adapters`] ranks
+     ///   those ahead of or level with a GL adapter, but ranks a virtual GPU behind GL's "other".
+     /// - The adapter is the compositor's GPU, when the compositor's GPU is known. GL adapters
+     ///   report no device ID, so they never match it.
+     ///
+-    /// Otherwise it drops that instance and creates the `VULKAN | GL` one. `create_surface`
++    /// Otherwise it retries with the requested adapter policy. `create_surface`
+     /// creates the window's surface on the instance it is given, since a surface can only be
+     /// used with the instance that created it.
+     #[cfg(not(target_family = "wasm"))]
+diff --git a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
+index fe170e0..0b4a7f8 100644
+--- a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
++++ b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
+@@ -2,8 +2,9 @@ use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
+ use anyhow::{Context as _, Result};
+ use bytemuck::{Pod, Zeroable};
+ use gpui::{
+-    AtlasTextureId, Bounds, DevicePixels, GpuSpecs, PaintedPath, PrimitiveBatch, ScaledPixels,
+-    Scene, Size, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
++    AtlasTextureId, Bounds, DevicePixels, GpuSpecs, PaintSurfaceSource, PaintedPath,
++    PrimitiveBatch, ScaledPixels, Scene, Size, get_gamma_correction_ratios, quad_depth,
++    quad_depth_scale,
+ };
+ use gpui_util::collections::FxHashMap;
+ use log::warn;
+@@ -15,6 +16,7 @@ use std::num::NonZeroU64;
+ use std::ops::Range;
+ use std::rc::Rc;
+ use std::sync::Arc;
++use wgpu::util::DeviceExt;
+ 
+ const MAX_INSTANCE_BUFFER_SIZE: u64 = 256 * 1024 * 1024;
+ 
+@@ -100,6 +102,20 @@ struct SurfaceParams {
+     content_mask: PodBounds,
+ }
+ 
++/// Produces a GPU texture for the surface's snapped device-pixel extent.
++pub struct WgpuGpuSurface(
++    pub Box<dyn Fn(&wgpu::Device, Size<DevicePixels>) -> Result<PreparedGpuSurface> + Send + Sync>,
++);
++
++pub struct PreparedGpuSurface {
++    /// Work to submit, in order, on GPUI's queue before the sampling pass.
++    pub commands: Vec<wgpu::CommandBuffer>,
++    /// A filterable RGBA texture view on GPUI's device.
++    pub view: wgpu::TextureView,
++    /// Runs after a successful submission completes; dropped if not submitted.
++    pub on_complete: Option<Box<dyn FnOnce() + Send>>,
++}
++
+ #[repr(C)]
+ #[derive(Clone, Copy, Pod, Zeroable)]
+ struct GammaParams {
+@@ -131,7 +147,6 @@ struct WgpuPipelines {
+     mono_sprites: wgpu::RenderPipeline,
+     subpixel_sprites: Option<wgpu::RenderPipeline>,
+     poly_sprites: wgpu::RenderPipeline,
+-    #[allow(dead_code)]
+     surfaces: wgpu::RenderPipeline,
+     premultiplied_alpha: bool,
+ }
+@@ -417,6 +432,32 @@ impl WgpuRenderer {
+         )
+     }
+ 
++    /// Creates a window renderer using Vulkan only, with no backend fallback.
++    ///
++    /// # Safety
++    /// `window` must remain valid until the renderer is destroyed.
++    #[cfg(not(target_family = "wasm"))]
++    pub unsafe fn new_vulkan(
++        window: raw_window_handle::RawWindowHandle,
++        display: raw_window_handle::RawDisplayHandle,
++        config: WgpuSurfaceConfig,
++    ) -> anyhow::Result<Self> {
++        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
++            backends: wgpu::Backends::VULKAN,
++            ..wgpu::InstanceDescriptor::new_without_display_handle()
++        });
++        let surface = unsafe {
++            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
++                raw_display_handle: Some(display),
++                raw_window_handle: window,
++            })
++        }
++        .map_err(|e| anyhow::anyhow!("Failed to create Vulkan surface: {e}"))?;
++        let context = WgpuContext::new_rejecting_software(instance, &surface, &config, None)?;
++        let atlas = Rc::new(WgpuAtlas::from_context(&context));
++        Self::new_internal(None, &context, surface, config, true, None, atlas)
++    }
++
+     #[cfg(target_family = "wasm")]
+     pub fn new_from_canvas(
+         context: &WgpuContext,
+@@ -710,16 +751,6 @@ impl WgpuRendererCore {
+                 wgpu::BindGroupLayoutEntry {
+                     binding: 2,
+                     visibility: wgpu::ShaderStages::FRAGMENT,
+-                    ty: wgpu::BindingType::Texture {
+-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+-                        view_dimension: wgpu::TextureViewDimension::D2,
+-                        multisampled: false,
+-                    },
+-                    count: None,
+-                },
+-                wgpu::BindGroupLayoutEntry {
+-                    binding: 3,
+-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                     count: None,
+                 },
+@@ -781,6 +812,7 @@ impl WgpuRendererCore {
+         alpha_mode: wgpu::CompositeAlphaMode,
+         dual_source_blending: bool,
+         uses_texture_instance_data: bool,
++        backend: wgpu::Backend,
+     ) -> WgpuPipelines {
+         // Diagnostic guard: verify the device actually has
+         // DUAL_SOURCE_BLENDING. We have a crash report (ZED-5G1) where a
+@@ -871,7 +903,12 @@ impl WgpuRendererCore {
+                 }),
+                 primitive: wgpu::PrimitiveState {
+                     topology,
+-                    strip_index_format: None,
++                    // MoltenVK cannot disable primitive restart. These strips use
++                    // non-indexed draws, so enabling it does not change them.
++                    strip_index_format: (cfg!(target_os = "macos")
++                        && backend == wgpu::Backend::Vulkan
++                        && topology == wgpu::PrimitiveTopology::TriangleStrip)
++                        .then_some(wgpu::IndexFormat::Uint32),
+                     front_face: wgpu::FrontFace::Ccw,
+                     cull_mode: None,
+                     polygon_mode: wgpu::PolygonMode::Fill,
+@@ -1264,6 +1301,10 @@ impl WgpuRenderer {
+         }
+ 
+         core.resources.queue.present(frame);
++        #[cfg(all(target_os = "macos", feature = "vulkan-portability"))]
++        if core.adapter_info.backend == wgpu::Backend::Vulkan {
++            log::trace!("Presented GPUI Vulkan frame at {size:?}");
++        }
+         #[cfg(not(target_family = "wasm"))]
+         if core.atlas.take_dropped_textures() {
+             core.atlas.schedule_reclaim_poll();
+@@ -1293,6 +1334,7 @@ impl WgpuRendererCore {
+             alpha_mode,
+             dual_source_blending,
+             uses_texture_instance_data,
++            context.adapter.get_info().backend,
+         );
+         let atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+             label: Some("atlas_sampler"),
+@@ -1423,6 +1465,7 @@ impl WgpuRendererCore {
+             alpha_mode,
+             self.dual_source_blending,
+             self.uses_texture_instance_data,
++            self.adapter_info.backend,
+         );
+     }
+ 
+@@ -1527,6 +1570,8 @@ impl WgpuRendererCore {
+                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                     label: Some("main_encoder"),
+                 });
++        let mut surface_completions = Vec::new();
++        let (surface_bindings, surface_commands) = self.prepare_gpu_surfaces(scene, &mut surface_completions)?;
+ 
+         {
+             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+@@ -1654,9 +1699,13 @@ impl WgpuRendererCore {
+                             &mut pass,
+                         )?;
+                     }
+-                    // Surfaces are macOS-only for video playback and are not
+-                    // implemented by the WGPU renderer.
+-                    PrimitiveBatch::Surfaces(_surfaces) => {}
++                    PrimitiveBatch::Surfaces(range) => {
++                        for binding in surface_bindings[range].iter().flatten() {
++                            pass.set_pipeline(&self.resources().pipelines.surfaces);
++                            pass.set_bind_group(1, binding, &[]);
++                            pass.draw(0..4, 0..1);
++                        }
++                    }
+                     // Native views are only composited by the Metal renderer.
+                     PrimitiveBatch::NativeViews(_) => {}
+                 }
+@@ -1666,12 +1715,68 @@ impl WgpuRendererCore {
+             }
+         }
+ 
+-        self.resources()
+-            .queue
+-            .submit(std::iter::once(encoder.finish()));
++        let queue = &self.resources().queue;
++        queue.submit(surface_commands.into_iter().chain(std::iter::once(encoder.finish())))
++            .context("submit GPUI frame")?;
++        for complete in surface_completions {
++            queue.on_submitted_work_done(complete);
++        }
+         Ok(())
+     }
+ 
++    fn prepare_gpu_surfaces(
++        &self,
++        scene: &Scene,
++        completions: &mut Vec<Box<dyn FnOnce() + Send>>,
++    ) -> Result<(Vec<Option<wgpu::BindGroup>>, Vec<wgpu::CommandBuffer>)> {
++        let resources = self.resources();
++        let device = &resources.device;
++        let mut bindings = Vec::with_capacity(scene.surfaces.len());
++        let mut commands = Vec::new();
++        for surface in &scene.surfaces {
++            let source = match &surface.source {
++                PaintSurfaceSource::Gpu(source) => source,
++                #[cfg(any(target_os = "macos", target_os = "ios"))]
++                PaintSurfaceSource::AppleVideo(_) => {
++                    // The wgpu renderer does not support CVPixelBuffer video surfaces.
++                    bindings.push(None);
++                    continue;
++                }
++            };
++            let source = source.downcast_ref::<WgpuGpuSurface>().context("unsupported wgpu surface source")?;
++            let size = gpui::size(
++                DevicePixels(surface.bounds.size.width.0 as i32),
++                DevicePixels(surface.bounds.size.height.0 as i32),
++            );
++            if size.width.0 <= 0 || size.height.0 <= 0 {
++                bindings.push(None);
++                continue;
++            }
++            let prepared = (source.0)(device, size).context("prepare GPUI GPU surface")?;
++            commands.extend(prepared.commands);
++            completions.extend(prepared.on_complete);
++            let params = SurfaceParams {
++                bounds: surface.bounds.into(),
++                content_mask: surface.content_mask.bounds.into(),
++            };
++            let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
++                label: Some("GPU surface bounds and clip"),
++                contents: bytemuck::bytes_of(&params),
++                usage: wgpu::BufferUsages::UNIFORM,
++            });
++            bindings.push(Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
++                label: Some("GPU surface"),
++                layout: &resources.bind_group_layouts.surfaces,
++                entries: &[
++                    wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
++                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&prepared.view) },
++                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&resources.atlas_sampler) },
++                ],
++            })));
++        }
++        Ok((bindings, commands))
++    }
++
+     fn ensure_depth_texture(&mut self, size: Size<DevicePixels>) {
+         let width = size.width.0 as u32;
+         let height = size.height.0 as u32;
+diff --git a/crates/gpui_platform_macos/src/window_renderer.rs b/crates/gpui_platform_macos/src/window_renderer.rs
+new file mode 100644
+index 0000000..e859d02
+--- /dev/null
++++ b/crates/gpui_platform_macos/src/window_renderer.rs
+@@ -0,0 +1,125 @@
++use crate::renderer::{self, MetalRenderer};
++use gpui::{DevicePixels, GpuSpecs, PlatformAtlas, Size};
++#[cfg(feature = "vulkan")]
++use objc2::rc::Retained;
++use objc2_quartz_core::CAMetalLayer;
++use std::{ptr, rc::Rc};
++
++pub(crate) enum WindowRenderer {
++    Metal(MetalRenderer),
++    #[cfg(feature = "vulkan")]
++    Vulkan {
++        layer: Retained<CAMetalLayer>,
++        renderer: Option<Box<gpui_renderer_wgpu::WgpuRenderer>>,
++    },
++}
++
++impl WindowRenderer {
++    pub(crate) fn new(_context: renderer::Context, _use_display_p3: bool) -> anyhow::Result<Self> {
++        #[cfg(feature = "vulkan")]
++        {
++            return Ok(Self::Vulkan {
++                layer: CAMetalLayer::new(),
++                renderer: None,
++            });
++        }
++        #[cfg(not(feature = "vulkan"))]
++        Ok(Self::Metal(renderer::new_renderer(
++            _context,
++            false,
++            _use_display_p3,
++        )?))
++    }
++
++    pub(crate) fn metal(&self) -> Option<&MetalRenderer> {
++        match self {
++            Self::Metal(renderer) => Some(renderer),
++            #[cfg(feature = "vulkan")]
++            Self::Vulkan { .. } => None,
++        }
++    }
++
++    pub(crate) fn layer(&self) -> Option<&CAMetalLayer> {
++        match self {
++            Self::Metal(renderer) => renderer.layer(),
++            #[cfg(feature = "vulkan")]
++            Self::Vulkan { layer, .. } => Some(layer),
++        }
++    }
++
++    pub(crate) fn layer_ptr(&self) -> *mut CAMetalLayer {
++        self.layer()
++            .map_or(ptr::null_mut(), |layer| ptr::from_ref(layer).cast_mut())
++    }
++
++    pub(crate) fn update_drawable_size(&mut self, size: Size<DevicePixels>) {
++        match self {
++            Self::Metal(renderer) => renderer.update_drawable_size(size),
++            #[cfg(feature = "vulkan")]
++            Self::Vulkan {
++                renderer: Some(renderer),
++                ..
++            } => renderer.update_drawable_size(size),
++            #[cfg(feature = "vulkan")]
++            Self::Vulkan { renderer: None, .. } => {}
++        }
++    }
++
++    pub(crate) fn update_transparency(&mut self, transparent: bool) {
++        match self {
++            Self::Metal(renderer) => renderer.update_transparency(transparent),
++            #[cfg(feature = "vulkan")]
++            Self::Vulkan {
++                renderer: Some(renderer),
++                ..
++            } => renderer.update_transparency(transparent),
++            #[cfg(feature = "vulkan")]
++            Self::Vulkan { renderer: None, .. } => {}
++        }
++    }
++
++    pub(crate) fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas> {
++        match self {
++            Self::Metal(renderer) => renderer.sprite_atlas().clone(),
++            #[cfg(feature = "vulkan")]
++            Self::Vulkan { renderer, .. } => renderer
++                .as_ref()
++                .expect("renderer initialized")
++                .sprite_atlas()
++                .clone(),
++        }
++    }
++
++    pub(crate) fn gpu_specs(&self) -> Option<GpuSpecs> {
++        match self {
++            Self::Metal(renderer) => Some(renderer.gpu_specs()),
++            #[cfg(feature = "vulkan")]
++            Self::Vulkan { renderer, .. } => renderer.as_ref()?.gpu_specs(),
++        }
++    }
++
++    pub(crate) fn presents_with_transaction(&self) -> bool {
++        self.metal()
++            .is_some_and(MetalRenderer::presents_with_transaction)
++    }
++
++    pub(crate) fn set_presents_with_transaction(&mut self, enabled: bool) {
++        match self {
++            Self::Metal(renderer) => renderer.set_presents_with_transaction(enabled),
++            #[cfg(feature = "vulkan")]
++            Self::Vulkan { .. } => {}
++        }
++    }
++
++    pub(crate) fn destroy(&mut self) {
++        match self {
++            Self::Metal(renderer) => renderer.destroy(),
++            #[cfg(feature = "vulkan")]
++            Self::Vulkan { renderer, .. } => {
++                if let Some(mut renderer) = renderer.take() {
++                    renderer.destroy();
++                }
++            }
++        }
++    }
++}

@@ -31,6 +31,7 @@ members = [
     "tools/scn_inspect",
 ]
 default-members = ["yaobow/yaobow"]
+exclude = ["yaobow/yaobow-editor-next"]
 resolver = "3"
 
 [workspace.dependencies]

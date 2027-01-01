@@ -1,0 +1,64 @@
+# Yaobow Editor Next
+
+This standalone desktop prototype is separate from the main Cargo workspace so
+GPUI and wgpu do not enter the game or existing editor's dependency graph.
+The pinned GPUI revision requires Rust 1.100. Editor Next uses the Radiance
+viewport and GPUI's Vulkan renderer by default on macOS, Linux, and Windows.
+No Cargo feature flags or backend environment variables are required.
+
+```sh
+rustup toolchain install 1.100.0 --profile minimal
+bash yaobow/yaobow-editor-next/run.sh
+```
+
+Use Git Bash on Windows. Install Vulkan drivers and the Vulkan loader, plus
+`glslc` for Radiance's shaders. On macOS, install MoltenVK as well (for
+example, `brew install vulkan-loader molten-vk shaderc`). On Linux, also install
+development headers for ALSA, udev, and the Wayland/X11 and font dependencies
+required by GPUI.
+
+Use the launcher rather than building the unpatched manifest directly: it
+applies `gpui-vulkan.patch` to the pinned GPUI revision under `target/vulkan/`.
+It does not modify the source lockfile or the existing editor. The viewport
+requires Vulkan and does not fall back to Metal, OpenGL, or D3D11.
+
+The Vulkan viewport shows a textured cube from an orbiting Radiance camera.
+Radiance borrows the host Vulkan device and records the scene into the exact
+wgpu-owned RGBA image that GPUI samples in its retained surface batch. Its
+initial uploads and draws use GPUI's queue; there is no second device, texture
+copy, pixel readback, or per-frame CPU wait. A tracked wgpu pass initializes the
+image and establishes its attachment layout before the raw pass; GPUI's
+sampling transition makes the raw write visible.
+
+The prototype uses one Radiance frame slot. If the preceding submission is
+still in flight, GPUI samples the previous image rather than waiting. Once
+retired, the slot can be reused or rebuilt at the new backing-pixel size.
+Teardown can wait for outstanding work. The bridge currently supports basic
+offscreen rendering with uploads during initialization, not arbitrary gameplay
+effects or streaming assets.
+
+Set `YAOBOW_VIEWPORT_DIAGNOSTIC=1` when running the launcher to compare against
+the original alternating red/blue `ash` clear, without using Radiance.
+
+To check startup, resize, and close on a graphical desktop:
+
+```sh
+RUST_LOG=warn,gpui_renderer_wgpu::wgpu_renderer=trace \
+  bash yaobow/yaobow-editor-next/run.sh --smoke-window
+```
+
+The smoke command resizes the window to 800 × 480 logical pixels and closes
+it. On macOS the renderer also traces the Vulkan frame dimensions.
+
+## Standalone Vulkan probe
+
+`--probe-vulkan` is a separate, headless smoke check: it requests Vulkan only,
+submits a clear into a sampleable wgpu texture, and waits for completion without
+reading pixels back. On macOS it needs a discoverable Vulkan loader and MoltenVK
+ICD, such as the Homebrew `vulkan-loader` and `molten-vk` packages:
+
+```sh
+bash yaobow/yaobow-editor-next/run.sh --probe-vulkan
+```
+
+The standalone probe does not exercise window presentation or texture handoff.

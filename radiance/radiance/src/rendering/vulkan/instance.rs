@@ -7,8 +7,9 @@ use ash::{
 use std::rc::Rc;
 
 pub struct Instance {
-    _entry: Rc<Entry>,
+    _owner: Rc<dyn std::any::Any>,
     instance: ash::Instance,
+    owned: bool,
 }
 
 impl Instance {
@@ -20,8 +21,9 @@ impl Instance {
     pub fn try_new(entry: Rc<Entry>) -> Result<Self, Box<dyn std::error::Error>> {
         let instance = creation_helpers::create_instance(&entry, &[])?;
         Ok(Self {
-            _entry: entry,
+            _owner: entry,
             instance,
+            owned: true,
         })
     }
 
@@ -40,9 +42,18 @@ impl Instance {
 
         let instance = creation_helpers::create_instance(&entry, surface_extensions)?;
         Ok(Self {
-            _entry: entry,
+            _owner: entry,
             instance,
+            owned: true,
         })
+    }
+
+    pub(super) fn hosted(instance: ash::Instance, owner: Rc<dyn std::any::Any>) -> Self {
+        Self {
+            _owner: owner,
+            instance,
+            owned: false,
+        }
     }
 
     pub fn vk_instance(&self) -> &ash::Instance {
@@ -62,8 +73,8 @@ impl Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
-        unsafe {
-            self.instance.destroy_instance(None);
+        if self.owned {
+            unsafe { self.instance.destroy_instance(None) };
         }
     }
 }

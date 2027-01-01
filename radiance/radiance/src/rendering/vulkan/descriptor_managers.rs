@@ -57,6 +57,24 @@ impl DescriptorManager {
         allocator: &Rc<DeviceAllocator>,
         command_runner: &AdhocCommandRunner,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::new_with_initialization(
+            device,
+            instance,
+            physical_device,
+            allocator,
+            command_runner,
+            None,
+        )
+    }
+
+    pub(super) fn new_with_initialization(
+        device: Rc<Device>,
+        instance: &Instance,
+        physical_device: vk::PhysicalDevice,
+        allocator: &Rc<DeviceAllocator>,
+        command_runner: &AdhocCommandRunner,
+        initialization: Option<vk::CommandBuffer>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let dub_descriptor_manager =
             DynamicUniformBufferDescriptorManager::try_new(device.clone())?;
         let sampler_cache = VulkanSamplerCache::new(device.clone());
@@ -74,10 +92,17 @@ impl DescriptorManager {
             1,
             super::shadow_map::CASCADE_COUNT as u32,
         )?;
-        dummy_shadow_image.transit_layout(
-            vk::ImageLayout::UNDEFINED,
+        let transition = |image: &mut Image, layout| {
+            if let Some(cb) = initialization {
+                image.record_transit_layout(vk::ImageLayout::UNDEFINED, layout, &device, &cb);
+                Ok(())
+            } else {
+                image.transit_layout(vk::ImageLayout::UNDEFINED, layout, command_runner)
+            }
+        };
+        transition(
+            &mut dummy_shadow_image,
             vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL,
-            command_runner,
         )?;
         let dummy_shadow_view = ImageView::new_depth_array_view(
             device.clone(),
@@ -93,10 +118,9 @@ impl DescriptorManager {
             vk::Format::R8G8B8A8_UNORM,
             vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
         )?;
-        dummy_water_image.transit_layout(
-            vk::ImageLayout::UNDEFINED,
+        transition(
+            &mut dummy_water_image,
             vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-            command_runner,
         )?;
         let dummy_water_view = ImageView::new_color_image_view(
             device.clone(),

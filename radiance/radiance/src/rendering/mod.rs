@@ -81,7 +81,7 @@ pub use vertex_buffer::{VertexBuffer, VertexComponents};
 pub use video_player::VideoPlayer;
 
 #[cfg(vulkan)]
-pub use vulkan::HeadlessSceneRenderer;
+pub use vulkan::{HeadlessSceneRenderer, HostSceneRenderer};
 
 #[cfg(vitagl)]
 pub use vitagl::VitaGLRenderingEngine;
