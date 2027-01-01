@@ -2909,7 +2909,6 @@ pub(crate) fn create_geometry_internal(
                     blend = BlendMode::Additive;
                 }
                 let mut md = md.with_blend(blend);
-                #[cfg(vulkan)]
                 if blend == BlendMode::AlphaTest
                     && md.program() == &crate::programs::PAL4_LIGHTMAP_PROGRAM
                 {
@@ -3223,9 +3222,6 @@ pub(crate) fn create_geometry_internal(
                 || v.material.program() == &crate::programs::PAL5_RIGID_NORMAL_LIT_PROGRAM;
             let colored = v.material.program() == &crate::programs::PAL4_EFFECT_PROGRAM
                 || v.material.program() == &crate::programs::PAL4_LIGHTMAP_PROGRAM;
-            #[cfg(vita)]
-            let colored =
-                colored || v.material.program() == &crate::programs::PAL4_BSP_DIFFUSE_VITA_PROGRAM;
             #[cfg(all(feature = "pal4", vulkan))]
             let colored = colored || v.material.program() == &crate::programs::PAL4_PROP_PRELIT_PROGRAM
                 || v.material.program() == &crate::programs::PAL4_ACTOR_LIT_PROGRAM;
@@ -4003,9 +3999,6 @@ fn load_pal4_bsp_material(
                 Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])))
             })
         });
-    #[cfg(vita)]
-    let program = &crate::programs::PAL4_BSP_DIFFUSE_VITA_PROGRAM;
-    #[cfg(not(vita))]
     let program = &crate::programs::PAL4_EFFECT_PROGRAM;
     MaterialDef::builder(program)
         .debug_name("PAL4 BSP diffuse")
@@ -4254,26 +4247,8 @@ fn load_lightmap_material_pair(
         ..Default::default()
     };
 
-    let straight_alpha = cfg!(not(vita));
-    let baked = load_pal4_bsp_texture(
-        lightmap,
-        "lm",
-        vfs,
-        model_path,
-        texture_resolver,
-        straight_alpha,
-    )?;
-    let diffuse = load_pal4_bsp_texture(
-        diffuse,
-        "df",
-        vfs,
-        model_path,
-        texture_resolver,
-        straight_alpha,
-    )?;
-    #[cfg(vita)]
-    let program = &radiance::rendering::TEXTURED_LIGHTMAP_PROGRAM;
-    #[cfg(not(vita))]
+    let baked = load_pal4_bsp_texture(lightmap, "lm", vfs, model_path, texture_resolver, true)?;
+    let diffuse = load_pal4_bsp_texture(diffuse, "df", vfs, model_path, texture_resolver, true)?;
     let program = &crate::programs::PAL4_LIGHTMAP_PROGRAM;
     Some(
         MaterialDef::builder(program)
@@ -6308,9 +6283,6 @@ mod lightmap_cache_key_tests {
             let meshes = component.inner::<StaticMeshComponent>().get_geometries();
             let mesh = &meshes[0];
             assert!(mesh.vertices.tex_coord(0).is_some());
-            #[cfg(vita)]
-            let program = &crate::programs::PAL4_BSP_DIFFUSE_VITA_PROGRAM;
-            #[cfg(not(vita))]
             let program = &crate::programs::PAL4_EFFECT_PROGRAM;
             assert_eq!(mesh.material.program(), program);
             assert_eq!(mesh.material.blend(), blend);

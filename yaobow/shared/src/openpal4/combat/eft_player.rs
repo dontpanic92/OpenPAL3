@@ -1719,60 +1719,52 @@ impl EftCombatPlayer {
         loader: &AssetLoader,
         field: bool,
     ) -> bool {
-        #[cfg(not(vita))]
-        {
-            let Some((texture, dims)) =
-                try_load_eft_texture(loader, "/gamedata/effect/tex", &cfg.texture).or_else(|| {
-                    try_load_eft_texture(loader, "/gamedata/effect/Effect/tex", &cfg.texture)
-                })
+        let Some((texture, dims)) =
+            try_load_eft_texture(loader, "/gamedata/effect/tex", &cfg.texture).or_else(|| {
+                try_load_eft_texture(loader, "/gamedata/effect/Effect/tex", &cfg.texture)
+            })
+        else {
+            return false;
+        };
+        let material = eft_immediate_raster_material(texture, cfg.alpha_blend > 0);
+        let factory = loader.component_factory();
+        let sequence = crate::openpal4::actor::next_weapon_trail_sequence();
+        for (pair_index, blade) in pairs.iter().enumerate() {
+            let factory = factory.clone();
+            let material = material.clone();
+            let allocate = move |cap| eft_quad_rendering(factory.as_ref(), &material, cap);
+            let capacity = DYNAMIC_STRIP_INITIAL_SEGMENTS;
+            let Ok(rendering) = allocate(capacity)
+                .map_err(|error| log::warn!("PAL4: create weapon trail: {error}"))
             else {
-                return false;
+                continue;
             };
-            let material = eft_immediate_raster_material(texture, cfg.alpha_blend > 0);
-            let factory = loader.component_factory();
-            let sequence = crate::openpal4::actor::next_weapon_trail_sequence();
-            for (pair_index, blade) in pairs.iter().enumerate() {
-                let factory = factory.clone();
-                let material = material.clone();
-                let allocate = move |cap| eft_quad_rendering(factory.as_ref(), &material, cap);
-                let capacity = DYNAMIC_STRIP_INITIAL_SEGMENTS;
-                let Ok(rendering) = allocate(capacity)
-                    .map_err(|error| log::warn!("PAL4: create weapon trail: {error}"))
-                else {
-                    continue;
-                };
-                rendering.set_transparent_order(0, weapon_trail_draw_key(sequence, pair_index));
-                let entity =
-                    create_eft_quad_entity(&format!("weapon-{sequence}-{pair_index}"), rendering);
-                scene.add_entity(entity.clone());
-                let mut history = EftDynamicStripTrail::new(dims);
-                history.allocate_mesh = Some(Box::new(allocate));
-                self.active_trails.push(ActiveWeaponTrail {
-                    entity,
-                    scene: scene.clone(),
-                    owner: owner.clone(),
-                    blade: blade.clone(),
-                    visibility_revision: visibility_revision
-                        .as_ref()
-                        .map(|revision| (revision.clone(), revision.get())),
-                    pair_index,
-                    history,
-                    capacity,
-                    color: cfg.color,
-                    life: cfg.life,
-                    field: field.then_some(FieldHefRibbon {
-                        retire_remaining: None,
-                    }),
-                });
-            }
+            rendering.set_transparent_order(0, weapon_trail_draw_key(sequence, pair_index));
+            let entity =
+                create_eft_quad_entity(&format!("weapon-{sequence}-{pair_index}"), rendering);
+            scene.add_entity(entity.clone());
+            let mut history = EftDynamicStripTrail::new(dims);
+            history.allocate_mesh = Some(Box::new(allocate));
+            self.active_trails.push(ActiveWeaponTrail {
+                entity,
+                scene: scene.clone(),
+                owner: owner.clone(),
+                blade: blade.clone(),
+                visibility_revision: visibility_revision
+                    .as_ref()
+                    .map(|revision| (revision.clone(), revision.get())),
+                pair_index,
+                history,
+                capacity,
+                color: cfg.color,
+                life: cfg.life,
+                field: field.then_some(FieldHefRibbon {
+                    retire_remaining: None,
+                }),
+            });
+        }
 
-            true
-        }
-        #[cfg(vita)]
-        {
-            let _ = (owner, pairs, visibility_revision, scene, cfg, loader, field);
-            false
-        }
+        true
     }
 
     pub(super) fn bind_weapon_hef_particle(
@@ -2749,7 +2741,6 @@ impl EftCombatPlayer {
                     if cap == 0 {
                         (None, 0)
                     } else {
-                        #[cfg(not(vita))]
                         let entity = {
                             let (texture, dims) = resolve_eft_texture(loader, &c.texture)
                                 .unwrap_or_else(|| (untextured_eft_material_sample(), (0, 0)));
@@ -2773,8 +2764,6 @@ impl EftCombatPlayer {
                                 .map_err(|error| log_eft_mesh_error(&c.texture, error))
                                 .ok()
                         };
-                        #[cfg(vita)]
-                        let entity = None;
                         (entity, cap)
                     }
                 }
@@ -2785,7 +2774,6 @@ impl EftCombatPlayer {
                         } else {
                             0
                         };
-                    #[cfg(not(vita))]
                     let result = if cap != 0
                         && let Some((texture, dims)) = resolve_eft_texture(loader, &s.texture)
                     {
@@ -2811,8 +2799,6 @@ impl EftCombatPlayer {
                     } else {
                         (None, 0)
                     };
-                    #[cfg(vita)]
-                    let result = (None, cap);
                     result
                 }
                 EftObjectKind::DynamicStrip(ds) if dynamic_strip_has_dimensions(ds) => {
@@ -2824,7 +2810,6 @@ impl EftCombatPlayer {
                     };
                     if let Some((texture, dims)) = texture {
                         trail = EftDynamicStripTrail::new(dims);
-                        #[cfg(not(vita))]
                         let entity = {
                             let material = eft_immediate_raster_material(texture, ds.alpha_blend);
                             let factory = loader.component_factory();
@@ -2837,11 +2822,6 @@ impl EftCombatPlayer {
                                 })
                                 .map_err(|error| log_eft_mesh_error(&ds.texture, error))
                                 .ok()
-                        };
-                        #[cfg(vita)]
-                        let entity = {
-                            let _ = texture;
-                            None
                         };
                         (entity, cap)
                     } else {
@@ -2856,7 +2836,6 @@ impl EftCombatPlayer {
                             dims,
                             [sa.sub_tex_width, sa.sub_tex_height],
                         );
-                        #[cfg(not(vita))]
                         let entity = {
                             let material = eft_quad_material(texture, sa.alpha_blend)
                                 .with_cull(CullMode::Back);
@@ -2866,11 +2845,6 @@ impl EftCombatPlayer {
                                 .map_err(|error| log_eft_mesh_error(&sa.texture, error))
                                 .ok()
                         };
-                        #[cfg(vita)]
-                        let entity = {
-                            let _ = texture;
-                            None
-                        };
                         (entity, 1)
                     } else {
                         sequence.atlas_missing = true;
@@ -2879,7 +2853,6 @@ impl EftCombatPlayer {
                 }
                 EftObjectKind::Thunder(th) => {
                     if let Some((texture, _)) = resolve_eft_texture(loader, &th.texture) {
-                        #[cfg(not(vita))]
                         let entity = {
                             let material = eft_immediate_raster_material(texture, th.alpha_blend);
                             let factory = loader.component_factory();
@@ -2887,11 +2860,6 @@ impl EftCombatPlayer {
                                 .map(|rendering| create_eft_quad_entity(&th.texture, rendering))
                                 .map_err(|error| log_eft_mesh_error(&th.texture, error))
                                 .ok()
-                        };
-                        #[cfg(vita)]
-                        let entity = {
-                            let _ = texture;
-                            None
                         };
                         (entity, THUNDER_SEGMENTS)
                     } else {
@@ -6188,36 +6156,19 @@ fn build_texturable_eft_quad_entity(
     cull: CullMode,
     split_quads: bool,
 ) -> Option<ComRc<IEntity>> {
-    #[cfg(vita)]
-    {
-        let _ = (
-            loader,
-            texture_rel,
-            additive,
-            quad_capacity,
-            reverse_winding,
-            cull,
-            split_quads,
-        );
-        return None;
-    }
-    #[cfg(not(vita))]
-    {
-        let texture = load_eft_texture_or_untextured(loader, texture_rel);
-        build_eft_quad_entity(
-            loader,
-            texture_rel,
-            texture,
-            additive,
-            quad_capacity,
-            reverse_winding,
-            cull,
-            split_quads,
-        )
-    }
+    let texture = load_eft_texture_or_untextured(loader, texture_rel);
+    build_eft_quad_entity(
+        loader,
+        texture_rel,
+        texture,
+        additive,
+        quad_capacity,
+        reverse_winding,
+        cull,
+        split_quads,
+    )
 }
 
-#[cfg(not(vita))]
 #[allow(clippy::too_many_arguments)]
 fn build_eft_quad_entity(
     loader: &AssetLoader,
@@ -6247,12 +6198,10 @@ fn build_eft_quad_entity(
     Some(create_eft_quad_entity(texture_rel, rendering))
 }
 
-#[cfg(not(vita))]
 fn log_eft_mesh_error(texture: &str, error: Box<dyn std::error::Error>) {
     log::warn!("PAL4: create EFT mesh for {texture}: {error}");
 }
 
-#[cfg(not(vita))]
 fn eft_immediate_raster_material(
     texture: std::sync::Arc<radiance::rendering::TextureDef>,
     additive: bool,
@@ -6261,7 +6210,6 @@ fn eft_immediate_raster_material(
         .with_stage_zero_addressing(radiance::rendering::StageZeroAddressing::Inherited)
 }
 
-#[cfg(not(vita))]
 fn eft_quad_material(
     texture: std::sync::Arc<radiance::rendering::TextureDef>,
     additive: bool,
@@ -6289,7 +6237,6 @@ fn eft_quad_material(
         .build()
 }
 
-#[cfg(any(not(vita), test))]
 fn eft_quad_geometry(quad_capacity: usize, reverse_winding: bool) -> (VertexBuffer, Vec<u32>) {
     let cap = quad_capacity.max(1);
     let mut vertices = VertexBuffer::new(
@@ -6329,7 +6276,6 @@ fn eft_quad_geometry(quad_capacity: usize, reverse_winding: bool) -> (VertexBuff
     (vertices, indices)
 }
 
-#[cfg(not(vita))]
 fn eft_quad_rendering(
     factory: &dyn radiance::rendering::ComponentFactory,
     material: &MaterialDef,
@@ -6338,7 +6284,6 @@ fn eft_quad_rendering(
     eft_quad_rendering_with_winding(factory, material, capacity, false)
 }
 
-#[cfg(not(vita))]
 fn eft_quad_rendering_with_winding(
     factory: &dyn radiance::rendering::ComponentFactory,
     material: &MaterialDef,
@@ -6350,7 +6295,6 @@ fn eft_quad_rendering_with_winding(
     Ok(factory.create_rendering_component(vec![object]))
 }
 
-#[cfg(not(vita))]
 fn create_eft_quad_entity(texture_rel: &str, rendering: RenderingComponent) -> ComRc<IEntity> {
     let entity = CoreEntity::create(format!("eft-quads-{texture_rel}"), false);
     entity.set_rendering_component(Some(Rc::new(rendering)));
@@ -6406,7 +6350,6 @@ fn resolve_eft_texture(
         .or_else(|| try_load_eft_texture(loader, "/gamedata/effect/Effect/tex", texture_rel))
 }
 
-#[cfg(not(vita))]
 fn load_eft_texture_or_untextured(
     loader: &AssetLoader,
     texture_rel: &str,
@@ -6415,7 +6358,6 @@ fn load_eft_texture_or_untextured(
         .map_or_else(untextured_eft_material_sample, |(texture, _)| texture)
 }
 
-#[cfg(not(vita))]
 fn untextured_eft_material_sample() -> std::sync::Arc<radiance::rendering::TextureDef> {
     // A white sample preserves vertex color like the native untextured material.
     TextureStore::get_or_update_straight("pal4-combat:eft_untextured", || {

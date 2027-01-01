@@ -10,12 +10,12 @@ use crate::{
     imgui::ImguiFrame,
     math::{Mat44, Rect, Vec3},
     rendering::{
-        BackendCapabilities, BlendMode, ComponentFactory, CullMode, DefaultScenePreparer,
-        DepthMode, DepthPolicy, FrameClocks, FrameOutcome, LoadOp, RenderCandidate,
-        RenderingEngine, ScenePrepareContext, VertexComponents, ViewPurpose,
+        AddressMode, BackendCapabilities, BlendMode, ComponentFactory, CullMode,
+        DefaultScenePreparer, DepthMode, DepthPolicy, FrameClocks, FrameOutcome, LoadOp,
+        RenderCandidate, RenderingEngine, ScenePrepareContext, VertexComponents, ViewPurpose,
         scene_preparer::{PrimaryViewTraversal, basic_main_order, prepare_main_view},
     },
-    scene::{CoreScene, IEntityExt, ISceneExt, SceneLighting, Viewport},
+    scene::{CoreScene, Fog, IEntityExt, ISceneExt, SceneLighting, Viewport},
 };
 
 use super::{
@@ -29,6 +29,7 @@ struct VitaDraw {
     candidate: RenderCandidate,
     object: Rc<VitaGLRenderObject>,
     model: Mat44,
+    transparent_order: (bool, Option<(u8, u64)>),
 }
 
 pub struct VitaGLRenderingEngine {
@@ -139,6 +140,7 @@ impl VitaGLRenderingEngine {
                         );
                         self.reported_unknown_transparency = true;
                     }
+                    let order = component.transparent_order(object_index);
                     self.draws.push(VitaDraw {
                         candidate: RenderCandidate {
                             candidate_index: 0,
@@ -155,12 +157,22 @@ impl VitaGLRenderingEngine {
                         },
                         object: object.clone(),
                         model,
+                        transparent_order: (
+                            material.params().render_last || order.is_some(),
+                            order,
+                        ),
                     });
                 }
             }
         }
-        self.draws
-            .sort_unstable_by(|a, b| basic_main_order(&a.candidate, &b.candidate));
+        self.draws.sort_unstable_by(|a, b| {
+            basic_main_order(
+                &a.candidate,
+                a.transparent_order,
+                &b.candidate,
+                b.transparent_order,
+            )
+        });
         self.candidates
             .extend(
                 self.draws
@@ -246,10 +258,18 @@ impl VitaGLRenderingEngine {
             );
             glDisable(GL_SCISSOR_TEST);
         }
+        let fog = ctx.lighting.fog;
+        let mut stage_zero_address = [AddressMode::Repeat; 2];
         for pass in passes {
             clear_attachments(pass.load, pass.depth);
             for index in pass.candidate_indices() {
-                draw_object(&self.draws[index], &view, &proj);
+                draw_object(
+                    &self.draws[index],
+                    &view,
+                    &proj,
+                    fog,
+                    &mut stage_zero_address,
+                );
             }
         }
         Ok(())
@@ -274,7 +294,13 @@ fn clear_attachments(load: LoadOp, depth: DepthPolicy) {
     }
 }
 
-fn draw_object(draw: &VitaDraw, view: &Mat44, proj: &Mat44) {
+fn draw_object(
+    draw: &VitaDraw,
+    view: &Mat44,
+    proj: &Mat44,
+    fog: Option<Fog>,
+    stage_zero_address: &mut [AddressMode; 2],
+) {
     let object = &draw.object;
     let material = object.material();
     let shader = material.shader();
@@ -392,14 +418,8 @@ fn draw_object(draw: &VitaDraw, view: &Mat44, proj: &Mat44) {
                 },
             );
         }
-        for unit in 0..2 {
-            glActiveTexture(GL_TEXTURE0 + unit as u32);
-            glBindTexture(
-                GL_TEXTURE_2D,
-                material.textures().get(unit).map_or(0, |t| t.texture_id()),
-            );
-        }
-        glActiveTexture(GL_TEXTURE0);
+        shader.bind_material(material.params(), key.blend, key.depth, fog);
+        material.bind_textures(stage_zero_address);
 
         glBindBuffer(GL_ARRAY_BUFFER, object.vertex_buffer());
         for (slot, (component, _, size)) in ATTRIBUTES.iter().enumerate() {

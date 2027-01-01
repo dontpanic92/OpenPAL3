@@ -1,8 +1,9 @@
 use std::rc::Rc;
 
-use image::RgbaImage;
-
-use crate::rendering::{MaterialDef, MaterialKey, MaterialParams, ProgramSpec};
+use crate::rendering::{
+    AddressMode, MaterialDef, MaterialKey, MaterialParams, ProgramSpec, StageZeroAddressing,
+};
+use vitagl_sys::*;
 
 use super::{shader::VitaGLShader, texture::VitaGLTexture};
 
@@ -12,6 +13,8 @@ pub struct VitaGLMaterial {
     program: ProgramSpec,
     shader: Rc<VitaGLShader>,
     textures: Vec<Rc<VitaGLTexture>>,
+    stage_zero_addressing: StageZeroAddressing,
+    stage_zero_address: Option<[AddressMode; 2]>,
 }
 
 impl std::fmt::Debug for VitaGLMaterial {
@@ -21,24 +24,19 @@ impl std::fmt::Debug for VitaGLMaterial {
 }
 
 impl VitaGLMaterial {
-    pub fn new(def: &MaterialDef, shader: Rc<VitaGLShader>) -> Self {
-        let textures = def
-            .textures()
-            .iter()
-            .map(|t| {
-                t.with_image(|img| {
-                    let image = img.unwrap_or(&TEXTURE_MISSING);
-                    Rc::new(VitaGLTexture::new(image.width(), image.height(), image))
-                })
-            })
-            .collect();
-
+    pub(super) fn new(
+        def: &MaterialDef,
+        shader: Rc<VitaGLShader>,
+        textures: Vec<Rc<VitaGLTexture>>,
+    ) -> Self {
         Self {
             key: def.key(),
             params: *def.params(),
             program: def.program_spec(),
             shader,
             textures,
+            stage_zero_addressing: def.stage_zero_addressing(),
+            stage_zero_address: def.samplers().first().map(|s| [s.address_u, s.address_v]),
         }
     }
 
@@ -46,8 +44,24 @@ impl VitaGLMaterial {
         &self.shader
     }
 
-    pub fn textures(&self) -> &[Rc<VitaGLTexture>] {
-        &self.textures
+    pub(super) fn bind_textures(&self, stage_zero_address: &mut [AddressMode; 2]) {
+        unsafe {
+            for unit in 0..2 {
+                glActiveTexture(GL_TEXTURE0 + unit as u32);
+                let texture = self.textures.get(unit);
+                glBindTexture(GL_TEXTURE_2D, texture.map_or(0, |t| t.texture_id()));
+                if unit == 0
+                    && let (Some(texture), Some(authored)) = (texture, self.stage_zero_address)
+                {
+                    match self.stage_zero_addressing {
+                        StageZeroAddressing::Authored => *stage_zero_address = authored,
+                        StageZeroAddressing::Inherited => texture.bind_address(*stage_zero_address),
+                        StageZeroAddressing::Unbound => {}
+                    }
+                }
+            }
+            glActiveTexture(GL_TEXTURE0);
+        }
     }
 
     pub fn key(&self) -> MaterialKey {
@@ -61,11 +75,4 @@ impl VitaGLMaterial {
     pub fn program_spec(&self) -> ProgramSpec {
         self.program
     }
-}
-
-lazy_static::lazy_static! {
-static ref TEXTURE_MISSING: RgbaImage =
-image::load_from_memory(radiance_assets::TEXTURE_MISSING_TEXTURE_FILE)
-    .unwrap()
-    .to_rgba8();
 }

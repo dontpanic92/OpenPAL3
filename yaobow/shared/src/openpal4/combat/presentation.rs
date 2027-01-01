@@ -6003,175 +6003,155 @@ pub(in crate::openpal4) fn load_weapon_entity(
 /// Builds a soft radial `BlendMode::Multiply` ground shadow disc parented to a
 /// combat actor's root entity at feet height (`y = 1.2`).
 fn build_combat_shadow_entity(loader: &AssetLoader, radius: f32) -> Option<ComRc<IEntity>> {
-    #[cfg(vita)]
-    {
-        let _ = (loader, radius);
-        return None;
-    }
-    #[cfg(not(vita))]
-    {
-        let tex = TextureStore::get_or_update_straight("pal4-combat:actor_ground_shadow", || {
-            const SIZE: u32 = 64;
-            let mut img = image::RgbaImage::new(SIZE, SIZE);
-            let half = (SIZE as f32 - 1.0) * 0.5;
-            for y in 0..SIZE {
-                for x in 0..SIZE {
-                    let dx = (x as f32 - half) / half;
-                    let dy = (y as f32 - half) / half;
-                    let r2 = dx * dx + dy * dy;
-                    let falloff = if r2 >= 1.0 {
-                        0.0
-                    } else {
-                        let t = 1.0 - r2;
-                        t * t
-                    };
-                    // Multiply blend: 1.0 = no darkening, 0.44 = ~56% darkening at center.
-                    let shade = (1.0 - 0.56 * falloff).clamp(0.0, 1.0);
-                    let v = (shade * 255.0).round() as u8;
-                    img.put_pixel(x, y, image::Rgba([v, v, v, 255]));
-                }
+    let tex = TextureStore::get_or_update_straight("pal4-combat:actor_ground_shadow", || {
+        const SIZE: u32 = 64;
+        let mut img = image::RgbaImage::new(SIZE, SIZE);
+        let half = (SIZE as f32 - 1.0) * 0.5;
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let dx = (x as f32 - half) / half;
+                let dy = (y as f32 - half) / half;
+                let r2 = dx * dx + dy * dy;
+                let falloff = if r2 >= 1.0 {
+                    0.0
+                } else {
+                    let t = 1.0 - r2;
+                    t * t
+                };
+                // Multiply blend: 1.0 = no darkening, 0.44 = ~56% darkening at center.
+                let shade = (1.0 - 0.56 * falloff).clamp(0.0, 1.0);
+                let v = (shade * 255.0).round() as u8;
+                img.put_pixel(x, y, image::Rgba([v, v, v, 255]));
             }
-            Some(img)
-        });
-
-        let material = MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
-            .debug_name("PAL4 Combat ActorShadow")
-            .textures(vec![tex])
-            .params(MaterialParams {
-                alpha_ref: -1.,
-                fog_exempt: true,
-                render_last: true,
-                ..Default::default()
-            })
-            .blend(BlendMode::Multiply)
-            .depth(DepthMode::TestOnly)
-            .cull(CullMode::None)
-            .build();
-
-        let y_bias = 1.2;
-        let mut vertices = VertexBuffer::new(
-            VertexComponents::POSITION
-                | VertexComponents::DIFFUSE_ARGB
-                | VertexComponents::TEXCOORD,
-            4,
-        );
-        let corners = [
-            (Vec3::new(-radius, y_bias, -radius), Vec2::new(0.0, 0.0)),
-            (Vec3::new(radius, y_bias, -radius), Vec2::new(1.0, 0.0)),
-            (Vec3::new(radius, y_bias, radius), Vec2::new(1.0, 1.0)),
-            (Vec3::new(-radius, y_bias, radius), Vec2::new(0.0, 1.0)),
-        ];
-        for (i, (pos, uv)) in corners.iter().enumerate() {
-            vertices.set_component(i, VertexComponents::POSITION, |p: &mut Vec3| {
-                *p = *pos;
-            });
-            vertices.set_component(i, VertexComponents::TEXCOORD, |t: &mut Vec2| {
-                *t = *uv;
-            });
-            vertices.set_component(i, VertexComponents::DIFFUSE_ARGB, |c: &mut u32| {
-                *c = 0xFFFF_FFFF;
-            });
         }
-        let indices = vec![0u32, 1, 2, 0, 2, 3];
-        let factory = loader.component_factory();
-        let object = factory
-            .try_create_render_object(vertices, indices, &material, false)
-            .map_err(|error| log::warn!("PAL4: create combat actor shadow: {error}"))
-            .ok()?;
-        let rendering = factory.create_rendering_component(vec![object]);
-        let entity = CoreEntity::create("combat-actor-shadow".to_string(), true);
-        entity.set_rendering_component(Some(Rc::new(rendering)));
-        Some(entity)
+        Some(img)
+    });
+
+    let material = MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
+        .debug_name("PAL4 Combat ActorShadow")
+        .textures(vec![tex])
+        .params(MaterialParams {
+            alpha_ref: -1.,
+            fog_exempt: true,
+            render_last: true,
+            ..Default::default()
+        })
+        .blend(BlendMode::Multiply)
+        .depth(DepthMode::TestOnly)
+        .cull(CullMode::None)
+        .build();
+
+    let y_bias = 1.2;
+    let mut vertices = VertexBuffer::new(
+        VertexComponents::POSITION | VertexComponents::DIFFUSE_ARGB | VertexComponents::TEXCOORD,
+        4,
+    );
+    let corners = [
+        (Vec3::new(-radius, y_bias, -radius), Vec2::new(0.0, 0.0)),
+        (Vec3::new(radius, y_bias, -radius), Vec2::new(1.0, 0.0)),
+        (Vec3::new(radius, y_bias, radius), Vec2::new(1.0, 1.0)),
+        (Vec3::new(-radius, y_bias, radius), Vec2::new(0.0, 1.0)),
+    ];
+    for (i, (pos, uv)) in corners.iter().enumerate() {
+        vertices.set_component(i, VertexComponents::POSITION, |p: &mut Vec3| {
+            *p = *pos;
+        });
+        vertices.set_component(i, VertexComponents::TEXCOORD, |t: &mut Vec2| {
+            *t = *uv;
+        });
+        vertices.set_component(i, VertexComponents::DIFFUSE_ARGB, |c: &mut u32| {
+            *c = 0xFFFF_FFFF;
+        });
     }
+    let indices = vec![0u32, 1, 2, 0, 2, 3];
+    let factory = loader.component_factory();
+    let object = factory
+        .try_create_render_object(vertices, indices, &material, false)
+        .map_err(|error| log::warn!("PAL4: create combat actor shadow: {error}"))
+        .ok()?;
+    let rendering = factory.create_rendering_component(vec![object]);
+    let entity = CoreEntity::create("combat-actor-shadow".to_string(), true);
+    entity.set_rendering_component(Some(Rc::new(rendering)));
+    Some(entity)
 }
 
 /// Builds a glowing golden 3D ground ring beneath the currently targeted combatant.
 fn build_target_ring_entity(loader: &AssetLoader) -> Option<ComRc<IEntity>> {
-    #[cfg(vita)]
-    {
-        let _ = loader;
-        return None;
-    }
-    #[cfg(not(vita))]
-    {
-        let tex = TextureStore::get_or_update_straight("pal4-combat:target_ring_white", || {
-            Some(image::RgbaImage::from_pixel(
-                1,
-                1,
-                image::Rgba([255, 255, 255, 255]),
-            ))
+    let tex = TextureStore::get_or_update_straight("pal4-combat:target_ring_white", || {
+        Some(image::RgbaImage::from_pixel(
+            1,
+            1,
+            image::Rgba([255, 255, 255, 255]),
+        ))
+    });
+    let material = MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
+        .debug_name("PAL4 Combat TargetRing")
+        .textures(vec![tex])
+        .params(MaterialParams {
+            alpha_ref: -1.,
+            fog_exempt: true,
+            render_last: true,
+            ..Default::default()
+        })
+        .blend(BlendMode::Additive)
+        .depth(DepthMode::TestOnly)
+        .cull(CullMode::None)
+        .build();
+
+    const SEGMENTS: usize = 24;
+    const INNER_R: f32 = 22.0;
+    const OUTER_R: f32 = 31.0;
+
+    let mut vertices = VertexBuffer::new(
+        VertexComponents::POSITION | VertexComponents::DIFFUSE_ARGB | VertexComponents::TEXCOORD,
+        SEGMENTS * 2,
+    );
+    let inner_argb: u32 = (220u32 << 24) | (255u32 << 16) | (215u32 << 8) | 72u32;
+    let outer_argb: u32 = (70u32 << 24) | (255u32 << 16) | (165u32 << 8) | 32u32;
+    let mut indices: Vec<u32> = Vec::with_capacity(SEGMENTS * 6);
+    for i in 0..SEGMENTS {
+        let angle = (i as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
+        let (sin_a, cos_a) = angle.sin_cos();
+        let v_inner = i * 2;
+        let v_outer = i * 2 + 1;
+        // Bright golden-amber inner edge fading softly to outer edge.
+        vertices.set_component(v_inner, VertexComponents::POSITION, |p: &mut Vec3| {
+            *p = Vec3::new(cos_a * INNER_R, 0.0, sin_a * INNER_R);
         });
-        let material = MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
-            .debug_name("PAL4 Combat TargetRing")
-            .textures(vec![tex])
-            .params(MaterialParams {
-                alpha_ref: -1.,
-                fog_exempt: true,
-                render_last: true,
-                ..Default::default()
-            })
-            .blend(BlendMode::Additive)
-            .depth(DepthMode::TestOnly)
-            .cull(CullMode::None)
-            .build();
+        vertices.set_component(v_inner, VertexComponents::TEXCOORD, |uv: &mut Vec2| {
+            *uv = Vec2::new(0.5, 0.5);
+        });
+        vertices.set_component(v_inner, VertexComponents::DIFFUSE_ARGB, |c: &mut u32| {
+            *c = inner_argb;
+        });
 
-        const SEGMENTS: usize = 24;
-        const INNER_R: f32 = 22.0;
-        const OUTER_R: f32 = 31.0;
+        vertices.set_component(v_outer, VertexComponents::POSITION, |p: &mut Vec3| {
+            *p = Vec3::new(cos_a * OUTER_R, 0.0, sin_a * OUTER_R);
+        });
+        vertices.set_component(v_outer, VertexComponents::TEXCOORD, |uv: &mut Vec2| {
+            *uv = Vec2::new(0.5, 0.5);
+        });
+        vertices.set_component(v_outer, VertexComponents::DIFFUSE_ARGB, |c: &mut u32| {
+            *c = outer_argb;
+        });
 
-        let mut vertices = VertexBuffer::new(
-            VertexComponents::POSITION
-                | VertexComponents::DIFFUSE_ARGB
-                | VertexComponents::TEXCOORD,
-            SEGMENTS * 2,
-        );
-        let inner_argb: u32 = (220u32 << 24) | (255u32 << 16) | (215u32 << 8) | 72u32;
-        let outer_argb: u32 = (70u32 << 24) | (255u32 << 16) | (165u32 << 8) | 32u32;
-        let mut indices: Vec<u32> = Vec::with_capacity(SEGMENTS * 6);
-        for i in 0..SEGMENTS {
-            let angle = (i as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
-            let (sin_a, cos_a) = angle.sin_cos();
-            let v_inner = i * 2;
-            let v_outer = i * 2 + 1;
-            // Bright golden-amber inner edge fading softly to outer edge.
-            vertices.set_component(v_inner, VertexComponents::POSITION, |p: &mut Vec3| {
-                *p = Vec3::new(cos_a * INNER_R, 0.0, sin_a * INNER_R);
-            });
-            vertices.set_component(v_inner, VertexComponents::TEXCOORD, |uv: &mut Vec2| {
-                *uv = Vec2::new(0.5, 0.5);
-            });
-            vertices.set_component(v_inner, VertexComponents::DIFFUSE_ARGB, |c: &mut u32| {
-                *c = inner_argb;
-            });
-
-            vertices.set_component(v_outer, VertexComponents::POSITION, |p: &mut Vec3| {
-                *p = Vec3::new(cos_a * OUTER_R, 0.0, sin_a * OUTER_R);
-            });
-            vertices.set_component(v_outer, VertexComponents::TEXCOORD, |uv: &mut Vec2| {
-                *uv = Vec2::new(0.5, 0.5);
-            });
-            vertices.set_component(v_outer, VertexComponents::DIFFUSE_ARGB, |c: &mut u32| {
-                *c = outer_argb;
-            });
-
-            let next = (i + 1) % SEGMENTS;
-            let n_inner = (next * 2) as u32;
-            let n_outer = (next * 2 + 1) as u32;
-            let vi = v_inner as u32;
-            let vo = v_outer as u32;
-            indices.extend_from_slice(&[vi, vo, n_outer, vi, n_outer, n_inner]);
-        }
-
-        let factory = loader.component_factory();
-        let object = factory
-            .try_create_render_object(vertices, indices, &material, false)
-            .map_err(|error| log::warn!("PAL4: create combat target ring: {error}"))
-            .ok()?;
-        let rendering = factory.create_rendering_component(vec![object]);
-        let entity = CoreEntity::create("combat-target-ring".to_string(), false);
-        entity.set_rendering_component(Some(Rc::new(rendering)));
-        Some(entity)
+        let next = (i + 1) % SEGMENTS;
+        let n_inner = (next * 2) as u32;
+        let n_outer = (next * 2 + 1) as u32;
+        let vi = v_inner as u32;
+        let vo = v_outer as u32;
+        indices.extend_from_slice(&[vi, vo, n_outer, vi, n_outer, n_inner]);
     }
+
+    let factory = loader.component_factory();
+    let object = factory
+        .try_create_render_object(vertices, indices, &material, false)
+        .map_err(|error| log::warn!("PAL4: create combat target ring: {error}"))
+        .ok()?;
+    let rendering = factory.create_rendering_component(vec![object]);
+    let entity = CoreEntity::create("combat-target-ring".to_string(), false);
+    entity.set_rendering_component(Some(Rc::new(rendering)));
+    Some(entity)
 }
 
 struct WeaponTextureResolver;

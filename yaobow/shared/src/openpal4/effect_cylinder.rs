@@ -206,31 +206,23 @@ impl CylinderDefinition {
 }
 
 pub(super) fn cylinder_material(texture: Arc<TextureDef>, additive: bool) -> Option<MaterialDef> {
-    #[cfg(vita)]
-    {
-        let _ = (texture, additive);
-        None
-    }
-    #[cfg(not(vita))]
-    {
-        Some(
-            MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
-                .debug_name("PAL4 EFT cylinder")
-                .textures(vec![texture])
-                .params(MaterialParams {
-                    alpha_ref: -1.,
-                    ..Default::default()
-                })
-                .blend(if additive {
-                    BlendMode::Additive
-                } else {
-                    BlendMode::AlphaBlend
-                })
-                .depth(DepthMode::TestOnly)
-                .cull(CullMode::None)
-                .build(),
-        )
-    }
+    Some(
+        MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
+            .debug_name("PAL4 EFT cylinder")
+            .textures(vec![texture])
+            .params(MaterialParams {
+                alpha_ref: -1.,
+                ..Default::default()
+            })
+            .blend(if additive {
+                BlendMode::Additive
+            } else {
+                BlendMode::AlphaBlend
+            })
+            .depth(DepthMode::TestOnly)
+            .cull(CullMode::None)
+            .build(),
+    )
 }
 
 #[cfg(test)]
@@ -355,7 +347,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(vita))]
     fn cylinder_material_selects_blend_without_disabling_fog_or_promoting_draw_order() {
         use radiance::rendering::TextureStore;
 

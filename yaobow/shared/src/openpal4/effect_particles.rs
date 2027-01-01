@@ -21,7 +21,6 @@ const CYLINDER_EMITTER_TYPE: &str = "圆柱体";
 const MAX_PARTICLES_LIMIT: i32 = 4096;
 pub(crate) const GRAVITATE_EPS: f32 = 1e-4;
 
-#[cfg(not(vita))]
 pub(super) use crate::loaders::PAL4_RESOURCE_TEXTURE_SAMPLER as EFT_TEXTURE_SAMPLER;
 
 pub use fileformats::pal4::eft::EftEmitterShape as EmitterShape;
@@ -644,32 +643,24 @@ impl ParticleDefinition {
     }
 
     pub fn material(&self, texture: Arc<TextureDef>) -> Option<MaterialDef> {
-        #[cfg(vita)]
-        {
-            let _ = texture;
-            None
-        }
-        #[cfg(not(vita))]
-        {
-            let blend = if self.additive {
-                BlendMode::Additive
-            } else {
-                BlendMode::AlphaBlend
-            };
-            Some(
-                MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
-                    .debug_name("PAL4 particles")
-                    .textures_with_samplers(vec![texture], vec![EFT_TEXTURE_SAMPLER])
-                    .params(MaterialParams {
-                        alpha_ref: -1.,
-                        ..Default::default()
-                    })
-                    .blend(blend)
-                    .depth(DepthMode::TestOnly)
-                    .cull(CullMode::None)
-                    .build(),
-            )
-        }
+        let blend = if self.additive {
+            BlendMode::Additive
+        } else {
+            BlendMode::AlphaBlend
+        };
+        Some(
+            MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
+                .debug_name("PAL4 particles")
+                .textures_with_samplers(vec![texture], vec![EFT_TEXTURE_SAMPLER])
+                .params(MaterialParams {
+                    alpha_ref: -1.,
+                    ..Default::default()
+                })
+                .blend(blend)
+                .depth(DepthMode::TestOnly)
+                .cull(CullMode::None)
+                .build(),
+        )
     }
 }
 

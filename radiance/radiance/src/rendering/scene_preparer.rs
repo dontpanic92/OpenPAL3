@@ -84,7 +84,12 @@ pub struct RenderCandidate {
 }
 
 #[cfg(any(test, vitagl))]
-pub(super) fn basic_main_order(a: &RenderCandidate, b: &RenderCandidate) -> std::cmp::Ordering {
+pub(super) fn basic_main_order(
+    a: &RenderCandidate,
+    a_transparent: (bool, Option<(u8, u64)>),
+    b: &RenderCandidate,
+    b_transparent: (bool, Option<(u8, u64)>),
+) -> std::cmp::Ordering {
     let bucket = |draw: &RenderCandidate| match draw.blend {
         BlendMode::Opaque => 0,
         BlendMode::AlphaTest => 1,
@@ -101,7 +106,9 @@ pub(super) fn basic_main_order(a: &RenderCandidate, b: &RenderCandidate) -> std:
                         f32::NEG_INFINITY
                     }
                 };
-                distance(b).total_cmp(&distance(a))
+                a_transparent
+                    .cmp(&b_transparent)
+                    .then_with(|| distance(b).total_cmp(&distance(a)))
             } else {
                 std::cmp::Ordering::Equal
             }
@@ -1319,11 +1326,38 @@ mod tests {
             },
         ];
         candidates.swap(5, 6);
-        candidates.sort_unstable_by(basic_main_order);
+        candidates.sort_unstable_by(|a, b| basic_main_order(a, (false, None), b, (false, None)));
         assert_eq!(
             candidates.map(|draw| draw.candidate_index),
             [1, 3, 2, 5, 6, 4, 0]
         );
+    }
+
+    #[test]
+    fn basic_main_order_keeps_late_and_registered_effects_after_world_transparency() {
+        let mut draws = [
+            (
+                sample_candidate(0, BlendMode::Additive, 25.0),
+                (true, Some((1, 5))),
+            ),
+            (
+                sample_candidate(1, BlendMode::AlphaBlend, 8.0),
+                (false, None),
+            ),
+            (
+                sample_candidate(2, BlendMode::Additive, f32::NAN),
+                (true, None),
+            ),
+            (
+                sample_candidate(3, BlendMode::Additive, 2.0),
+                (true, Some((1, 2))),
+            ),
+            (sample_candidate(4, BlendMode::AlphaTest, 0.0), (true, None)),
+        ];
+        draws.sort_unstable_by(|(a, a_order), (b, b_order)| {
+            basic_main_order(a, *a_order, b, *b_order)
+        });
+        assert_eq!(draws.map(|(draw, _)| draw.candidate_index), [4, 1, 2, 3, 0]);
     }
 
     #[test]

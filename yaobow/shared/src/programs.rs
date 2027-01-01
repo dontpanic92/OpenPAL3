@@ -39,17 +39,17 @@ pub static PAL4_EFFECT_PROGRAM: ProgramDesc = ProgramDesc {
     },
     #[cfg(not(vulkan))]
     vulkan: VulkanProgramArtifacts::Unsupported,
-    vitagl: VitaGlProgramArtifacts::Unsupported,
-};
-
-#[cfg(all(feature = "renderware", vita))]
-pub(crate) static PAL4_BSP_DIFFUSE_VITA_PROGRAM: ProgramDesc = ProgramDesc {
-    id: "openpal4.bsp_diffuse_vita",
+    #[cfg(vita)]
     vitagl: VitaGlProgramArtifacts::Cg {
-        vert: include_bytes!("../shaders/openpal4/pal4_bsp_diffuse.vita.vert"),
-        frag: include_bytes!("../shaders/openpal4/pal4_bsp_diffuse.vita.frag"),
+        vert: include_bytes!("../shaders/openpal4/pal4_effect.vita.vert"),
+        frag: concat!(
+            include_str!("../shaders/openpal4/fog.vita.cg"),
+            include_str!("../shaders/openpal4/pal4_effect.vita.frag"),
+        )
+        .as_bytes(),
     },
-    ..PAL4_EFFECT_PROGRAM
+    #[cfg(not(vita))]
+    vitagl: VitaGlProgramArtifacts::Unsupported,
 };
 
 #[cfg(all(feature = "pal4", vulkan))]
@@ -114,6 +114,16 @@ pub static PAL4_LIGHTMAP_PROGRAM: ProgramDesc = ProgramDesc {
     },
     #[cfg(not(vulkan))]
     vulkan: VulkanProgramArtifacts::Unsupported,
+    #[cfg(vita)]
+    vitagl: VitaGlProgramArtifacts::Cg {
+        vert: include_bytes!("../shaders/openpal4/pal4_lightmap.vita.vert"),
+        frag: concat!(
+            include_str!("../shaders/openpal4/fog.vita.cg"),
+            include_str!("../shaders/openpal4/pal4_lightmap.vita.frag"),
+        )
+        .as_bytes(),
+    },
+    #[cfg(not(vita))]
     vitagl: VitaGlProgramArtifacts::Unsupported,
 };
 

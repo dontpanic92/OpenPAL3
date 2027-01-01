@@ -1,11 +1,15 @@
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::{Rc, Weak},
+};
 
 use imgui::TextureId;
 
 use crate::rendering::{
     ComponentFactory, MaterialDef, ProgramDesc, ProgramError, ProgramKey, ProgramSpec,
-    ProgramSupport, RenderObjectHandle, RenderingComponent, Texture, TextureDef, VertexBuffer,
-    VideoPlayer,
+    ProgramSupport, RenderObjectHandle, RenderingComponent, SamplerDef, StageZeroAddressing,
+    Texture, TextureDef, VertexBuffer, VideoPlayer,
 };
 
 use super::{
@@ -18,6 +22,7 @@ use super::{
 pub struct VitaGLComponentFactory {
     owner: Rc<VitaGlResourceOwner>,
     shaders: RefCell<HashMap<ProgramKey, (ProgramSpec, Rc<VitaGLShader>)>>,
+    textures: RefCell<HashMap<(String, SamplerDef, bool), Weak<VitaGLTexture>>>,
 }
 
 impl ComponentFactory for VitaGLComponentFactory {
@@ -74,10 +79,23 @@ impl ComponentFactory for VitaGLComponentFactory {
         material_def: &MaterialDef,
         host_dynamic: bool,
     ) -> Result<RenderObjectHandle, Box<dyn std::error::Error>> {
-        let material = Rc::new(VitaGLMaterial::new(
-            material_def,
-            self.create_shader(material_def.program_spec())?,
-        ));
+        let shader = self.create_shader(material_def.program_spec())?;
+        let textures = material_def
+            .textures()
+            .iter()
+            .zip(material_def.samplers())
+            .enumerate()
+            .map(|(unit, (texture, sampler))| {
+                self.material_texture(
+                    texture,
+                    *sampler,
+                    unit == 0
+                        && material_def.stage_zero_addressing() == StageZeroAddressing::Inherited,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+        let material = Rc::new(VitaGLMaterial::new(material_def, shader, textures));
         let vro = Rc::new(
             VitaGLRenderObject::new(
                 self.owner.clone(),
@@ -110,11 +128,31 @@ impl VitaGLComponentFactory {
         Self {
             owner: Rc::new(VitaGlResourceOwner),
             shaders: RefCell::new(HashMap::new()),
+            textures: RefCell::new(HashMap::new()),
         }
     }
 
     pub(super) fn resource_owner(&self) -> &Rc<VitaGlResourceOwner> {
         &self.owner
+    }
+
+    fn material_texture(
+        &self,
+        def: &TextureDef,
+        sampler: SamplerDef,
+        mutable_address: bool,
+    ) -> anyhow::Result<Rc<VitaGLTexture>> {
+        let key = (def.cache_key().to_owned(), sampler, mutable_address);
+        let mut textures = self.textures.borrow_mut();
+        if let Some(texture) = textures.get(&key).and_then(Weak::upgrade) {
+            return Ok(texture);
+        }
+        let texture = Rc::new(def.with_image(|image| {
+            let image = image.unwrap_or(&TEXTURE_MISSING_IMAGE);
+            VitaGLTexture::try_with_sampler(image.width(), image.height(), image, sampler)
+        })?);
+        textures.insert(key, Rc::downgrade(&texture));
+        Ok(texture)
     }
 
     fn create_shader(&self, spec: ProgramSpec) -> Result<Rc<VitaGLShader>, ProgramError> {

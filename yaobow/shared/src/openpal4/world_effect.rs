@@ -85,32 +85,24 @@ struct Definition {
 }
 
 fn material(texture: Arc<TextureDef>) -> Option<MaterialDef> {
-    #[cfg(vita)]
-    {
-        let _ = texture;
-        None
-    }
-    #[cfg(not(vita))]
-    {
-        Some(
-            MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
-                .debug_name("PAL4 H_168")
-                .textures_with_samplers(
-                    vec![texture],
-                    vec![super::effect_particles::EFT_TEXTURE_SAMPLER],
-                )
-                .params(MaterialParams {
-                    alpha_ref: -1.,
-                    fog_exempt: true,
-                    render_last: true,
-                    ..Default::default()
-                })
-                .blend(BlendMode::Additive)
-                .depth(DepthMode::TestOnly)
-                .cull(CullMode::None)
-                .build(),
-        )
-    }
+    Some(
+        MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
+            .debug_name("PAL4 H_168")
+            .textures_with_samplers(
+                vec![texture],
+                vec![super::effect_particles::EFT_TEXTURE_SAMPLER],
+            )
+            .params(MaterialParams {
+                alpha_ref: -1.,
+                fog_exempt: true,
+                render_last: true,
+                ..Default::default()
+            })
+            .blend(BlendMode::Additive)
+            .depth(DepthMode::TestOnly)
+            .cull(CullMode::None)
+            .build(),
+    )
 }
 
 fn strip_shape(node: &Pal4Node) -> Option<(Vec3, Vec3, f32, f32, f32)> {
