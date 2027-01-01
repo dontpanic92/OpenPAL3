@@ -9140,7 +9140,7 @@ advance while `dialog.open` is true. `script_running` can be false between
 Lua coroutine resumes; it does not by itself indicate that the cutscene
 has finished. Check the end-of-cutscene mission prompt and verify that
 the player's position responds to movement afterward. The native SWD5
-title menu, interactive props, and collision parity are outside this opening support.
+title menu, interactive props, and full collision parity are outside this opening support.
 
 The SWD5 retail `TERRAFORM` loader reads a model count after the texture and
 terrain streams (`0x51fc30`). It reads each clump's position, quaternion,
@@ -9149,6 +9149,20 @@ clump (`0x51f010`). Yaobow loads the full list and applies those transforms
 for SWD5; it does not bake an offset for the opening map. This covers the
 ground and scenery authored as map DFFs, not the separate terrain stream
 (`0x54c290`).
+
+The SWD map model loader also checks for a sibling `.uva` dictionary
+(SWD5 `0x529000`). Yaobow follows the linked UV keyframes and their
+authored scale, offset, and timing on the base material channel; the opening
+`Leaf` track uses an intermediate key rather than a straight interpolation
+between its endpoints. Rotated or skewed tracks, secondary UV channels, and
+scripted effects are not covered.
+
+SWD5 map DFFs can contain hidden collision atomics (`#mask` or `#_mask`).
+The last `#mask_only` atomic overrides the other collision candidates in
+the native clump loader (`0x51dbd2`–`0x51dc9f`). Yaobow uses the authored
+mask triangles with the DFF frame hierarchy and map placement for floor
+sampling and player movement. Existing `.msk` files still take precedence.
+Collision from untagged geometry, terrain, and dynamic props is not covered.
 
 SWD5's `.fld` header also gives the count of gameplay-owned records and the
 offset of the following scenery records. The native field loader skips the

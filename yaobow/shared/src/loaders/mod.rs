@@ -21,7 +21,7 @@ pub mod dff;
 pub mod foliage_billboard;
 #[cfg(feature = "pal4")]
 pub mod smp;
-#[cfg(any(feature = "pal4", feature = "pal5-runtime"))]
+#[cfg(any(feature = "pal4", feature = "pal5-runtime", feature = "swd5-runtime"))]
 pub mod uv_anim;
 pub mod video_handle;
 

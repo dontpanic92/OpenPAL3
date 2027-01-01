@@ -37,6 +37,11 @@ pub fn attach_pal4_uv_anim(entity: &ComRc<IEntity>, dict: &UvAnimDict) {
     attach(entity, dict, false, decode_pal4_track);
 }
 
+#[cfg(feature = "swd5-runtime")]
+pub(crate) fn attach_swd_uv_anim(entity: &ComRc<IEntity>, dict: &UvAnimDict) {
+    attach(entity, dict, false, decode_swd_primary_track);
+}
+
 pub fn attach_draw_gated_uv_anim(entity: &ComRc<IEntity>, dict: &UvAnimDict) {
     attach(entity, dict, true, decode_endpoint_track);
 }
@@ -93,6 +98,72 @@ fn decode_endpoint_track(anim: &UvAnim) -> anyhow::Result<MaterialUvAnim> {
             2.0
         },
         interior_keys: Vec::new(),
+    })
+}
+
+#[cfg(feature = "swd5-runtime")]
+fn decode_swd_primary_track(anim: &UvAnim) -> anyhow::Result<MaterialUvAnim> {
+    let records = anim
+        .raw_keyframes
+        .get(32..)
+        .filter(|data| data.len() % 32 == 0 && data.len() / 32 == anim.num_frames as usize)
+        .filter(|_| anim.type_id == 0x1c1 && anim.duration.is_finite() && anim.duration > 0.0)
+        .ok_or_else(|| anyhow::anyhow!("unsupported SWD UV keyframe layout"))?;
+
+    // The initial zero-time keys are in node order; later keys link to their
+    // predecessor by index. Only the base material channel is driven here.
+    let mut node = 0;
+    let mut primary = Vec::new();
+    let mut times = Vec::new();
+    for (i, record) in records.chunks_exact(32).enumerate() {
+        let time = f32::from_le_bytes(record[..4].try_into().unwrap());
+        let on_primary = if time == 0.0 {
+            let channel = anim
+                .raw_keyframes
+                .get(node * 4..node * 4 + 4)
+                .filter(|_| node < 8)
+                .ok_or_else(|| anyhow::anyhow!("too many SWD UV animation nodes"))?;
+            node += 1;
+            u32::from_le_bytes(channel.try_into().unwrap()) == 0
+        } else {
+            let previous = u32::from_le_bytes(record[28..32].try_into().unwrap()) as usize;
+            *primary.get(previous).ok_or_else(|| {
+                anyhow::anyhow!("invalid SWD UV predecessor {previous} at key {i}")
+            })?
+        };
+        primary.push(on_primary);
+        if on_primary {
+            anyhow::ensure!(
+                time.is_finite() && times.last().is_none_or(|(prev, _)| time > *prev),
+                "expected increasing SWD base UV key times"
+            );
+            let param =
+                |offset: usize| f32::from_le_bytes(record[offset..offset + 4].try_into().unwrap());
+            anyhow::ensure!(
+                param(4) == 0.0 && param(16) == 0.0,
+                "rotation and skew are not supported on SWD UV tracks"
+            );
+            let key = UvKey {
+                scale: [param(8), param(12)],
+                offset: [param(20), param(24)],
+            };
+            anyhow::ensure!(
+                key.scale.into_iter().chain(key.offset).all(f32::is_finite),
+                "non-finite SWD UV transform"
+            );
+            times.push((time, key));
+        }
+    }
+    anyhow::ensure!(
+        times.len() >= 2 && times[0].0 == 0.0 && times.last().unwrap().0 == anim.duration,
+        "SWD base UV track must span the animation duration"
+    );
+    let last = times.pop().unwrap().1;
+    let first = times.remove(0).1;
+    Ok(MaterialUvAnim {
+        keys: [first, last],
+        period: anim.duration,
+        interior_keys: times,
     })
 }
 
@@ -236,6 +307,34 @@ fn parse_uv_frame(b: &[u8]) -> UvKey {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "swd5-runtime")]
+    #[test]
+    fn swd_uv_track_follows_base_key_links_past_secondary_keys() {
+        let mut raw = vec![0u8; 32];
+        raw[4] = 1;
+        for (time, y, previous) in [
+            (0.0f32, 0.0f32, u32::MAX),
+            (0.0, 0.75, u32::MAX),
+            (1.0, 0.25, 0),
+            (2.0, 0.75, 1),
+            (2.0, 0.0, 2),
+        ] {
+            for value in [time, 0.0, 1.0, 1.0, 0.0, 0.0, y] {
+                raw.extend(value.to_le_bytes());
+            }
+            raw.extend(previous.to_le_bytes());
+        }
+        let mut anim = synth_anim_from_raw_with_duration(raw, 2.);
+        anim.num_frames = 5;
+        let track = decode_swd_primary_track(&anim).unwrap();
+        assert_eq!(track.sample(1.0).1, [0.0, 0.25]);
+        assert_eq!(track.sample(1.5).1, [0.0, 0.125]);
+        assert_eq!(track.sample(2.0).1, [0.0, 0.0]);
+
+        anim.raw_keyframes[32 + 4 * 32 + 28..][..4].copy_from_slice(&5u32.to_le_bytes());
+        assert!(decode_swd_primary_track(&anim).is_err());
+    }
+
     // The PAL4 water overlays encode a 33.333 s duration; its little-
     // endian f32 bytes happen to spell "VU\x05B". Earlier code mistook
     // that for a magic separator — it is just the duration.
@@ -348,6 +447,7 @@ mod tests {
         assert!(decode_pal4_track(&anim).is_err());
     }
 
+    #[cfg(feature = "pal4")]
     #[test]
     #[ignore = "requires original PAL4 assets; set PAL4_ASSET_ROOT"]
     fn pal4_stock_multikey_tracks_keep_their_end_holds() {

@@ -59,6 +59,46 @@ pub enum MskNodeKind {
 }
 
 impl MskFile {
+    /// Build a collision leaf from already world-space DFF mask triangles.
+    pub fn from_triangles(triangles: impl IntoIterator<Item = [[f32; 3]; 3]>) -> Option<Self> {
+        let mut bbox_min = [f32::INFINITY; 3];
+        let mut bbox_max = [f32::NEG_INFINITY; 3];
+        let mut floor_tris = Vec::new();
+        let mut wall_tris = Vec::new();
+        for tri in triangles {
+            let Some(is_floor) = is_floor_triangle(tri) else {
+                continue;
+            };
+            for vertex in tri {
+                for axis in 0..3 {
+                    bbox_min[axis] = bbox_min[axis].min(vertex[axis]);
+                    bbox_max[axis] = bbox_max[axis].max(vertex[axis]);
+                }
+            }
+            if is_floor {
+                floor_tris.push(tri);
+            } else {
+                wall_tris.push(tri);
+            }
+        }
+        if floor_tris.is_empty() && wall_tris.is_empty() {
+            return None;
+        }
+        Some(Self {
+            flags: 0,
+            epsilon: 0.0,
+            node_count: 1,
+            root: MskNode {
+                bbox_min,
+                bbox_max,
+                kind: MskNodeKind::Leaf {
+                    floor_tris,
+                    wall_tris,
+                },
+            },
+        })
+    }
+
     pub fn read(data: &[u8]) -> anyhow::Result<Self> {
         if data.len() < 10 || &data[0..6] != MSK_MAGIC {
             bail!("invalid .msk header (expected MASK1)");
@@ -406,19 +446,10 @@ fn read_node<R: Read>(r: &mut R) -> anyhow::Result<MskNode> {
                 ) else {
                     continue;
                 };
-                let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-                let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-                let nx = u[1] * v[2] - u[2] * v[1];
-                let ny = u[2] * v[0] - u[0] * v[2];
-                let nz = u[0] * v[1] - u[1] * v[0];
-                let nlen = (nx * nx + ny * ny + nz * nz).sqrt();
-                if nlen < 1e-6 {
-                    continue;
-                }
-                if (ny / nlen).abs() >= FLOOR_MIN_NORMAL_Y {
-                    floor_tris.push([a, b, c]);
-                } else {
-                    wall_tris.push([a, b, c]);
+                match is_floor_triangle([a, b, c]) {
+                    Some(true) => floor_tris.push([a, b, c]),
+                    Some(false) => wall_tris.push([a, b, c]),
+                    None => (),
                 }
             }
 
@@ -445,6 +476,16 @@ fn read_node<R: Read>(r: &mut R) -> anyhow::Result<MskNode> {
         bbox_max,
         kind,
     })
+}
+
+fn is_floor_triangle([a, b, c]: [[f32; 3]; 3]) -> Option<bool> {
+    let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let nx = u[1] * v[2] - u[2] * v[1];
+    let ny = u[2] * v[0] - u[0] * v[2];
+    let nz = u[0] * v[1] - u[1] * v[0];
+    let nlen = (nx * nx + ny * ny + nz * nz).sqrt();
+    (nlen.is_finite() && nlen >= 1e-6).then(|| (ny / nlen).abs() >= FLOOR_MIN_NORMAL_Y)
 }
 
 fn interpolate_tri_y(x: f32, z: f32, tri: &[[f32; 3]; 3]) -> Option<f32> {
@@ -508,6 +549,21 @@ mod tests {
     use miniz_oxide::deflate::compress_to_vec_zlib;
 
     use super::*;
+
+    #[test]
+    fn world_space_mask_blocks_a_wall_and_snaps_movement_to_ground() {
+        let a = [10., -4., 20.];
+        let b = [30., -4., 20.];
+        let c = [30., 0., 40.];
+        let d = [10., 0., 40.];
+        let wall = [[10., -3., 30.], [20., -3., 30.], [10., 6., 30.]];
+        let mesh = MskFile::from_triangles([[a, b, c], [a, c, d], wall]).unwrap();
+        let from = [12., -2.2, 29.];
+        assert!(mesh.resolve_move(from, [0., 2.]).is_none());
+        let other_side = mesh.resolve_move([25., -2.2, 29.], [0., 2.]).unwrap();
+        assert_eq!(other_side[2], 31.);
+        assert!((other_side[1] + 1.8).abs() < 1e-5);
+    }
 
     fn build_single_leaf_msk(
         bmin: [f32; 3],

@@ -13,7 +13,7 @@ use crosscom::ComRc;
 use fileformats::{
     binrw::BinRead,
     c00::C00,
-    rwbs::{clump::Clump, extension::Extension, frame::Frame, read_dff},
+    rwbs::{clump::Clump, extension::Extension, frame::Frame, read_dff, uva::UvAnimDict},
     swd5::{
         atp::{AtpEntry, AtpEntryData4, AtpFile},
         fld::{Fld, FldStaticModel},
@@ -29,7 +29,7 @@ use mini_fs::{MiniFs, StoreExt};
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene},
     components::mesh::skinned_mesh::AnimKeyFrame,
-    math::{Quaternion, Transform, Vec3},
+    math::{Mat44, Quaternion, Transform, Vec3},
     rendering::{ComponentFactory, ResolvedTexture, Sprite, TextureDef, TextureStore},
     scene::{CoreScene, Fog},
     utils::SeekRead,
@@ -42,8 +42,9 @@ use crate::{
         anm::load_anm,
         dff::{
             DffLoaderConfig, DffMaterialDraw, create_entity_from_dff_chunks,
-            create_entity_with_material_draw,
+            create_entity_with_material_draw, frame_transform,
         },
+        uv_anim::attach_swd_uv_anim,
     },
 };
 
@@ -134,14 +135,18 @@ impl AssetLoader {
         Ok(content)
     }
 
-    fn read_swd_dff(&self, path: &str) -> anyhow::Result<Vec<Clump>> {
+    fn read_unfiltered_dff(&self, path: &str) -> anyhow::Result<Vec<Clump>> {
         let mut data = vec![];
         self.vfs
             .open(path)
             .with_context(|| format!("opening DFF {path}"))?
             .read_to_end(&mut data)
             .with_context(|| format!("reading DFF {path}"))?;
-        let mut chunks = read_dff(&data).with_context(|| format!("parsing DFF {path}"))?;
+        read_dff(&data).with_context(|| format!("parsing DFF {path}"))
+    }
+
+    fn read_swd_dff(&self, path: &str) -> anyhow::Result<Vec<Clump>> {
+        let mut chunks = self.read_unfiltered_dff(path)?;
         filter_swd_helper_atomics(&mut chunks);
         Ok(chunks)
     }
@@ -158,25 +163,53 @@ impl AssetLoader {
         ))
     }
 
-    pub fn load_map_scene(&self, map: &Map) -> anyhow::Result<ComRc<IScene>> {
+    pub fn load_map_scene(&self, map: &Map) -> (ComRc<IScene>, Option<MskFile>) {
         let scene = CoreScene::create();
+        let mut collision_triangles = Vec::new();
         for model in &map.models {
             let name = model.model_file.to_string();
             let path = format!("/Map/{name}");
             log::debug!("Loading map model: {path}");
-            let dff = match self.load_swd_dff(&path, name) {
-                Ok(dff) => dff,
+            let mut chunks = match self.read_unfiltered_dff(&path) {
+                Ok(chunks) => chunks,
                 Err(error) => {
                     log::warn!("Failed to load map model {path}: {error:#}");
                     continue;
                 }
             };
-            dff.transform()
-                .borrow_mut()
-                .set_matrix(map_model_transform(model, self.game).matrix().clone());
+            let placement = *map_model_transform(model, self.game).matrix();
+            if self.game == GameType::SWD5 {
+                for chunk in &chunks {
+                    if let Err(error) =
+                        append_dff_masks(chunk, &placement, &mut collision_triangles)
+                    {
+                        log::warn!("Failed to load collision mask from {path}: {error:#}");
+                    }
+                }
+            }
+            filter_swd_helper_atomics(&mut chunks);
+            let dff = create_entity_from_dff_chunks(
+                &self.component_factory,
+                &self.vfs,
+                Path::new(&path),
+                name,
+                true,
+                &DffLoaderConfig::new(&self.texture_resolver),
+                chunks,
+            );
+            dff.transform().borrow_mut().set_matrix(placement);
+            let uva = Path::new(&path).with_extension("uva");
+            match self.vfs.read_to_end(&uva) {
+                Ok(bytes) => match UvAnimDict::read_from_bytes(&bytes) {
+                    Ok(dict) => attach_swd_uv_anim(&dff, &dict),
+                    Err(error) => log::warn!("Failed to parse {}: {error:#}", uva.display()),
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(error) => log::warn!("Failed to read {}: {error:#}", uva.display()),
+            }
             scene.add_entity(dff);
         }
-        Ok(scene)
+        (scene, MskFile::from_triangles(collision_triangles))
     }
 
     fn atp_entry(&self, id: i32) -> Option<&AtpEntry> {
@@ -753,6 +786,10 @@ fn filter_swd_helper_atomics(chunks: &mut [Clump]) {
 }
 
 fn is_swd_non_renderable_frame(frame: &Frame) -> bool {
+    frame_has_swd_tag(frame, is_swd_non_renderable_tag)
+}
+
+fn frame_has_swd_tag(frame: &Frame, matches: impl Fn(&str) -> bool) -> bool {
     for ext in frame.extensions() {
         let Extension::UserDataPlugin(plugin) = ext else {
             continue;
@@ -761,12 +798,85 @@ fn is_swd_non_renderable_frame(frame: &Frame) -> bool {
             let Some(tag) = values.first().and_then(|v| v.get_string()) else {
                 continue;
             };
-            if is_swd_non_renderable_tag(&tag) {
+            if matches(&tag) {
                 return true;
             }
         }
     }
     false
+}
+
+fn append_dff_masks(
+    chunk: &Clump,
+    placement: &Mat44,
+    triangles: &mut Vec<[[f32; 3]; 3]>,
+) -> anyhow::Result<()> {
+    let has_tag = |frame: u32, tag: &str| {
+        chunk
+            .frames
+            .get(frame as usize)
+            .is_some_and(|frame| frame_has_swd_tag(frame, |value| value.contains(tag)))
+    };
+    // The last #mask_only atomic overrides the other collision candidates.
+    let exclusive = chunk
+        .atomics
+        .iter()
+        .rposition(|a| has_tag(a.frame, "#mask_only"));
+    for (i, atomic) in chunk.atomics.iter().enumerate() {
+        let selected = match exclusive {
+            Some(index) => i == index,
+            None => has_tag(atomic.frame, "#mask") || has_tag(atomic.frame, "#_mask"),
+        };
+        if !selected {
+            continue;
+        }
+        let geometry = chunk
+            .geometries
+            .get(atomic.geometry as usize)
+            .context("invalid mask geometry index")?;
+        let vertices = geometry
+            .morph_targets
+            .first()
+            .and_then(|target| target.vertices.as_ref())
+            .context("mask geometry has no vertices")?;
+        let world = mask_world_transform(&chunk.frames, atomic.frame as usize, placement)?;
+        let vertices: Vec<[f32; 3]> = vertices
+            .iter()
+            .map(|v| {
+                std::array::from_fn(|axis| {
+                    let [x, y, z, offset] = world[axis];
+                    x * v.x + y * v.y + z * v.z + offset
+                })
+            })
+            .collect();
+        let start = triangles.len();
+        for tri in &geometry.triangles {
+            let [a, b, c] = tri.index.map(|index| vertices.get(index as usize));
+            let (Some(a), Some(b), Some(c)) = (a, b, c) else {
+                triangles.truncate(start);
+                anyhow::bail!("invalid mask triangle index");
+            };
+            triangles.push([*a, *b, *c]);
+        }
+    }
+    Ok(())
+}
+
+fn mask_world_transform(
+    frames: &[Frame],
+    mut index: usize,
+    placement: &Mat44,
+) -> anyhow::Result<Mat44> {
+    let mut matrix = Mat44::new_identity();
+    for _ in frames {
+        let frame = frames.get(index).context("invalid mask frame index")?;
+        matrix = Mat44::multiplied(&frame_transform(frame), &matrix);
+        if frame.parent < 0 {
+            return Ok(Mat44::multiplied(placement, &matrix));
+        }
+        index = frame.parent as usize;
+    }
+    anyhow::bail!("cyclic mask frame hierarchy")
 }
 
 fn is_swd_non_renderable_tag(tag: &str) -> bool {
@@ -880,6 +990,43 @@ mod tests {
                 assert!((matrix[row][col] - value).abs() < 1e-5);
             }
         }
+    }
+
+    #[cfg(not(target_os = "vita"))]
+    #[test]
+    #[ignore = "requires original SWD5 assets and Vulkan; set SWD5_ASSET_ROOT"]
+    fn stock_swd5_opening_uses_authored_uv_and_collision() {
+        use radiance::{comdef::ISceneExt, rendering::HeadlessSceneRenderer};
+
+        fn leaf_offset(entity: &ComRc<IEntity>) -> Option<f32> {
+            if let Some(component) = entity.get_rendering_component() {
+                for object in component.vulkan_render_objects() {
+                    if object.material().debug_name() == "Leaf" {
+                        return Some(object.material().params().uv_offset[1]);
+                    }
+                }
+            }
+            entity.children().iter().find_map(leaf_offset)
+        }
+
+        let root = std::env::var("SWD5_ASSET_ROOT").unwrap();
+        let renderer = HeadlessSceneRenderer::try_new(320, 240).unwrap();
+        let loader = AssetLoader::new(
+            renderer.factory(),
+            Rc::new(packfs::init_virtual_fs(root, None)),
+            GameType::SWD5,
+        );
+        let scene = super::super::scene::Swd5Scene::load(&loader, 14036).unwrap();
+        let y = scene.ground_y(307.17, 172.09, None).unwrap();
+        assert!((y - 49.9144).abs() < 0.001);
+        assert_eq!(scene.ground_y(1000., 1000., None), None);
+
+        let roots = scene.scene.root_entities();
+        scene.scene.load();
+        scene.scene.update(0.);
+        assert_eq!(roots.iter().find_map(leaf_offset), Some(0.));
+        scene.scene.update(5. / 3.);
+        assert!((roots.iter().find_map(leaf_offset).unwrap() + 0.006).abs() < 0.00001);
     }
 
     #[cfg(not(target_os = "vita"))]

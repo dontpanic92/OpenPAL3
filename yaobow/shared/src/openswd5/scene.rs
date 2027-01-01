@@ -188,9 +188,9 @@ impl Swd5Scene {
         let fld = asset_loader.load_fld(map_id)?;
         let map = asset_loader.load_map(fld.map_file.to_string())?;
         let swdcf = asset_loader.game() == GameType::SWDCF;
-        let scene = asset_loader.load_map_scene(&map)?;
+        let (scene, dff_walkmesh) = asset_loader.load_map_scene(&map);
         asset_loader.add_static_field_models(&scene, &fld);
-        let walkmesh = asset_loader.load_msk(map_id);
+        let walkmesh = asset_loader.load_msk(map_id).or(dff_walkmesh);
         {
             let mut camera = scene.camera_mut();
             if swdcf {
@@ -279,7 +279,7 @@ impl Swd5Scene {
     }
 
     /// Player-driven movement in free-roam mode. Resolves `delta` against the
-    /// scene's `.msk` walkmesh (snapping Y to ground height and sliding along
+    /// scene's walkmesh (snapping Y to ground height and sliding along
     /// boundaries/walls), faces `yaw_deg`, and returns the new world position.
     pub fn move_role_player(&mut self, role_id: i32, delta: Vec3, yaw_deg: f32) -> Option<Vec3> {
         let role = self.roles.get_mut(&role_id)?;
