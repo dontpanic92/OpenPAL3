@@ -383,16 +383,18 @@ impl RenderingEngine for VulkanRenderingEngine {
     }
 
     fn prewarm_material(&mut self, def: &crate::rendering::MaterialDef) -> bool {
-        if self.swapchain.is_none() {
+        let Some(swapchain) = self.swapchain.as_mut() else {
+            return false;
+        };
+        let result = self
+            .component_factory
+            .try_get_or_create_material(def)
+            .and_then(|material| Ok(swapchain.prewarm_material(&material)?));
+        if let Err(error) = result {
+            log::warn!("prewarm Vulkan material '{}': {error}", def.debug_name());
             return false;
         }
-        let material = self.component_factory.get_or_create_material(def);
-        if let Some(swapchain) = self.swapchain.as_mut() {
-            swapchain.prewarm_material(&material);
-            true
-        } else {
-            false
-        }
+        true
     }
 
     fn flush_pipeline_cache(&mut self) {

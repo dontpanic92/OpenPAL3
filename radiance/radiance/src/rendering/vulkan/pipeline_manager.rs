@@ -135,11 +135,15 @@ impl PipelineManager {
     /// normal draw plus its strict-alpha tail pass) so the vendor compiler
     /// runs now, while the GPU queue is quiet, and the compiled pipelines are
     /// stored in the persistent VkPipelineCache.
-    pub(super) fn prewarm_material(&mut self, material: &VulkanMaterial) {
-        let _ = self.pipeline_for_draw(material, false, false, None);
+    pub(super) fn prewarm_material(
+        &mut self,
+        material: &VulkanMaterial,
+    ) -> ash::prelude::VkResult<()> {
+        self.pipeline_for_draw(material, false, false, None)?;
         if self.strict_alpha_coverage(material).is_some() {
-            let _ = self.pipeline_for_draw(material, true, false, None);
+            self.pipeline_for_draw(material, true, false, None)?;
         }
+        Ok(())
     }
 
     pub(super) fn pipeline_for_draw(

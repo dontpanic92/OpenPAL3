@@ -4,8 +4,8 @@ use radiance::{
     math::Vec3,
     radiance::UiManager,
     rendering::{
-        ClipSpaceQuadDraw, FrameOutcome, ProgramDesc, RenderTargetError, RenderingEngine,
-        RenderingEngineOptions, TEXTURED_NO_LIGHT_PROGRAM, VulkanProgramArtifacts,
+        ClipSpaceQuadDraw, FrameOutcome, MaterialDef, ProgramDesc, RenderTargetError,
+        RenderingEngine, RenderingEngineOptions, TEXTURED_NO_LIGHT_PROGRAM, VulkanProgramArtifacts,
         VulkanRenderingEngine,
     },
     scene::{Camera, CoreScene},
@@ -77,6 +77,8 @@ fn preview_recovers_without_a_present_and_after_surface_replacement() {
         },
         ..TEXTURED_NO_LIGHT_PROGRAM
     };
+    assert!(!engine.prewarm_material(&MaterialDef::builder(&INVALID).build()));
+    assert!(engine.prewarm_material(&MaterialDef::builder(&TEXTURED_NO_LIGHT_PROGRAM).build()));
     let visibility = Rc::new(Cell::new(None));
     let probe = |program| {
         ClipSpaceQuadDraw::visibility_probe(
