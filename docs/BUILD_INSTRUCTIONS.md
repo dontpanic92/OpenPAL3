@@ -319,3 +319,21 @@ rustflags = [
 ```
 
 ### 3. 构建引擎库
+
+```bash
+cargo build --release --target aarch64-unknown-linux-ohos \
+  -p yaobow --lib --no-default-features --features pal3,video-bink
+```
+
+（外传使用 `--features pal3a,video-bink`。）产物为
+`target/aarch64-unknown-linux-ohos/release/libyaobow_lib.so`，打包进宿主 HAP 的
+`libs/arm64-v8a/`，由 NAPI 层 `dlopen` 后调用 `yaobow_ohos_start(asset_dir)`。
+
+### 4. 运行期目录约定
+
+*   `PAL3_ASSET_PATH`：解包后的游戏资源目录（宿主在调用 `yaobow_ohos_start` 前设置；
+    存档与配置位于其父目录下的 `yaobow/`）。
+*   `RADIANCE_DATA_DIR`：radiance 引擎的可写数据目录（管线缓存、崩溃转储）；未设置时
+    宿主桥会使用 `PAL3_ASSET_PATH` 的父目录。
+*   存档位于 `<data>/yaobow/OpenPAL3/Save`（外传为 `OpenPAL3A`），
+    `VkPipelineCache` 位于 `<data>/openpal3/pipeline_cache.bin`。
