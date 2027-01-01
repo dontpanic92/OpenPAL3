@@ -35,14 +35,19 @@ syn = { version = "2", features = ["full", "visit"] }
 
 [target.'cfg(not(target_os = "vita"))'.dependencies]
 ash = { version = "0.38", default-features = false, features = ["loaded"] }
-ash-window = "0.13"
-cpal = "0.15"
 imgui-rs-vulkan-renderer = { version = "1.16", features = ["vk-mem"] }
 raw-window-handle = "0.6"
 vk-mem = "0.4"
+
+[target.'cfg(not(any(target_os = "vita", target_env = "ohos")))'.dependencies]
+ash-window = "0.13"
+cpal = "0.15"
 winit = "0.30"
 
-[target.'cfg(not(any(target_os = "ios", target_os = "vita")))'.dependencies]
+[target.'cfg(target_env = "ohos")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(not(any(target_os = "ios", target_os = "vita", target_env = "ohos")))'.dependencies]
 gilrs = "0.10.10"
 
 [target.'cfg(target_os = "vita")'.dependencies]
@@ -50,7 +55,7 @@ imgui-rs-vitagl-renderer = { git = "https://github.com/dontpanic92/imgui-rs-vita
 vitagl-sys = { git = "https://github.com/dontpanic92/vitagl-sys" }
 vitasdk-sys = { git = "https://github.com/dontpanic92/vitasdk-sys", branch = "yaobow"}
 
-[target.'cfg(not(any(target_os = "android", target_os = "ios", target_os = "vita")))'.dependencies]
+[target.'cfg(not(any(target_os = "android", target_os = "ios", target_os = "vita", target_env = "ohos")))'.dependencies]
 arboard = { version = "3.4.0", default-features = false }
 imgui-winit-support = "0.13"
 
