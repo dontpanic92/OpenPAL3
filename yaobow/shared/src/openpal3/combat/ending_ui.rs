@@ -2,8 +2,8 @@ use anyhow::{Result, bail};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use radiance::ui::{
-    ControlKind, UiFrameInput, UiInspectionCollector, UiLayerId, UiNode, UiPaintContext, UiRect,
-    UiSprite, UiSurface, UiTextureId, UiTree, UiTreeId,
+    ControlKind, UiFrameInput, UiInspectionCollector, UiLayerId, UiNode, UiPaintContext,
+    UiPaintScope, UiRect, UiSprite, UiSurface, UiTextureId, UiTree, UiTreeId,
 };
 use radiance_scripting::{comdef::services::ISprite, services::sprite::SpriteUploader};
 
@@ -295,21 +295,21 @@ impl EndingOverlay {
                 None,
                 None,
             );
-            let painter = |surface: &dyn UiSurface, ctx: UiPaintContext| {
+            let painter = |scope: &UiPaintScope<'_>, ctx: UiPaintContext| {
                 let uv = bitmap_uv([sprite.width(), sprite.height()], ctx.logical_size);
-                ctx.painter(surface)
-                    .sprite(UiSprite::new(texture, uv), ctx.local_bounds());
+                scope.sprite(UiSprite::new(texture, uv), scope.local_bounds());
             };
             if let (Some(inspection), Some(layer)) = (inspection.as_deref_mut(), background) {
-                inspection.layer_mut(layer).present_tree(
+                inspection.layer_mut(layer).present_tree_scoped(
                     UiTreeId(0),
                     surface,
                     &self.banner_tree,
                     &frame,
-                    Some(&painter),
+                    &painter,
                 );
             } else {
-                self.banner_tree.paint_frame_with(surface, &frame, &painter);
+                self.banner_tree
+                    .paint_frame_scoped(surface, &frame, &painter);
             }
         }
         Ok(())
@@ -331,22 +331,21 @@ impl EndingOverlay {
                 f32::from(b) / 255.,
                 f32::from(a) / 255.,
             ];
-            let painter = |surface: &dyn UiSurface, ctx: UiPaintContext| {
-                ctx.painter(surface)
-                    .fill_rect(ctx.local_bounds(), color, 0.);
+            let painter = |scope: &UiPaintScope<'_>, _: UiPaintContext| {
+                scope.fill_rect(scope.local_bounds(), color, 0.);
             };
             if let Some(inspection) = inspection {
                 inspection.layer(UiLayerId(2), "Ending foreground", false, |layer| {
-                    layer.present_tree(
+                    layer.present_tree_scoped(
                         UiTreeId(0),
                         surface,
                         &self.fade_tree,
                         &frame,
-                        Some(&painter),
+                        &painter,
                     );
                 });
             } else {
-                self.fade_tree.paint_frame_with(surface, &frame, &painter);
+                self.fade_tree.paint_frame_scoped(surface, &frame, &painter);
             }
         }
         Ok(())

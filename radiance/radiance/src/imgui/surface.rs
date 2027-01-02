@@ -116,6 +116,26 @@ impl<'ui, 'tex> ImguiUiSurface<'ui, 'tex> {
                 .or_else(|| Some(regular_game_font(self.ui))),
         }
     }
+
+    fn with_clip(&self, rect: UiRect, intersect: bool, body: &mut dyn FnMut()) {
+        struct ClipGuard(PositionedDrawLayer);
+        impl Drop for ClipGuard {
+            fn drop(&mut self) {
+                unsafe { sys::ImDrawList_PopClipRect(self.0.raw_draw_list()) };
+            }
+        }
+        let layer = self.draw_layer();
+        unsafe {
+            sys::ImDrawList_PushClipRect(
+                layer.raw_draw_list(),
+                [rect.x, rect.y].into(),
+                [rect.x + rect.width, rect.y + rect.height].into(),
+                intersect,
+            );
+        }
+        let _guard = ClipGuard(layer);
+        body();
+    }
 }
 
 impl UiSurface for ImguiUiSurface<'_, '_> {
@@ -284,23 +304,11 @@ impl UiSurface for ImguiUiSurface<'_, '_> {
     }
 
     fn clip_rect(&self, rect: UiRect, body: &mut dyn FnMut()) {
-        struct ClipGuard(PositionedDrawLayer);
-        impl Drop for ClipGuard {
-            fn drop(&mut self) {
-                unsafe { sys::ImDrawList_PopClipRect(self.0.raw_draw_list()) };
-            }
-        }
-        let layer = self.draw_layer();
-        unsafe {
-            sys::ImDrawList_PushClipRect(
-                layer.raw_draw_list(),
-                [rect.x, rect.y].into(),
-                [rect.x + rect.width, rect.y + rect.height].into(),
-                true,
-            );
-        }
-        let _guard = ClipGuard(layer);
-        body();
+        self.with_clip(rect, true, body);
+    }
+
+    fn clip_rect_replacing(&self, rect: UiRect, body: &mut dyn FnMut()) {
+        self.with_clip(rect, false, body);
     }
 
     fn text_width(&self, size: f32, text: &str) -> f32 {
@@ -465,7 +473,7 @@ mod tests {
     use crate::imgui::additive::{inline_image_command, take_inline_images};
 
     #[test]
-    fn special_blends_capture_the_nested_clip_on_the_inline_commands() {
+    fn special_blends_capture_and_restore_nested_clips_on_inline_commands() {
         struct Resolver;
 
         impl TextureResolver for Resolver {
@@ -483,6 +491,15 @@ mod tests {
         let surface =
             ImguiUiSurface::new(ui, None, Some(&mut resolver), UiDrawLayer::Foreground, 1.);
         let rect = UiRect::new(0., 0., 180., 140.);
+        let draw = |id, blend| {
+            surface.draw_sprite_blended(
+                UiSprite::new(UiTextureId(id), [0., 0., 1., 1.]),
+                rect,
+                [1.; 4],
+                0.5,
+                blend,
+            );
+        };
         surface.clip_rect(UiRect::new(10., 20., 90., 80.), &mut || {
             surface.clip_rect(UiRect::new(40., 0., 80., 60.), &mut || {
                 for (id, blend) in [
@@ -496,14 +513,12 @@ mod tests {
                         },
                     ),
                 ] {
-                    surface.draw_sprite_blended(
-                        UiSprite::new(UiTextureId(id), [0., 0., 1., 1.]),
-                        rect,
-                        [1.; 4],
-                        0.5,
-                        blend,
-                    );
+                    draw(id, blend);
                 }
+                surface.clip_rect_replacing(UiRect::new(5., 3., 160., 120.), &mut || {
+                    draw(-11, UiBlendMode::Additive);
+                });
+                draw(-13, UiBlendMode::Additive);
             });
         });
         let inline = take_inline_images();
@@ -522,6 +537,15 @@ mod tests {
                 (inline[index].texture.id(), clip)
             })
             .collect();
-        assert_eq!(commands, [5, 7, 9].map(|id| (id, [40., 20., 100., 60.])));
+        assert_eq!(
+            commands,
+            [
+                (5, [40., 20., 100., 60.]),
+                (7, [40., 20., 100., 60.]),
+                (9, [40., 20., 100., 60.]),
+                (11, [5., 3., 165., 123.]),
+                (13, [40., 20., 100., 60.]),
+            ]
+        );
     }
 }

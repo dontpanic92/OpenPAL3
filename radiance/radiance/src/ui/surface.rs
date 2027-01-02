@@ -163,6 +163,12 @@ pub trait UiSurface {
     /// Execute `body` with rendering clipped to `rect`.
     fn clip_rect(&self, rect: UiRect, body: &mut dyn FnMut());
 
+    /// Replace the active clip for a draw that intentionally extends beyond its container.
+    /// Backends without replacement support may intersect with the active clip instead.
+    fn clip_rect_replacing(&self, rect: UiRect, body: &mut dyn FnMut()) {
+        self.clip_rect(rect, body);
+    }
+
     /// Single-line width of `text` at `size` logical pixels.
     fn text_width(&self, size: f32, text: &str) -> f32;
 
@@ -364,6 +370,16 @@ impl<'a> UiPaintScope<'a> {
                 body(self);
             }
         });
+    }
+
+    pub fn clip_replacing(&self, local_rect: UiRect, body: impl FnOnce(&UiPaintScope<'a>)) {
+        let mut body = Some(body);
+        self.surface
+            .clip_rect_replacing(self.map_rect(local_rect), &mut || {
+                if let Some(body) = body.take() {
+                    body(self);
+                }
+            });
     }
 }
 

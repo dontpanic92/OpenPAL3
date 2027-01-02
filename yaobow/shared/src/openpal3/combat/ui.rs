@@ -4397,7 +4397,13 @@ impl BattleUi {
                         && (0..content_width as i32).contains(&mouse[0])
                         && (4..list_height).contains(&mouse[1]);
                     if self.skin.is_none() {
-                        draw_skill_row_text(ui, row, game, index, root, scale, executable);
+                        draw_skill_row_text(
+                            row,
+                            game,
+                            index,
+                            executable,
+                            window_row_text(ui, root, scale),
+                        );
                     }
                     if hovered {
                         let mut tooltip = vec![row.description().to_owned()];
@@ -4766,7 +4772,12 @@ impl BattleUi {
                         && (0..content_width as i32).contains(&mouse[0])
                         && (4..list_height).contains(&mouse[1]);
                     if self.skin.is_none() {
-                        draw_item_row_text(ui, row, index, root, scale, executable);
+                        draw_item_row_text(
+                            row,
+                            index,
+                            executable,
+                            window_row_text(ui, root, scale),
+                        );
                     }
                     if hovered {
                         ui.combat_tooltip(&[row.description().to_owned()]);
@@ -5332,7 +5343,7 @@ impl BattleUi {
                         && (0..content_width as i32).contains(&mouse[0])
                         && (4..list_height).contains(&mouse[1]);
                     if self.skin.is_none() {
-                        draw_spell_row_text(ui, row, index, root, scale, enabled);
+                        draw_spell_row_text(row, index, enabled, window_row_text(ui, root, scale));
                     }
                     if hovered && !enabled {
                         let mut tooltip = vec![row.description().to_owned()];
@@ -5384,12 +5395,10 @@ impl BattleUi {
 }
 
 pub(super) fn draw_item_row_text(
-    ui: &ImmediateUi<'_>,
     row: &spell_selection::ItemRow,
     index: usize,
-    root: [f32; 2],
-    scale: f32,
     executable: bool,
+    mut draw: impl FnMut(&str, [f32; 2], [f32; 4]),
 ) {
     let color = if executable {
         [1.; 4]
@@ -5401,24 +5410,16 @@ pub(super) fn draw_item_row_text(
         .iter()
         .zip(spell_selection::item_row_text_positions(index))
     {
-        draw_spell_text(
-            ui,
-            text,
-            [root[0] + position[0] * scale, root[1] + position[1] * scale],
-            scale,
-            color,
-        );
+        draw(text, position, color);
     }
 }
 
 pub(super) fn draw_skill_row_text(
-    ui: &ImmediateUi<'_>,
     row: &spell_selection::SkillRow<'_>,
     game: crate::GameType,
     index: usize,
-    root: [f32; 2],
-    scale: f32,
     executable: bool,
+    mut draw: impl FnMut(&str, [f32; 2], [f32; 4]),
 ) {
     let color = if executable {
         [230. / 255., 224. / 255., 198. / 255., 1.]
@@ -5432,23 +5433,15 @@ pub(super) fn draw_skill_row_text(
                 game, index,
             ))
     {
-        draw_spell_text(
-            ui,
-            text,
-            [root[0] + position[0] * scale, root[1] + position[1] * scale],
-            scale,
-            color,
-        );
+        draw(text, position, color);
     }
 }
 
 pub(super) fn draw_spell_row_text(
-    ui: &ImmediateUi<'_>,
     row: &spell_selection::SpellRow<'_>,
     index: usize,
-    root: [f32; 2],
-    scale: f32,
     enabled: bool,
+    mut draw: impl FnMut(&str, [f32; 2], [f32; 4]),
 ) {
     let color = if enabled {
         [5. / 255., 5. / 255., 0., 1.]
@@ -5460,10 +5453,20 @@ pub(super) fn draw_spell_row_text(
         .iter()
         .zip(spell_selection::row_text_positions(index))
     {
+        draw(text, position, color);
+    }
+}
+
+fn window_row_text<'a>(
+    ui: &'a ImmediateUi<'_>,
+    root: [f32; 2],
+    scale: f32,
+) -> impl FnMut(&str, [f32; 2], [f32; 4]) + 'a {
+    move |text, [x, y], color| {
         draw_spell_text(
             ui,
             text,
-            [root[0] + position[0] * scale, root[1] + position[1] * scale],
+            [root[0] + x * scale, root[1] + y * scale],
             scale,
             color,
         );

@@ -1,6 +1,7 @@
 use radiance::{
     math::{Mat44, Vec3},
     scene::Camera,
+    ui::{UiFont, UiPaintScope},
 };
 
 use super::{
@@ -148,24 +149,20 @@ pub(super) fn bounds(text: &str, position: [i32; 2], scale: f32) -> radiance::ui
 /// Native `TextPool::Render` (`PAL3 0x4df749..0x4df7cf`) draws type-1 combat
 /// labels with `ScaleX = 40 / screen_width`, `ScaleY = 40 / screen_height` in
 /// NDC (`[-1, +1]`), i.e. 20 px at 800×600 scaled with display resolution.
-pub(super) fn draw(ui: &radiance::radiance::UiManager, text: &str, position: [i32; 2], scale: f32) {
+pub(super) fn draw(scope: &UiPaintScope<'_>, text: &str, scale: f32) {
     let font_size = (20. * scale).max(1.);
-    ui.with_game_font(radiance::ui::UiGameFontSize::LARGE, || {
-        let mut x = position[0] as f32;
-        for ch in text.chars() {
-            let mut buffer = [0; 4];
-            let glyph = ch.encode_utf8(&mut buffer);
-            ui.draw_layer_text(
-                radiance::ui::UiDrawLayer::Background,
-                [x, position[1] as f32 - font_size],
-                font_size,
-                0.,
-                [1.; 4],
-                glyph,
-            );
-            x += glyph_advance(ch, scale);
-        }
-    });
+    let mut x = 0.;
+    for ch in text.chars() {
+        let mut buffer = [0; 4];
+        scope.text(
+            UiFont::GameLarge,
+            [x, 0.],
+            Some(font_size),
+            [1.; 4],
+            ch.encode_utf8(&mut buffer),
+        );
+        x += glyph_advance(ch, scale);
+    }
 }
 
 #[cfg(test)]

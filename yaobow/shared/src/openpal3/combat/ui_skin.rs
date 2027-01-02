@@ -16,9 +16,9 @@ use crate::{
 use radiance::{
     radiance::UiManager,
     ui::{
-        ControlKind, ImmediateUi, ImmediateWindowOptions, UiDrawLayer, UiGameFontSize,
-        UiInspectionCollector, UiLayerId, UiMouseButton, UiNode, UiPaintContext, UiRect, UiSurface,
-        UiTextureId, UiTree, UiTreeFrame, UiTreeId,
+        ControlKind, ImmediateUi, ImmediateWindowOptions, UiDrawLayer, UiFont,
+        UiInspectionCollector, UiLayerId, UiMouseButton, UiNode, UiPaintContext, UiPaintScope,
+        UiRect, UiSprite, UiSurface, UiTextureId, UiTree, UiTreeFrame, UiTreeId,
     },
 };
 
@@ -34,42 +34,10 @@ use super::{
     ui::CombatUiRead,
 };
 
-#[derive(Default)]
-struct CombatPaintSurface;
-
-impl UiSurface for CombatPaintSurface {
-    fn dpi_scale(&self) -> f32 {
-        1.
-    }
-
-    fn delta_time(&self) -> f32 {
-        0.
-    }
-
-    fn draw_sprite(&self, _: radiance::ui::UiSprite, _: UiRect) {}
-
-    fn draw_texture(&self, _: i32, _: UiRect) {}
-
-    fn clip_rect(&self, _: UiRect, body: &mut dyn FnMut()) {
-        body();
-    }
-
-    fn text_width(&self, _: f32, _: &str) -> f32 {
-        0.
-    }
-
-    fn text_height(&self, _: f32, _: f32, _: &str) -> f32 {
-        0.
-    }
-
-    fn draw_text(&self, _: f32, _: f32, _: f32, _: f32, _: [f32; 4], _: &str) {}
-}
-
 const SPELL_BANNER_LABELS: [&str; 2] = ["Party spell banner", "Enemy spell banner"];
 
 pub(super) struct SpellBannerView {
     tree: UiTree,
-    surface: CombatPaintSurface,
     captions: [Option<BannerCaption>; 2],
     next_binding: u64,
 }
@@ -89,7 +57,6 @@ impl SpellBannerView {
                     })
                     .collect(),
             ),
-            surface: CombatPaintSurface,
             captions: [None, None],
             next_binding: 0,
         }
@@ -143,7 +110,6 @@ enum PartyHudPart {
 
 pub(super) struct PartyHudView {
     tree: UiTree,
-    surface: CombatPaintSurface,
     parts: Vec<(usize, PartyHudPart)>,
 }
 
@@ -212,7 +178,6 @@ impl PartyHudView {
         }
         Self {
             tree: UiTree::from_roots(roots),
-            surface: CombatPaintSurface,
             parts,
         }
     }
@@ -249,7 +214,6 @@ impl PartyHudView {
 
 pub(super) struct SceneLabelView {
     tree: UiTree,
-    surface: CombatPaintSurface,
 }
 
 impl SceneLabelView {
@@ -267,7 +231,6 @@ impl SceneLabelView {
                     })
                     .collect(),
             ),
-            surface: CombatPaintSurface,
         }
     }
 
@@ -306,14 +269,12 @@ pub(super) const WORLD_HUD_LAYER_NAME: &str = "World HUD";
 
 pub(super) struct FloatingFeedbackView {
     trees: HashMap<usize, UiTree>,
-    surface: CombatPaintSurface,
 }
 
 impl FloatingFeedbackView {
     pub(super) fn new() -> Self {
         Self {
             trees: HashMap::new(),
-            surface: CombatPaintSurface,
         }
     }
 
@@ -329,7 +290,7 @@ impl FloatingFeedbackView {
             return;
         }
         let font_size = (24. * scale).max(1.);
-        ui.with_game_font(UiGameFontSize::LARGE, || {
+        ui.with_surface(UiDrawLayer::Background, |surface| {
             for draw in draws {
                 if draw.color >> 24 == 0 || draw.text.is_empty() {
                     continue;
@@ -350,16 +311,19 @@ impl FloatingFeedbackView {
                     node.set_binding_key(binding);
                     node.name = format!("Floating feedback: {}", draw.text);
                 }
-                let size = ui.calc_text_size_at(&draw.text, font_size);
+                let size = surface.measure_text_with_font(
+                    UiFont::GameLarge,
+                    Some(font_size),
+                    0.,
+                    &draw.text,
+                );
                 node.rect = UiRect::new(0., 0., size[0], size[1]);
                 let frame = tree.artwork_frame([x, y], 1., None, None);
-                let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
-                    let rect = ctx.bounds;
-                    ui.draw_layer_text(
-                        UiDrawLayer::Background,
-                        [rect.x, rect.y],
-                        font_size,
-                        0.,
+                let painter = |scope: &UiPaintScope<'_>, _: UiPaintContext| {
+                    scope.text(
+                        UiFont::GameLarge,
+                        [0.; 2],
+                        Some(font_size),
                         rgba_f32(draw.color),
                         &draw.text,
                     );
@@ -369,15 +333,11 @@ impl FloatingFeedbackView {
                         inspection.ensure_layer(WORLD_HUD_LAYER, WORLD_HUD_LAYER_NAME, false);
                     // Speech uses tree 0; actor labels use trees 1 through ACTOR_SLOTS.
                     let id = UiTreeId((1 + ACTOR_SLOTS + draw.group.slot) as u64);
-                    inspection.layer_mut(layer).present_tree(
-                        id,
-                        &self.surface,
-                        tree,
-                        &frame,
-                        Some(&painter),
-                    );
+                    inspection
+                        .layer_mut(layer)
+                        .present_tree_scoped(id, surface, tree, &frame, &painter);
                 } else {
-                    tree.paint_frame_with(&self.surface, &frame, &painter);
+                    tree.paint_frame_scoped(surface, &frame, &painter);
                 }
             }
         });
@@ -396,7 +356,6 @@ pub(super) const DIALOG_BUBBLE_DURATION: f32 = 2.0;
 
 pub(super) struct SpeechBubbleView {
     tree: UiTree,
-    surface: CombatPaintSurface,
     message_id: u64,
 }
 
@@ -411,7 +370,6 @@ impl SpeechBubbleView {
         node.custom_paint = true;
         Self {
             tree: UiTree::from_node(node),
-            surface: CombatPaintSurface,
             message_id: 0,
         }
     }
@@ -439,7 +397,6 @@ struct TimelineArtwork {
 
 pub(super) struct TimelineTrack {
     tree: UiTree,
-    surface: CombatPaintSurface,
 }
 
 impl TimelineTrack {
@@ -464,7 +421,6 @@ impl TimelineTrack {
         });
         Self {
             tree: UiTree::from_roots(std::iter::once(background).chain(markers).collect()),
-            surface: CombatPaintSurface,
         }
     }
 
@@ -525,7 +481,6 @@ pub(super) enum FiveWheelAction {
 pub(super) struct FiveSpiritHud {
     wheel: UiTree,
     badge: UiTree,
-    surface: CombatPaintSurface,
 }
 
 struct FiveWheelFrame {
@@ -576,7 +531,6 @@ impl FiveSpiritHud {
                 FIVE_LINEUP_BADGE_RECT,
                 ControlKind::Static,
             )]),
-            surface: CombatPaintSurface,
         }
     }
 
@@ -626,20 +580,20 @@ impl FiveSpiritHud {
     }
 
     fn present(
-        &self,
+        surface: &dyn UiSurface,
         id: UiTreeId,
         tree: &UiTree,
         frame: &UiTreeFrame,
-        painter: &radiance::ui::UiPainter<'_>,
+        painter: &radiance::ui::UiScopedPainter<'_>,
         inspection: Option<&mut UiInspectionCollector>,
     ) {
         if let Some(inspection) = inspection {
             let layer = inspection.ensure_layer(UiLayerId(4), "Five-Spirit HUD", false);
             inspection
                 .layer_mut(layer)
-                .present_tree(id, &self.surface, tree, frame, Some(painter));
+                .present_tree_scoped(id, surface, tree, frame, painter);
         } else {
-            tree.paint_frame_with(&self.surface, frame, painter);
+            tree.paint_frame_scoped(surface, frame, painter);
         }
     }
 }
@@ -651,6 +605,70 @@ fn combat_canvas_rect(rect: UiRect, origin: [f32; 2], scale: f32) -> [f32; 4] {
         origin[0] + (rect.x + rect.width) * scale,
         origin[1] + (rect.y + rect.height) * scale,
     ]
+}
+
+fn paint_node_sprite(scope: &UiPaintScope<'_>, sprite: &ISprite, tint: u32) {
+    let rect = scope.local_bounds();
+    paint_sprite(scope, sprite, rect, [rect.width, rect.height], tint);
+}
+
+fn paint_sprite(
+    scope: &UiPaintScope<'_>,
+    sprite: &ISprite,
+    rect: UiRect,
+    size: [f32; 2],
+    tint: u32,
+) {
+    let uv = bitmap_uv([sprite.width(), sprite.height()], size);
+    paint_sprite_uv(scope, sprite, rect, uv, tint);
+}
+
+fn paint_sprite_uv(
+    scope: &UiPaintScope<'_>,
+    sprite: &ISprite,
+    rect: UiRect,
+    uv: [f32; 4],
+    tint: u32,
+) {
+    scope.sprite_tinted(
+        UiSprite::new(UiTextureId(sprite.com_id()), uv),
+        rect,
+        rgba_f32(tint),
+    );
+}
+
+fn scoped_row_text<'a>(
+    scope: &'a UiPaintScope<'_>,
+    bounds: UiRect,
+) -> impl FnMut(&str, [f32; 2], [f32; 4]) + 'a {
+    move |text, [x, y], color| {
+        scope.text(
+            UiFont::Current,
+            [x - bounds.x, y - bounds.y],
+            Some(16.),
+            color,
+            text,
+        );
+    }
+}
+
+fn present_window_tree(
+    ui: &ImmediateUi,
+    tree: &UiTree,
+    frame: &UiTreeFrame,
+    layer: (u64, &str, bool),
+    inspection: Option<&mut UiInspectionCollector>,
+    painter: &radiance::ui::UiScopedPainter<'_>,
+) {
+    ui.with_window_surface(|surface| {
+        if let Some(inspection) = inspection {
+            inspection.layer(UiLayerId(layer.0), layer.1, layer.2, |layer| {
+                layer.present_tree_scoped(UiTreeId(1), surface, tree, frame, painter);
+            });
+        } else {
+            tree.paint_frame_scoped(surface, frame, painter);
+        }
+    });
 }
 
 /// Native PAL3A `0x5ec31c..0x5ec320`: `ImbibeNimbus0..4.tga` orb size (`32 x 32`).
@@ -738,7 +756,6 @@ impl ImbibeFlight {
 pub(super) struct ImbibeOverlay {
     flights: Vec<ImbibeFlight>,
     next_id: u64,
-    surface: CombatPaintSurface,
 }
 
 impl ImbibeOverlay {
@@ -746,7 +763,6 @@ impl ImbibeOverlay {
         Self {
             flights: Vec::new(),
             next_id: 1,
-            surface: CombatPaintSurface,
         }
     }
 
@@ -794,7 +810,6 @@ const LIST_SCROLL_PARTS: [&str; 3] = ["Scroll up", "Scroll down", "Scroll thumb"
 
 pub(super) struct CombatListPanel {
     tree: UiTree,
-    surface: CombatPaintSurface,
     list: [f32; 4],
     row_start: usize,
 }
@@ -914,7 +929,6 @@ impl CombatListPanel {
                     .chain(scrollbar)
                     .collect(),
             ),
-            surface: CombatPaintSurface,
             list,
             row_start,
         }
@@ -1117,7 +1131,6 @@ const AI_OK: u32 = AI_TOGGLE_START + AI_TOGGLE_RECTS.len() as u32;
 
 pub(super) struct AiSelector {
     tree: UiTree,
-    surface: CombatPaintSurface,
 }
 
 impl AiSelector {
@@ -1173,7 +1186,6 @@ impl AiSelector {
         ));
         Self {
             tree: UiTree::from_roots(roots),
-            surface: CombatPaintSurface,
         }
     }
 
@@ -1277,7 +1289,6 @@ pub(super) struct LineupMember {
 
 pub(super) struct LineupSelector {
     tree: UiTree,
-    surface: CombatPaintSurface,
 }
 
 impl LineupSelector {
@@ -1316,7 +1327,6 @@ impl LineupSelector {
         }
         Self {
             tree: UiTree::from_roots(roots),
-            surface: CombatPaintSurface,
         }
     }
 
@@ -1495,7 +1505,6 @@ const PROTECT_OK: u32 = 1;
 
 pub(super) struct ProtectSelector {
     tree: UiTree,
-    surface: CombatPaintSurface,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1550,7 +1559,6 @@ impl ProtectSelector {
         ));
         Self {
             tree: UiTree::from_roots(roots),
-            surface: CombatPaintSurface,
         }
     }
 
@@ -1635,7 +1643,6 @@ pub(super) struct CommandButtons {
 
 struct CommandWheel {
     tree: UiTree,
-    surface: CombatPaintSurface,
 }
 
 struct PreparedCommandWheel<'a> {
@@ -1688,7 +1695,6 @@ impl CommandWheel {
             .collect();
         Self {
             tree: UiTree::from_roots(roots),
-            surface: CombatPaintSurface,
         }
     }
 
@@ -1756,33 +1762,22 @@ impl PreparedCommandWheel<'_> {
         ui: &ImmediateUi,
         inspection: Option<&mut UiInspectionCollector>,
     ) {
-        let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
-            let bounds = ctx.bounds;
-            let rect = [
-                bounds.x,
-                bounds.y,
-                bounds.x + bounds.width,
-                bounds.y + bounds.height,
-            ];
+        let [width, height] = ui.combat_display_size();
+        let painter = |scope: &UiPaintScope<'_>, ctx: UiPaintContext| {
             if ctx.id == COMMAND_BACKGROUND {
-                skin.image(ui, &skin.background, rect, [256., 256.], u32::MAX);
+                paint_node_sprite(scope, &skin.background, u32::MAX);
             } else if ctx.id == MAGIC_SWORD_COMMAND {
                 if let Some(sprites) = &skin.magic_sword {
-                    let local = self.wheel.bounds(ctx.id);
                     let sprite = &sprites[self.sword_state.min(2)];
-                    let uv = bitmap_uv(
-                        [sprite.width(), sprite.height()],
-                        [local.width, local.height],
-                    );
-                    ui.with_clip_rect([0., 0.], ui.combat_display_size(), false, || {
-                        ui.with_window_surface(|surface| {
-                            skin.image_on(surface, sprite, rect, uv, u32::MAX)
-                        });
+                    let [sx, sy] = scope.scale();
+                    let bounds = scope.bounds();
+                    let clip = UiRect::new(-bounds.x / sx, -bounds.y / sy, width / sx, height / sy);
+                    scope.clip_replacing(clip, |scope| {
+                        paint_node_sprite(scope, sprite, u32::MAX);
                     });
                 }
             } else {
                 let index = ctx.id as usize;
-                let local = self.wheel.bounds(ctx.id);
                 for state in [
                     Some(self.states[index]),
                     (!self.enabled[index]).then_some(3),
@@ -1790,24 +1785,18 @@ impl PreparedCommandWheel<'_> {
                 .into_iter()
                 .flatten()
                 {
-                    skin.image(
-                        ui,
-                        &skin.buttons[index][state],
-                        rect,
-                        [local.width, local.height],
-                        u32::MAX,
-                    );
+                    paint_node_sprite(scope, &skin.buttons[index][state], u32::MAX);
                 }
             }
         };
-        let CommandWheel { tree, surface } = self.wheel;
-        if let Some(inspection) = inspection {
-            inspection.layer(UiLayerId(1), "Battle commands", false, |layer| {
-                layer.present_tree(UiTreeId(1), surface, tree, &self.frame, Some(&painter));
-            });
-        } else {
-            tree.paint_frame_with(surface, &self.frame, &painter);
-        }
+        present_window_tree(
+            ui,
+            &self.wheel.tree,
+            &self.frame,
+            (1, "Battle commands", false),
+            inspection,
+            &painter,
+        );
     }
 }
 
@@ -2424,44 +2413,40 @@ impl BattleUiSkin {
                 ..Default::default()
             },
             |imm| {
-                let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+                let painter = |scope: &UiPaintScope<'_>, ctx: UiPaintContext| {
                     let side = ctx.id as usize;
-                    self.image(
-                        imm,
-                        &self.spell_names[side],
-                        combat_canvas_rect(ctx.logical_bounds, origin, scale),
-                        ctx.logical_size,
-                        u32::MAX,
-                    );
+                    paint_node_sprite(scope, &self.spell_names[side], u32::MAX);
                     let Some(text) = names[side] else {
                         return;
                     };
-                    for (glyph, position) in spell_name::glyphs_for_game(self.game, text) {
-                        super::ui::draw_spell_text(
-                            imm,
-                            glyph.encode_utf8(&mut [0; 4]),
+                    for (glyph, [x, y]) in spell_name::glyphs_for_game(self.game, text) {
+                        scope.text(
+                            UiFont::Current,
                             [
-                                origin[0] + position[0] as f32 * scale,
-                                origin[1] + position[1] as f32 * scale,
+                                x as f32 - ctx.logical_bounds.x,
+                                y as f32 - ctx.logical_bounds.y,
                             ],
-                            scale * 1.25,
+                            Some(20.),
                             [1.; 4],
+                            glyph.encode_utf8(&mut [0; 4]),
                         );
                     }
                 };
-                if let Some(inspection) = inspection {
-                    inspection.layer(UiLayerId(6), "Spell name banners", false, |layer| {
-                        layer.present_tree(
-                            UiTreeId(1),
-                            &view.surface,
-                            &view.tree,
-                            &frame,
-                            Some(&painter),
-                        );
-                    });
-                } else {
-                    view.tree.paint_frame_with(&view.surface, &frame, &painter);
-                }
+                imm.with_window_surface(|surface| {
+                    if let Some(inspection) = inspection {
+                        inspection.layer(UiLayerId(6), "Spell name banners", false, |layer| {
+                            layer.present_tree_scoped(
+                                UiTreeId(1),
+                                surface,
+                                &view.tree,
+                                &frame,
+                                &painter,
+                            );
+                        });
+                    } else {
+                        view.tree.paint_frame_scoped(surface, &frame, &painter);
+                    }
+                });
             },
         );
     }
@@ -2498,27 +2483,20 @@ impl BattleUiSkin {
                     [sprite.width(), sprite.height()],
                     [IMBIBE_ORB_SIZE, IMBIBE_ORB_SIZE],
                 );
-                let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
-                    self.image_on(
-                        foreground,
-                        sprite,
-                        combat_canvas_rect(ctx.logical_bounds, origin, scale),
-                        uv,
-                        u32::MAX,
-                    );
+                let sprite = UiSprite::new(UiTextureId(sprite.com_id()), uv);
+                let painter = |scope: &UiPaintScope<'_>, _: UiPaintContext| {
+                    scope.sprite(sprite, scope.local_bounds());
                 };
                 if let Some(layer) = layer.as_deref_mut() {
-                    layer.present_tree(
+                    layer.present_tree_scoped(
                         flight.id,
-                        &overlay.surface,
+                        foreground,
                         &flight.tree,
                         &frame,
-                        Some(&painter),
+                        &painter,
                     );
                 } else {
-                    flight
-                        .tree
-                        .paint_frame_with(&overlay.surface, &frame, &painter);
+                    flight.tree.paint_frame_scoped(foreground, &frame, &painter);
                 }
             }
         });
@@ -2576,7 +2554,7 @@ impl BattleUiSkin {
                 if clicked {
                     action = frame.hovered_action;
                 }
-                let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+                let painter = |scope: &UiPaintScope<'_>, ctx: UiPaintContext| {
                     let sprite = match ctx.id {
                         0 => &wheel.panel,
                         6 if ctx.enabled => &wheel.transform_enabled[frame.states[5]],
@@ -2591,15 +2569,18 @@ impl BattleUiSkin {
                             }
                         }
                     };
-                    self.image(
-                        imm,
-                        sprite,
-                        combat_canvas_rect(ctx.logical_bounds, origin, scale),
-                        ctx.logical_size,
-                        u32::MAX,
-                    );
+                    paint_node_sprite(scope, sprite, u32::MAX);
                 };
-                view.present(UiTreeId(1), &view.wheel, &frame.tree, &painter, inspection);
+                imm.with_window_surface(|surface| {
+                    FiveSpiritHud::present(
+                        surface,
+                        UiTreeId(1),
+                        &view.wheel,
+                        &frame.tree,
+                        &painter,
+                        inspection,
+                    );
+                });
             },
         );
         action
@@ -2649,16 +2630,19 @@ impl BattleUiSkin {
                     .root_mut()
                     .set_binding_key(Some((u64::from(owner) << 8) | u64::from(element)));
                 let frame = view.badge.artwork_frame(origin, scale, None, None);
-                let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
-                    self.image(
-                        imm,
-                        sprite,
-                        combat_canvas_rect(ctx.logical_bounds, origin, scale),
-                        ctx.logical_size,
-                        u32::MAX,
-                    );
+                let painter = |scope: &UiPaintScope<'_>, _: UiPaintContext| {
+                    paint_node_sprite(scope, sprite, u32::MAX);
                 };
-                view.present(UiTreeId(2), &view.badge, &frame, &painter, inspection);
+                imm.with_window_surface(|surface| {
+                    FiveSpiritHud::present(
+                        surface,
+                        UiTreeId(2),
+                        &view.badge,
+                        &frame,
+                        &painter,
+                        inspection,
+                    );
+                });
             },
         );
     }
@@ -2682,19 +2666,16 @@ impl BattleUiSkin {
             ui,
             panel,
             &frame,
-            scale,
             "Battle spells",
             16.,
             content.scroll,
             inspection,
-            |index, enabled| {
+            |scope, ctx, index| {
                 super::ui::draw_spell_row_text(
-                    ui,
                     &content.visible[index],
                     index,
-                    origin,
-                    scale,
-                    enabled,
+                    ctx.enabled,
+                    scoped_row_text(scope, ctx.logical_bounds),
                 )
             },
             |ctx| {
@@ -2719,15 +2700,13 @@ impl BattleUiSkin {
         ui: &ImmediateUi,
         panel: &CombatListPanel,
         frame: &UiTreeFrame,
-        scale: f32,
         name: &str,
         row_clip_inset: f32,
         scroll: &[(usize, [i32; 4])],
         inspection: Option<&mut UiInspectionCollector>,
-        draw_row: impl Fn(usize, bool),
+        draw_row: impl Fn(&UiPaintScope<'_>, UiPaintContext, usize),
         sprite_for_header: impl Fn(UiPaintContext) -> &'a ComRc<ISprite>,
     ) {
-        let origin = ui.window_pos();
         let list = panel.list;
         let [left, top, right, bottom] = list;
         let rows = &panel.tree.roots()[panel.row_start..panel.scroll_start()];
@@ -2738,23 +2717,24 @@ impl BattleUiSkin {
         });
         let row_start = panel.row_start as u32;
         let scroll_start = panel.scroll_start() as u32;
-        let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+        let painter = |scope: &UiPaintScope<'_>, ctx: UiPaintContext| {
             if (row_start..scroll_start).contains(&ctx.id) {
                 let index = (ctx.id - row_start) as usize;
-                ui.with_clip_rect(
-                    [origin[0] + left * scale, origin[1] + top * scale],
-                    [
-                        origin[0] + (right - row_clip_inset) * scale,
-                        origin[1] + bottom * scale,
-                    ],
-                    false,
-                    || draw_row(index, ctx.enabled),
+                let bounds = ctx.logical_bounds;
+                scope.clip_replacing(
+                    UiRect::new(
+                        left - bounds.x,
+                        top - bounds.y,
+                        right - row_clip_inset - left,
+                        bottom - top,
+                    ),
+                    |scope| draw_row(scope, ctx, index),
                 );
                 // Native SelPic sits above every row's glyphs but below the scrollbar child.
                 if last_row == Some(index)
                     && let Some(row) = selected_row
                 {
-                    self.list_selection(ui, scale, list, row);
+                    self.list_selection(scope, bounds, list, row);
                 }
                 return;
             }
@@ -2764,38 +2744,30 @@ impl BattleUiSkin {
             } else {
                 sprite_for_header(ctx)
             };
-            let rect = ctx.bounds;
-            self.image(
-                ui,
-                sprite,
-                [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
-                ctx.logical_size,
-                u32::MAX,
-            );
+            paint_node_sprite(scope, sprite, u32::MAX);
         };
-        let CombatListPanel { tree, surface, .. } = panel;
-        if let Some(inspection) = inspection {
-            inspection.layer(UiLayerId(1), name, true, |layer| {
-                layer.present_tree(UiTreeId(1), surface, tree, frame, Some(&painter));
-            });
-        } else {
-            tree.paint_frame_with(surface, frame, &painter);
-        }
+        present_window_tree(
+            ui,
+            &panel.tree,
+            frame,
+            (1, name, true),
+            inspection,
+            &painter,
+        );
     }
 
-    fn list_selection(&self, ui: &ImmediateUi, scale: f32, list: [f32; 4], row: usize) {
+    fn list_selection(&self, scope: &UiPaintScope<'_>, bounds: UiRect, list: [f32; 4], row: usize) {
         // Retail draws SelPic over the glyphs, immediately before the scrollbar child.
-        let origin = ui.window_pos();
         let rect = super::spell_selection::selection_rect_for_list(list, row);
-        self.image_uv(
-            ui,
+        paint_sprite_uv(
+            scope,
             &self.spells.selection,
-            [
-                origin[0] + (list[0] + rect[0]) * scale,
-                origin[1] + (list[1] + rect[1]) * scale,
-                origin[0] + (list[0] + rect[2]) * scale,
-                origin[1] + (list[1] + rect[3]) * scale,
-            ],
+            UiRect::new(
+                list[0] + rect[0] - bounds.x,
+                list[1] + rect[1] - bounds.y,
+                rect[2] - rect[0],
+                rect[3] - rect[1],
+            ),
             [
                 0.,
                 1. - (rect[3] - rect[1] - 0.5) / self.spells.selection.height() as f32,
@@ -2833,20 +2805,17 @@ impl BattleUiSkin {
             ui,
             panel,
             &frame,
-            scale,
             "Battle skills",
             0.,
             scroll,
             inspection,
-            |index, enabled| {
+            |scope, ctx, index| {
                 super::ui::draw_skill_row_text(
-                    ui,
                     &rows[index],
                     self.game,
                     index,
-                    origin,
-                    scale,
-                    enabled,
+                    ctx.enabled,
+                    scoped_row_text(scope, ctx.logical_bounds),
                 )
             },
             |_| &self.spells.skill_panel,
@@ -2882,13 +2851,17 @@ impl BattleUiSkin {
             ui,
             panel,
             &frame,
-            scale,
             "Battle items",
             0.,
             scroll,
             inspection,
-            |index, enabled| {
-                super::ui::draw_item_row_text(ui, &rows[index], index, origin, scale, enabled)
+            |scope, ctx, index| {
+                super::ui::draw_item_row_text(
+                    &rows[index],
+                    index,
+                    ctx.enabled,
+                    scoped_row_text(scope, ctx.logical_bounds),
+                )
             },
             |ctx| {
                 if ctx.id == LIST_PANEL {
@@ -2964,42 +2937,29 @@ impl BattleUiSkin {
                         Some((marker.slot, marker.rect))
                     }),
                 );
-                let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+                let painter = |scope: &UiPaintScope<'_>, ctx: UiPaintContext| {
                     let (sprite, tint) = if ctx.id == 0 {
                         (&self.timeline.background, u32::MAX)
                     } else {
                         artwork[ctx.id as usize - 1].expect("visible timeline marker has artwork")
                     };
-                    // Project both corners from the track origin to preserve native rounding.
-                    let rect = ctx.logical_bounds;
-                    self.image(
-                        imm,
-                        sprite,
-                        [
-                            origin[0] + rect.x * scale,
-                            origin[1] + rect.y * scale,
-                            origin[0] + (rect.x + rect.width) * scale,
-                            origin[1] + (rect.y + rect.height) * scale,
-                        ],
-                        ctx.logical_size,
-                        rgba_color(tint),
-                    );
+                    paint_node_sprite(scope, sprite, rgba_color(tint));
                 };
-                if let Some(inspection) = inspection {
-                    inspection.layer(UiLayerId(1), "Battle timeline", true, |layer| {
-                        layer.present_tree(
-                            UiTreeId(1),
-                            &track.surface,
-                            &track.tree,
-                            &frame,
-                            Some(&painter),
-                        );
-                    });
-                } else {
-                    track
-                        .tree
-                        .paint_frame_with(&track.surface, &frame, &painter);
-                }
+                imm.with_window_surface(|surface| {
+                    if let Some(inspection) = inspection {
+                        inspection.layer(UiLayerId(1), "Battle timeline", true, |layer| {
+                            layer.present_tree_scoped(
+                                UiTreeId(1),
+                                surface,
+                                &track.tree,
+                                &frame,
+                                &painter,
+                            );
+                        });
+                    } else {
+                        track.tree.paint_frame_scoped(surface, &frame, &painter);
+                    }
+                });
             },
         );
     }
@@ -3029,45 +2989,37 @@ impl BattleUiSkin {
             | (u32::from(DIALOG_BUBBLE_COLOR_RGB[0]) << 16)
             | (u32::from(DIALOG_BUBBLE_COLOR_RGB[1]) << 8)
             | u32::from(DIALOG_BUBBLE_COLOR_RGB[2]);
-        let uv = bitmap_uv(
-            [self.dialog_bubble.width(), self.dialog_bubble.height()],
-            DIALOG_BUBBLE_SIZE,
+        let sprite = UiSprite::new(
+            UiTextureId(self.dialog_bubble.com_id()),
+            bitmap_uv(
+                [self.dialog_bubble.width(), self.dialog_bubble.height()],
+                DIALOG_BUBBLE_SIZE,
+            ),
         );
+        let color = rgba_f32(tint_argb);
         ui.with_surface(UiDrawLayer::Background, |background| {
-            let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
-                let rect = ctx.bounds;
-                self.image_on(
-                    background,
-                    &self.dialog_bubble,
-                    [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
-                    uv,
-                    tint_argb,
+            let painter = |scope: &UiPaintScope<'_>, _: UiPaintContext| {
+                scope.sprite_tinted(sprite, scope.local_bounds(), color);
+                scope.text_wrapped(
+                    UiFont::GameSmall,
+                    DIALOG_BUBBLE_TEXT_INSET,
+                    Some(16.0_f32.max(1. / scale)),
+                    DIALOG_BUBBLE_WRAP_WIDTH,
+                    color,
+                    text,
                 );
-                ui.with_game_font(UiGameFontSize::SMALL, || {
-                    ui.draw_layer_text(
-                        UiDrawLayer::Background,
-                        [
-                            rect.x + DIALOG_BUBBLE_TEXT_INSET[0] * scale,
-                            rect.y + DIALOG_BUBBLE_TEXT_INSET[1] * scale,
-                        ],
-                        (16. * scale).max(1.),
-                        DIALOG_BUBBLE_WRAP_WIDTH * scale,
-                        rgba_f32(tint_argb),
-                        text,
-                    );
-                });
             };
             if let Some(inspection) = inspection {
                 let layer = inspection.ensure_layer(WORLD_HUD_LAYER, WORLD_HUD_LAYER_NAME, false);
-                inspection.layer_mut(layer).present_tree(
+                inspection.layer_mut(layer).present_tree_scoped(
                     UiTreeId(0),
-                    &view.surface,
+                    background,
                     &view.tree,
                     &frame,
-                    Some(&painter),
+                    &painter,
                 );
             } else {
-                view.tree.paint_frame_with(&view.surface, &frame, &painter);
+                view.tree.paint_frame_scoped(background, &frame, &painter);
             }
         });
     }
@@ -3089,73 +3041,31 @@ impl BattleUiSkin {
         }
         let frame = view.prepare(slot, text, baseline, scale, enemy);
         ui.with_surface(UiDrawLayer::Background, |background| {
-            let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+            let painter = |scope: &UiPaintScope<'_>, ctx: UiPaintContext| {
                 if ctx.id == 0 {
-                    super::target_label::draw(ui, text, baseline, scale);
+                    super::target_label::draw(scope, text, scale);
                     return;
                 }
                 let sprite = &self.hud.statuses[ctx.id as usize - 1];
                 let uv = bitmap_uv([sprite.width(), sprite.height()], ctx.logical_size);
-                let rect = ctx.bounds;
-                self.image_on(
-                    background,
-                    sprite,
-                    [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
-                    uv,
-                    u32::MAX,
+                scope.sprite(
+                    UiSprite::new(UiTextureId(sprite.com_id()), uv),
+                    scope.local_bounds(),
                 );
             };
             if let Some(inspection) = inspection {
                 let layer = inspection.ensure_layer(WORLD_HUD_LAYER, WORLD_HUD_LAYER_NAME, false);
-                inspection.layer_mut(layer).present_tree(
+                inspection.layer_mut(layer).present_tree_scoped(
                     UiTreeId(slot as u64 + 1),
-                    &view.surface,
+                    background,
                     &view.tree,
                     &frame,
-                    Some(&painter),
+                    &painter,
                 );
             } else {
-                view.tree.paint_frame_with(&view.surface, &frame, &painter);
+                view.tree.paint_frame_scoped(background, &frame, &painter);
             }
         });
-    }
-
-    fn image(
-        &self,
-        ui: &ImmediateUi,
-        sprite: &ComRc<ISprite>,
-        rect: [f32; 4],
-        size: [f32; 2],
-        tint: u32,
-    ) {
-        let uv = bitmap_uv([sprite.width(), sprite.height()], size);
-        self.image_uv(ui, sprite, rect, uv, tint);
-    }
-
-    fn image_uv(
-        &self,
-        ui: &ImmediateUi,
-        sprite: &ComRc<ISprite>,
-        rect: [f32; 4],
-        uv: [f32; 4],
-        tint: u32,
-    ) {
-        ui.with_window_surface(|surface| self.image_on(surface, sprite, rect, uv, tint));
-    }
-
-    fn image_on(
-        &self,
-        surface: &dyn UiSurface,
-        sprite: &ComRc<ISprite>,
-        rect: [f32; 4],
-        uv: [f32; 4],
-        tint: u32,
-    ) {
-        surface.draw_sprite_tinted(
-            radiance::ui::UiSprite::new(UiTextureId(sprite.com_id()), uv),
-            UiRect::new(rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]),
-            rgba_f32(tint),
-        );
     }
 
     pub(super) fn party(
@@ -3173,14 +3083,6 @@ impl BattleUiSkin {
             return None;
         }
         let origin = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
-        let screen = |rect: [f32; 4]| {
-            [
-                origin[0] + rect[0] * scale,
-                origin[1] + rect[1] * scale,
-                origin[0] + rect[2] * scale,
-                origin[1] + rect[3] * scale,
-            ]
-        };
         let mut selected = None;
         ui.with_immediate_window(
             "PAL3 native party resources",
@@ -3198,29 +3100,6 @@ impl BattleUiSkin {
                 ..Default::default()
             },
             |imm| {
-                let image = |sprite: &ComRc<ISprite>, rect: [f32; 4], tint| {
-                    self.image(
-                        imm,
-                        sprite,
-                        screen(rect),
-                        [rect[2] - rect[0], rect[3] - rect[1]],
-                        tint,
-                    );
-                };
-                let gauge_image = |sprite: &ComRc<ISprite>, rect: [i32; 4]| {
-                    if rect[0] != rect[2] && rect[1] != rect[3] {
-                        image(
-                            sprite,
-                            [
-                                rect[0] as f32 + 0.5,
-                                rect[1] as f32,
-                                rect[2] as f32 + 0.5,
-                                rect[3] as f32,
-                            ],
-                            u32::MAX,
-                        );
-                    }
-                };
                 let frame = view.prepare(
                     origin,
                     scale,
@@ -3229,38 +3108,70 @@ impl BattleUiSkin {
                     enabled,
                     self.hud.sword.is_some(),
                 );
-                let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+                let mut portrait_colors = [u32::MAX; 4];
+                for (color, row) in portrait_colors.iter_mut().zip(&hud.rows) {
+                    if let Some(actor) = battle.actor(row.role) {
+                        *color = if actor.vitals.current.hp <= 0 {
+                            0xff505050
+                        } else {
+                            [
+                                (2, 0xff399aad),
+                                (3, 0xffde7531),
+                                (1, 0xffa466ea),
+                                (0, 0xff52b66b),
+                                (4, 0xffd6ae5a),
+                            ]
+                            .into_iter()
+                            .find_map(|(index, color)| actor.poison.active[index].then_some(color))
+                            .unwrap_or(u32::MAX)
+                        };
+                    }
+                }
+                let painter = |scope: &UiPaintScope<'_>, ctx: UiPaintContext| {
                     let (slot, part) = view.parts[ctx.id as usize];
                     let row = &hud.rows[slot];
-                    let rect = ctx.logical_bounds;
-                    let rect = [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height];
+                    let bounds = ctx.logical_bounds;
+                    let rect = [
+                        bounds.x,
+                        bounds.y,
+                        bounds.x + bounds.width,
+                        bounds.y + bounds.height,
+                    ];
+                    let gauge_image = |sprite: &ISprite, [left, top, right, bottom]: [i32; 4]| {
+                        if left != right && top != bottom {
+                            let size = [(right - left) as f32, (bottom - top) as f32];
+                            paint_sprite(
+                                scope,
+                                sprite,
+                                UiRect::new(
+                                    left as f32 + 0.5 - bounds.x,
+                                    top as f32 - bounds.y,
+                                    size[0],
+                                    size[1],
+                                ),
+                                size,
+                                u32::MAX,
+                            );
+                        }
+                    };
                     match part {
                         PartyHudPart::Panel => {
-                            image(&self.hud.panels[usize::from(slot != 0)], rect, u32::MAX)
+                            paint_node_sprite(
+                                scope,
+                                &self.hud.panels[usize::from(slot != 0)],
+                                u32::MAX,
+                            );
                         }
                         PartyHudPart::Portrait => {
-                            let actor = battle
-                                .actor(row.role)
-                                .expect("visible portrait has an actor");
-                            let color = if actor.vitals.current.hp <= 0 {
-                                0xff505050
-                            } else {
-                                [
-                                    (2, 0xff399aad),
-                                    (3, 0xffde7531),
-                                    (1, 0xffa466ea),
-                                    (0, 0xff52b66b),
-                                    (4, 0xffd6ae5a),
-                                ]
-                                .into_iter()
-                                .find_map(|(index, color)| {
-                                    actor.poison.active[index].then_some(color)
-                                })
-                                .unwrap_or(u32::MAX)
-                            };
-                            image(&self.portraits[row.role], rect, rgba_color(color));
+                            paint_node_sprite(
+                                scope,
+                                &self.portraits[row.role],
+                                rgba_color(portrait_colors[slot]),
+                            );
                         }
-                        PartyHudPart::Name => image(&self.hud.names[row.role], rect, u32::MAX),
+                        PartyHudPart::Name => {
+                            paint_node_sprite(scope, &self.hud.names[row.role], u32::MAX)
+                        }
                         PartyHudPart::Gauge(resource) => {
                             let rect = rect.map(|v| v as i32);
                             let gauge = &row.gauges[resource];
@@ -3275,10 +3186,10 @@ impl BattleUiSkin {
                                 let column = (digit % 4) as f32;
                                 let row = (digit / 4) as f32;
                                 let x = x + index as f32 * 12.;
-                                self.image_uv(
-                                    imm,
+                                paint_sprite_uv(
+                                    scope,
                                     &self.hud.number,
-                                    screen([x, y - 15.6, x + 12., y]),
+                                    UiRect::new(x - bounds.x, y - 15.6 - bounds.y, 12., 15.6),
                                     [column / 4., row / 3., (column + 1.) / 4., (row + 1.) / 3.],
                                     rgba_color([0xffa0bcfa, 0xfffbe0a2, 0xfffaa8d5][resource]),
                                 );
@@ -3295,23 +3206,18 @@ impl BattleUiSkin {
                             gauge_image(&sword[1], hud.sword.fill_rect(rect, true));
                         }
                         PartyHudPart::Status(index) => {
-                            image(&self.hud.statuses[index], rect, hud.status_tint)
+                            paint_node_sprite(scope, &self.hud.statuses[index], hud.status_tint)
                         }
                     }
                 };
-                if let Some(inspection) = inspection {
-                    inspection.layer(UiLayerId(2), "Party resources", false, |layer| {
-                        layer.present_tree(
-                            UiTreeId(1),
-                            &view.surface,
-                            &view.tree,
-                            &frame,
-                            Some(&painter),
-                        );
-                    });
-                } else {
-                    view.tree.paint_frame_with(&view.surface, &frame, &painter);
-                }
+                present_window_tree(
+                    imm,
+                    &view.tree,
+                    &frame,
+                    (2, "Party resources", false),
+                    inspection,
+                    &painter,
+                );
                 for (node, &(slot, part)) in view.tree.roots().iter().zip(&view.parts) {
                     if !node.visible || !matches!(part, PartyHudPart::Portrait) {
                         continue;
@@ -3376,7 +3282,7 @@ impl BattleUiSkin {
             ok_pressed,
         );
         let art = &self.ai_window;
-        let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+        let painter = |scope: &UiPaintScope<'_>, ctx: UiPaintContext| {
             let sprite = match ctx.id {
                 AI_BACKGROUND => &art.background,
                 AI_NAMEPLATE => &art.names[role_slot],
@@ -3392,23 +3298,16 @@ impl BattleUiSkin {
                     &art.toggles[index][usize::from(toggles[index])]
                 }
             };
-            let rect = ctx.bounds;
-            self.image(
-                ui,
-                sprite,
-                [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
-                ctx.logical_size,
-                u32::MAX,
-            );
+            paint_node_sprite(scope, sprite, u32::MAX);
         };
-        let AiSelector { tree, surface } = selector;
-        if let Some(inspection) = inspection {
-            inspection.layer(UiLayerId(1), "Battle AI tactics", true, |layer| {
-                layer.present_tree(UiTreeId(1), surface, tree, &frame, Some(&painter));
-            });
-        } else {
-            tree.paint_frame_with(surface, &frame, &painter);
-        }
+        present_window_tree(
+            ui,
+            &selector.tree,
+            &frame,
+            (1, "Battle AI tactics", true),
+            inspection,
+            &painter,
+        );
         action
     }
 
@@ -3439,7 +3338,7 @@ impl BattleUiSkin {
             selected_role,
         );
         let drag_role = *drag_role;
-        let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+        let painter = |scope: &UiPaintScope<'_>, ctx: UiPaintContext| {
             let (sprite, size) = match ctx.id {
                 LINEUP_BACKGROUND => (&self.lineup_window.background, ctx.logical_size),
                 LINEUP_DRAG => {
@@ -3454,23 +3353,16 @@ impl BattleUiSkin {
                     )
                 }
             };
-            let rect = ctx.bounds;
-            self.image(
-                ui,
-                sprite,
-                [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
-                size,
-                u32::MAX,
-            );
+            paint_sprite(scope, sprite, scope.local_bounds(), size, u32::MAX);
         };
-        let LineupSelector { tree, surface } = selector;
-        if let Some(inspection) = inspection {
-            inspection.layer(UiLayerId(1), "Battle lineup", true, |layer| {
-                layer.present_tree(UiTreeId(1), surface, tree, &frame, Some(&painter));
-            });
-        } else {
-            tree.paint_frame_with(surface, &frame, &painter);
-        }
+        present_window_tree(
+            ui,
+            &selector.tree,
+            &frame,
+            (1, "Battle lineup", true),
+            inspection,
+            &painter,
+        );
         swap
     }
 
@@ -3519,27 +3411,17 @@ impl BattleUiSkin {
             input,
             ok_pressed,
         );
-        let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
-            let rect = ctx.bounds;
-            let screen = |x, y, w, h| [x, y, x + w, y + h];
-            let draw = |sprite, rect: UiRect, size| {
-                self.image(
-                    ui,
-                    sprite,
-                    screen(rect.x, rect.y, rect.width, rect.height),
-                    size,
-                    u32::MAX,
-                );
-            };
+        let painter = |scope: &UiPaintScope<'_>, ctx: UiPaintContext| {
+            let draw = |sprite: &ISprite| paint_node_sprite(scope, sprite, u32::MAX);
             match ctx.id {
-                PROTECT_BACKGROUND => draw(&art.background, rect, ctx.logical_size),
+                PROTECT_BACKGROUND => draw(&art.background),
                 PROTECT_OK => {
                     let state = match (ctx.hovered, ctx.pressed) {
                         (true, true) => 1,
                         (true, false) => 2,
                         _ => 0,
                     };
-                    draw(&art.ok[state], rect, ctx.logical_size);
+                    draw(&art.ok[state]);
                 }
                 id => {
                     let row = ((id - 2) / 2) as usize;
@@ -3550,47 +3432,39 @@ impl BattleUiSkin {
                         } else {
                             2
                         };
-                        draw(&art.roles[row].1[sprite], rect, ctx.logical_size);
+                        draw(&art.roles[row].1[sprite]);
                     } else {
-                        draw(&art.bar_back, rect, ctx.logical_size);
-                        self.paint_protect_favor(ui, ctx, state.favor);
+                        draw(&art.bar_back);
+                        self.paint_protect_favor(scope, state.favor);
                     }
                 }
             }
         };
-        let ProtectSelector { tree, surface } = selector;
-        if let Some(inspection) = inspection {
-            inspection.layer(UiLayerId(1), "Battle protect", true, |layer| {
-                layer.present_tree(UiTreeId(1), surface, tree, &frame, Some(&painter));
-            });
-        } else {
-            tree.paint_frame_with(surface, &frame, &painter);
-        }
+        present_window_tree(
+            ui,
+            &selector.tree,
+            &frame,
+            (1, "Battle protect", true),
+            inspection,
+            &painter,
+        );
         action
     }
 
-    fn paint_protect_favor(&self, ui: &ImmediateUi, ctx: UiPaintContext, favor_ratio: f32) {
-        let [w, h] = ctx.logical_size;
+    fn paint_protect_favor(&self, scope: &UiPaintScope<'_>, favor_ratio: f32) {
+        let bounds = scope.local_bounds();
+        let (w, h) = (bounds.width, bounds.height);
         // Native 0x51bd58..0x51bd75 insets: left=48, right=23, top=11, bottom=5.
         let fill_left = 48.;
         let fill_top = 11.;
         let fill_right = w - 23.;
         let fill_bottom = h - 5.;
         let fill_width = (fill_right - fill_left) * favor_ratio;
-        let [sx, sy] = ctx.scale;
-        let screen = |x, y, w, h| {
-            [
-                ctx.bounds.x + x * sx,
-                ctx.bounds.y + y * sy,
-                ctx.bounds.x + (x + w) * sx,
-                ctx.bounds.y + (y + h) * sy,
-            ]
-        };
         if fill_width > 0.5 {
-            self.image(
-                ui,
+            paint_sprite(
+                scope,
                 &self.protect_window.bar_fill,
-                screen(fill_left, fill_top, fill_width, fill_bottom - fill_top),
+                UiRect::new(fill_left, fill_top, fill_width, fill_bottom - fill_top),
                 [fill_width, fill_bottom - fill_top],
                 u32::MAX,
             );
@@ -3598,10 +3472,10 @@ impl BattleUiSkin {
             let ball_h = self.protect_window.bar_ball.height() as f32;
             let ball_x = (fill_left + fill_width - ball_w * 0.5).clamp(fill_left, fill_right);
             let ball_y = (fill_top + fill_bottom - ball_h) * 0.5;
-            self.image(
-                ui,
+            paint_sprite(
+                scope,
                 &self.protect_window.bar_ball,
-                screen(ball_x, ball_y, ball_w, ball_h),
+                UiRect::new(ball_x, ball_y, ball_w, ball_h),
                 [ball_w, ball_h],
                 u32::MAX,
             );

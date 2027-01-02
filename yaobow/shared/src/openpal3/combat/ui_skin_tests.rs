@@ -96,6 +96,100 @@ fn command_wheel_emits_resolved_window_sprites_in_paint_order() {
 }
 
 #[test]
+#[cfg(not(vita))]
+#[ignore = "requires PAL3A_ASSET_PATH pointing to an original install"]
+fn scoped_pal3a_item_rows_keep_native_clip_and_selection_order() {
+    use crate::openpal3::{scene::mechanism_tests::UnusedFactory, ui::RecordingFactory};
+    use radiance_scripting::services::ImguiTextureCache;
+
+    let path = std::env::var_os("PAL3A_ASSET_PATH").expect("PAL3A_ASSET_PATH is required");
+    let game = GameType::PAL3A;
+    let assets = AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(path, None)),
+        game,
+    );
+    let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
+        RecordingFactory::default(),
+    ))));
+    let uploader = SpriteUploader::new(&cache.borrow());
+    let skin = BattleUiSkin::load(&assets, &uploader, cache.clone()).unwrap();
+    let manager = crate::test_imgui::ui_manager();
+    manager.set_texture_resolver(cache.clone());
+
+    let origin = [20., 30.];
+    let scale = 1.5;
+    let mut panel = CombatListPanel::for_items(game);
+    let rows = [super::super::spell_selection::ItemRow {
+        definition: fileformats::pal3::gdb::ItemDefinition {
+            id: 1001,
+            name: "Item".into(),
+            ..Default::default()
+        },
+        count: 2,
+        enabled: true,
+    }];
+    manager.frame(1. / 60., |manager| {
+        manager.with_immediate_window(
+            "Item row output",
+            ImmediateWindowOptions {
+                position: Some(origin),
+                ..ImmediateWindowOptions::fullscreen_overlay([380., 250.])
+            },
+            |ui| {
+                skin.item_panel(
+                    ui,
+                    scale,
+                    0,
+                    0,
+                    &rows,
+                    &[false],
+                    Some(0),
+                    &[(0, [192, 3, 208, 19])],
+                    &mut panel,
+                    None,
+                    None,
+                );
+            },
+        );
+    });
+    let [selection, scroll] = [&skin.spells.selection, &skin.spells.scroll[0]].map(|sprite| {
+        cache
+            .borrow_mut()
+            .resolve(i64::from(sprite.com_id()))
+            .unwrap()
+    });
+    let [left, top, right, bottom] = panel.list;
+    let clip = [
+        origin[0] + left * scale,
+        origin[1] + top * scale,
+        origin[0] + right * scale,
+        origin[1] + bottom * scale,
+    ];
+    let context = manager.imgui_context();
+    let mut raw = context.context_mut();
+    let mut order = Vec::new();
+    for list in raw.render().draw_lists() {
+        for command in list.commands() {
+            let imgui::DrawCmd::Elements { cmd_params, .. } = command else {
+                continue;
+            };
+            let first = list.vtx_buffer()
+                [cmd_params.vtx_offset + list.idx_buffer()[cmd_params.idx_offset] as usize];
+            if cmd_params.texture_id == selection {
+                order.push("selection");
+            } else if cmd_params.texture_id == scroll {
+                order.push("scrollbar");
+            } else if first.col == [64, 64, 60, 200] {
+                assert_eq!(cmd_params.clip_rect, clip);
+                order.push("row text");
+            }
+        }
+    }
+    assert_eq!(order, ["row text", "selection", "scrollbar"]);
+}
+
+#[test]
 #[ignore = "requires PAL3_ASSET_PATH and PAL3_SPELL_NAME_ORACLE"]
 fn shipped_spell_name_banners_match_native_shared_widgets_and_artwork() {
     use crate::openpal3::{
@@ -2045,6 +2139,97 @@ fn retained_ui_acceptance_pal3_timeline_tracks_marker_identity_across_motion_and
             departed.node(background).unwrap().bounds.x,
             100. + track_left * 1.5
         );
+    }
+}
+
+#[test]
+#[ignore = "requires PAL3A_ASSET_PATH"]
+fn scoped_pal3a_timeline_keeps_window_draw_order_with_and_without_inspection() {
+    use crate::openpal3::scene::mechanism_tests::UnusedFactory;
+    use radiance_scripting::services::texture_cache::ImguiTextureCache;
+
+    struct Textures;
+    impl TextureResolver for Textures {
+        fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+            Some(imgui::TextureId::from(id as usize))
+        }
+    }
+
+    let assets = AssetManager::new_for_game(
+        Rc::new(UnusedFactory),
+        Rc::new(packfs::init_virtual_fs(
+            std::env::var("PAL3A_ASSET_PATH").unwrap(),
+            None,
+        )),
+        GameType::PAL3A,
+    );
+    let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+    let textures = Rc::new(RefCell::new(Textures));
+    let skin = BattleUiSkin::load(&assets, &SpriteUploader::new(&cache), textures.clone()).unwrap();
+    let manager = crate::test_imgui::ui_manager();
+    manager.set_texture_resolver(textures);
+    manager
+        .imgui_context()
+        .context_mut()
+        .fonts()
+        .build_rgba32_texture();
+    let models = std::array::from_fn(|slot| format!("{:03}", 101 + slot));
+    let markers = [
+        TimelineMarker {
+            slot: 4,
+            rect: [387, 12, 451, 76],
+            tint: u32::MAX,
+        },
+        TimelineMarker {
+            slot: 2,
+            rect: [387, 12, 451, 76],
+            tint: 0xffc8c8c8,
+        },
+    ];
+    let expected = [
+        (&skin.timeline.background, [410., 14.], [255; 4]),
+        (&skin.timeline.markers["105"], [387., 12.], [255; 4]),
+        (
+            &skin.timeline.markers["103"],
+            [387., 12.],
+            [200, 200, 200, 255],
+        ),
+    ]
+    .map(|(sprite, position, color)| (sprite.com_id() as usize, position, color));
+    let mut track = TimelineTrack::new(GameType::PAL3A);
+    for inspect in [false, true] {
+        let mut capture = inspect.then(|| {
+            UiInspectionCollector::new(
+                radiance::ui::UiScreenId(11),
+                1,
+                UiRect::new(0., 0., 800., 600.),
+                [1.; 2],
+            )
+        });
+        ui_frame(&manager, |ui| {
+            skin.timeline(ui, &models, &markers, &mut track, capture.as_mut())
+        });
+        let context = manager.imgui_context();
+        let mut context = context.context_mut();
+        let painted: Vec<_> = context
+            .render()
+            .draw_lists()
+            .flat_map(|list| {
+                list.commands().filter_map(|command| {
+                    let imgui::DrawCmd::Elements { cmd_params, .. } = command else {
+                        return None;
+                    };
+                    let id = cmd_params.texture_id.id();
+                    if !expected.iter().any(|entry| entry.0 == id) {
+                        return None;
+                    }
+                    let first = list.vtx_buffer()
+                        [cmd_params.vtx_offset + list.idx_buffer()[cmd_params.idx_offset] as usize];
+                    Some((id, first.pos, first.col))
+                })
+            })
+            .collect();
+        assert_eq!(painted, expected);
     }
 }
 

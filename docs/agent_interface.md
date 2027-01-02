@@ -1262,8 +1262,8 @@ title-screen **Load** or in-game **System → Save/Load**. The inspector shows
 the browser artwork, visible slots, and active confirmation or notice. In
 System it also shows the volume controls and Return to Title button and
 confirmation. **Pick widget** consumes the left-button gesture through
-release. A prompt blocks picks on the controls behind it. This does not
-require the agent server; the shared adventure toolbar is not inspected.
+release. A prompt blocks picks on the controls behind it, including the
+shared adventure toolbar. This does not require the agent server.
 The in-game **Inventory** tab also exposes its categories, scrollbar,
 sort controls, visible item rows, item action, and party controls in the
 inspector. Rows and portraits are bound to their current item or member.
@@ -3131,16 +3131,20 @@ native world projection and text scaling, and enemy icons retain their
 unscaled viewport spacing and tint. Native combat code still owns gauge
 updates, marker timing, and portrait clicks, including PAL3A's shorter hit
 region than its portrait art. PAL3A's Five-Spirit Wheel and arena-element
-badge are also inspectable. Overlapping enabled wheel controls still draw
-their own hover artwork, but only the last eligible control in native order
-handles the click. Flying absorption orbs appear in the foreground layer
+badge are also inspectable. The initiative track, command wheel, party
+resources, combat lists, modal artwork, and Five-Spirit HUD paint through
+their retained nodes. List selection art draws over the row text and below
+the scrollbar. Overlapping enabled wheel controls still draw their own
+hover artwork, but only the last eligible control in native order handles
+the click. Flying absorption orbs appear in the foreground layer
 and retain their identity until they reach the wheel; repainting does not
 advance their flight. Spell and skill banners are inspectable too. Each
 side still shares one banner: an active banner can have no text, and a
 newer caption is not replaced by an older one when its writer finishes.
-Combat speech bubbles and floating feedback join actor labels in the background
-HUD layer. Bubbles retain native projection, jitter, wrapping, and fade, and
-repeating the same line starts a new inspectable bubble. Feedback follows native
+Combat speech bubbles, floating feedback, and actor labels paint in the
+background HUD layer through their retained nodes. Bubbles retain native
+projection, jitter, wrapping, and fade; repeating the same line starts a new
+inspectable bubble. Feedback follows native
 group scan order and keeps its identity while it moves and fades; repainting
 does not advance it. The ending screen exposes victory and defeat banners in
 the background and the full-viewport fade in the foreground. Victory experience
