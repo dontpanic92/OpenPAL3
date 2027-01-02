@@ -19,9 +19,9 @@ use std::{
     cell::{OnceCell, RefCell},
     io,
     rc::Rc,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
+use radiance::platform_time::{SystemTime, UNIX_EPOCH};
 use crate::GameType;
 use crate::scripting::sce::weather::WeatherGraphics;
 
@@ -555,7 +555,7 @@ impl AssetManager {
 
     /// Start the presentation after Ghost Hunt consumes tool 6705. Refresh an
     /// existing playback for the same role; drop it when the session or role changes.
-    #[cfg(any(vulkan, vitagl))]
+    #[cfg(any(vulkan, vitagl, wgpu_web))]
     pub fn start_ghost_hunt_shadow(
         &self,
         role: &ComRc<IEntity>,

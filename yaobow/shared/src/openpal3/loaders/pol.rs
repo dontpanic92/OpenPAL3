@@ -7,7 +7,7 @@ use mini_fs::{MiniFs, StoreExt};
 use radiance::comdef::{IEntity, IStaticMeshComponent};
 use radiance::components::mesh::{Geometry, StaticMeshComponent, TexCoord};
 use radiance::math::{Mat44, Vec3};
-#[cfg(any(vulkan, vitagl))]
+#[cfg(any(vulkan, vitagl, wgpu_web))]
 use radiance::rendering::{AlphaKind, TextureAnimation};
 use radiance::rendering::{
     BlendMode, ComponentFactory, LightMapMaterialDef, MaterialDef, SamplerDef, SimpleMaterialDef,
@@ -552,16 +552,16 @@ fn load_pol_model(
                 .has(fileformats::pol::PolVertexComponents::UNKNOWN4);
             let material_def = load_material(material, vertex_color, source, path);
             let normals = material.texture_count == 1;
-            #[cfg(any(vulkan, vitagl))]
+            #[cfg(any(vulkan, vitagl, wgpu_web))]
             let normals = normals
                 || material_def.program() == &crate::openpal3::presentation::PAL3_LIGHTMAP_PROGRAM;
             let geometry =
                 create_geometry(&mesh.vertices, &material.triangles, material_def, normals);
 
-            #[cfg(any(vulkan, vitagl))]
+            #[cfg(any(vulkan, vitagl, wgpu_web))]
             let blended = pol_alpha_blend_pass(&geometry);
             geometries.push(geometry);
-            #[cfg(any(vulkan, vitagl))]
+            #[cfg(any(vulkan, vitagl, wgpu_web))]
             geometries.extend(blended);
         }
     }
@@ -569,7 +569,7 @@ fn load_pol_model(
     Ok((geometries, bounds, script_box, pol.meshes.len()))
 }
 
-#[cfg(any(vulkan, vitagl))]
+#[cfg(any(vulkan, vitagl, wgpu_web))]
 fn pol_alpha_blend_pass(coverage: &Geometry) -> Option<Geometry> {
     let material = &coverage.material;
     let params = material.params();
@@ -650,14 +650,14 @@ fn load_material<P: AsRef<Path>>(
         })
         .collect();
 
-    #[cfg(any(vulkan, vitagl))]
+    #[cfg(any(vulkan, vitagl, wgpu_web))]
     let (animation, dxt3) = load_texture_animation(source, &textures)
         .map_or((None, false), |(animation, dxt3)| (Some(animation), dxt3));
     let alpha = material.use_alpha;
-    #[cfg(any(vulkan, vitagl))]
+    #[cfg(any(vulkan, vitagl, wgpu_web))]
     let alpha = if dxt3 { 1 } else { alpha };
 
-    #[cfg(any(vulkan, vitagl))]
+    #[cfg(any(vulkan, vitagl, wgpu_web))]
     if let [atlas, diffuse] = textures.as_slice()
         && alpha <= 3
     {
@@ -699,11 +699,11 @@ fn load_material<P: AsRef<Path>>(
         let geom = Pal3GeomMaterialDef::from_texture(
             texture.load(source, TextureKind::Geom, false).unwrap(),
         );
-        #[cfg(not(any(vulkan, vitagl)))]
+        #[cfg(not(any(vulkan, vitagl, wgpu_web)))]
         let _ = vertex_color;
-        #[cfg(not(any(vulkan, vitagl)))]
+        #[cfg(not(any(vulkan, vitagl, wgpu_web)))]
         return geom.with_blend(blend);
-        #[cfg(any(vulkan, vitagl))]
+        #[cfg(any(vulkan, vitagl, wgpu_web))]
         {
             let geom = if let Some(animation) = animation {
                 geom.with_texture_animation(animation)
@@ -741,7 +741,7 @@ fn load_material<P: AsRef<Path>>(
     }
 }
 
-#[cfg(any(vulkan, vitagl))]
+#[cfg(any(vulkan, vitagl, wgpu_web))]
 fn load_texture_animation(
     source: TextureSource<'_>,
     textures: &[TextureRequest],
@@ -834,7 +834,7 @@ fn create_geometry(
         }
     }
 
-    #[cfg(any(vulkan, vitagl))]
+    #[cfg(any(vulkan, vitagl, wgpu_web))]
     if material.program() == &crate::openpal3::presentation::PAL3_GEOM_PROGRAM {
         let normals = build_normals(all_vertices, &reversed_index, &vertices, &indices, false);
         let colors: Vec<_> = reversed_index

@@ -1,10 +1,14 @@
-use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
+#[cfg(not(target_arch = "wasm32"))]
+use byteorder::WriteBytesExt;
+use byteorder::{LittleEndian, ReadBytesExt};
 use common::SeekRead;
 use common::read_ext::ReadExt;
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::Write;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    io::{Cursor, Read, Write},
+    io::{Cursor, Read},
     rc::Rc,
 };
 use std::{clone::Clone, path::Path};
@@ -21,12 +25,26 @@ pub struct CpkArchive {
     header: CpkHeader,
     pub entries: Vec<CpkTable>,
     crc_to_index: HashMap<u32, usize>,
+    #[cfg(not(target_arch = "wasm32"))]
     lzo: minilzo_rs::LZO,
 }
 
 impl CpkArchive {
     pub fn load(mut reader: Box<dyn SeekRead>) -> IoResult<CpkArchive> {
         let header = CpkHeader::read(&mut reader)?;
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        let archive_len = {
+            let end = reader.seek(std::io::SeekFrom::End(0))?;
+            reader.seek(std::io::SeekFrom::Start(128))?;
+            // Limit untrusted local browser archives before allocating tables.
+            if header.is_pal4()
+                || header.file_num > 100_000
+                || 128 + u64::from(header.file_num) * 28 > end
+            {
+                return Err(IoError::from(IoErrorKind::InvalidData));
+            }
+            end
+        };
 
         let buffer = if header.is_pal4() {
             let buffer_len = (std::mem::size_of::<CpkTable>() + 4) * header.file_num as usize;
@@ -58,7 +76,21 @@ impl CpkArchive {
             entries.push(CpkTable::read(&mut entry_cursor, header.is_pal4())?);
         }
 
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        for entry in &entries {
+            let end = u64::from(entry.start_pos)
+                + u64::from(entry.packed_size)
+                + u64::from(entry.extra_info_size);
+            if end > archive_len
+                || entry.extra_info_size > 4096
+                || entry.origin_size > 64 * 1024 * 1024
+                || entry.packed_size > 64 * 1024 * 1024
+            {
+                return Err(IoError::from(IoErrorKind::InvalidData));
+            }
+        }
         let crc_to_index = Self::build_index_map(&entries);
+        #[cfg(not(target_arch = "wasm32"))]
         let lzo = minilzo_rs::LZO::init().unwrap();
 
         Ok(CpkArchive {
@@ -66,6 +98,7 @@ impl CpkArchive {
             header,
             entries,
             crc_to_index,
+            #[cfg(not(target_arch = "wasm32"))]
             lzo,
         })
     }
@@ -97,7 +130,10 @@ impl CpkArchive {
     }
 
     fn open_entry(&mut self, index: usize) -> IoResult<MemoryFile> {
-        let entry = &self.entries[index];
+        let entry = self
+            .entries
+            .get(index)
+            .ok_or(IoError::from(IoErrorKind::NotFound))?;
         if entry.is_dir() {
             return Err(IoError::from(IoErrorKind::IsADirectory));
         }
@@ -105,16 +141,62 @@ impl CpkArchive {
         self.reader
             .seek(std::io::SeekFrom::Start(entry.start_pos as u64))?;
         let mut content = vec![0; entry.packed_size as usize];
-        self.reader.read(&mut content)?;
+        self.reader.read_exact(&mut content)?;
         if !entry.is_compressed() {
             Ok(MemoryFile::new(Cursor::new(content)))
         } else {
+            #[cfg(target_arch = "wasm32")]
+            let decompressed_content = {
+                let mut output = vec![0; entry.origin_size as usize];
+                let written = lzokay::decompress::decompress(&content, &mut output)
+                    .map_err(|e| IoError::new(IoErrorKind::InvalidData, format!("{e:?}")))?;
+                if written != output.len() {
+                    return Err(IoError::from(IoErrorKind::InvalidData));
+                }
+                output
+            };
+            #[cfg(not(target_arch = "wasm32"))]
             let decompressed_content = self
                 .lzo
                 .decompress(&content, entry.origin_size as usize)
                 .or_else(|e| Err(IoError::new(IoErrorKind::InvalidData, e)))?;
             Ok(MemoryFile::new(Cursor::new(decompressed_content)))
         }
+    }
+
+    /// Browser-local listings can resolve a directory with the existing
+    /// CRC index, then read only the names of its immediate children.
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown", feature = "browser-runtime"))]
+    pub fn list_children(&mut self, path: &str) -> IoResult<Vec<(String, bool)>> {
+        let path = path.trim_matches('\\').to_lowercase();
+        let parent_crc = if path.is_empty() {
+            0
+        } else {
+            let (encoded, _, errors) = encoding_rs::GBK.encode(&path);
+            if errors {
+                return Err(IoError::from(IoErrorKind::InvalidInput));
+            }
+            let crc = super::crc_checksum(&encoded);
+            let index = self
+                .get_entry_index_by_crc(crc)
+                .ok_or(IoError::from(IoErrorKind::NotFound))?;
+            if !self.entries[index].is_dir() {
+                return Err(IoError::from(IoErrorKind::NotADirectory));
+            }
+            crc
+        };
+        let entries: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.father_crc == parent_crc)
+            .copied()
+            .collect();
+        let names = Self::read_file_names(&mut self.reader, &entries)?;
+        Ok(names
+            .into_iter()
+            .zip(entries)
+            .map(|(name, e)| (name, e.is_dir()))
+            .collect())
     }
 
     pub fn build_directory(&mut self) -> IoResult<CpkEntry> {
@@ -155,6 +237,10 @@ impl CpkArchive {
             let mut current = start;
 
             loop {
+                #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+                if components.len() >= 128 {
+                    return Err(IoError::from(IoErrorKind::InvalidData));
+                }
                 if !visited.insert(current) || current >= names.len() {
                     break;
                 }
@@ -385,6 +471,7 @@ impl CpkTable {
     /// Builds a table entry for a directory. Used by
     /// [`crate::cpk::CpkRebuilder`] when synthesizing missing parent
     /// directories for newly added files.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn new_dir(crc: u32, father_crc: u32, start_pos: u32, extra_info_size: u32) -> Self {
         CpkTable {
             crc,
@@ -399,6 +486,7 @@ impl CpkTable {
 
     /// Builds a table entry for a (possibly compressed) file. Used by
     /// [`crate::cpk::CpkRebuilder`].
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn new_file(
         crc: u32,
         father_crc: u32,
@@ -427,6 +515,7 @@ impl CpkTable {
     /// Serializes this entry using the non-PAL4 (28-byte) table layout.
     /// PAL4 packages use an extra trailing `u32` and encrypted table, which
     /// [`crate::cpk::CpkRebuilder`] explicitly refuses to write.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn write(&self, writer: &mut dyn Write) -> IoResult<()> {
         writer.write_u32::<LittleEndian>(self.crc)?;
         writer.write_u32::<LittleEndian>(self.flag)?;

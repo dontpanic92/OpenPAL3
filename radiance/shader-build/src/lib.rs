@@ -6,6 +6,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub mod spirv_reflect;
+mod webgpu;
+
+pub fn target_supports_webgpu() -> bool {
+    std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("unknown")
+}
+pub fn target_supports_spirv() -> bool {target_supports_vulkan() || target_supports_webgpu()}
 
 /// Returns `true` when Cargo's target OS uses Vulkan shaders.
 pub fn target_supports_vulkan() -> bool {
@@ -69,7 +75,20 @@ pub fn compile_vulkan_shader_variant(
     }
 
     let mut cmd = Command::new("glslc");
-    cmd.arg(&input_path);
+    if target_supports_webgpu() {
+        // The same shader equations are compiled, with WebGPU descriptor ABI
+        // lowering only (separate texture/sampler, uniform specialization).
+        let mut preprocess = Command::new("glslc");
+        preprocess.arg("-E").arg(&input_path);
+        for dir in &include_dirs {preprocess.arg("-I").arg(dir);}
+        for define in defines {preprocess.arg(format!("-D{define}"));}
+        let result=preprocess.output().expect("execute glslc preprocessor");
+        assert!(result.status.success(),"preprocess {shader_rel}: {}",String::from_utf8_lossy(&result.stderr));
+        let lowered=webgpu::lower(&String::from_utf8(result.stdout).expect("UTF8 shader"));
+        let temp=out_path.with_extension(input_path.extension().unwrap());
+        std::fs::write(&temp,lowered).expect("write WebGPU shader input");
+        cmd.arg(&temp);
+    } else {cmd.arg(&input_path);}
     for dir in &include_dirs {
         cmd.arg("-I").arg(dir);
     }

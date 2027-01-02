@@ -120,3 +120,11 @@ pub struct RenderingEngineOptions {
     /// `"radiance"` when `None`.
     pub pipeline_cache_namespace: Option<&'static str>,
 }
+
+
+#[cfg(wgpu_web)]
+mod wgpu_backend;
+#[cfg(wgpu_web)]
+pub use wgpu_backend::{initialize_webgpu, WgpuRenderingEngine};
+#[cfg(wgpu_web)]
+pub use wgpu_backend::test_webgpu_renderer;

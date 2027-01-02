@@ -32,6 +32,10 @@ fn ohos_data_root() -> PathBuf {
 }
 
 pub fn save_dir() -> PathBuf {
+    #[cfg(wgpu_web)]
+    {
+        PathBuf::from("/save/yaobow")
+    }
     #[cfg(ohos)]
     {
         ohos_data_root().join("yaobow")
@@ -67,6 +71,10 @@ pub fn save_dir() -> PathBuf {
 }
 
 pub fn config_dir() -> PathBuf {
+    #[cfg(wgpu_web)]
+    {
+        PathBuf::from("/save/yaobow/config")
+    }
     #[cfg(ohos)]
     {
         ohos_data_root().join("yaobow").join("config")

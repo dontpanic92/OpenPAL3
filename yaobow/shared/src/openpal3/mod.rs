@@ -1,7 +1,7 @@
 #[cfg(feature = "agent")]
 pub mod agent;
 mod appraisal_art;
-#[cfg(vulkan)]
+#[cfg(any(vulkan, wgpu_web))]
 mod appraisal_preview;
 pub mod asset_manager;
 mod coin_throw;

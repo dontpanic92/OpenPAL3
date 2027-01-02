@@ -82,12 +82,12 @@ fn main() {
         }
     }
     if cfg!(any(feature = "pal3-runtime", feature = "pal5-runtime"))
-        && radiance_shader_build::target_supports_vulkan()
+        && radiance_shader_build::target_supports_spirv()
     {
         build_vulkan_shader("openpal3/pal3_quad.vert");
         build_vulkan_shader("openpal3/pal3_quad.frag");
     }
-    if cfg!(feature = "pal3-runtime") && radiance_shader_build::target_supports_vulkan() {
+    if cfg!(feature = "pal3-runtime") && radiance_shader_build::target_supports_spirv() {
         for shader in [
             "openpal3/pal3_actor.vert",
             "openpal3/pal3_actor.frag",

@@ -15,7 +15,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
-use std::time::Instant;
+use radiance::platform_time::Instant;
 
 use radiance::perf::{self, MetricSnapshot};
 

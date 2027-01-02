@@ -76,7 +76,7 @@ pub use script_route::{
 pub use script_switch::{
     ScriptSwitchLinked, ScriptSwitchNavigation, ScriptSwitchObject, ScriptSwitchRaster,
 };
-#[cfg(any(vulkan, vitagl))]
+#[cfg(any(vulkan, vitagl, wgpu_web))]
 pub use shadow::Pal3aShadowFrames;
 pub use shadow::build_role_shadow;
 pub(crate) use shadow::{

@@ -2,9 +2,10 @@ use std::{
     cell::{Cell, RefCell},
     io::BufReader,
     rc::Rc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
+use radiance::platform_time::Instant;
 use anyhow::{Context, Result, ensure};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;

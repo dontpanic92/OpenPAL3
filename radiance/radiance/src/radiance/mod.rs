@@ -21,7 +21,11 @@ pub fn create_radiance_engine(
     platform: &mut Platform,
     options: crate::rendering::RenderingEngineOptions,
 ) -> Result<CoreRadianceEngine, Box<dyn Error>> {
+    #[cfg(wgpu_web)]
+    log::info!("Web boot: creating ImGui context");
     let ui_manager = Rc::new(UiManager::new(platform));
+    #[cfg(wgpu_web)]
+    log::info!("Web boot: ImGui context ready; initializing renderer and font atlas");
 
     #[cfg(windows)]
     let window = &crate::rendering::Window {
@@ -52,7 +56,12 @@ pub fn create_radiance_engine(
         options,
     )?));
 
-    #[cfg(vitagl)]
+    #[cfg(wgpu_web)]
+    let rendering_engine = Rc::new(RefCell::new(crate::rendering::WgpuRenderingEngine::new(
+        &ui_manager.imgui_context(), options,
+    )?));
+
+    #[cfg(vita)]
     let rendering_engine = Rc::new(RefCell::new(crate::rendering::VitaGLRenderingEngine::new()));
 
     #[cfg(vitagl)]
@@ -111,6 +120,8 @@ pub fn create_radiance_engine(
         }));
     }
 
+    #[cfg(wgpu_web)]
+    log::info!("Web boot: WebGPU renderer/font atlas ready");
     let audio_engine = Rc::new(SoftwareAudioEngine::new());
     let input_engine = crate::input::CoreInputEngine::new(platform);
     let scene_manager: ComRc<crate::comdef::ISceneManager> =

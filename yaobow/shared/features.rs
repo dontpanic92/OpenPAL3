@@ -12,6 +12,7 @@ pub fn enable_features() {
         vita: { target_os= "vita" },
 
         // Graphic Backends
+        wgpu_web: { all(target_arch = "wasm32", target_os = "unknown") },
         vulkan: { any(windows, linux, macos, ios, android, ohos) },
         vitagl: { vita },
 

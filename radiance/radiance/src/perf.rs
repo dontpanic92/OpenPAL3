@@ -1,7 +1,8 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use crate::platform_time::Instant;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PerfMode {

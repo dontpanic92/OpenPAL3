@@ -83,7 +83,7 @@ pub struct RenderCandidate {
     pub camera_distance_sq: f32,
 }
 
-#[cfg(any(test, vitagl))]
+#[cfg(any(test, vitagl, wgpu_web))]
 pub(super) fn basic_main_order(
     a: &RenderCandidate,
     a_transparent: (bool, Option<(u8, u64)>),

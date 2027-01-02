@@ -1,0 +1,8 @@
+{
+  "name": "pal3-wgpu",
+  "version": "0.1.0",
+  "private": true,
+  "dependencies": {
+    "@bjorn3/browser_wasi_shim": "0.4.2"
+  }
+}

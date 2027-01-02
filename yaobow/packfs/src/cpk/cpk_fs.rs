@@ -6,21 +6,31 @@ use std::{cell::RefCell, ffi::OsString, path::Path, rc::Rc};
 
 pub struct CpkFs {
     cpk_archive: RefCell<CpkArchive>,
+    #[cfg(not(target_arch = "wasm32"))]
     entry: Option<CpkEntry>,
 }
 
 impl CpkFs {
     pub fn new<P: AsRef<Path>>(cpk_path: P) -> anyhow::Result<CpkFs> {
-        let reader = create_reader(cpk_path)?;
+        let reader = create_reader(cpk_path.as_ref())?;
         let cpk_archive = RefCell::new(CpkArchive::load(reader)?);
+        #[cfg(target_arch = "wasm32")]
+        log::info!(
+            "Web boot: indexed CPK {:?} ({} entries)",
+            cpk_path.as_ref().file_name(),
+            cpk_archive.borrow().entries.len()
+        );
 
         #[cfg(any(windows, linux, macos))]
         let entry = Some(cpk_archive.borrow_mut().build_directory()?);
 
         #[cfg(any(ios, android, vita))]
         let entry = None;
-
-        Ok(CpkFs { cpk_archive, entry })
+        Ok(CpkFs {
+            cpk_archive,
+            #[cfg(not(target_arch = "wasm32"))]
+            entry,
+        })
     }
 }
 
@@ -38,6 +48,20 @@ impl Store for CpkFs {
     }
 
     fn entries_path(&self, p: &Path) -> std::io::Result<Entries<'_>> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            // A browser listing needs only these direct children, not a
+            // synchronous Blob read for every name in the whole archive.
+            let path = p.to_string_lossy().replace("/", "\\");
+            let entries = self.cpk_archive.borrow_mut().list_children(&path)?;
+            return Ok(Entries::new(entries.into_iter().map(|(name, dir)| {
+                Ok(Entry {
+                    name: OsString::from(name),
+                    kind: if dir { EntryKind::Dir } else { EntryKind::File },
+                })
+            })));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(entry) = self.entry.as_ref() {
             let entries = entry.ls(p)?;
             Ok(Entries::new(CpkEntryIter::new(Box::new(

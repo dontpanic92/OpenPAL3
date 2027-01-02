@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "vita", feature(stdarch_arm_neon_intrinsics))]
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub mod catalog;
 #[cfg(feature = "cpk")]
 pub mod cpk;
@@ -10,27 +11,35 @@ pub mod imd;
 pub mod memory_file;
 #[cfg(feature = "pkg")]
 pub mod pkg;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub mod plain_fs;
 #[cfg(feature = "sfb")]
 pub mod sfb;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub mod streaming_file;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub mod ypk;
 #[cfg(feature = "zpk")]
 pub mod zpk;
 #[cfg(feature = "zpkg")]
 pub mod zpkg;
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use common::SeekRead;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use mini_fs::{LocalFs, MiniFs, ZipFs};
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use catalog::{AssetCatalog, MountedPackage, PackageType};
 
 #[cfg(feature = "cpk")]
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use crate::cpk::CpkFs;
 #[cfg(feature = "fmb")]
 use crate::fmb::fmb_fs::FmbFs;
@@ -45,6 +54,7 @@ use crate::zpk::zpk_fs::ZpkFs;
 #[cfg(feature = "zpkg")]
 use crate::zpkg::zpkg_fs::ZpkgFs;
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub fn init_virtual_fs<P: AsRef<Path>>(local_asset_path: P, pkg_key: Option<&str>) -> MiniFs {
     init_virtual_fs_with_catalog(local_asset_path, pkg_key).0
 }
@@ -55,6 +65,7 @@ pub fn init_virtual_fs<P: AsRef<Path>>(local_asset_path: P, pkg_key: Option<&str
 /// patcher that needs to map a VFS path back to the on-disk package
 /// (and internal path within it) that should be rebuilt — see
 /// [`AssetCatalog::resolve`] and [`cpk::CpkRebuilder`].
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub fn init_virtual_fs_with_catalog<P: AsRef<Path>>(
     local_asset_path: P,
     pkg_key: Option<&str>,
@@ -78,6 +89,7 @@ pub fn init_virtual_fs_with_catalog<P: AsRef<Path>>(
     (vfs, catalog)
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn mount_packages_recursive(
     mut vfs: MiniFs,
     local_path: &Path,
@@ -198,9 +210,21 @@ fn create_reader<P: AsRef<Path>>(path: P) -> anyhow::Result<Box<dyn SeekRead>> {
     Ok(Box::new(file))
 }
 
+
 #[cfg(any(windows, linux, macos, ios, android))]
 fn create_reader<P: AsRef<Path>>(path: P) -> anyhow::Result<Box<dyn SeekRead>> {
     let file = std::fs::File::open(path.as_ref())?;
     let mem = unsafe { memmap::MmapOptions::new().map(&file)? };
     Ok(Box::new(std::io::Cursor::new(mem)))
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown", feature = "browser-runtime"))]
+pub mod browser;
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown", feature = "browser-runtime"))]
+pub use browser::init_virtual_fs;
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown", feature = "browser-runtime"))]
+fn create_reader<P: AsRef<std::path::Path>>(path: P) -> anyhow::Result<Box<dyn common::SeekRead>> {
+    Ok(Box::new(std::io::BufReader::with_capacity(64 * 1024, browser::open(path.as_ref())?)))
 }

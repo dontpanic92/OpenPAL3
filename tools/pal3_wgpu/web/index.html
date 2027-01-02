@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenPAL3 Web</title>
+<style>
+:root{color-scheme:dark;--ink:#0b1e29;--jade:#bbd9d7;--muted:#a9c0c6;--line:#49747a;--gold:#ccdce4}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse 45% 25% at 50% 55%,#c3e1de17,transparent 100%),radial-gradient(ellipse 65% 50% at 50% 28%,#315961 0%,#1a3746 55%,transparent 100%),#0b1e29;color:#e5ebdf;font:15px/1.6 system-ui,sans-serif;min-height:100vh}
+header{height:64px;padding:0 max(24px,calc((100vw - 1200px)/2));display:flex;align-items:center;justify-content:space-between;gap:20px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,#213d49,#122b38)}
+.brand{display:flex;gap:12px;align-items:center;font-family:"Songti SC","Noto Serif CJK SC",serif;letter-spacing:.08em;font-size:21px;color:#e0edef}
+.brand b{font-weight:500}
+nav{display:flex;gap:10px;align-items:center}
+button,.file-button{display:inline-flex;align-items:center;justify-content:center;border:1px solid #6e929a;border-radius:20px;padding:8px 16px;background:linear-gradient(#2c4b58,#15303d);box-shadow:inset 0 1px 0 #c2e1df33;color:var(--jade);font:inherit;cursor:pointer}
+button:hover,.file-button:hover{background:#365966;border-color:#c1dee2}
+button:disabled,.file-button:has(input:disabled){opacity:.45;cursor:default}
+button:focus-visible,.file-button:focus-within{outline:2px solid var(--gold);outline-offset:3px}
+.file-button input{position:absolute;width:1px;height:1px;opacity:0}
+main{max-width:1240px;margin:auto;padding:0 24px}
+.welcome{min-height:calc(100vh - 140px);display:grid;align-content:center;justify-items:center;text-align:center;position:relative;padding:52px 0 78px}
+.welcome::before{content:"";position:absolute;z-index:-1;width:min(65vw,600px);aspect-ratio:1;border-radius:50%;border:1px solid #b0d8dd30;box-shadow:0 0 60px #a7d3d319,inset 0 0 80px #c2e0e313;top:50%;left:50%;transform:translate(-50%,-50%);background:radial-gradient(ellipse at 50% 57%,#b8d4d521,transparent 64%)}
+.welcome{isolation:isolate}
+.welcome::after{content:"";position:absolute;z-index:-1;inset:20% 0;background:radial-gradient(ellipse 70% 10% at 50% 67%,#bdd9d522,transparent),radial-gradient(ellipse 45% 8% at 32% 72%,#d0e1df25,transparent),radial-gradient(ellipse 55% 10% at 68% 74%,#b4d4dc14,transparent);filter:blur(12px);pointer-events:none}
+.kicker{letter-spacing:.26em;color:var(--gold);font-size:12px;text-transform:uppercase}
+h1{font-family:"Songti SC","Noto Serif CJK SC",serif;font-size:clamp(38px,7vw,72px);font-weight:500;letter-spacing:.12em;margin:16px 0 8px;color:#f0f2e8;text-shadow:0 2px 18px #07131d85}
+.sub{color:var(--muted);margin:0 0 28px;max-width:420px}
+.primary{min-width:220px;padding:13px 25px;font-size:17px;background:linear-gradient(180deg,#e3f1ed 0%,#b3d1ce 45%,#729e9e 100%);color:#18363e;border:2px solid #cfe6e7;border-radius:32px;font-weight:600;box-shadow:inset 0 2px 0 #efffff9c,inset 0 -2px 3px #365b6755,0 4px 22px #071c2a65}
+.primary:hover{background:linear-gradient(#f0fffb,#c3e0db);color:#18363e}
+#start{margin-top:14px;background:#284641;color:#e5ebdf}
+#folder-name{font-size:13px;color:var(--jade);max-width:80%;overflow-wrap:anywhere;margin-bottom:0}
+#status{color:var(--muted);margin:12px 0;text-align:center;min-height:24px}
+#canvas{width:100%;max-height:calc(100vh - 110px);object-fit:contain;aspect-ratio:4/3;display:block;background:#000;margin:20px auto;outline:none}
+#diagnostics{max-width:100%;font-size:12px;color:var(--muted);margin:12px 0 20px}
+#log{white-space:pre-wrap;max-height:180px;overflow:auto;padding:10px;border:1px solid var(--line)}
+[hidden]{display:none!important}
+@media(max-width:600px){header{height:auto;min-height:64px;padding:12px;gap:6px}.brand{font-size:16px}nav{gap:4px}nav button,nav .file-button{font-size:11px;padding:7px 8px}main{padding:0 14px}}
+</style>
+</head>
+<body>
+<header>
+<div class="brand"><b>OpenPAL3</b></div>
+<nav aria-label="OpenPAL3 存档管理">
+<label class="file-button" title="导入 OpenPAL3 格式存档目录（非原商业游戏存档）">导入存档<input type="file" id="import" webkitdirectory multiple aria-label="导入 OpenPAL3 存档目录"></label>
+<button id="export" title="导出 OpenPAL3 格式存档 ZIP">导出存档</button>
+<button id="stop" hidden disabled>停止游戏</button>
+</nav>
+</header>
+<main>
+<section class="welcome" id="welcome">
+<span class="kicker">OpenPAL3</span>
+<h1>仙剑奇侠传三</h1>
+<p class="sub">选择您拥有的仙剑三或外传·问情篇安装目录。<br>游戏资源仅在本机浏览器读取，不会上传。</p>
+<label class="file-button primary">选择游戏目录<input type="file" id="folder" webkitdirectory multiple aria-label="选择游戏目录"></label>
+<p id="folder-name"></p>
+<button id="start" hidden disabled>开始游戏</button>
+<p id="status" role="status"></p>
+</section>
+<canvas id="canvas" width="960" height="720" tabindex="0" hidden></canvas>
+<details id="diagnostics"><summary>运行诊断</summary><pre id="log"></pre></details>
+</main>
+<script type="module" src="./main.js"></script>
+</body></html>

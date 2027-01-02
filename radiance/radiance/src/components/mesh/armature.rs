@@ -108,7 +108,7 @@ pub struct PoseWorkCounters {
 }
 
 struct PoseWorkTimer<'a> {
-    start: std::time::Instant,
+    start: crate::platform_time::Instant,
     counters: &'a Cell<PoseWorkCounters>,
 }
 
@@ -282,7 +282,7 @@ impl PoseWorkCensus {
 
     fn measure(counters: &Cell<PoseWorkCounters>) -> PoseWorkTimer<'_> {
         PoseWorkTimer {
-            start: std::time::Instant::now(),
+            start: crate::platform_time::Instant::now(),
             counters,
         }
     }
@@ -806,7 +806,7 @@ impl ArmatureComponent {
         let Some(work) = &self.pose_work else {
             return refresh();
         };
-        let start = std::time::Instant::now();
+        let start = crate::platform_time::Instant::now();
         let result = refresh();
         let elapsed = start.elapsed().as_nanos() as u64;
         add_pose_work(&work.palette_refresh, elapsed);

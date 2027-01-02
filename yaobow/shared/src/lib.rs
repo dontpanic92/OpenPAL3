@@ -279,7 +279,15 @@ impl GameType {
 pub fn load_game_font(game: GameType, asset_path: &str) -> Option<Vec<u8>> {
     for rel in game.ui_font_candidates() {
         let path = std::path::Path::new(asset_path).join(rel);
-        match std::fs::read(&path) {
+        #[cfg(not(wgpu_web))]
+        let result = std::fs::read(&path);
+        #[cfg(wgpu_web)]
+        let result = packfs::browser::open(std::path::Path::new(rel)).and_then(|mut f| {
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut bytes)?;
+            Ok(bytes)
+        });
+        match result {
             Ok(bytes) => {
                 log::info!("Using game-shipped font {}", path.display());
                 return Some(bytes);
@@ -345,3 +353,5 @@ static SWD5_DFF_LOADER_CONFIG: loaders::dff::DffLoaderConfig<'static> =
         fog_exempt: false,
         foliage_resolver: None,
     };
+
+pub mod storage;

@@ -80,7 +80,7 @@ fn progress_path() -> PathBuf {
 fn resume_round(path: &Path) -> anyhow::Result<usize> {
     // Retail PAL3A_SUBGAME\LEVEL stores the zero-based last completed level.
     // Winning level five wraps the next entry to level two (0x515f12).
-    match std::fs::read(path) {
+    match crate::storage::read(path) {
         Ok(bytes) => {
             let level: usize = serde_json::from_slice(&bytes)?;
             anyhow::ensure!(
@@ -100,12 +100,12 @@ fn resume_round(path: &Path) -> anyhow::Result<usize> {
 
 fn save_progress(path: &Path, level: usize) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        crate::storage::create_dir_all(parent)?;
     }
-    let temp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    std::fs::write(&temp, serde_json::to_vec(&level)?)?;
-    if let Err(error) = std::fs::rename(&temp, path) {
-        let _ = std::fs::remove_file(temp);
+    let temp = path.with_extension(format!("json.{}.tmp", crate::storage::process_id()));
+    crate::storage::write(&temp, serde_json::to_vec(&level)?)?;
+    if let Err(error) = crate::storage::rename(&temp, path) {
+        let _ = crate::storage::remove_file(temp);
         return Err(error.into());
     }
     Ok(())
@@ -1984,24 +1984,24 @@ const COUNTED_TOOLS: [u32; 4] = [6702, 6703, 6704, 6705];
 /// Counted tools and their presentation for one Ghost Hunt run. Slot zero is
 /// the separate, uncounted action; its mechanics belong to the arena controller.
 pub struct GhostHuntToolSession {
-    #[cfg(any(vulkan, vitagl))]
+    #[cfg(any(vulkan, vitagl, wgpu_web))]
     assets: Rc<AssetManager>,
     role: ComRc<IEntity>,
     selected_slot: usize,
     mirror_left: f32,
-    #[cfg(any(vulkan, vitagl))]
+    #[cfg(any(vulkan, vitagl, wgpu_web))]
     shadow: Option<super::scene::Pal3aShadowFrames>,
 }
 
 impl GhostHuntToolSession {
     pub fn new(assets: Rc<AssetManager>, role: ComRc<IEntity>) -> Option<Self> {
         (assets.game() == crate::GameType::PAL3A).then(|| Self {
-            #[cfg(any(vulkan, vitagl))]
+            #[cfg(any(vulkan, vitagl, wgpu_web))]
             assets,
             role,
             selected_slot: 0,
             mirror_left: 0.,
-            #[cfg(any(vulkan, vitagl))]
+            #[cfg(any(vulkan, vitagl, wgpu_web))]
             shadow: None,
         })
     }
@@ -2027,7 +2027,7 @@ impl GhostHuntToolSession {
         if item_id == SHADOW_TOOL {
             self.mirror_left = MIRROR_SECONDS;
         }
-        #[cfg(any(vulkan, vitagl))]
+        #[cfg(any(vulkan, vitagl, wgpu_web))]
         if item_id == SHADOW_TOOL && !self.shadow.as_mut().is_some_and(|frames| frames.refresh()) {
             self.shadow = self.assets.start_ghost_hunt_shadow(&self.role);
         }
@@ -2044,7 +2044,7 @@ impl GhostHuntToolSession {
 
     fn clear_shadow(&mut self) {
         self.mirror_left = 0.;
-        #[cfg(any(vulkan, vitagl))]
+        #[cfg(any(vulkan, vitagl, wgpu_web))]
         {
             self.shadow = None;
         }
@@ -2053,7 +2053,7 @@ impl GhostHuntToolSession {
     /// Advance only while the Ghost Hunt simulation is running.
     pub fn update(&mut self, _delta: f32) {
         self.mirror_left = (self.mirror_left - _delta).max(0.);
-        #[cfg(any(vulkan, vitagl))]
+        #[cfg(any(vulkan, vitagl, wgpu_web))]
         if self
             .shadow
             .as_mut()

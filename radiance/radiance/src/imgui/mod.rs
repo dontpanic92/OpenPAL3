@@ -1,5 +1,8 @@
 mod cached_text;
-#[cfg_attr(any(android, ios, vita, ohos), path = "clipboard_nop.rs")]
+#[cfg_attr(
+    any(android, ios, vita, ohos, wgpu_web),
+    path = "clipboard_nop.rs"
+)]
 mod clipboard;
 
 pub mod additive;
@@ -177,6 +180,7 @@ impl ImguiContext {
 
         context.io_mut().config_flags |= imgui::ConfigFlags::DOCKING_ENABLE;
 
+        #[cfg(not(wgpu_web))]
         if platform.is_some() {
             match clipboard::init() {
                 Some(backend) => context.set_clipboard_backend(backend),
@@ -470,12 +474,12 @@ fn cjk_glyph_ranges() -> FontGlyphRanges {
     FontGlyphRanges::chinese_simplified_common()
 }
 
-#[cfg(all(target_env = "ohos", not(target_os = "ios")))]
+#[cfg(any(target_env = "ohos", wgpu_web))]
 fn cjk_glyph_ranges() -> FontGlyphRanges {
     FontGlyphRanges::from_slice(gb2312_glyph_ranges())
 }
 
-#[cfg(all(target_env = "ohos", not(target_os = "ios")))]
+#[cfg(any(target_env = "ohos", wgpu_web))]
 fn gb2312_glyph_ranges() -> &'static [u32] {
     use std::sync::OnceLock;
     static RANGES: OnceLock<&'static [u32]> = OnceLock::new();
@@ -533,7 +537,10 @@ fn gb2312_glyph_ranges() -> &'static [u32] {
     })
 }
 
-#[cfg(all(not(target_os = "ios"), not(target_env = "ohos")))]
+#[cfg(all(
+    not(any(target_os = "ios", wgpu_web)),
+    not(target_env = "ohos")
+))]
 fn cjk_glyph_ranges() -> FontGlyphRanges {
     // ImGui's full Chinese preset omits box drawing and geometric shapes.
     FontGlyphRanges::from_slice(&[
@@ -549,7 +556,7 @@ fn cjk_glyph_ranges() -> FontGlyphRanges {
 /// 8192×16384 texture. 1x rasterization with pixel-snapped advances looks
 /// identical at the 29-45px sizes the game uses.
 fn cjk_base_font_config() -> FontConfig {
-    #[cfg(target_env = "ohos")]
+    #[cfg(any(target_env = "ohos", wgpu_web))]
     {
         FontConfig {
             oversample_h: 1,
@@ -558,7 +565,7 @@ fn cjk_base_font_config() -> FontConfig {
             ..FontConfig::default()
         }
     }
-    #[cfg(not(target_env = "ohos"))]
+    #[cfg(not(any(target_env = "ohos", wgpu_web)))]
     {
         FontConfig::default()
     }
@@ -755,7 +762,10 @@ fn add_native_game_font_face(
 mod native_font_tests {
     use super::*;
 
-    #[cfg(all(not(target_os = "ios"), not(target_env = "ohos")))]
+    #[cfg(all(
+        not(any(target_os = "ios", wgpu_web)),
+        not(target_env = "ohos")
+    ))]
     #[test]
     fn bundled_ui_font_bakes_box_drawing_and_geometric_symbols() {
         let mut context = Context::create();

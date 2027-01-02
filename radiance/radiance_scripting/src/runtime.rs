@@ -647,7 +647,7 @@ impl RuntimeAccess for ScriptHost {
                         self.profile_depth.set(self.profile_depth.get() + 1);
                         let before = c.profile_snapshot();
                         let start =
-                            (outermost && c.profiling_enabled()).then(std::time::Instant::now);
+                            (outermost && c.profiling_enabled()).then(radiance::platform_time::Instant::now);
                         body(c);
                         if let Some(start) = start {
                             let after = c.profile_snapshot();

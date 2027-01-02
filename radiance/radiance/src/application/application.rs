@@ -9,7 +9,7 @@ use crate::radiance;
 use crate::radiance::CoreRadianceEngine;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Instant;
+use crate::platform_time::Instant;
 
 struct AppComponentEntry {
     component: ComRc<IComponent>,
@@ -134,12 +134,22 @@ impl IApplicationImpl for Application {
         let app_rc = ComRc::<IApplication>::from_self(self);
 
         let mut start_time = Instant::now();
+        #[cfg(wgpu_web)]
+        let mut first_tick = true;
         let tick = move || {
+            #[cfg(wgpu_web)]
+            if first_tick {
+                log::info!("Web boot: first application tick; loading game");
+            }
             // Once-per-process: drain engine-ready callbacks +
             // pending on_loadings the first time engine_ready is
             // observed. Cheap no-op on subsequent ticks.
             let inner = app_rc.inner::<Application>();
             inner.perform_drain_if_ready();
+            #[cfg(wgpu_web)]
+            if first_tick {
+                log::info!("Web boot: components loaded; drawing first frame");
+            }
 
             let end_time = Instant::now();
             let elapsed = end_time.duration_since(start_time).as_secs_f32();
@@ -151,6 +161,11 @@ impl IApplicationImpl for Application {
 
             if let Some(engine) = inner.radiance_engine.borrow().as_ref() {
                 engine.borrow().update(elapsed);
+                #[cfg(wgpu_web)]
+                if first_tick {
+                    log::info!("Web boot: first frame rendered");
+                    first_tick = false;
+                }
                 let mut callbacks = inner.frame_callbacks.borrow_mut();
                 if !callbacks.is_empty() {
                     for callback in callbacks.iter_mut() {
@@ -184,7 +199,7 @@ impl IApplicationImpl for Application {
             super::ohos::run_ohos_event_loop(&self.platform, tick);
         }
 
-        #[cfg(vita)]
+        #[cfg(any(vita, wgpu_web))]
         {
             Self::bootstrap_engine(
                 &self.platform,
@@ -237,6 +252,7 @@ impl IApplicationImpl for Application {
         // `on_unloading` on its loaded components before Drop tears
         // everything down. Platforms whose event loop never returns
         // (winit on desktop) rely on Drop instead.
+        #[cfg(not(wgpu_web))]
         self.shutdown();
     }
 
@@ -472,10 +488,14 @@ impl Application {
         engine_ready: &Rc<Cell<bool>>,
         options: crate::rendering::RenderingEngineOptions,
     ) {
+        #[cfg(wgpu_web)]
+        log::info!("Web boot: creating Radiance engine");
         let engine = radiance::create_radiance_engine(&mut platform.borrow_mut(), options)
             .expect(constants::STR_FAILED_CREATE_RENDERING_ENGINE);
         *radiance_engine.borrow_mut() = Some(Rc::new(RefCell::new(engine)));
         engine_ready.set(true);
+        #[cfg(wgpu_web)]
+        log::info!("Web boot: Radiance engine ready");
     }
 
     /// Fire `on_unloading` on every component that received

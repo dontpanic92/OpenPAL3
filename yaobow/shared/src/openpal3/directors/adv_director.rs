@@ -1,7 +1,7 @@
+use radiance::platform_time::Instant;
 use std::{
     cell::{Ref, RefCell, RefMut},
     rc::Rc,
-    time::Instant,
 };
 
 use crate::{
@@ -811,7 +811,7 @@ impl AdventureDirector {
                 hide_and_seek: None,
                 hide_and_seek_return_to_cover: false,
                 appraisal: None,
-                #[cfg(vulkan)]
+                #[cfg(any(vulkan, wgpu_web))]
                 appraisal_preview: Default::default(),
                 appraisal_art: None,
                 appraisal_return_to_cover: false,
@@ -965,7 +965,7 @@ impl AdventureDirector {
                 hide_and_seek: None,
                 hide_and_seek_return_to_cover: false,
                 appraisal: None,
-                #[cfg(vulkan)]
+                #[cfg(any(vulkan, wgpu_web))]
                 appraisal_preview: Default::default(),
                 appraisal_art: None,
                 appraisal_return_to_cover: false,
@@ -1406,7 +1406,7 @@ impl IDirectorImpl for AdventureDirector {
         props.leave_encampment();
         props.leave_row();
         props.leave_skiing();
-        #[cfg(vulkan)]
+        #[cfg(any(vulkan, wgpu_web))]
         {
             props.appraisal_preview = Default::default();
         }
@@ -1445,7 +1445,7 @@ struct AdventureDirectorProps {
     hide_and_seek: Option<HideAndSeekSession>,
     hide_and_seek_return_to_cover: bool,
     appraisal: Option<AppraisalSession>,
-    #[cfg(vulkan)]
+    #[cfg(any(vulkan, wgpu_web))]
     appraisal_preview: crate::openpal3::appraisal_preview::AppraisalPreview,
     appraisal_art: Option<crate::openpal3::appraisal_art::AppraisalArt>,
     appraisal_return_to_cover: bool,
@@ -2202,7 +2202,7 @@ impl AdventureDirectorProps {
         if matches!(session.phase(), AppraisalPhase::Finished { .. }) {
             session.result_note.update(delta_sec);
         }
-        #[cfg(vulkan)]
+        #[cfg(any(vulkan, wgpu_web))]
         match session.phase() {
             AppraisalPhase::Exhibit => self.appraisal_preview.advance_study_gallery_spin(delta_sec),
             AppraisalPhase::Doing | AppraisalPhase::Verdict { .. } => {
@@ -2283,15 +2283,15 @@ impl AdventureDirectorProps {
                         } else {
                             layout.panel(ui, [86., 34., 626., 566.]);
                         }
-                        #[cfg(vulkan)]
+                        #[cfg(any(vulkan, wgpu_web))]
                         let study_zoomed = self.appraisal_preview.is_study_zoomed();
-                        #[cfg(not(vulkan))]
+                        #[cfg(not(any(vulkan, wgpu_web)))]
                         let study_zoomed = false;
                         if study_zoomed && let Some((art, textures)) = art {
                             art.draw_study_zoom_backdrop(ui, &mut *textures.borrow_mut(), layout);
                         }
                         let sel = session.selected_exhibit();
-                        #[cfg(vulkan)]
+                        #[cfg(any(vulkan, wgpu_web))]
                         let has_model =
                             self.sce_vm
                                 .global_state()
@@ -2305,7 +2305,7 @@ impl AdventureDirectorProps {
                                         layout,
                                     )
                                 });
-                        #[cfg(not(vulkan))]
+                        #[cfg(not(any(vulkan, wgpu_web)))]
                         let has_model = false;
                         let note_open = session.study_note.is_some();
                         let hovered_slot = (!study_zoomed && !note_open)
@@ -2401,7 +2401,7 @@ impl AdventureDirectorProps {
                             if do_clicked {
                                 session.start_doing();
                             } else {
-                                #[cfg(vulkan)]
+                                #[cfg(any(vulkan, wgpu_web))]
                                 if let Some(slot) =
                                     self.appraisal_preview.study_pointer_input(ui, layout)
                                 {
@@ -2411,7 +2411,7 @@ impl AdventureDirectorProps {
                         }
                     }
                     AppraisalPhase::Doing | AppraisalPhase::Verdict { .. } => {
-                        #[cfg(vulkan)]
+                        #[cfg(any(vulkan, wgpu_web))]
                         let mut draw_exhibits =
                             |ui: &imgui::Ui, ids: &[u32; 2], zoom, targeting| {
                                 let Some(renderer) = self.sce_vm.global_state().rendering_engine()
@@ -2433,7 +2433,7 @@ impl AdventureDirectorProps {
                                 );
                                 (drawn, target)
                             };
-                        #[cfg(not(vulkan))]
+                        #[cfg(not(any(vulkan, wgpu_web)))]
                         let draw_exhibits =
                             |_: &imgui::Ui, _: &[u32; 2], _: Option<(bool, u32)>, _: bool| {
                                 (false, None)
@@ -2705,7 +2705,7 @@ impl AdventureDirectorProps {
             }
             self.sce_vm.state_mut().set_appraisal_active(false);
             self.appraisal_art = None;
-            #[cfg(vulkan)]
+            #[cfg(any(vulkan, wgpu_web))]
             {
                 self.appraisal_preview = Default::default();
             }
