@@ -1254,10 +1254,11 @@ PAL3A's last slot (99) is reserved and cannot be changed through the browser.
 
 For local PAL3 or PAL3A UI debugging, launch with `YAOBOW_UI_INSPECTOR=1` and open
 title-screen **Load** or in-game **System → Save/Load**. The inspector shows
-the browser artwork, visible slots, and active confirmation or notice.
-**Pick widget** consumes the left-button gesture through release. A prompt
-blocks picks on the browser behind it. This does not require the agent
-server and does not inspect the surrounding System controls.
+the browser artwork, visible slots, and active confirmation or notice. In
+System it also shows the volume controls and Return to Title button and
+confirmation. **Pick widget** consumes the left-button gesture through
+release. A prompt blocks picks on the controls behind it. This does not
+require the agent server; the shared adventure toolbar is not inspected.
 
 `HY_Mode` (88) now retains the raw mode across save/load and applies native
 role-5 side effects in both titles: mode 0 clears presence and movement, mode 1

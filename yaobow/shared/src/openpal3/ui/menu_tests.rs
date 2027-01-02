@@ -8597,6 +8597,7 @@ fn system_audio_uses_native_geometry_and_captured_independent_sliders() {
                 down,
             },
             modal,
+            &mut None,
         );
     };
     for (width, height, ox, scale) in [
@@ -8750,6 +8751,7 @@ fn system_audio_persists_on_release_not_during_drag() {
             down: true,
         },
         false,
+        &mut None,
     );
     assert_ne!(service.music_volume(), 0.25);
     assert_eq!(service.sound_volume(), 0.75);
@@ -8766,6 +8768,7 @@ fn system_audio_persists_on_release_not_during_drag() {
             down: false,
         },
         false,
+        &mut None,
     );
     assert!(path.exists(), "releasing the slider persists the live mix");
     std::fs::remove_file(path).unwrap();
@@ -8905,6 +8908,107 @@ fn system_menu_keeps_slider_capture_and_requires_confirmation_to_return_to_menu(
         "confirmed exit queues a host-side menu transition"
     );
     assert!(!requested_exit(), "the transition is drained once");
+}
+
+#[test]
+fn retained_ui_acceptance_pal3_system_inspects_the_outgoing_confirmation_above_controls() {
+    use radiance::ui::{UiInspectionSpace, UiRect, UiScreenId};
+
+    let (recorder, ui) = RecordingUiHost::create();
+    recorder.set_display_size(1600, 600);
+    let service = Pal3MenuState::create_with_audio(
+        Rc::new(RefCell::new(PersistentState::new(
+            "system-inspection".into(),
+        ))),
+        Some(Rc::new(menu_data())),
+        Arc::new(Pal3AudioMix::new(0.25, 0.75)),
+    );
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&ui, Some(&atlas)).unwrap();
+    let mut menu = Menu::default();
+    menu.tab = 7;
+    menu.browser
+        .begin_adventure(service.save_slots(), false, true);
+    let pointer = |x, y, edge| Pointer {
+        x,
+        y,
+        press: edge == 1,
+        release: edge == -1,
+        down: edge == 1,
+    };
+    let mut frame = |p, inspected: bool, keys| {
+        recorder.calls.borrow_mut().clear();
+        menu.keys = keys;
+        let mut inspection = inspected.then(|| {
+            UiInspectionCollector::new(UiScreenId(2), 1, UiRect::new(0., 0., 1600., 600.), [1.; 2])
+        });
+        assert!(menu.paint_frame(&c, &service, p, &mut inspection));
+        (
+            std::mem::take(&mut *recorder.calls.borrow_mut()),
+            inspection.map(UiInspectionCollector::finish),
+        )
+    };
+    let idle = pointer(-1., -1., 0);
+    let no_keys = BrowserKeys::default();
+    let (plain, _) = frame(idle, false, no_keys);
+    let (inspected, snapshot) = frame(idle, true, no_keys);
+    assert_eq!(plain, inspected);
+    let snapshot = snapshot.unwrap();
+    let pick = |snapshot: &radiance::ui::UiInspectionFrame, x, y| {
+        snapshot
+            .pick([x, y], UiInspectionSpace::Screen)
+            .map(|target| target.layer)
+    };
+    assert_eq!(pick(&snapshot, 1108., 135.), Some(UiLayerId(7)));
+    assert_eq!(pick(&snapshot, 1130., 490.), Some(UiLayerId(6)));
+
+    let (_, snapshot) = frame(
+        idle,
+        true,
+        BrowserKeys {
+            confirm: true,
+            ..no_keys
+        },
+    );
+    let snapshot = snapshot.unwrap();
+    assert_eq!(pick(&snapshot, 1108., 135.), None);
+    assert_eq!(pick(&snapshot, 1130., 490.), None);
+    assert_eq!(pick(&snapshot, 721., 290.), Some(UiLayerId(5)));
+    frame(
+        idle,
+        true,
+        BrowserKeys {
+            cancel: true,
+            ..no_keys
+        },
+    );
+
+    frame(pointer(730., 490., 1), true, no_keys);
+    let (_, snapshot) = frame(pointer(730., 490., -1), true, no_keys);
+    let snapshot = snapshot.unwrap();
+    assert_eq!(pick(&snapshot, 1130., 490.), None);
+    assert_eq!(pick(&snapshot, 721., 290.), Some(UiLayerId(8)));
+    assert!(
+        !service
+            .inner::<Pal3MenuState>()
+            .take_requested_return_to_menu()
+    );
+
+    frame(pointer(321., 290., 1), true, no_keys);
+    let (_, snapshot) = frame(pointer(321., 290., -1), true, no_keys);
+    assert_eq!(pick(&snapshot.unwrap(), 721., 290.), Some(UiLayerId(8)));
+    assert!(
+        service
+            .inner::<Pal3MenuState>()
+            .take_requested_return_to_menu()
+    );
+    let (_, snapshot) = frame(idle, true, no_keys);
+    assert_eq!(pick(&snapshot.unwrap(), 1108., 135.), Some(UiLayerId(7)));
+    assert!(
+        !service
+            .inner::<Pal3MenuState>()
+            .take_requested_return_to_menu()
+    );
 }
 
 struct TestSprite(i32);

@@ -1,13 +1,14 @@
 use std::rc::Rc;
 
 use crosscom::ComRc;
+use radiance::ui::{UiInspectionCollector, UiLayerId};
 use radiance_scripting::comdef::services::ISprite;
 
 use super::{
     canvas::{Canvas, Pointer, two, variant},
     confirmation::{ConfirmationDialog, ConfirmationInput, shortcut},
     save_font::SaveFont,
-    save_load::{AudioControls, Browser, BrowserKeys, SlotAction},
+    save_load::{AudioControls, Browser, BrowserKeys, SlotAction, SystemExitButton},
 };
 use crate::openpal3::{
     appraisal_art::{note_animation_blend, opening_note_panel},
@@ -82,6 +83,7 @@ pub(super) struct Menu {
     browser: Browser,
     confirmation_dialog: ConfirmationDialog,
     audio: AudioControls,
+    system_exit: SystemExitButton,
     exit_confirmation: bool,
     journal_exit: Option<JournalExit>,
     released_at: i32,
@@ -174,6 +176,7 @@ impl Default for Menu {
             browser: Browser::default(),
             confirmation_dialog: ConfirmationDialog::default(),
             audio: AudioControls::default(),
+            system_exit: SystemExitButton::default(),
             exit_confirmation: false,
             journal_exit: None,
             released_at: 0,
@@ -264,6 +267,7 @@ impl Menu {
         self.audio.finish(game);
         game.sword_purify_cancel();
         self.exit_confirmation = false;
+        self.system_exit.reset();
         self.journal_exit = None;
         self.composition_dialog = None;
         self.lineup_notice = None;
@@ -289,6 +293,7 @@ impl Menu {
         self.sword_confirmation = false;
         self.sword_confirmation = false;
         self.exit_confirmation = false;
+        self.system_exit.reset();
         self.journal_exit = None;
         self.cancel_item();
         self.magic_target = None;
@@ -704,14 +709,34 @@ impl Menu {
         p.button(&mut self.held, id, over)
     }
 
-    pub fn paint(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, mut p: Pointer) -> bool {
-        if self.tab == 7 {
-            p = self.browser.inspector_pointer(p);
-        }
+    pub fn paint(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) -> bool {
+        let mut inspection = if self.tab == 7 {
+            self.browser.begin_inspection(c, false)
+        } else {
+            None
+        };
+        let open = self.paint_frame(c, game, p, &mut inspection);
+        self.browser.present_inspector(c, inspection);
+        open
+    }
+
+    fn paint_frame(
+        &mut self,
+        c: &Canvas,
+        game: &ComRc<IPal3MenuState>,
+        p: Pointer,
+        inspection: &mut Option<UiInspectionCollector>,
+    ) -> bool {
+        let (mut p, inspector_blocks) = if self.tab == 7 {
+            self.browser.inspector_pointer(p)
+        } else {
+            (p, false)
+        };
         let right_click = c.ui.mouse_clicked(1);
         if right_click || (self.using_item != 0 && !has_item_target(game, self.using_item)) {
             self.cancel_item();
             self.held = -1;
+            self.system_exit.reset();
             self.feedback.clear();
         }
         let exiting = self.exit_confirmation;
@@ -975,7 +1000,7 @@ impl Menu {
             } else {
                 keys
             };
-            let slot = self.browser.paint(c, false, p, exiting);
+            let slot = self.browser.paint_frame(c, false, p, exiting, inspection);
             if !pal3a {
                 c.blit(&format!("{COMMON}Frame_Line.tga"), 784., 44., 17., 526.);
                 paint_time_money(c, game, false);
@@ -984,28 +1009,19 @@ impl Menu {
                 game.play_save_browser_sound(cue as i32);
             }
             close |= slot == -1;
-            let quit = !modal && p.over(696., 456., 73., 75.);
-            c.blit(
-                &format!(
-                    "{ROOT}System/ExitGame{}.tga",
-                    variant(quit, p.down && !modal)
-                ),
-                696.,
-                456.,
-                73.,
-                75.,
-            );
-            if !modal && !self.browser.is_modal() && self.button(21, quit, p) {
+            modal |= self.browser.is_modal();
+            if self
+                .system_exit
+                .paint(c, p, !modal && !inspector_blocks, inspection)
+            {
                 game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
                 self.exit_confirmation = true;
                 self.confirmation_dialog.reset();
+                self.held = -1;
+                modal = true;
             }
-            self.audio.paint(
-                c,
-                game,
-                p,
-                modal || self.browser.is_modal() || self.exit_confirmation,
-            );
+            self.audio
+                .paint(c, game, p, modal || inspector_blocks, inspection);
             let deleted_slot = std::mem::take(&mut self.browser.delete_requested);
             if deleted_slot > 0 {
                 let deleted = game.delete_save_slot(deleted_slot);
@@ -1116,22 +1132,31 @@ impl Menu {
         }
         const EXIT_PROMPT: &str = "\n        退出游戏并返回主菜单？\n未保存的进度将丢失。";
         if self.exit_confirmation {
-            let answer = self.confirmation_dialog.standard(
+            let (dialog, answer) = self.confirmation_dialog.prepare_standard(
                 c,
                 self.browser.font.as_deref(),
                 EXIT_PROMPT,
                 p,
-                ConfirmationInput::gated(exiting, shortcut(keys.confirm, keys.cancel)),
+                ConfirmationInput::gated(exiting, shortcut(keys.confirm, keys.cancel))
+                    .block_pointer(inspector_blocks),
             );
+            let layer = inspection.as_mut().map(|capture| {
+                let index =
+                    capture.layer(UiLayerId(8), "Return to title confirmation", true, |_| {});
+                capture.layer_mut(index)
+            });
+            dialog.present(c, layer);
             if answer == Some(true) {
                 self.audio.finish(game);
+                self.exit_confirmation = false;
+                self.confirmation_dialog.reset();
                 if !game.request_return_to_menu() {
-                    self.exit_confirmation = false;
                     self.browser.feedback = "无法返回主菜单".into();
                 }
             }
             if answer == Some(false) || (exiting && keys.cancel) {
                 self.exit_confirmation = false;
+                self.confirmation_dialog.reset();
             }
         }
         if let Some(journal_exit) = &mut self.journal_exit {

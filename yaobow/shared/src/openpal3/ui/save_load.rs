@@ -20,6 +20,8 @@ use super::save_font::SaveFont;
 use crate::openpal3::comdef::{IPal3MenuState, IPal3SaveSlots};
 
 const ROOT: &str = "ui/GameMainUI/System/";
+const SYSTEM_EXIT: (u64, &str, bool) = (6, "System exit", false);
+const SYSTEM_AUDIO: (u64, &str, bool) = (7, "System audio", false);
 
 #[derive(Default)]
 struct BrowserLayer {
@@ -263,15 +265,14 @@ impl PreparedBrowserLayer {
             paint.submit(canvas, ctx);
         };
         if let Some(inspection) = inspection {
-            inspection.layer(UiLayerId(layer.0), layer.1, layer.2, |layer| {
-                layer.present_tree(
-                    UiTreeId(1),
-                    canvas.ui,
-                    &self.tree,
-                    &self.frame,
-                    Some(&painter),
-                );
-            });
+            let index = inspection.ensure_layer(UiLayerId(layer.0), layer.1, layer.2);
+            inspection.layer_mut(index).present_tree(
+                UiTreeId(1),
+                canvas.ui,
+                &self.tree,
+                &self.frame,
+                Some(&painter),
+            );
         } else {
             self.tree.paint_frame_with(canvas.ui, &self.frame, &painter);
         }
@@ -331,11 +332,20 @@ enum ModalCommand {
 struct PreparedSaveBrowser<'a> {
     body: PreparedBrowserBody,
     modal: Option<PreparedBrowserModal<'a>>,
+    standalone: bool,
 }
 
 impl PreparedSaveBrowser<'_> {
     fn present(&self, canvas: &Canvas, inspection: &mut Option<UiInspectionCollector>) {
         self.body.present(canvas, inspection);
+        if let Some(capture) = inspection
+            && !self.standalone
+        {
+            // The System controls are outside the dialog's paint bounds but below its input barrier.
+            for (id, name, modal) in [SYSTEM_EXIT, SYSTEM_AUDIO] {
+                capture.ensure_layer(UiLayerId(id), name, modal);
+            }
+        }
         if let Some(modal) = &self.modal {
             modal.present(canvas, inspection);
         }
@@ -989,18 +999,30 @@ impl Browser {
         }
     }
 
-    pub(super) fn inspector_pointer(&mut self, p: Pointer) -> Pointer {
+    pub(super) fn inspector_pointer(&mut self, p: Pointer) -> (Pointer, bool) {
         if let Some(inspector) = &self.inspector {
             let captured = inspector.blocks_pointer()
                 || with_ui_frame(|ui, _| ui.io().want_capture_mouse) == Some(true);
-            self.route_pointer(p, captured)
+            let blocked = self.inspector_press || captured;
+            (self.route_pointer(p, captured), blocked)
         } else {
-            p
+            (p, false)
         }
     }
 
     pub fn paint(&mut self, c: &Canvas, standalone: bool, p: Pointer, blocked: bool) -> i32 {
-        let mut inspection = if self.inspector.is_some() {
+        let mut inspection = self.begin_inspection(c, standalone);
+        let action = self.paint_frame(c, standalone, p, blocked, &mut inspection);
+        self.present_inspector(c, inspection);
+        action
+    }
+
+    pub(super) fn begin_inspection(
+        &mut self,
+        c: &Canvas,
+        standalone: bool,
+    ) -> Option<UiInspectionCollector> {
+        if self.inspector.is_some() {
             self.inspection_frame += 1;
             Some(UiInspectionCollector::new(
                 UiScreenId(if standalone { 1 } else { 2 }),
@@ -1015,8 +1037,14 @@ impl Browser {
             ))
         } else {
             None
-        };
-        let action = self.paint_frame(c, standalone, p, blocked, &mut inspection);
+        }
+    }
+
+    pub(super) fn present_inspector(
+        &mut self,
+        c: &Canvas,
+        inspection: Option<UiInspectionCollector>,
+    ) {
         if let Some(snapshot) = inspection.map(UiInspectionCollector::finish) {
             with_ui_frame(|ui, _| {
                 if let Some(inspector) = &mut self.inspector {
@@ -1031,10 +1059,9 @@ impl Browser {
                 }
             });
         }
-        action
     }
 
-    fn paint_frame(
+    pub(super) fn paint_frame(
         &mut self,
         c: &Canvas,
         standalone: bool,
@@ -1107,7 +1134,12 @@ impl Browser {
             was_modal && !blocked,
             shortcut(confirm_modal, keys.cancel),
         );
-        PreparedSaveBrowser { body, modal }.present(c, inspection);
+        PreparedSaveBrowser {
+            body,
+            modal,
+            standalone,
+        }
+        .present(c, inspection);
         if let Some(modal_action) = command.and_then(|command| self.commit_modal(command)) {
             action = modal_action;
         }
@@ -1533,7 +1565,46 @@ impl Browser {
     }
 }
 
+#[derive(Default)]
+pub(super) struct SystemExitButton(Option<Rc<UiTree>>);
+
+impl SystemExitButton {
+    pub fn reset(&mut self) {
+        if let Some(tree) = &mut self.0 {
+            Rc::make_mut(tree).reset_pointer();
+        }
+    }
+
+    pub fn paint(
+        &mut self,
+        c: &Canvas,
+        p: Pointer,
+        enabled: bool,
+        inspection: &mut Option<UiInspectionCollector>,
+    ) -> bool {
+        let mut layer = BrowserLayer::layout(&mut self.0, || {
+            [(0, "Return to title", [696., 456., 73., 75.], true)]
+        });
+        let clicked = layer.click(c, p, enabled, 0) && p.release;
+        let over = enabled && layer.over(0, p);
+        layer.record(0, c, |c, [x, y, w, h]| {
+            c.blit(
+                &format!("{ROOT}ExitGame{}.tga", variant(over, p.down)),
+                x,
+                y,
+                w,
+                h,
+            );
+        });
+        layer
+            .prepare(c, &mut self.0)
+            .present(c, inspection, SYSTEM_EXIT);
+        clicked
+    }
+}
+
 pub(super) struct AudioControls {
+    tree: Option<Rc<UiTree>>,
     held: i32,
     grab: f64,
     origin: f64,
@@ -1544,6 +1615,7 @@ pub(super) struct AudioControls {
 impl Default for AudioControls {
     fn default() -> Self {
         Self {
+            tree: None,
             held: -1,
             grab: 0.,
             origin: 0.,
@@ -1565,31 +1637,59 @@ impl AudioControls {
         }
         self.changed = false;
         self.held = -1;
+        if let Some(tree) = &mut self.tree {
+            Rc::make_mut(tree).reset_pointer();
+        }
     }
 
-    pub fn paint(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer, modal: bool) {
+    pub fn paint(
+        &mut self,
+        c: &Canvas,
+        game: &ComRc<IPal3MenuState>,
+        p: Pointer,
+        modal: bool,
+        inspection: &mut Option<UiInspectionCollector>,
+    ) {
         if modal {
             self.finish(game);
         }
-        for (name, x, y, w, h) in [
-            ("MusicText", 684., 368., 55., 23.),
-            ("MusicEffectText", 726., 105., 55., 23.),
-            ("MusicBar", 698., 56., 18., 308.),
-            ("MusicEffect", 744., 136., 18., 308.),
-        ] {
-            c.blit(&format!("{ROOT}{name}.tga"), x, y, w, h);
+        let mut layer = BrowserLayer::layout(&mut self.tree, || {
+            [
+                (2, "MusicText", [684., 368., 55., 23.], false),
+                (3, "MusicEffectText", [726., 105., 55., 23.], false),
+                (4, "MusicBar", [698., 56., 18., 308.], false),
+                (5, "MusicEffect", [744., 136., 18., 308.], false),
+                (0, "Music volume", [695., 56., 26., 308.], true),
+                (1, "Effects volume", [740., 136., 26., 308.], true),
+                (6, "Audio feedback", [610., 510., 174., 24.], false),
+            ]
+        });
+        for (id, name) in (2..).zip(["MusicText", "MusicEffectText", "MusicBar", "MusicEffect"]) {
+            layer.record(id, c, |c, [x, y, w, h]| {
+                c.blit(&format!("{ROOT}{name}.tga"), x, y, w, h);
+            });
         }
+        for id in 0..2 {
+            layer.node_mut(id).report_pointer_press = true;
+        }
+        let pressed = layer
+            .advance(c, p, !modal)
+            .into_iter()
+            .find_map(|event| match event {
+                UiEvent::Pressed { id, .. } => Some(id),
+                _ => None,
+            });
         for i in 0..2 {
             let value = f64::from(if i == 0 {
                 game.music_volume()
             } else {
                 game.sound_volume()
             });
-            let x = if i == 0 { 695. } else { 740. };
+            let id = i as u32;
+            let [x, ..] = layer.rect(id);
             let y = audio_thumb_y(value, i == 0);
             let over = p.over(x, y, 26., 30.);
-            let track = p.over(x, if i == 0 { 56. } else { 136. }, 26., 308.);
-            if !modal && p.press && (over || track) {
+            if pressed == Some(id) {
                 self.held = i;
                 self.grab = p.y;
                 self.origin = if over {
@@ -1631,17 +1731,25 @@ impl AudioControls {
             } else {
                 "0"
             };
-            c.blit(
-                &format!("ui/GameMainUI/Communal/Scroll/scrollbar{art}.tga"),
-                x,
-                audio_thumb_y(current, i == 0),
-                26.,
-                30.,
-            );
+            layer.record(id, c, |c, [x, ..]| {
+                c.blit(
+                    &format!("ui/GameMainUI/Communal/Scroll/scrollbar{art}.tga"),
+                    x,
+                    audio_thumb_y(current, i == 0),
+                    26.,
+                    30.,
+                );
+            });
         }
-        if !self.feedback.is_empty() {
-            c.system_text(610., 510., &self.feedback, true);
-        }
+        layer.node_mut(6).set_visible(!self.feedback.is_empty());
+        layer.record(6, c, |c, [x, y, ..]| {
+            if !self.feedback.is_empty() {
+                c.system_text(x, y, &self.feedback, true);
+            }
+        });
+        layer
+            .prepare(c, &mut self.tree)
+            .present(c, inspection, SYSTEM_AUDIO);
     }
 }
 
@@ -2127,7 +2235,11 @@ mod tests {
             let (modal, command) =
                 browser.prepare_modal(&canvas, &slots, release, true, (slot == 1).then_some(true));
             assert_eq!(command, Some(expected));
-            let prepared = PreparedSaveBrowser { body, modal };
+            let prepared = PreparedSaveBrowser {
+                body,
+                modal,
+                standalone: false,
+            };
             prepared.present(&canvas, &mut None);
             let normal = std::mem::take(&mut *recorder.calls.borrow_mut());
             let mut inspection = Some(UiInspectionCollector::new(

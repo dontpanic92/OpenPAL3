@@ -487,7 +487,7 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
                         release: !down && previous,
                         down,
                     };
-                    let p = s.browser.inspector_pointer(p);
+                    let (p, _) = s.browser.inspector_pointer(p);
                     s.browser.paint(&c, true, p, false)
                 } else {
                     0

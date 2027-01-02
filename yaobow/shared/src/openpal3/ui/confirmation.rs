@@ -150,6 +150,10 @@ impl ConfirmationInput {
         Self(ready && shortcut.is_none(), shortcut.filter(|_| ready))
     }
 
+    pub fn block_pointer(self, blocked: bool) -> Self {
+        Self(self.0 && !blocked, self.1)
+    }
+
     pub fn prefer(ready: bool, answer: Option<bool>, yes_wins: bool) -> Self {
         // A winning shortcut disables pointer input; otherwise a captured click wins.
         Self(ready && answer != Some(yes_wins), answer.filter(|_| ready))
