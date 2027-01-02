@@ -25,6 +25,7 @@ pub struct VitaGLShader {
 
 struct DrawUniforms {
     uv_transform: i32,
+    uv_cross: i32,
     material_tint: i32,
     vertex_tint: i32,
     material_params: i32,
@@ -46,6 +47,7 @@ struct DrawUniforms {
 impl DrawUniforms {
     const UNBOUND: Self = Self {
         uv_transform: -1,
+        uv_cross: -1,
         material_tint: -1,
         vertex_tint: -1,
         material_params: -1,
@@ -69,6 +71,7 @@ impl DrawUniforms {
             |name: &std::ffi::CStr| unsafe { glGetUniformLocation(program, name.as_ptr()) };
         Self {
             uv_transform: location(c"uvTransform"),
+            uv_cross: location(c"uvCross"),
             material_tint: location(c"materialTint"),
             vertex_tint: location(c"vertexTint"),
             material_params: location(c"materialParams"),
@@ -119,6 +122,8 @@ impl DrawUniforms {
         let [sx, sy] = params.uv_scale;
         let [ox, oy] = params.uv_offset;
         set(self.uv_transform, [sx, sy, ox, oy]);
+        let [vu, uv] = params.uv_cross;
+        set(self.uv_cross, [vu, uv, 0.0, 0.0]);
         set(self.material_tint, params.tint);
         set(self.vertex_tint, params.tint);
         set(

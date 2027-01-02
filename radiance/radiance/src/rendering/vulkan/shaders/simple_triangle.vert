@@ -23,16 +23,13 @@ layout(set = 1, binding = 0) uniform PerInstanceUbo {
     mat4 model;
 } perInstanceUbo;
 
-// Mirror of the per-material UBO from `simple_triangle.frag`. The vertex
-// shader consumes `uv_xform` to apply a per-frame UV affine
-// (`xy = scale`, `zw = offset`) so animated water materials can shift their
-// surface UVs without per-vertex data. Default `MaterialParams` values
-// (`uv_scale = (1,1)`, `uv_offset = (0,0)`) make this an identity
-// transform — every existing non-animated material is bit-identical.
+// Primary UV affine from MaterialParamsGpu. Keep the diagonal and offset
+// in their existing slot; the off-diagonal coefficients are appended.
 layout(set = 3, binding = 0) uniform MaterialParams {
     vec4 tint;
     vec4 misc;
     vec4 uv_xform;
+    layout(offset = 256) vec4 uv_cross;
 } mat;
 
 layout(location = 0) in vec3 position;
@@ -54,4 +51,5 @@ void main() {
     }
     fragWorldPos = world.xyz;
     fragTexCoord = inTexCoord * mat.uv_xform.xy + mat.uv_xform.zw;
+    fragTexCoord += inTexCoord.yx * mat.uv_cross.xy;
 }

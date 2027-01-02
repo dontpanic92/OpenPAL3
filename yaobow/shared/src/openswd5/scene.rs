@@ -494,7 +494,11 @@ impl Swd5Scene {
     }
 
     pub fn is_camera_running(&self) -> bool {
-        self.camera_anim.is_some()
+        // Lua polls the timed camera mode, not the controller's orbit rotation flags.
+        matches!(
+            self.camera_anim,
+            Some(CameraAnim::ViewLerp { .. } | CameraAnim::PositionLerp { .. })
+        )
     }
 
     pub fn finish_camera_anim(&mut self) {
@@ -518,8 +522,8 @@ impl Swd5Scene {
         }
     }
 
-    pub fn start_camera_view(&mut self, dx: f32, dy: f32, dis: f32, time: f32) {
-        if time <= 0. {
+    pub fn start_camera_view(&mut self, dx: f32, dy: f32, dis: f32, milliseconds: f32) {
+        if milliseconds <= 0. {
             self.camera_anim = None;
             self.set_camera_delta(dx, dy, dis);
         } else {
@@ -527,7 +531,7 @@ impl Swd5Scene {
                 start: [self.camera_dx, self.camera_dy, self.camera_dis],
                 target: [dx, dy, dis],
                 elapsed: 0.,
-                duration: time,
+                duration: milliseconds / 1000.,
             });
         }
     }
@@ -1584,6 +1588,25 @@ mod tests {
         scene.update_camera(0.05);
         assert!(Vec3::sub(&scene.camera_position, &target).norm() < 1e-4);
         assert!(!scene.is_camera_running());
+    }
+
+    #[test]
+    fn camera_view_wait_uses_milliseconds_and_excludes_orbit_rotation() {
+        let mut scene = Swd5Scene::new(radiance::scene::CoreScene::create(), vec![], None);
+        scene.set_camera_delta(0., 0., 10.);
+        scene.start_camera_view(10., 20., 30., 250.);
+        assert!(scene.is_camera_running());
+        scene.update_camera(0.125);
+        assert_eq!(scene.camera_orbit(), (5., 10., 20.));
+        assert!(scene.is_camera_running());
+        scene.update_camera(0.125);
+        assert_eq!(scene.camera_orbit(), (10., 20., 30.));
+        assert!(!scene.is_camera_running());
+
+        scene.start_camera_rot(20., 20., 0.02);
+        assert!(!scene.is_camera_running());
+        scene.update_camera(0.1);
+        assert!(scene.camera_orbit().0 > 10.);
     }
 
     #[test]

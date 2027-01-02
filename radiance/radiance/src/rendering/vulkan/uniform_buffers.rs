@@ -522,6 +522,7 @@ impl PerFrameUniformBuffer {
 /// - `ambient`  — reflectance / specular params (`Pal5RigidNormalLit` uses all 4 lanes)
 /// - `emissive` — emissive color, or PAL5 `'M'`-tag ambient override when `w < 0`
 /// - `shadow.x` — shadow-only alpha cutoff (zero = default)
+/// - `uv_cross.xy` — off-diagonal primary-UV coefficients
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct MaterialParamsGpu {
@@ -537,6 +538,7 @@ pub struct MaterialParamsGpu {
     pub custom_diffuse: [f32; 4],
     pub custom_flags: [f32; 4],
     pub shadow: [f32; 4],
+    pub uv_cross: [f32; 4],
 }
 
 impl MaterialParamsGpu {
@@ -566,6 +568,7 @@ impl MaterialParamsGpu {
                 0.,
             ],
             shadow: [p.shadow_alpha_ref, 0.0, 0.0, 0.0],
+            uv_cross: [p.uv_cross[0], p.uv_cross[1], 0.0, 0.0],
         }
     }
 }
@@ -575,6 +578,20 @@ mod spirv_abi_tests {
     use super::{MaterialParamsGpu, PerFrameUniformBuffer};
     use radiance_shader_build::spirv_reflect::inspect_uniform_blocks;
     use std::mem::offset_of;
+
+    #[test]
+    fn textured_vertex_shader_reads_off_diagonal_uv_coefficients() {
+        let spv = include_bytes!(concat!(env!("OUT_DIR"), "/simple_triangle.vert.spv"));
+        let blocks = inspect_uniform_blocks(spv).expect("valid SPIR-V");
+        let material = blocks
+            .iter()
+            .find(|b| (b.set, b.binding) == (3, 0))
+            .unwrap();
+        assert_eq!(
+            material.member("uv_cross").unwrap().offset as usize,
+            offset_of!(MaterialParamsGpu, uv_cross)
+        );
+    }
 
     #[test]
     fn compiled_spirv_ubo_offsets_match_rust_repr_c_structs() {

@@ -478,18 +478,16 @@ impl VulkanMaterial {
         self.revision.get()
     }
 
-    /// Stage a new UV affine for the next frame-owned material snapshot.
-    /// (`scale = xy`, `offset = zw`). Used by the runtime
-    /// `UvAnimComponent` to drive PAL4 water animation each tick.
-    ///
-    /// `tint` and `misc` are preserved from the immutable `MaterialDef`
-    /// captured at construction; only the `uv_xform` slot is rewritten.
-    /// Uses interior mutability so the existing `Rc<VulkanMaterial>`
-    /// sharing pattern keeps working.
+    /// Stage a diagonal UV transform for the next frame-owned material snapshot.
     pub fn update_uv_xform(&self, scale: [f32; 2], offset: [f32; 2]) {
+        self.update_uv_affine(crate::rendering::UvTransform::diagonal(scale, offset));
+    }
+
+    pub(super) fn update_uv_affine(&self, transform: crate::rendering::UvTransform) {
         let mut p = self.params.get();
-        p.uv_scale = scale;
-        p.uv_offset = offset;
+        p.uv_scale = transform.scale;
+        p.uv_offset = transform.offset;
+        p.uv_cross = transform.cross;
         self.params.set(p);
         self.revision.set(self.revision.get().wrapping_add(1));
     }

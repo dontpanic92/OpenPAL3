@@ -614,13 +614,8 @@ impl SWD5Context {
     }
 
     pub(super) fn chang_camera_view(&mut self, dx: f64, dy: f64, dis: f64, time: f64) {
-        let duration = if self.asset_loader.game() == crate::GameType::SWD5 {
-            swd5_camera_seconds(time)
-        } else {
-            time as f32
-        };
         if let Some(scene) = self.scene.as_mut() {
-            scene.start_camera_view(dx as f32, dy as f32, dis as f32, duration);
+            scene.start_camera_view(dx as f32, dy as f32, dis as f32, time.trunc() as f32);
         }
     }
 

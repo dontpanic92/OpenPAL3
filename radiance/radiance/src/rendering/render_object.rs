@@ -1,7 +1,7 @@
 use std::cell::RefMut;
 use std::rc::Rc;
 
-use super::{BlendMode, VertexBuffer};
+use super::{BlendMode, UvTransform, VertexBuffer};
 use crate::math::{Mat44, Vec3};
 
 /// State transition for a registered shared-color clip.
@@ -81,6 +81,10 @@ pub trait RenderObject {
     ///
     /// The default implementation is a no-op for backends without UV animation.
     fn set_uv_xform(&self, _scale: [f32; 2], _offset: [f32; 2]) {}
+
+    fn set_uv_affine(&self, transform: UvTransform) {
+        self.set_uv_xform(transform.scale, transform.offset);
+    }
 
     /// Restart a material UV clock that consumes a tick only after a color draw.
     fn reset_uv_draw_clock(&self) {}

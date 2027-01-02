@@ -8,6 +8,24 @@ use super::{
 };
 use std::{io::Read, sync::Arc};
 
+/// `uv_out = uv * scale + uv.yx * cross + offset`.
+#[derive(Clone, Copy, Debug)]
+pub struct UvTransform {
+    pub scale: [f32; 2],
+    pub cross: [f32; 2],
+    pub offset: [f32; 2],
+}
+
+impl UvTransform {
+    pub const fn diagonal(scale: [f32; 2], offset: [f32; 2]) -> Self {
+        Self {
+            scale,
+            cross: [0.0; 2],
+            offset,
+        }
+    }
+}
+
 /// Color-blend mode for a material. Today every variant maps to a distinct
 /// Vulkan pipeline; the cross-backend `MaterialDef` only exposes the enum.
 ///
@@ -144,6 +162,8 @@ pub struct MaterialParams {
     pub ambient_floor: f32,
     pub uv_scale: [f32; 2],
     pub uv_offset: [f32; 2],
+    /// Coefficients of (v in the U output, u in the V output).
+    pub uv_cross: [f32; 2],
     /// When `true`, the world-geometry fragment shaders skip the scene's
     /// linear distance fog for this material (uploaded as
     /// `MaterialParamsGpu.misc.w`). Used for camera-locked geometry that must
@@ -203,6 +223,7 @@ impl Default for MaterialParams {
             ambient_floor: 0.3,
             uv_scale: [1.0, 1.0],
             uv_offset: [0.0, 0.0],
+            uv_cross: [0.0, 0.0],
             fog_exempt: false,
             after_water: false,
             render_last: false,

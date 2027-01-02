@@ -1263,6 +1263,126 @@ mod tests {
 
     #[cfg(not(target_os = "vita"))]
     #[test]
+    #[ignore = "requires retail SWDCF assets and Vulkan; set SWDCF_ASSET_ROOT"]
+    fn stock_swdcf_dream_ground_preserves_authored_uv_and_transparency() {
+        use radiance::{
+            comdef::ISceneExt,
+            rendering::{
+                BlendAlphaPolicy, BlendMode, DepthMode, HeadlessSceneRenderer, MaterialParams,
+                VertexComponents,
+            },
+        };
+
+        const TRACKS: [&str; 2] = ["S5aa_01_ea_001t1", "S5aa_01_ea_001t2"];
+        const GLOWS: [&str; 2] = ["#add_01_ef_001", "#add_01_ef_002"];
+        fn ground_params(
+            entity: &ComRc<IEntity>,
+            output: &mut [Vec<MaterialParams>; 2],
+            glows: &mut [bool; 2],
+        ) {
+            if let Some(component) = entity.get_rendering_component() {
+                for object in component.vulkan_render_objects() {
+                    let mat = object.material();
+                    let binding = mat.uv_animation_binding();
+                    if let Some(index) = TRACKS.iter().position(|name| binding == Some(*name)) {
+                        if index == 0 {
+                            assert_eq!(mat.key().blend, BlendMode::Opaque);
+                        } else {
+                            assert_eq!(mat.key().blend, BlendMode::AlphaBlend);
+                            assert_eq!(mat.key().depth, DepthMode::TestOnlyLessEqual);
+                            let vertices = object.vertices();
+                            let layout = vertices.layout();
+                            let offset = layout.get_offset(VertexComponents::DIFFUSE_ARGB).unwrap();
+                            let mut alpha_classes = [false; 3];
+                            for vertex in vertices.data().chunks_exact(layout.size()) {
+                                let argb = u32::from_ne_bytes(
+                                    vertex[offset..offset + 4].try_into().unwrap(),
+                                );
+                                let class = match argb >> 24 {
+                                    0 => 0,
+                                    255 => 2,
+                                    _ => 1,
+                                };
+                                alpha_classes[class] = true;
+                            }
+                            assert_eq!(alpha_classes, [true; 3]);
+                        }
+                        output[index].push(mat.params());
+                    } else if let Some(index) = GLOWS.iter().position(|name| binding == Some(*name))
+                    {
+                        assert_eq!(mat.key().blend, BlendMode::Additive);
+                        assert_eq!(mat.key().depth, DepthMode::TestOnlyLessEqual);
+                        assert_eq!(
+                            mat.program_spec().blend_alpha_policy(),
+                            BlendAlphaPolicy::StraightAlpha
+                        );
+                        glows[index] = true;
+                    }
+                }
+            }
+            for child in entity.children() {
+                ground_params(&child, output, glows);
+            }
+        }
+
+        let renderer = HeadlessSceneRenderer::try_new(320, 240).unwrap();
+        let loader = AssetLoader::new(
+            renderer.factory(),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("SWDCF_ASSET_ROOT").unwrap(),
+                None,
+            )),
+            GameType::SWDCF,
+        );
+        let map = loader
+            .load_map(loader.load_fld(10).unwrap().map_file.to_string())
+            .unwrap();
+        let (scene, _) = loader.load_map_scene(&map, loader.load_msk(10));
+        scene.load();
+
+        let quarter = 33.333336;
+        let q = std::f32::consts::FRAC_1_SQRT_2;
+        for (delta, cos, sin) in [
+            (0., 1., 0.),
+            (quarter, 0., 1.),
+            (quarter * 0.5, -q, q),
+            (quarter * 2.5, 1., 0.),
+        ] {
+            scene.update(delta);
+            let mut params = [Vec::new(), Vec::new()];
+            let mut glows = [false; 2];
+            for entity in scene.root_entities() {
+                ground_params(&entity, &mut params, &mut glows);
+            }
+            assert_eq!(glows, [true; 2]);
+            for (i, materials) in params.into_iter().enumerate() {
+                assert!(!materials.is_empty(), "missing {}", TRACKS[i]);
+                let sin = if i == 0 { sin } else { -sin };
+                for p in materials {
+                    let actual = [p.uv_scale, p.uv_cross, p.uv_offset];
+                    let expected = [
+                        [cos, cos],
+                        [-sin, sin],
+                        [(1. - cos + sin) * 0.5, (1. - cos - sin) * 0.5],
+                    ];
+                    for (actual, expected) in actual
+                        .into_iter()
+                        .flatten()
+                        .zip(expected.into_iter().flatten())
+                    {
+                        assert!(
+                            (actual - expected).abs() < 1e-5,
+                            "{}: {actual} vs {expected}",
+                            TRACKS[i]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "vita"))]
+    #[test]
     #[ignore = "requires retail assets and Vulkan; set SWD5_ASSET_ROOT, SWDHC_ASSET_ROOT and SWDCF_ASSET_ROOT"]
     fn stock_swd_field_props_and_traps_animate_sibling_uva_materials() {
         use radiance::{comdef::ISceneExt, rendering::HeadlessSceneRenderer};

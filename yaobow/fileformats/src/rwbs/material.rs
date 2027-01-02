@@ -73,6 +73,9 @@ pub struct Material {
     /// Positional PAL5 render tag read independently of the UserData key.
     #[serde(skip)]
     pub first_userdata_string: Option<String>,
+    /// Authored string values, independent of the UserData array names.
+    #[serde(skip)]
+    pub userdata_strings: Vec<String>,
     /// Baked lightmap atlas texture parsed from the material's `0x120`
     /// EXTENSION chunk (`extension::LightMapPlugin`, MatFX type 4 / Dual).
     /// The texture's `name` is the atlas (e.g. `"Cylinder1746LightingMap"`);
@@ -126,6 +129,16 @@ impl Material {
         let userdata_name = userdata_string(&extensions, "name").or_else(|| uv_anim_name.clone());
         let prt = userdata_string(&extensions, "prt");
         let first_userdata_string = first_userdata_string(&extensions).map(str::to_owned);
+        let userdata_strings = extensions
+            .iter()
+            .filter_map(|extension| match extension {
+                Extension::UserDataPlugin(plugin) => Some(plugin.data().values()),
+                _ => None,
+            })
+            .flatten()
+            .flatten()
+            .filter_map(UserData::get_string)
+            .collect();
         let matfx_type = extensions.iter().find_map(|extension| match extension {
             Extension::LightMapPlugin(plugin) => plugin.matfx_type(),
             _ => None,
@@ -150,6 +163,7 @@ impl Material {
             uv_anim_name,
             prt,
             first_userdata_string,
+            userdata_strings,
             lightmap,
             matfx_type,
             bump_map,

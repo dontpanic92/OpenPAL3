@@ -2287,7 +2287,8 @@ fn create_geometry(
                     .iter()
                     .any(|material| material.matfx_type == Some(5));
             let unlit_prelight = !light && (normal_maps || regular_prelight);
-            (pal4_prop_prelight
+            (texture_resolver.uses_swd_material_rules()
+                || pal4_prop_prelight
                 || environment_prelight
                 || pal4_skin_prelight
                 || (gloss != Some(Pal5RigidGloss::Lit)
@@ -2707,6 +2708,10 @@ pub(crate) fn create_geometry_internal(
         || (rigid_state.is_none() && foliage_lighting);
     let baked_vertex_alpha =
         prelit_gloss && prelit.is_some_and(|(colors, _)| colors.iter().any(|c| c >> 24 != 255));
+    let swd_material_rules = texture_resolver.uses_swd_material_rules();
+    let swd_blend = swd_material_rules
+        .then(|| swd_atomic_blend(materials, prelit.map(|(colors, _)| colors)))
+        .flatten();
     #[cfg(not(vita))]
     let skin_ambient = atomic_state
         .filter(|_| pal5_skin)
@@ -2789,7 +2794,33 @@ pub(crate) fn create_geometry_internal(
                         texture_resolver,
                     )
                 });
-                let md = if let Some(md) = special_material {
+                let swd_texture = material.texture.as_ref().filter(|_| swd_blend.is_some());
+                let md = if let Some(texture) = swd_texture {
+                    let diffuse = radiance::rendering::TextureStore::get_or_update_straight(
+                        &dff_diffuse_key(texture),
+                        || decode_dff_diffuse(texture, vfs, path, texture_resolver),
+                    );
+                    let [r, g, b, a] = material.color.to_le_bytes();
+                    let modulate = prelit.is_some_and(|(_, flags)| {
+                        flags.contains(fileformats::rwbs::FormatFlag::MODULATE_MATERIAL_COLOR)
+                    });
+                    let mut params = radiance::rendering::MaterialParams {
+                        tint: [1.0, 1.0, 1.0, f32::from(a) / 255.0],
+                        ..Default::default()
+                    };
+                    if modulate {
+                        params.tint[..3].copy_from_slice(&[r, g, b].map(|v| f32::from(v) / 255.0));
+                    }
+                    params.ambient[2] = 1.0;
+                    MaterialDef::builder(&crate::programs::PAL4_EFFECT_PROGRAM)
+                        .debug_name(texture.name.clone())
+                        .textures_with_samplers(
+                            vec![diffuse],
+                            vec![resolved_dff_sampler(texture, texture_resolver)],
+                        )
+                        .params(params)
+                        .build()
+                } else if let Some(md) = special_material {
                     md
                 } else if let Some(mode) = bsp_material_mode {
                     load_pal4_bsp_material(
@@ -2831,7 +2862,8 @@ pub(crate) fn create_geometry_internal(
                     // Matched skin draws use PAL5's skin shaders even with
                     // PRELIT set and LIGHT clear; other meshes keep baked colors.
                     .filter(|_| {
-                        bsp_material_mode.is_none()
+                        !swd_material_rules
+                            && bsp_material_mode.is_none()
                             && prelit.is_some()
                             && !(pal5_skin && has_normals)
                             && (!lit_prelight
@@ -2940,7 +2972,13 @@ pub(crate) fn create_geometry_internal(
                 } else if md.program() == &radiance::rendering::TEXTURED_DUAL_UV_PROGRAM {
                     blend = BlendMode::Additive;
                 }
-                let mut md = md.with_blend(blend);
+                let mut md = if let Some(swd_blend) = swd_blend.filter(|_| swd_texture.is_some()) {
+                    blend = swd_blend;
+                    md.with_blend(blend)
+                        .with_depth(radiance::rendering::DepthMode::TestOnlyLessEqual)
+                } else {
+                    md.with_blend(blend)
+                };
                 if blend == BlendMode::AlphaTest
                     && md.program() == &crate::programs::PAL4_LIGHTMAP_PROGRAM
                 {
@@ -3807,6 +3845,55 @@ fn load_dual_uv_material(
         .build()
 }
 
+fn swd_atomic_blend(materials: &[Material], colors: Option<&[u32]>) -> Option<BlendMode> {
+    let mut tags = materials.iter().flat_map(|m| &m.userdata_strings);
+    // Retail queues the atomic, not only the material containing the tag.
+    if !tags.clone().any(|value| value.contains("#inv")) && tags.any(|value| value.contains("#add"))
+    {
+        Some(BlendMode::Additive)
+    } else if colors.is_some_and(|colors| colors.iter().any(|rgba| rgba >> 24 != 255))
+        || materials.iter().any(|material| material.color >> 24 != 255)
+    {
+        Some(BlendMode::AlphaBlend)
+    } else {
+        None
+    }
+}
+
+fn dff_diffuse_key(texture: &fileformats::rwbs::material::Texture) -> String {
+    if texture.mask_name.is_empty() {
+        texture.name.clone()
+    } else {
+        format!("{}|{}", texture.name, texture.mask_name)
+    }
+}
+
+fn decode_dff_diffuse(
+    texture: &fileformats::rwbs::material::Texture,
+    vfs: &MiniFs,
+    path: &Path,
+    resolver: &dyn TextureResolver,
+) -> Option<image::RgbaImage> {
+    let Some(mut image) = decode_texture(vfs, path, &texture.name, resolver) else {
+        log::warn!(
+            "Failed to resolve or decode texture {} for {path:?}",
+            texture.name
+        );
+        return None;
+    };
+    if !texture.mask_name.is_empty() {
+        if let Some(mask) = decode_texture(vfs, path, &texture.mask_name, resolver) {
+            apply_mask_alpha(&mut image, &mask);
+        } else {
+            log::warn!(
+                "Failed to resolve mask {} for {path:?}; using diffuse alpha as-is",
+                texture.mask_name,
+            );
+        }
+    }
+    Some(image)
+}
+
 fn load_material_texture(
     texture: &fileformats::rwbs::material::Texture,
     explicit_bump: Option<&fileformats::rwbs::material::Texture>,
@@ -3879,17 +3966,7 @@ fn load_material_texture(
             }
         }
         let name = texture.name.clone();
-        let load_image = || {
-            let image = decode_texture(vfs, model_path, &texture.name, texture_resolver);
-            if image.is_none() {
-                log::warn!(
-                    "Failed to resolve or decode texture {} for {:?}",
-                    texture.name,
-                    model_path
-                );
-            }
-            image
-        };
+        let load_image = || decode_dff_diffuse(texture, vfs, model_path, texture_resolver);
         return if dynamic_lighting {
             radiance::rendering::LitMaterialDef::create_lazy_with_sampler(
                 &name, load_image, sampler,
@@ -3901,36 +3978,8 @@ fn load_material_texture(
         };
     }
 
-    let composite_name = format!("{}|{}", texture.name, texture.mask_name);
-    let main_name = texture.name.clone();
-    let mask_name = texture.mask_name.clone();
-    let model_path_buf = model_path.to_path_buf();
-    let build_composite = move || {
-        let main = decode_texture(vfs, &model_path_buf, &main_name, texture_resolver);
-        let mask = decode_texture(vfs, &model_path_buf, &mask_name, texture_resolver);
-        match (main, mask) {
-            (Some(mut main), Some(mask)) => {
-                apply_mask_alpha(&mut main, &mask);
-                Some(main)
-            }
-            (Some(main), None) => {
-                log::warn!(
-                    "Failed to resolve mask {} for {:?}; using diffuse alpha as-is",
-                    mask_name,
-                    model_path_buf
-                );
-                Some(main)
-            }
-            (None, _) => {
-                log::warn!(
-                    "Failed to resolve texture {} for {:?}",
-                    main_name,
-                    model_path_buf
-                );
-                None
-            }
-        }
-    };
+    let composite_name = dff_diffuse_key(texture);
+    let build_composite = || decode_dff_diffuse(texture, vfs, model_path, texture_resolver);
     if dynamic_lighting {
         if let Some((normal_name, lookup, normal_sampler)) = resolve_normal_map(
             texture,

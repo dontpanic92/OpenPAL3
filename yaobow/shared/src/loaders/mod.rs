@@ -30,6 +30,10 @@ pub trait TextureResolver: Send + Sync {
         false
     }
 
+    fn uses_swd_material_rules(&self) -> bool {
+        false
+    }
+
     /// Name visible to asset-side lookups, excluding any renderer cache namespace.
     fn source_texture_name<'a>(&'a self, texture_name: &'a str) -> &'a str {
         texture_name
@@ -327,6 +331,10 @@ fn pal5_texture_candidates(model_path: &Path, texture_name: &str) -> Vec<PathBuf
 pub struct Swd5TextureResolver;
 #[cfg(feature = "swd5-runtime")]
 impl TextureResolver for Swd5TextureResolver {
+    fn uses_swd_material_rules(&self) -> bool {
+        true
+    }
+
     fn resolve_texture(&self, vfs: &MiniFs, _: &Path, texture_name: &str) -> Option<Vec<u8>> {
         let tex_path = PathBuf::from("/Texture/texture").join(texture_name.to_string() + ".png");
 

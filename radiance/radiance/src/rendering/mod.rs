@@ -40,6 +40,7 @@ pub use frame_plan::{
     BackendCapabilities, DepthPolicy, DrawListKind, FramePass, FramePlan, FramePlanError,
     FullscreenEffect, LoadOp, RenderTargetId,
 };
+pub use material::UvTransform;
 pub use material::{
     BlendMode, CullMode, DepthMode, GradientYMaterialDef, LightMapMaterialDef, LitMaterialDef,
     MaterialDef, MaterialDefBuilder, MaterialKey, MaterialParams, SimpleMaterialDef,

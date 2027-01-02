@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use crate::{
     math::{BoundingSphere, Mat44, Vec3},
-    rendering::{MaterialParams, RenderObject, VertexBuffer, VertexComponents},
+    rendering::{MaterialParams, RenderObject, UvTransform, VertexBuffer, VertexComponents},
 };
 
 use super::material::VitaGLMaterial;
@@ -17,7 +17,7 @@ pub struct VitaGLRenderObject {
     material: Rc<VitaGLMaterial>,
     follow_up: Option<(Rc<VitaGLMaterial>, bool)>,
     indices: Vec<u32>,
-    uv_transform: Cell<Option<([f32; 2], [f32; 2])>>,
+    uv_transform: Cell<Option<UvTransform>>,
 
     local_bounds: Cell<Option<(Vec3, Vec3)>>,
     light_centroid: Cell<Vec3>,
@@ -25,7 +25,11 @@ pub struct VitaGLRenderObject {
 
 impl RenderObject for VitaGLRenderObject {
     fn set_uv_xform(&self, scale: [f32; 2], offset: [f32; 2]) {
-        self.uv_transform.set(Some((scale, offset)));
+        self.set_uv_affine(UvTransform::diagonal(scale, offset));
+    }
+
+    fn set_uv_affine(&self, transform: UvTransform) {
+        self.uv_transform.set(Some(transform));
     }
 
     fn local_aabb(&self) -> Option<([f32; 3], [f32; 3])> {
@@ -132,9 +136,10 @@ impl VitaGLRenderObject {
 
     pub(super) fn draw_params(&self, material: &VitaGLMaterial) -> MaterialParams {
         let mut params = *material.params();
-        if let Some((scale, offset)) = self.uv_transform.get() {
-            params.uv_scale = scale;
-            params.uv_offset = offset;
+        if let Some(transform) = self.uv_transform.get() {
+            params.uv_scale = transform.scale;
+            params.uv_offset = transform.offset;
+            params.uv_cross = transform.cross;
         }
         params
     }

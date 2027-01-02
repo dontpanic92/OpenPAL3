@@ -558,6 +558,10 @@ impl RenderObject for VulkanRenderObject {
         self.material.update_uv_xform(scale, offset);
     }
 
+    fn set_uv_affine(&self, transform: crate::rendering::UvTransform) {
+        self.material.update_uv_affine(transform);
+    }
+
     fn reset_uv_draw_clock(&self) {
         self.material.reset_uv_draw_clock();
     }

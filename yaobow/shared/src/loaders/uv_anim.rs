@@ -1,4 +1,4 @@
-//! RenderWare material UV-animation decoding shared by PAL4 and PAL5.
+//! RenderWare material UV-animation decoding for PAL4, PAL5 and SWD.
 //!
 //! Decodes a `_water.uva` `UvAnimDict` into the engine-generic
 //! [`MaterialUvAnim`] specs and attaches a self-ticking
@@ -17,7 +17,9 @@ use std::collections::HashMap;
 use crosscom::ComRc;
 use fileformats::rwbs::uva::{UvAnim, UvAnimDict};
 use radiance::comdef::{IComponent, IEntity, IUvAnimationComponent};
-use radiance::components::uv_anim::{MaterialUvAnim, UvAnimationComponent, UvKey};
+use radiance::components::uv_anim::{MaterialUvAnim, UvAnimationComponent, UvKey, UvSampler};
+#[cfg(feature = "swd5-runtime")]
+use radiance::rendering::UvTransform;
 
 /// Decode a `_water.uva` dict and attach a self-ticking UV-animation
 /// component to `entity`. Every animation in `dict` is decoded once
@@ -43,18 +45,18 @@ pub fn attach_draw_gated_uv_anim(entity: &ComRc<IEntity>, dict: &UvAnimDict) {
     attach(entity, dict, true, decode_endpoint_track);
 }
 
-fn attach(
+fn attach<A: UvSampler + 'static>(
     entity: &ComRc<IEntity>,
     dict: &UvAnimDict,
     draw_gated: bool,
-    decode: fn(&UvAnim) -> anyhow::Result<MaterialUvAnim>,
+    decode: fn(&UvAnim) -> anyhow::Result<A>,
 ) {
     if dict.animations.is_empty() {
         log::warn!("[uv-anim] attach_uv_anim: dict has 0 animations; nothing to bind");
         return;
     }
 
-    let mut anims_by_material = HashMap::new();
+    let mut anims_by_material: HashMap<String, Box<dyn UvSampler>> = HashMap::new();
     for a in &dict.animations {
         let anim = match decode(a) {
             Ok(anim) => anim,
@@ -63,17 +65,12 @@ fn attach(
                 continue;
             }
         };
-        let keys = anim.keys;
         log::debug!(
-            "[uv-anim]   binding material '{}' duration={:.3}s kf0=(scale={:?}, offset={:?}) kf1=(scale={:?}, offset={:?})",
+            "[uv-anim]   binding material '{}' duration={:.3}s",
             a.name,
             a.duration,
-            keys[0].scale,
-            keys[0].offset,
-            keys[1].scale,
-            keys[1].offset,
         );
-        anims_by_material.insert(a.name.clone(), anim);
+        anims_by_material.insert(a.name.clone(), Box::new(anim));
     }
 
     if anims_by_material.is_empty() {
@@ -99,7 +96,60 @@ fn decode_endpoint_track(anim: &UvAnim) -> anyhow::Result<MaterialUvAnim> {
 }
 
 #[cfg(feature = "swd5-runtime")]
-fn decode_swd_primary_track(anim: &UvAnim) -> anyhow::Result<MaterialUvAnim> {
+#[derive(Clone, Copy)]
+struct SwdUvKey {
+    angle: f32,
+    scale: [f32; 2],
+    skew: f32,
+    offset: [f32; 2],
+}
+
+#[cfg(feature = "swd5-runtime")]
+struct SwdUvTrack(MaterialUvAnim<SwdUvKey>);
+
+#[cfg(feature = "swd5-runtime")]
+impl UvSampler for SwdUvTrack {
+    fn sample_transform(&self, time: f32) -> UvTransform {
+        use std::f32::consts::{PI, TAU};
+
+        let (from, to, alpha) = self.0.segment_at(time);
+        let blend = |a: f32, b: f32| a + (b - a) * alpha;
+        let mut delta = f64::from(to.angle) - f64::from(from.angle);
+        if delta < -f64::from(PI) {
+            delta += f64::from(TAU);
+        } else if delta > f64::from(PI) {
+            delta -= f64::from(TAU);
+        }
+        let angle = (f64::from(from.angle) + delta * f64::from(alpha)) as f32;
+        let sx = blend(from.scale[0], to.scale[0]);
+        let sy = blend(from.scale[1], to.scale[1]);
+        let shear = blend(from.skew, to.skew);
+        let tx = blend(from.offset[0], to.offset[0]);
+        let ty = blend(from.offset[1], to.offset[1]);
+        if angle == 0.0 {
+            return UvTransform {
+                scale: [sx, sy],
+                cross: [0.0, shear],
+                offset: [tx, ty],
+            };
+        }
+
+        // RenderWare applies scale, shear and translation before rotating
+        // the resulting UV about (0.5, 0.5).
+        let (sin, cos) = angle.sin_cos();
+        UvTransform {
+            scale: [cos * sx - sin * shear, cos * sy],
+            cross: [-sin * sy, sin * sx + cos * shear],
+            offset: [
+                cos * (tx - 0.5) - sin * (ty - 0.5) + 0.5,
+                sin * (tx - 0.5) + cos * (ty - 0.5) + 0.5,
+            ],
+        }
+    }
+}
+
+#[cfg(feature = "swd5-runtime")]
+fn decode_swd_primary_track(anim: &UvAnim) -> anyhow::Result<SwdUvTrack> {
     let records = anim
         .raw_keyframes
         .get(32..)
@@ -136,16 +186,18 @@ fn decode_swd_primary_track(anim: &UvAnim) -> anyhow::Result<MaterialUvAnim> {
             );
             let param =
                 |offset: usize| f32::from_le_bytes(record[offset..offset + 4].try_into().unwrap());
-            anyhow::ensure!(
-                param(4) == 0.0 && param(16) == 0.0,
-                "rotation and skew are not supported on SWD UV tracks"
-            );
-            let key = UvKey {
+            let key = SwdUvKey {
+                angle: param(4),
                 scale: [param(8), param(12)],
+                skew: param(16),
                 offset: [param(20), param(24)],
             };
             anyhow::ensure!(
-                key.scale.into_iter().chain(key.offset).all(f32::is_finite),
+                [key.angle, key.skew]
+                    .into_iter()
+                    .chain(key.scale)
+                    .chain(key.offset)
+                    .all(f32::is_finite),
                 "non-finite SWD UV transform"
             );
             times.push((time, key));
@@ -157,11 +209,11 @@ fn decode_swd_primary_track(anim: &UvAnim) -> anyhow::Result<MaterialUvAnim> {
     );
     let last = times.pop().unwrap().1;
     let first = times.remove(0).1;
-    Ok(MaterialUvAnim {
+    Ok(SwdUvTrack(MaterialUvAnim {
         keys: [first, last],
         period: anim.duration,
         interior_keys: times,
-    })
+    }))
 }
 
 fn decode_pal4_track(anim: &UvAnim) -> anyhow::Result<MaterialUvAnim> {
@@ -324,12 +376,46 @@ mod tests {
         let mut anim = synth_anim_from_raw_with_duration(raw, 2.);
         anim.num_frames = 5;
         let track = decode_swd_primary_track(&anim).unwrap();
-        assert_eq!(track.sample(1.0).1, [0.0, 0.25]);
-        assert_eq!(track.sample(1.5).1, [0.0, 0.125]);
-        assert_eq!(track.sample(2.0).1, [0.0, 0.0]);
+        assert_eq!(track.sample_transform(1.0).offset, [0.0, 0.25]);
+        assert_eq!(track.sample_transform(1.5).offset, [0.0, 0.125]);
+        assert_eq!(track.sample_transform(2.0).offset, [0.0, 0.0]);
 
         anim.raw_keyframes[32 + 4 * 32 + 28..][..4].copy_from_slice(&5u32.to_le_bytes());
         assert!(decode_swd_primary_track(&anim).is_err());
+    }
+
+    #[cfg(feature = "swd5-runtime")]
+    #[test]
+    fn swd_uv_track_wraps_angles_and_rotates_the_authored_affine_about_center() {
+        use std::f32::consts::PI;
+
+        let mut raw = vec![0u8; 32];
+        for (time, angle, prev) in [(0.0f32, 0.75 * PI, u32::MAX), (2.0, -0.75 * PI, 0)] {
+            for value in [time, angle, 2.0, 3.0, 0.5, 0.25, -0.25] {
+                raw.extend(value.to_le_bytes());
+            }
+            raw.extend(prev.to_le_bytes());
+        }
+        let track = decode_swd_primary_track(&synth_anim_from_raw_with_duration(raw, 2.0)).unwrap();
+        let sample_uv = |time| {
+            let t = track.sample_transform(time);
+            [
+                0.25 * t.scale[0] + 0.75 * t.cross[0] + t.offset[0],
+                0.75 * t.scale[1] + 0.25 * t.cross[1] + t.offset[1],
+            ]
+        };
+        let q = std::f32::consts::FRAC_1_SQRT_2;
+        for (time, expected) in [
+            (0., [0.5 - 1.875 * q, 0.5 - 1.375 * q]),
+            (1., [0.25, -1.125]),
+        ] {
+            for (actual, expected) in sample_uv(time).into_iter().zip(expected) {
+                assert!(
+                    (actual - expected).abs() < 1e-6,
+                    "time {time}: {actual} vs {expected}"
+                );
+            }
+        }
     }
 
     // The PAL4 water overlays encode a 33.333 s duration; its little-

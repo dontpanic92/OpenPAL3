@@ -1,10 +1,10 @@
 //! Generic UV-animation component.
 //!
-//! Drives a per-frame UV-affine transform (`uv_scale` / `uv_offset`)
+//! Drives a per-frame UV affine transform
 //! on the render objects of its owning entity whose source material has
 //! an explicit binding to a track in the animation set it was built with. All
 //! other render objects (and non-Vulkan backends whose
-//! [`RenderObject::set_uv_xform`] is a no-op) are left untouched.
+//! [`RenderObject::set_uv_affine`] is a no-op) are left untouched.
 //!
 //! The component **self-ticks**: the owning container (scene / entity)
 //! dispatches `IComponent::on_updating` every frame while it is active,
@@ -33,7 +33,7 @@ use std::collections::HashMap;
 use crosscom::ComRc;
 
 use crate::comdef::{IComponentImpl, IEntity, IEntityExt};
-use crate::rendering::RenderObject;
+use crate::rendering::{RenderObject, UvTransform};
 
 /// One UV keyframe: an affine `(scale, offset)` applied to texture
 /// coordinates.
@@ -54,18 +54,18 @@ impl UvKey {
 
 /// A looping UV animation, looked up by the material's authored binding.
 #[derive(Clone, Debug)]
-pub struct MaterialUvAnim {
-    pub keys: [UvKey; 2],
+pub struct MaterialUvAnim<K = UvKey> {
+    pub keys: [K; 2],
     pub period: f32,
     /// Interior keys in ascending time order, in seconds since cycle start.
-    pub interior_keys: Vec<(f32, UvKey)>,
+    pub interior_keys: Vec<(f32, K)>,
 }
 
-impl MaterialUvAnim {
-    pub fn sample(&self, t: f32) -> ([f32; 2], [f32; 2]) {
+impl<K: Copy> MaterialUvAnim<K> {
+    pub fn segment_at(&self, t: f32) -> (K, K, f32) {
         let period = self.period.max(0.001);
         let fraction = (t / period).fract();
-        let (from, to, alpha) = if self.interior_keys.is_empty() {
+        if self.interior_keys.is_empty() {
             (self.keys[0], self.keys[1], fraction)
         } else {
             let time = fraction * period;
@@ -79,7 +79,13 @@ impl MaterialUvAnim {
                 .copied()
                 .unwrap_or((period, self.keys[1]));
             (from, to, (time - start) / (end - start))
-        };
+        }
+    }
+}
+
+impl MaterialUvAnim {
+    pub fn sample(&self, t: f32) -> ([f32; 2], [f32; 2]) {
+        let (from, to, alpha) = self.segment_at(t);
         let lerp = |a: f32, b: f32| a + (b - a) * alpha;
         let s = [
             lerp(from.scale[0], to.scale[0]),
@@ -93,9 +99,20 @@ impl MaterialUvAnim {
     }
 }
 
+pub trait UvSampler {
+    fn sample_transform(&self, time: f32) -> UvTransform;
+}
+
+impl UvSampler for MaterialUvAnim {
+    fn sample_transform(&self, time: f32) -> UvTransform {
+        let (scale, offset) = self.sample(time);
+        UvTransform::diagonal(scale, offset)
+    }
+}
+
 pub struct UvAnimationComponent {
     entity: ComRc<IEntity>,
-    anims_by_material: HashMap<String, MaterialUvAnim>,
+    anims_by_material: HashMap<String, Box<dyn UvSampler>>,
     elapsed: Cell<f32>,
     draw_gated: bool,
 }
@@ -109,14 +126,13 @@ impl UvAnimationComponent {
             if self.draw_gated {
                 obj.reset_uv_draw_clock();
             }
-            let (scale, offset) = anim.sample(0.);
-            obj.set_uv_xform(scale, offset);
+            obj.set_uv_affine(anim.sample_transform(0.));
         });
     }
 
     pub fn create(
         entity: ComRc<IEntity>,
-        anims_by_material: HashMap<String, MaterialUvAnim>,
+        anims_by_material: HashMap<String, Box<dyn UvSampler>>,
         draw_gated: bool,
     ) -> ComRc<crate::comdef::IUvAnimationComponent> {
         ComRc::from_object(Self {
@@ -130,7 +146,7 @@ impl UvAnimationComponent {
     fn visit_materials(
         &self,
         entity: &ComRc<IEntity>,
-        visit: &impl Fn(&dyn RenderObject, &MaterialUvAnim),
+        visit: &impl Fn(&dyn RenderObject, &dyn UvSampler),
     ) {
         if let Some(rc) = entity.get_rendering_component() {
             for obj in rc.render_objects() {
@@ -139,7 +155,7 @@ impl UvAnimationComponent {
                     .uv_animation_binding()
                     .and_then(|name| self.anims_by_material.get(name))
                 {
-                    visit(obj, anim);
+                    visit(obj, anim.as_ref());
                 }
             }
         }
@@ -167,8 +183,7 @@ impl IComponentImpl for UvAnimationComponent {
         });
         self.visit_materials(&self.entity, &|obj, anim| {
             if let Some(t) = t.or_else(|| obj.advance_uv_draw_clock(delta_sec)) {
-                let (scale, offset) = anim.sample(t);
-                obj.set_uv_xform(scale, offset);
+                obj.set_uv_affine(anim.sample_transform(t));
             }
         });
     }

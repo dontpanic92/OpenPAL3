@@ -9419,8 +9419,41 @@ depth calculation uses the near and far fields at `+0x80` and `+0x84`;
 the `5` at `+0x88` is fog distance, not the near plane.
 IMD texture names are matched case-insensitively. IMD types 3 and 5
 expose raw RGBA to the SWD material loader even when the member name ends
-in `.png`. The dream's fog and scene lighting still differ from retail,
-and scripted camera rotation timing is still approximate.
+in `.png`.
+
+`Chang_Camera_View` takes integer milliseconds in all three titles. Its
+timed path records `GetTickCount` and enters camera mode `2` (SWD5
+`0x41c050`, SWDHC `0x423bf0`, SWDCF `0x4036e0`). `IsCamera_Run` tests
+that mode, not the independent `Chang_Camera_Rot` axis flags (SWD5
+`0x41c500`, SWDHC `0x4240a0`, SWDCF `0x403b90`). Yaobow matches the
+duration units and wait distinction; the view interpolation path and
+signed per-update orbit step (`0x407be0` in SWDCF) are not yet reproduced
+exactly.
+
+The dream ground is not static in retail. SWDCF opens the sibling `.uva`
+at `0x59041a`. The ground DFF has explicit material bindings for
+`S5aa_01_ea_001t1` and `S5aa_01_ea_001t2`; both use `0x1c1` tracks with
+rotation keys at roughly 33, 67, and 100 seconds in a 133-second cycle.
+The base channels start by rotating in opposite directions. The shared
+SWD decoder follows the authored key links and times, wraps the angle
+delta to the shorter arc, and applies centered rotation after the
+scale, shear and translation. Retail interpolation and matrix callbacks
+agree across SWD5 (`0x675490`, `0x6753f0`), SWDHC (`0x7113d0`,
+`0x711330`), and SWDCF (`0x714ba0`, `0x714b00`). The two
+additive-effect translation tracks remain separate. The dream diffuse
+texture is opaque; the fading layer instead carries graded DFF vertex
+alpha. The shared SWD loader preserves that alpha for source-over draws
+and uses source-alpha additive blending for atomics tagged `#add` in
+material UserData (SWDCF `0x563740`, `0x563a65`, `0x54b372`; matching
+tag branches in SWD5 `0x4f84c5` and SWDHC `0x565615`). The opaque layer
+does not enter the translucent pass. The ground DFFs for maps 310 and
+309 have no material UV-animation binding or sibling `.uva`.
+
+The three opening maps have fog enabled in `Maps.dat`. Their FL3 files
+author a `0..500` range for the dream and `0..1100` for maps 310 and 309.
+These are already read by the loader. Matching visible fog, lighting,
+and geometry admission still needs a shot-by-shot retail comparison;
+the authored fog ranges alone do not establish render parity.
 
 Use an optimized build for the 1280×1024 Bink movie. For a development
 build without a full release build:
