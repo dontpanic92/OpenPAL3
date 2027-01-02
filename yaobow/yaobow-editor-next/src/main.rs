@@ -2,7 +2,6 @@ mod asset_documents;
 mod game_library;
 mod model_preview;
 mod radiance_viewport;
-mod search_field;
 mod vulkan_probe;
 mod vulkan_viewport;
 mod workbench;
@@ -12,7 +11,15 @@ use std::{env, ffi::OsStr, time::Duration};
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{
     AnyElement, App, AsyncApp, Bounds, Context, Entity, Render, TitlebarOptions, Window,
-    WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, rgb, size,
+    WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, size,
+};
+use gpui_kit::{
+    base::Root,
+    component::{
+        ActiveTheme as _,
+        status_bar::StatusBar,
+        theme::{Theme, ThemeMode},
+    },
 };
 
 struct EditorShell {
@@ -79,7 +86,7 @@ impl EditorShell {
 }
 
 impl Render for EditorShell {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
         let scale = window.scale_factor();
         let graphics = window
@@ -91,17 +98,17 @@ impl Render for EditorShell {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x19212c))
-            .text_color(rgb(0xe2e8f0))
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
             .child(
                 div()
                     .px_4()
                     .py_3()
-                    .bg(rgb(0x243040))
+                    .bg(cx.theme().muted)
                     .child("Yaobow Editor Next"),
             )
             .child(self.viewport())
-            .child(div().px_4().py_2().bg(rgb(0x243040)).child(format!(
+            .child(StatusBar::new().child(format!(
                 "{graphics} | {:.0} × {:.0} logical px | {scale:.2}×",
                 f32::from(viewport.width),
                 f32::from(viewport.height)
@@ -124,50 +131,59 @@ fn main() -> Result<()> {
         _ => bail!("usage: yaobow-editor-next [--probe-vulkan | --smoke-window]"),
     };
 
-    gpui_platform::application().run(move |cx: &mut App| {
-        let diagnostic = smoke_window
-            || env::var_os("YAOBOW_VIEWPORT_DIAGNOSTIC").as_deref() == Some(OsStr::new("1"));
-        let bounds = Bounds::centered(None, size(px(1080.0), px(720.0)), cx);
-        let opening = cx.open_window(
-            WindowOptions {
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Yaobow Editor Next".into()),
+    gpui_platform::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx: &mut App| {
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+
+            let diagnostic = smoke_window
+                || env::var_os("YAOBOW_VIEWPORT_DIAGNOSTIC").as_deref() == Some(OsStr::new("1"));
+            let bounds = Bounds::centered(None, size(px(1080.0), px(720.0)), cx);
+            let opening = cx.open_window(
+                WindowOptions {
+                    window_min_size: Some(size(px(560.), px(360.))),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Yaobow Editor Next".into()),
+                        ..Default::default()
+                    }),
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
                     ..Default::default()
-                }),
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            move |_, cx| {
-                cx.new(|cx| {
-                    if diagnostic {
-                        EditorWindow::Diagnostic(cx.new(|_| EditorShell::new()))
-                    } else {
-                        EditorWindow::Workbench(cx.new(workbench::Workbench::new))
+                },
+                move |window, cx| {
+                    let view = cx.new(|cx| {
+                        if diagnostic {
+                            EditorWindow::Diagnostic(cx.new(|_| EditorShell::new()))
+                        } else {
+                            EditorWindow::Workbench(
+                                cx.new(|cx| workbench::Workbench::new(window, cx)),
+                            )
+                        }
+                    });
+                    cx.new(|cx| Root::new(view, window, cx))
+                },
+            );
+            cx.spawn(async move |cx| {
+                let result = async {
+                    let window = opening.await.context("open GPUI editor window")?;
+                    if smoke_window {
+                        smoke_resize(window, cx).await?;
                     }
-                })
-            },
-        );
-        cx.spawn(async move |cx| {
-            let result = async {
-                let window = opening.await.context("open GPUI editor window")?;
-                if smoke_window {
-                    smoke_resize(window, cx).await?;
+                    Ok::<_, anyhow::Error>(())
                 }
-                Ok::<_, anyhow::Error>(())
-            }
-            .await;
-            if let Err(error) = result {
-                eprintln!("{error:#}");
-                std::process::exit(1);
-            }
-        })
-        .detach();
-        cx.activate(true);
-    });
+                .await;
+                if let Err(error) = result {
+                    eprintln!("{error:#}");
+                    std::process::exit(1);
+                }
+            })
+            .detach();
+            cx.activate(true);
+        });
     Ok(())
 }
 
-async fn smoke_resize(handle: WindowHandle<EditorWindow>, cx: &AsyncApp) -> Result<()> {
+async fn smoke_resize(handle: WindowHandle<Root>, cx: &AsyncApp) -> Result<()> {
     let settle = Duration::from_millis(400);
     cx.background_executor().timer(settle).await;
 

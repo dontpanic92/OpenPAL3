@@ -19,6 +19,9 @@ required by GPUI.
 
 Use the launcher rather than building the unpatched manifest directly: it
 applies `gpui-vulkan.patch` to the pinned GPUI revision under `target/vulkan/`.
+It also applies `gpui-kit-compat.patch` to adapt GPUI Kit 1.2.0 to the pinned
+GPUI API. Both use the same patched GPUI
+checkout; Kit's alternate GPUI Fast backend is not built.
 It does not modify the source lockfile or the existing editor. The viewport
 requires Vulkan and does not fall back to Metal, OpenGL, or D3D11.
 
@@ -33,6 +36,13 @@ and supported DDS encodings, with independent zoom per tab. Open a PAL4 DFF to
 see its model and textures in the Radiance viewport. Use the orbit and zoom
 buttons to inspect the bind pose; pinned tabs remember their camera. Animation
 playback is not yet supported. Other assets show metadata.
+
+The editor uses GPUI Kit's dark theme for the library, search, preview tabs
+and toolbars, inspector, status bar, and feedback. Drag the dividers to resize
+the Files/Search, preview, and Inspector panes. The preview tab menu shows
+tabs that do not fit in the strip. Hover over a preview control for its
+tooltip. File and search lists remain virtualized, and model previews still
+render through Radiance's shared Vulkan viewport.
 
 Use **Export Original…** in the inspector to copy the selected asset as-is,
 including files inside CPK archives. Export does not overwrite existing files

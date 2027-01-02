@@ -3,7 +3,20 @@ use std::{collections::BTreeSet, ops::Range, path::PathBuf};
 use anyhow::Context as _;
 use gpui::{
     Context, Entity, ObjectFit, PathPromptOptions, ScrollStrategy, Stateful, Subscription,
-    UniformListScrollHandle, Window, div, img, prelude::*, px, rgb, uniform_list,
+    UniformListScrollHandle, Window, div, img, prelude::*, px, uniform_list,
+};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, IconName, Sizable as _,
+    alert::Alert,
+    button::{Button, ButtonVariants as _},
+    description_list::DescriptionList,
+    empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
+    input::{Input, InputEvent, InputState},
+    resizable::{h_resizable, resizable_panel},
+    spinner::Spinner,
+    status_bar::StatusBar,
+    tab::{Tab, TabBar},
+    toolbar::Toolbar,
 };
 
 use crate::{
@@ -11,7 +24,6 @@ use crate::{
     game_library::{self, AssetKind, Entry, GameSession, PAL4, ROOT},
     model_preview::ModelData,
     radiance_viewport::{self, ModelView, Orbit},
-    search_field::SearchField,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -24,6 +36,7 @@ struct Workspace {
     game: GameSession,
     reader: AssetReader,
     documents: Vec<Document>,
+    document_scroll: gpui::ScrollHandle,
     sidebar_tab: SidebarTab,
     selected: Option<usize>,
     expanded: BTreeSet<String>,
@@ -41,6 +54,7 @@ impl Workspace {
             game,
             reader,
             documents: Vec::new(),
+            document_scroll: gpui::ScrollHandle::new(),
             sidebar_tab: SidebarTab::Files,
             selected: None,
             expanded: BTreeSet::from([ROOT.to_owned()]),
@@ -85,6 +99,7 @@ impl Workspace {
                 if parent.is_empty() {
                     break;
                 }
+
                 self.expanded.insert(parent.to_owned());
                 path = parent;
             }
@@ -99,13 +114,23 @@ impl Workspace {
                 .scroll_to_item(row, ScrollStrategy::Center);
         }
     }
+
+    fn reveal_selected_document(&self) {
+        if let Some(index) = self
+            .documents
+            .iter()
+            .position(|doc| Some(doc.asset) == self.selected)
+        {
+            self.document_scroll.scroll_to_item(index);
+        }
+    }
 }
 
 pub struct Workbench {
     settings: Option<PathBuf>,
     games: Vec<PathBuf>,
     workspace: Option<Workspace>,
-    search: Entity<SearchField>,
+    search: Entity<InputState>,
     _search_changed: Subscription,
     query: String,
     busy: Option<&'static str>,
@@ -115,7 +140,7 @@ pub struct Workbench {
 }
 
 impl Workbench {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let saved = game_library::settings_path().and_then(|path| {
             let games = game_library::load_games(&path)?;
             Ok((path, games))
@@ -124,11 +149,10 @@ impl Workbench {
             Ok((path, games)) => (Some(path), games, None),
             Err(error) => (None, Vec::new(), Some(format!("{error:#}"))),
         };
-        let search = cx.new(SearchField::new);
-        let _search_changed = cx.observe(&search, |this, search, cx| {
-            let query = search.read(cx).query();
-            if query != this.query {
-                this.query = query.to_owned();
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search files and paths"));
+        let _search_changed = cx.subscribe(&search, |this, search, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.query = search.read(cx).value().to_string();
                 this.refresh_results();
                 cx.notify();
             }
@@ -286,6 +310,7 @@ impl Workbench {
                 work.documents.push(document);
             }
         }
+        work.reveal_selected_document();
         cx.notify();
     }
 
@@ -303,6 +328,7 @@ impl Workbench {
                 {
                     work.select(doc.asset, true);
                 }
+                work.reveal_selected_document();
             }
             cx.notify();
         }
@@ -364,51 +390,51 @@ impl Workbench {
         let active = work
             .documents
             .iter()
-            .find(|doc| Some(doc.asset) == work.selected);
+            .position(|doc| Some(doc.asset) == work.selected);
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .border_t_1()
-            .border_color(rgb(0x34445a))
-            .child(
-                div()
-                    .id("asset-tabs")
-                    .flex()
-                    .gap_1()
-                    .overflow_x_scroll()
-                    .bg(rgb(0x243040))
-                    .children(work.documents.iter().map(|doc| {
-                        let id = doc.asset;
-                        let name = work.game.assets[id].name.clone();
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .when(work.selected == Some(id), |tab| tab.bg(rgb(0x385376)))
-                            .child(
-                                button(("asset-tab", id), name)
-                                    .when(!doc.pinned, |tab| tab.italic())
-                                    .on_click(cx.listener(
-                                        move |this, event: &gpui::ClickEvent, _, cx| {
-                                            this.open_document(
-                                                id,
-                                                event.click_count() >= 2,
-                                                true,
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                            )
-                            .child(button(("close-tab", id), "×").on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.close_document(id, cx);
-                                },
-                            )))
-                    })),
-            )
-            .map(|panel| match active {
+            .when_some(active, |panel, active| {
+                panel.child(
+                    TabBar::new("asset-tabs")
+                        .small()
+                        .menu(true)
+                        .track_scroll(&work.document_scroll)
+                        .selected_index(active)
+                        .children(work.documents.iter().map(|doc| {
+                            let id = doc.asset;
+                            let name = work.game.assets[id].name.clone();
+                            Tab::new()
+                                .aria_label(format!(
+                                    "{}: {name}",
+                                    if doc.pinned { "Pinned" } else { "Preview" }
+                                ))
+                                .when(!doc.pinned, |tab| tab.italic())
+                                .label(name.clone())
+                                .on_click(cx.listener(
+                                    move |this, event: &gpui::ClickEvent, _, cx| {
+                                        this.open_document(id, event.click_count() >= 2, true, cx);
+                                    },
+                                ))
+                                .suffix(
+                                    Button::new(("close-tab", id))
+                                        .xsmall()
+                                        .ghost()
+                                        .compact()
+                                        .icon(IconName::Close)
+                                        .accessibility_label(format!("Close {name}"))
+                                        .tooltip("Close tab")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.close_document(id, cx);
+                                        })),
+                                )
+                        })),
+                )
+            })
+            .map(|panel| match active.map(|index| &work.documents[index]) {
                 Some(doc) => match &doc.preview {
                     Preview::Texture(texture) => {
                         let id = doc.asset;
@@ -416,15 +442,23 @@ impl Workbench {
                         let height = px(texture.height as f32 * doc.zoom as f32 / 100.);
                         panel
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .p_2()
-                                    .child(format!("{} × {} px", texture.width, texture.height))
+                                Toolbar::new("texture-toolbar")
+                                    .flex_shrink_0()
+                                    .flex_wrap()
+                                    .content(format!("{} × {} px", texture.width, texture.height))
                                     .children([(-25, "−"), (25, "+")].map(|(delta, label)| {
-                                        button(("zoom", (delta > 0) as usize), label).on_click(
-                                            cx.listener(move |this, _, _, cx| {
+                                        let description =
+                                            if delta < 0 { "Zoom out" } else { "Zoom in" };
+                                        Button::new(("zoom", (delta > 0) as usize))
+                                            .label(label)
+                                            .tooltip(description)
+                                            .accessibility_label(description)
+                                            .disabled(if delta < 0 {
+                                                doc.zoom == 25
+                                            } else {
+                                                doc.zoom == 400
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
                                                 if let Some(doc) =
                                                     this.workspace.as_mut().and_then(|work| {
                                                         work.documents
@@ -437,10 +471,9 @@ impl Workbench {
                                                         as u32;
                                                     cx.notify();
                                                 }
-                                            }),
-                                        )
+                                            }))
                                     }))
-                                    .child(format!("{}%", doc.zoom)),
+                                    .content(format!("{}%", doc.zoom)),
                             )
                             .child(
                                 div()
@@ -457,41 +490,50 @@ impl Workbench {
                                     ),
                             )
                     }
-                    Preview::Metadata => {
-                        panel.child(heading("Preview unavailable for this asset type."))
-                    }
+                    Preview::Metadata => panel.child(empty_state(
+                        "No preview available",
+                        "Use the inspector to export the original file.",
+                    )),
                     Preview::Model { surface, view } => {
                         if let Some(error) = &view.borrow().error {
-                            panel.child(heading(error.clone()))
+                            panel.child(Alert::error("model-error", error.clone()))
                         } else {
                             let surface = surface.clone();
-                            let controls: [(&str, fn(&mut Orbit)); 7] = [
-                                ("←", |orbit| orbit.yaw -= 0.25),
-                                ("→", |orbit| orbit.yaw += 0.25),
-                                ("↑", |orbit| orbit.pitch = (orbit.pitch + 0.2).min(1.45)),
-                                ("↓", |orbit| orbit.pitch = (orbit.pitch - 0.2).max(-1.45)),
-                                ("+", |orbit| orbit.zoom = (orbit.zoom / 1.2).max(0.4)),
-                                ("−", |orbit| orbit.zoom = (orbit.zoom * 1.2).min(4.)),
-                                ("Reset", |orbit| *orbit = Orbit::default()),
+                            let controls: [(&str, &str, fn(&mut Orbit)); 7] = [
+                                ("←", "Orbit left", |orbit| orbit.yaw -= 0.25),
+                                ("→", "Orbit right", |orbit| orbit.yaw += 0.25),
+                                ("↑", "Orbit up", |orbit| {
+                                    orbit.pitch = (orbit.pitch + 0.2).min(1.45);
+                                }),
+                                ("↓", "Orbit down", |orbit| {
+                                    orbit.pitch = (orbit.pitch - 0.2).max(-1.45);
+                                }),
+                                ("+", "Zoom in", |orbit| {
+                                    orbit.zoom = (orbit.zoom / 1.2).max(0.4)
+                                }),
+                                ("−", "Zoom out", |orbit| {
+                                    orbit.zoom = (orbit.zoom * 1.2).min(4.)
+                                }),
+                                ("Reset", "Reset camera", |orbit| *orbit = Orbit::default()),
                             ];
                             panel
                                 .child(
-                                    div()
-                                        .flex()
+                                    Toolbar::new("model-toolbar")
+                                        .flex_shrink_0()
                                         .flex_wrap()
-                                        .items_center()
-                                        .gap_2()
-                                        .p_2()
-                                        .child("Orbit")
+                                        .content("Orbit")
                                         .children(controls.into_iter().enumerate().map(
-                                            |(index, (label, adjust))| {
+                                            |(index, (label, description, adjust))| {
                                                 let view = view.clone();
-                                                button(("model-camera", index), label).on_click(
-                                                    cx.listener(move |_, _, _, cx| {
+                                                Button::new(("model-camera", index))
+                                                    .small()
+                                                    .label(label)
+                                                    .accessibility_label(description)
+                                                    .tooltip(description)
+                                                    .on_click(cx.listener(move |_, _, _, cx| {
                                                         view.borrow_mut().adjust(adjust);
                                                         cx.notify();
-                                                    }),
-                                                )
+                                                    }))
                                             },
                                         )),
                                 )
@@ -514,10 +556,15 @@ impl Workbench {
                                 )
                         }
                     }
-                    Preview::Loading => panel.child(heading("Loading asset preview...")),
-                    Preview::Failed(error) => panel.child(heading(error.clone())),
+                    Preview::Loading => panel.child(loading("Loading asset preview…")),
+                    Preview::Failed(error) => {
+                        panel.child(Alert::error("preview-error", error.clone()))
+                    }
                 },
-                None => panel.child(heading("Select an asset to open a preview tab.")),
+                None => panel.child(empty_state(
+                    "No asset open",
+                    "Select an asset in Files or Search to preview it.",
+                )),
             })
     }
 
@@ -529,29 +576,65 @@ impl Workbench {
             .flex_col()
             .gap_3()
             .p_6()
+            .id("game-library")
+            .overflow_y_scroll()
             .child(div().text_xl().child("Game Library"))
             .child(
                 div()
-                    .text_color(rgb(0xa4b5c8))
+                    .text_color(cx.theme().muted_foreground)
                     .child("Open a PAL4 installation to explore it. No project required."),
             )
-            .when(self.settings.is_some() && self.busy.is_none(), |panel| {
+            .when(self.settings.is_some(), |panel| {
                 panel.child(
-                    button("add-game", "+ Add PAL4 installation")
+                    Button::new("add-game")
+                        .primary()
+                        .disabled(self.busy.is_some())
+                        .label("Add PAL4 installation…")
                         .on_click(cx.listener(|this, _, _, cx| this.add_game(cx))),
                 )
             })
+            .when(self.games.is_empty(), |panel| {
+                panel.child(empty_state(
+                    "No installations registered",
+                    "Add a PAL4 installation to browse its original assets.",
+                ))
+            })
             .children(self.games.iter().enumerate().map(|(index, path)| {
                 let path = path.clone();
-                button(("game", index), PAL4)
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().border)
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(0xa4b5c8))
-                            .child(path.display().to_string()),
+                        div().flex_1().min_w_0().child(div().child(PAL4)).child(
+                            div()
+                                .id(("game-path", index))
+                                .truncate()
+                                .tooltip({
+                                    let path = path.display().to_string();
+                                    move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(path.clone())
+                                            .build(window, cx)
+                                    }
+                                })
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(path.display().to_string()),
+                        ),
                     )
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.open_game(path.clone(), None, cx)),
+                    .child(
+                        Button::new(("game", index))
+                            .label("Open")
+                            .accessibility_label(format!("Open {PAL4} at {}", path.display()))
+                            .disabled(self.busy.is_some())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_game(path.clone(), None, cx);
+                            })),
                     )
             }))
     }
@@ -575,7 +658,7 @@ impl Workbench {
                                 } else {
                                     "▸"
                                 };
-                                row_button(row, format!("{prefix} {name}"), false)
+                                row_button(row, format!("{prefix} {name}"), false, cx)
                                     .pl(px(8. + *depth as f32 * 14.))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(work) = &mut this.workspace {
@@ -630,7 +713,7 @@ impl Workbench {
                                         .w_full()
                                         .truncate()
                                         .text_xs()
-                                        .text_color(rgb(0xa4b5c8))
+                                        .text_color(cx.theme().muted_foreground)
                                         .child(asset.path.clone()),
                                 ),
                         )
@@ -648,12 +731,12 @@ impl Workbench {
             .flex()
             .flex_col()
             .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .px_2()
-                    .pt_2()
-                    .child(self.search.clone()),
+                div().flex().flex_shrink_0().px_2().pt_2().child(
+                    Input::new(&self.search)
+                        .small()
+                        .cleanable(true)
+                        .aria_label("Search assets"),
+                ),
             )
             .child(
                 div().flex().flex_wrap().gap_1().px_2().py_2().children(
@@ -661,9 +744,11 @@ impl Workbench {
                         .chain(AssetKind::ALL.map(Some))
                         .enumerate()
                         .map(|(index, kind)| {
-                            button(("category", index), kind.map_or("All", AssetKind::label))
-                                .text_sm()
-                                .when(work.category == kind, |button| button.bg(rgb(0x385376)))
+                            Button::new(("category", index))
+                                .xsmall()
+                                .ghost()
+                                .label(kind.map_or("All", AssetKind::label))
+                                .toggled(work.category == kind)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(work) = &mut this.workspace {
                                         work.category = kind;
@@ -674,10 +759,16 @@ impl Workbench {
                         }),
                 ),
             )
-            .child(heading(format!("Search results · {}", work.results.len())))
+            .child(heading(
+                format!("Search results · {}", work.results.len()),
+                cx,
+            ))
             .map(|panel| {
                 if work.results.is_empty() {
-                    panel.child(div().p_3().child("No matching assets."))
+                    panel.child(empty_state(
+                        "No matching assets",
+                        "Try a different search or filter.",
+                    ))
                 } else {
                     panel.child(results)
                 }
@@ -698,118 +789,158 @@ impl Workbench {
                     .items_center()
                     .px_3()
                     .py_2()
-                    .bg(rgb(0x243040))
-                    .child(button("back", "Game Library").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            if this.busy.is_none() {
-                                this.workspace = None;
-                                this.error = None;
-                                this.notice = None;
-                                cx.notify();
-                            }
-                        },
-                    )))
-                    .child(PAL4),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
+                    .bg(cx.theme().muted)
+                    .border_b_1()
+                    .border_color(cx.theme().border)
                     .child(
-                        div()
-                            .w(px(255.))
-                            .flex_none()
-                            .min_h_0()
-                            .flex()
-                            .flex_col()
-                            .bg(rgb(0x202b39))
-                            .child(div().flex().gap_1().p_2().children(
-                                [(SidebarTab::Files, "Files"), (SidebarTab::Search, "Search")].map(
-                                    |(tab, label)| {
-                                        button(("sidebar-tab", tab as usize), label)
-                                            .when(work.sidebar_tab == tab, |tab| {
-                                                tab.bg(rgb(0x385376))
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(work) = &mut this.workspace {
-                                                    work.sidebar_tab = tab;
-                                                    cx.notify();
-                                                }
-                                            }))
-                                    },
-                                ),
-                            ))
-                            .map(|sidebar| match work.sidebar_tab {
-                                SidebarTab::Files => sidebar.child(self.file_tree(work, cx)),
-                                SidebarTab::Search => sidebar.child(self.search_panel(work, cx)),
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .flex()
-                            .flex_col()
-                            .child(self.documents(work, cx)),
-                    )
-                    .child(
-                        div()
-                            .w(px(220.))
-                            .flex_none()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .bg(rgb(0x202b39))
-                            .child(heading("Inspector"))
-                            .child(div().p_3().flex().flex_col().gap_2().overflow_hidden().map(
-                                |panel| {
-                                    match selected {
-                                        Some(asset) => panel
-                                            .child(div().truncate().child(asset.name.clone()))
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .text_color(rgb(0xa4b5c8))
-                                                    .child(asset.kind.label()),
-                                            )
-                                            .child(div().text_sm().child("Original game asset"))
-                                            .child(
-                                                button("export-original", "Export Original…")
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.export_selected(cx)
-                                                    })),
-                                            ),
-                                        None => panel.child("Select a file to inspect it."),
-                                    }
-                                },
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .bg(rgb(0x243040))
-                    .child(div().min_w_0().truncate().child(selected.map_or_else(
-                        || format!("{} assets · Read only", work.game.assets.len()),
-                        |asset| asset.path.clone(),
-                    )))
-                    .when(!work.game.warnings.is_empty(), |bar| {
-                        bar.child(
-                            button(
-                                "warnings",
-                                format!("{} indexing warnings", work.game.warnings.len()),
-                            )
+                        Button::new("back")
+                            .small()
+                            .ghost()
+                            .label("Game Library")
+                            .disabled(self.busy.is_some())
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_warnings = !this.show_warnings;
-                                cx.notify();
+                                if this.busy.is_none() {
+                                    this.workspace = None;
+                                    this.error = None;
+                                    this.notice = None;
+                                    cx.notify();
+                                }
                             })),
+                    )
+                    .child(div().truncate().child(PAL4)),
+            )
+            .child(
+                div().flex_1().min_h_0().child(
+                    h_resizable("workbench-panes")
+                        .child(
+                            resizable_panel()
+                                .size(px(255.))
+                                .size_range(px(150.)..px(480.))
+                                .child(
+                                    div()
+                                        .size_full()
+                                        .min_h_0()
+                                        .flex()
+                                        .flex_col()
+                                        .bg(cx.theme().colors.list)
+                                        .child(
+                                            TabBar::new("explorer-tabs")
+                                                .underline()
+                                                .child(Tab::new().label("Files"))
+                                                .child(Tab::new().label("Search"))
+                                                .selected_index(usize::from(
+                                                    work.sidebar_tab == SidebarTab::Search,
+                                                ))
+                                                .on_click(cx.listener(|this, index, _, cx| {
+                                                    if let Some(work) = &mut this.workspace {
+                                                        work.sidebar_tab = if *index == 0 {
+                                                            SidebarTab::Files
+                                                        } else {
+                                                            SidebarTab::Search
+                                                        };
+                                                        cx.notify();
+                                                    }
+                                                })),
+                                        )
+                                        .map(|sidebar| match work.sidebar_tab {
+                                            SidebarTab::Files => {
+                                                sidebar.child(self.file_tree(work, cx))
+                                            }
+                                            SidebarTab::Search => {
+                                                sidebar.child(self.search_panel(work, cx))
+                                            }
+                                        }),
+                                ),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size_range(px(240.)..gpui::Pixels::MAX)
+                                .child(
+                                    div()
+                                        .size_full()
+                                        .min_w_0()
+                                        .min_h_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(self.documents(work, cx)),
+                                ),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size(px(220.))
+                                .size_range(px(150.)..px(400.))
+                                .child(
+                                    div()
+                                        .size_full()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .bg(cx.theme().colors.list)
+                                        .child(heading("Inspector", cx))
+                                        .child(
+                                            div()
+                                                .id("inspector")
+                                                .min_h_0()
+                                                .overflow_y_scroll()
+                                                .p_3()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_3()
+                                                .map(|panel| match selected {
+                                                    Some(asset) => panel
+                                                        .child(
+                                                            DescriptionList::vertical()
+                                                                .small()
+                                                                .columns(1)
+                                                                .bordered(false)
+                                                                .item("File", asset.name.clone(), 1)
+                                                                .item("Type", asset.kind.label(), 1)
+                                                                .item(
+                                                                    "Source",
+                                                                    "Original game asset",
+                                                                    1,
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            Button::new("export-original")
+                                                                .small()
+                                                                .outline()
+                                                                .label("Export Original…")
+                                                                .disabled(self.busy.is_some())
+                                                                .on_click(cx.listener(
+                                                                    |this, _, _, cx| {
+                                                                        this.export_selected(cx)
+                                                                    },
+                                                                )),
+                                                        ),
+                                                    None => panel.child(empty_state(
+                                                        "No selection",
+                                                        "Select a file to inspect it.",
+                                                    )),
+                                                }),
+                                        ),
+                                ),
+                        ),
+                ),
+            )
+            .child(
+                StatusBar::new()
+                    .flex_shrink_0()
+                    .left(format!("{} assets · Read only", work.game.assets.len()))
+                    .when_some(selected, |bar, asset| {
+                        bar.child(div().min_w_0().truncate().child(asset.path.clone()))
+                    })
+                    .when(!work.game.warnings.is_empty(), |bar| {
+                        bar.right(
+                            Button::new("warnings")
+                                .xsmall()
+                                .ghost()
+                                .label(format!("{} indexing warnings", work.game.warnings.len()))
+                                .toggled(self.show_warnings)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_warnings = !this.show_warnings;
+                                    cx.notify();
+                                })),
                         )
                     }),
             )
@@ -822,6 +953,7 @@ impl Workbench {
                         .px_3()
                         .py_2()
                         .text_sm()
+                        .bg(cx.theme().muted)
                         .children(
                             work.game
                                 .warnings
@@ -840,17 +972,15 @@ impl Render for Workbench {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x19212c))
-            .text_color(rgb(0xe2e8f0))
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
             .when_some(self.error.clone(), |view, error| {
-                view.child(div().px_3().py_2().bg(rgb(0x65343c)).child(error))
+                view.child(Alert::error("workbench-error", error))
             })
             .when_some(self.notice.clone(), |view, notice| {
-                view.child(div().px_3().py_2().bg(rgb(0x28463c)).child(notice))
+                view.child(Alert::success("workbench-notice", notice))
             })
-            .when_some(self.busy, |view, busy| {
-                view.child(div().px_3().py_2().bg(rgb(0x243040)).child(busy))
-            })
+            .when_some(self.busy, |view, busy| view.child(loading(busy)))
             .map(|view| match &self.workspace {
                 Some(work) => view.child(self.explorer(work, cx)),
                 None => view.child(self.library(cx)),
@@ -858,31 +988,36 @@ impl Render for Workbench {
     }
 }
 
-fn heading(label: impl Into<gpui::SharedString>) -> gpui::Div {
+fn heading(label: impl Into<gpui::SharedString>, cx: &gpui::App) -> gpui::Div {
     div()
         .px_3()
         .py_2()
         .text_sm()
-        .text_color(rgb(0xa4b5c8))
+        .text_color(cx.theme().muted_foreground)
         .child(label.into())
 }
 
-fn button(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<gpui::SharedString>,
-) -> Stateful<gpui::Div> {
+fn empty_state(title: &'static str, description: &'static str) -> Empty {
+    Empty::new().p_3().header(
+        EmptyHeader::new()
+            .title(EmptyTitle::new().child(title))
+            .description(EmptyDescription::new().child(description)),
+    )
+}
+
+fn loading(message: &'static str) -> gpui::Div {
     div()
-        .id(id)
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .bg(rgb(0x2b3a4c))
-        .hover(|style| style.bg(rgb(0x385376)))
-        .cursor_pointer()
-        .child(label.into())
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap_2()
+        .p_3()
+        .child(Spinner::new().small())
+        .child(message)
 }
 
-fn row_button(row: usize, label: String, selected: bool) -> Stateful<gpui::Div> {
+fn row_button(row: usize, label: String, selected: bool, cx: &gpui::App) -> Stateful<gpui::Div> {
+    let hover = cx.theme().list_hover;
     div()
         .id(row)
         .h(px(27.))
@@ -890,8 +1025,8 @@ fn row_button(row: usize, label: String, selected: bool) -> Stateful<gpui::Div> 
         .flex()
         .items_center()
         .cursor_pointer()
-        .when(selected, |row| row.bg(rgb(0x385376)))
-        .hover(|row| row.bg(rgb(0x314764)))
+        .when(selected, |row| row.bg(cx.theme().list_active))
+        .hover(move |row| row.bg(hover))
         .child(div().min_w_0().truncate().child(label))
 }
 
@@ -903,7 +1038,7 @@ fn asset_row(
     reveal: bool,
     cx: &mut Context<Workbench>,
 ) -> Stateful<gpui::Div> {
-    row_button(row, label, selected == Some(id)).on_click(cx.listener(
+    row_button(row, label, selected == Some(id), cx).on_click(cx.listener(
         move |this, event: &gpui::ClickEvent, _, cx| {
             this.open_document(id, event.click_count() >= 2, reveal, cx);
         },

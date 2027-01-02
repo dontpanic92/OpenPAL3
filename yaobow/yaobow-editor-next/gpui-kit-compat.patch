@@ -1,0 +1,241 @@
+diff --git a/crates/base/src/event.rs b/crates/base/src/event.rs
+index 7f64ecc..95006fd 100644
+--- a/crates/base/src/event.rs
++++ b/crates/base/src/event.rs
+@@ -13,10 +13,7 @@ pub(crate) fn wheel_pixels(
+         delta.pixel_delta_for_viewport(line_height, viewport)
+     }
+     #[cfg(not(feature = "gpui-fast"))]
+-    {
+-        let _ = viewport;
+-        delta.pixel_delta(line_height)
+-    }
++    delta.pixel_delta(line_height, viewport)
+ }
+ 
+ /// gpui delimits scroll gestures with `std::time::Instant`, which is
+diff --git a/crates/base/src/layout_direction.rs b/crates/base/src/layout_direction.rs
+index 1801271..b9d76e9 100644
+--- a/crates/base/src/layout_direction.rs
++++ b/crates/base/src/layout_direction.rs
+@@ -89,12 +89,7 @@ pub(crate) fn init(cx: &mut App) {
+     if cx.has_global::<GlobalLayoutDirection>() {
+         return;
+     }
+-    let is_test = cx
+-        .background_executor()
+-        .scheduler_executor()
+-        .scheduler()
+-        .as_test()
+-        .is_some();
++    let is_test = cx.is_test();
+     let direction = if is_test {
+         LayoutDirection::Ltr
+     } else {
+diff --git a/crates/base/src/reduce_motion.rs b/crates/base/src/reduce_motion.rs
+index 007f079..e2b5769 100644
+--- a/crates/base/src/reduce_motion.rs
++++ b/crates/base/src/reduce_motion.rs
+@@ -130,11 +130,7 @@ pub fn set_reduce_motion_preference(preference: ReduceMotionPreference, cx: &mut
+ /// Whether the application runs on GPUI's deterministic test scheduler,
+ /// which must not be woken by a platform answering from its own thread.
+ fn is_test_scheduler(cx: &App) -> bool {
+-    cx.background_executor()
+-        .scheduler_executor()
+-        .scheduler()
+-        .as_test()
+-        .is_some()
++    cx.is_test()
+ }
+ 
+ /// Writes one reading of the system preference into the flag, unless the
+diff --git a/crates/base/src/scroll_bounce.rs b/crates/base/src/scroll_bounce.rs
+index a94db68..ca6b82e 100644
+--- a/crates/base/src/scroll_bounce.rs
++++ b/crates/base/src/scroll_bounce.rs
+@@ -454,7 +454,7 @@ pub(crate) fn observe_scroll(
+     if phase.capture()
+         && (matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
+             || (event.touch_phase == TouchPhase::Moved
+-                && event.delta.pixel_delta(px(1.)) == Point::default()))
++                && !wheel_moved(event.delta)))
+     {
+         // Keep the acquired owner's phase even when the pointer left its
+         // viewport or a child consumes the packet. The real consumer still
+@@ -472,7 +472,7 @@ pub(crate) fn observe_scroll(
+         owner.pending_start = None;
+     }
+     let terminal = matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled);
+-    let moved = event.delta.pixel_delta(px(1.)) != Point::default();
++    let moved = wheel_moved(event.delta);
+     if phase.capture() {
+         if event.touch_phase == TouchPhase::Started {
+             owner.pending_start = Some(id);
+@@ -486,11 +486,18 @@ pub(crate) fn observe_scroll(
+     }
+ }
+ 
++fn wheel_moved(delta: ScrollDelta) -> bool {
++    match delta {
++        ScrollDelta::Pixels(delta) => delta != Point::default(),
++        ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => delta != Point::default(),
++    }
++}
++
+ /// Snapshot a pending start for an Input frame hit outside its text hitbox.
+ /// Its bubble fallback can run after the unclaimed-terminal cleanup.
+ pub(crate) fn scroll_start_pending(event: &ScrollEvent, window: &Window, cx: &App) -> bool {
+     event.touch_phase != TouchPhase::Started
+-        && event.delta.pixel_delta(px(1.)) != Point::default()
++        && wheel_moved(event.delta)
+         && cx.try_global::<ScrollOwner>().is_some_and(|owner| {
+             owner.pending_start == Some(window.window_handle().window_id())
+                 || owner.claim.is_some_and(|claim| {
+@@ -501,7 +508,7 @@ pub(crate) fn scroll_start_pending(event: &ScrollEvent, window: &Window, cx: &Ap
+ 
+ /// Take a physical start only when an area acquires a nonzero packet.
+ pub(crate) fn take_scroll_start(event: &ScrollEvent, window: &Window, cx: &mut App) -> bool {
+-    if event.delta.pixel_delta(px(1.)) == Point::default() {
++    if !wheel_moved(event.delta) {
+         return false;
+     }
+     let pending = cx.default_global::<ScrollOwner>().pending_start.take();
+@@ -542,7 +549,7 @@ pub(crate) fn take_scroll(hitbox: HitboxId, event: &ScrollEvent, cx: &mut App) -
+         return None;
+     }
+     let claim = owner.claim.take().unwrap();
+-    if event.delta.pixel_delta(px(1.)) != Point::default()
++    if wheel_moved(event.delta)
+         || matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
+     {
+         owner.pending_start = None;
+diff --git a/crates/base/src/scrollable_mask.rs b/crates/base/src/scrollable_mask.rs
+index a935a9c..1716519 100644
+--- a/crates/base/src/scrollable_mask.rs
++++ b/crates/base/src/scrollable_mask.rs
+@@ -513,7 +513,6 @@ impl<H: ScrollbarHandle + Clone> Element for ScrollableMask<H> {
+                     if vertical_wheel {
+                         let (steps, unit) = match event.delta {
+                             ScrollDelta::Lines(lines) => (lines, line_height),
+-                            #[cfg(feature = "gpui-fast")]
+                             ScrollDelta::Pages(pages) => (pages, viewport.width),
+                             ScrollDelta::Pixels(_) => return,
+                         };
+diff --git a/crates/component/src/carousel/scroll_mask.rs b/crates/component/src/carousel/scroll_mask.rs
+index 0b13184..5438457 100644
+--- a/crates/component/src/carousel/scroll_mask.rs
++++ b/crates/component/src/carousel/scroll_mask.rs
+@@ -180,7 +180,7 @@ impl Element for CarouselScrollMask {
+                     .delta
+                     .pixel_delta_for_viewport(line_height, bounds.size);
+                 #[cfg(not(feature = "gpui-fast"))]
+-                let mut delta = event.delta.pixel_delta(line_height);
++                let mut delta = event.delta.pixel_delta(line_height, bounds.size);
+                 let precise = event.delta.precise();
+                 if precise {
+                     ongoing_scroll
+diff --git a/crates/component/src/command/state.rs b/crates/component/src/command/state.rs
+index 9c50b0e..521fa7f 100644
+--- a/crates/component/src/command/state.rs
++++ b/crates/component/src/command/state.rs
+@@ -1245,8 +1245,8 @@ impl CommandState {
+         }
+ 
+         let action = item.action.as_ref()?;
+-        Kbd::binding_for_action_in(action.as_ref(), &self.focus_handle(cx), window)
+-            .or_else(|| Kbd::binding_for_action(action.as_ref(), None, window))
++        Kbd::binding_for_action_in(action.as_ref(), &self.focus_handle(cx), window, cx)
++            .or_else(|| Kbd::binding_for_action(action.as_ref(), None, window, cx))
+     }
+ 
+     fn render_item(
+diff --git a/crates/component/src/kbd.rs b/crates/component/src/kbd.rs
+index 60c2c9f..3daaa5f 100644
+--- a/crates/component/src/kbd.rs
++++ b/crates/component/src/kbd.rs
+@@ -1,5 +1,5 @@
+ use gpui::{
+-    Action, FocusHandle, Half, InteractiveElement as _, IntoElement, KeyBinding, KeyContext,
++    Action, App, FocusHandle, Half, InteractiveElement as _, IntoElement, KeyBinding, KeyContext,
+     KeybindingKeystroke, Keystroke, OperatingSystem, ParentElement as _, RenderOnce, SharedString,
+     StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, relative,
+ };
+@@ -89,13 +89,14 @@ impl Kbd {
+         action: &dyn Action,
+         context: Option<&str>,
+         window: &Window,
++        cx: &App,
+     ) -> Option<Self> {
+         let key_context = context.and_then(|context| KeyContext::parse(context).ok());
+         let binding = match key_context {
+             Some(context) => {
+                 window.highest_precedence_binding_for_action_in_context(action, context)
+             }
+-            None => window.highest_precedence_binding_for_action(action),
++            None => window.highest_precedence_binding_for_action(action, cx),
+         }?;
+ 
+         Self::from_binding(&binding)
+@@ -110,8 +111,9 @@ impl Kbd {
+         action: &dyn Action,
+         focus_handle: &FocusHandle,
+         window: &Window,
++        cx: &App,
+     ) -> Option<Self> {
+-        let binding = window.highest_precedence_binding_for_action_in(action, focus_handle)?;
++        let binding = window.highest_precedence_binding_for_action_in(action, focus_handle, cx)?;
+         Self::from_binding(&binding)
+     }
+ 
+diff --git a/crates/component/src/menu/popup_menu.rs b/crates/component/src/menu/popup_menu.rs
+index 966887b..ade702b 100644
+--- a/crates/component/src/menu/popup_menu.rs
++++ b/crates/component/src/menu/popup_menu.rs
+@@ -1548,7 +1548,7 @@ impl PopupMenu {
+         ]
+         .into_iter()
+         .flatten()
+-        .find_map(|handle| Kbd::binding_for_action_in(action.as_ref(), handle, window))
++        .find_map(|handle| Kbd::binding_for_action_in(action.as_ref(), handle, window, cx))
+         .or_else(|| Kbd::global_binding_for_action(action.as_ref(), window))
+         .map(|this| {
+             this.p_0()
+diff --git a/crates/component/src/time/time_field.rs b/crates/component/src/time/time_field.rs
+index b8e7bf2..53ad800 100644
+--- a/crates/component/src/time/time_field.rs
++++ b/crates/component/src/time/time_field.rs
+@@ -1,6 +1,3 @@
+-#[cfg(not(feature = "gpui-fast"))]
+-use std::sync::Arc;
+-
+ use gpui::{
+     App, ElementId, Entity, Focusable as _, FontFeatures, IntoElement, ParentElement as _,
+     RenderOnce, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
+@@ -17,14 +14,7 @@ pub use gpui_base::{HourCycle, TimeFieldEvent, TimeFieldState, TimePrecision, Ti
+ /// Digits of equal width (OpenType `tnum`), so a value that changes while it
+ /// is edited keeps its width instead of shifting with each digit.
+ pub(crate) fn tabular_figures() -> FontFeatures {
+-    #[cfg(feature = "gpui-fast")]
+-    {
+-        FontFeatures::new([(gpui::FontFeatureTag::expect_valid(*b"tnum"), 1)])
+-    }
+-    #[cfg(not(feature = "gpui-fast"))]
+-    {
+-        FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
+-    }
++    FontFeatures::new([(gpui::FontFeatureTag::expect_valid(*b"tnum"), 1)])
+ }
+ 
+ /// Both period labels stacked in one grid cell, the inactive one transparent,
+diff --git a/crates/component/src/tooltip.rs b/crates/component/src/tooltip.rs
+index 107bb6d..c7497b4 100644
+--- a/crates/component/src/tooltip.rs
++++ b/crates/component/src/tooltip.rs
+@@ -105,6 +105,7 @@ impl Render for Tooltip {
+                     action.as_ref(),
+                     context.as_ref().map(|s| s.as_ref()),
+                     window,
++                    cx,
+                 )
+             } else {
+                 None

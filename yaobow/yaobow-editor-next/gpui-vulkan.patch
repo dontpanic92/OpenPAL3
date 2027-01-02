@@ -1,3 +1,42 @@
+diff --git a/crates/gpui/Cargo.toml b/crates/gpui/Cargo.toml
+--- a/crates/gpui/Cargo.toml
++++ b/crates/gpui/Cargo.toml
+@@ -14,7 +14,8 @@
+ exclude = ["examples/image/black-cat-typing.gif"]
+ # Links no native library. `links` lets `build.rs` pass this crate's source
+-# directory to `gpui_renderer_metal`'s build script as `DEP_GPUI_ROOT`.
+-links = "gpui"
++# directory to the Metal renderer. Use a separate namespace so Cargo can
++# resolve Kit's optional (disabled) GPUI Fast backend in the same lockfile.
++links = "yaobow_gpui"
+
+
+ [lints]
+diff --git a/crates/gpui/build.rs b/crates/gpui/build.rs
+--- a/crates/gpui/build.rs
++++ b/crates/gpui/build.rs
+@@ -7,3 +7,3 @@
+     // `gpui_renderer_metal` generates its Metal shader header from this
+-    // crate's sources and reads this directory as `DEP_GPUI_ROOT`.
++    // crate's sources and reads this directory as `DEP_YAOBOW_GPUI_ROOT`.
+     let manifest_dir =
+diff --git a/crates/gpui_renderer_metal/build.rs b/crates/gpui_renderer_metal/build.rs
+--- a/crates/gpui_renderer_metal/build.rs
++++ b/crates/gpui_renderer_metal/build.rs
+@@ -304,9 +304,9 @@
+-/// `gpui` declares `links = "gpui"`, and its build script passes its
++/// `gpui` declares `links = "yaobow_gpui"`, and its build script passes its
+ /// manifest directory as `root` metadata, which Cargo exposes here as
+-/// `DEP_GPUI_ROOT`. A build script must not run `cargo metadata` instead:
++/// `DEP_YAOBOW_GPUI_ROOT`. A build script must not run `cargo metadata` instead:
+ /// the outer Cargo holds the package cache lock that the nested command
+ /// waits for.
+ fn find_gpui_crate_dir() -> PathBuf {
+-    println!("cargo::rerun-if-env-changed=DEP_GPUI_ROOT");
+-    let root = env::var_os("DEP_GPUI_ROOT")
++    println!("cargo::rerun-if-env-changed=DEP_YAOBOW_GPUI_ROOT");
++    let root = env::var_os("DEP_YAOBOW_GPUI_ROOT")
+         .expect("gpui's build script passes its source directory as `root` metadata");
 diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
 index 4f368b1..f5592b7 100644
 --- a/crates/gpui/src/gpui.rs

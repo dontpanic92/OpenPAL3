@@ -16,9 +16,10 @@ dirs = "6"
 env_logger = "0.11"
 fileformats = { path = "../fileformats", default-features = false, features = ["rwbs"] }
 futures-channel = "0.3"
-gpui = { git = "https://github.com/zed-industries/gpui", rev = "e7aeb804605e8b220d0213e47617e23a5c258b3b" }
-gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "e7aeb804605e8b220d0213e47617e23a5c258b3b", default-features = false, features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
-gpui_renderer_wgpu = { git = "https://github.com/zed-industries/gpui", rev = "e7aeb804605e8b220d0213e47617e23a5c258b3b" }
+gpui = "=0.3.0"
+gpui-kit = { version = "=1.2.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
+gpui_renderer_wgpu = "=0.3.0"
 image = { version = "0.23", default-features = false }
 log = "0.4"
 mini-fs = { path = "../../radiance/3rdparty/mini-fs" }
@@ -29,5 +30,4 @@ serde_json = "1"
 shared = { path = "../shared", features = ["pal4"] }
 tempfile = "3"
 texture-image = { package = "image", version = "0.25.10", default-features = false, features = ["bmp", "dds", "jpeg", "png", "tga"] }
-unicode-segmentation = "1"
 wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "vulkan-portability", "wgsl"] }
