@@ -299,6 +299,7 @@ impl ResolvedSprite {
 /// Normal, pressed/selected (`*1.tga`), and hovered (`*2.tga`) sprites for a retail button.
 pub(super) type ButtonTextures = [Option<ResolvedSprite>; 3];
 
+#[cfg_attr(all(test, not(vita)), derive(Default))]
 pub(super) struct AppraisalArt {
     sprites: [Option<ComRc<ISprite>>; FILES.len()],
     do_button: [Option<ComRc<ISprite>>; 3],
@@ -727,6 +728,67 @@ impl AppraisalArt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(vita))]
+    #[test]
+    fn appraisal_timer_emits_resolved_background_then_cropped_fill() {
+        use std::{cell::RefCell, rc::Rc};
+
+        use crate::openpal3::ui::RecordingFactory;
+        use radiance::ui::ImmediateWindowOptions;
+        use radiance_scripting::services::ImguiTextureCache;
+
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
+            RecordingFactory::default(),
+        ))));
+        let uploader = SpriteUploader::new(&cache.borrow());
+        let mut art = AppraisalArt::default();
+        for (slot, value) in [0, 1].into_iter().zip([0x33, 0x77]) {
+            art.sprites[slot] = uploader.upload(vec![value; 1024 * 128 * 4], 1024, 128);
+        }
+        let manager = crate::test_imgui::ui_manager();
+        manager.set_texture_resolver(cache.clone());
+        manager.frame(1. / 60., |manager| {
+            manager.with_immediate_window(
+                "Appraisal timer output",
+                ImmediateWindowOptions::fullscreen_overlay([800., 600.]),
+                |imm| art.draw_timer(imm, AppraisalLayout::fit([800., 600.]), 29),
+            );
+        });
+        // Resolve only after painting so the first draw also exercises queued uploads.
+        let ids = [0, 1].map(|slot| {
+            cache
+                .borrow_mut()
+                .resolve(i64::from(art.sprites[slot].as_ref().unwrap().com_id()))
+                .unwrap()
+        });
+        let context = manager.imgui_context();
+        let mut raw = context.context_mut();
+        let mut painted = Vec::new();
+        for list in raw.render().draw_lists() {
+            for command in list.commands() {
+                if let imgui::DrawCmd::Elements { count, cmd_params } = command
+                    && ids.contains(&cmd_params.texture_id)
+                {
+                    assert_eq!(count, 6);
+                    let indices =
+                        &list.idx_buffer()[cmd_params.idx_offset..cmd_params.idx_offset + count];
+                    let [top_left, bottom_right] = [indices[0], indices[2]]
+                        .map(|index| list.vtx_buffer()[cmd_params.vtx_offset + usize::from(index)]);
+                    assert_eq!(top_left.pos, [16., 0.]);
+                    assert_eq!(top_left.uv, [0., 1. - 92. / 128.]);
+                    painted.push((cmd_params.texture_id, bottom_right.pos, bottom_right.uv));
+                }
+            }
+        }
+        assert_eq!(
+            painted,
+            [
+                (ids[0], [788., 92.], [772. / 1024., 1.]),
+                (ids[1], [402., 92.], [386. / 1024., 1.]),
+            ]
+        );
+    }
 
     #[test]
     fn appraisal_timer_art_uses_native_fill_steps() {

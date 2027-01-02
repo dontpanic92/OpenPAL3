@@ -179,13 +179,42 @@ impl VulkanTexture {
         allocator: &Rc<DeviceAllocator>,
         command_runner: &Rc<AdhocCommandRunner>,
     ) -> Result<Self, Box<dyn Error>> {
+        Self::upload_buffer(
+            image_buffer,
+            row_length,
+            [width, height],
+            Image::full_mip_levels(width, height),
+            device,
+            allocator,
+            command_runner,
+        )
+    }
+
+    pub(super) fn from_base_level(
+        rgba: &[u8],
+        extent: [u32; 2],
+        device: &Rc<Device>,
+        allocator: &Rc<DeviceAllocator>,
+        command_runner: &Rc<AdhocCommandRunner>,
+    ) -> Result<Self, Box<dyn Error>> {
+        Self::upload_buffer(rgba, 0, extent, 1, device, allocator, command_runner)
+    }
+
+    fn upload_buffer(
+        image_buffer: &[u8],
+        row_length: u32,
+        [width, height]: [u32; 2],
+        mip_levels: u32,
+        device: &Rc<Device>,
+        allocator: &Rc<DeviceAllocator>,
+        command_runner: &Rc<AdhocCommandRunner>,
+    ) -> Result<Self, Box<dyn Error>> {
         Self::check_upload_owner(device, allocator, command_runner)?;
         if width == 0 || height == 0 {
             return Err("texture extent must be nonzero".into());
         }
         let buffer = Buffer::new_staging_buffer_with_data(allocator, &image_buffer)?;
         let format = vk::Format::R8G8B8A8_UNORM;
-        let mip_levels = Image::full_mip_levels(width, height);
         let mut image = Image::new_color_image(allocator, width, height, mip_levels)?;
         let image_view =
             ImageView::new_color_image_view(device.clone(), image.vk_image(), format, mip_levels)?;

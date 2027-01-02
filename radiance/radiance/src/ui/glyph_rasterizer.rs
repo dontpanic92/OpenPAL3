@@ -1,6 +1,6 @@
 //! Outline coverage and layout metrics, independent of GPU atlas residency.
 
-use ab_glyph::{Font, FontVec, GlyphId, InvalidFont, PxScale, ScaleFont, point};
+use ab_glyph::{Font, FontVec, GlyphId, InvalidFont, OutlinedGlyph, PxScale, ScaleFont, point};
 use std::num::NonZeroU32;
 
 /// Rasterization size snapped to a 1/64-pixel grid for cache keys. Pixels refer
@@ -74,6 +74,17 @@ impl GlyphFace {
         }
     }
 
+    fn outline(&self, id: u16, size: RasterSize) -> Option<OutlinedGlyph> {
+        self.0.outline_glyph(
+            GlyphId(id).with_scale_and_position(PxScale::from(size.pixels()), point(0., 0.)),
+        )
+    }
+
+    pub(super) fn ink_bounds(&self, id: u16, size: RasterSize) -> Option<([f32; 2], [f32; 2])> {
+        let bounds = self.outline(id, size)?.px_bounds();
+        Some(([bounds.min.x, bounds.min.y], [bounds.max.x, bounds.max.y]))
+    }
+
     /// `None` denotes a glyph with no ink, e.g. a space. Reject oversize glyphs
     /// before allocating coverage; `max_extent` excludes atlas padding.
     pub fn rasterize(
@@ -82,9 +93,7 @@ impl GlyphFace {
         size: RasterSize,
         max_extent: [u16; 2],
     ) -> Result<Option<RasterGlyph>, RasterError> {
-        let glyph =
-            GlyphId(id).with_scale_and_position(PxScale::from(size.pixels()), point(0., 0.));
-        let Some(outline) = self.0.outline_glyph(glyph) else {
+        let Some(outline) = self.outline(id, size) else {
             return Ok(None);
         };
         let bounds = outline.px_bounds();

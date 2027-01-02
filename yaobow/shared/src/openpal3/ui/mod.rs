@@ -3,6 +3,8 @@ mod confirmation;
 mod cover;
 pub(crate) mod deal;
 mod field_cursor;
+#[cfg(all(test, not(vita)))]
+pub(super) use field_cursor::tests::RecordingFactory;
 mod gallery;
 pub(crate) mod ghost_hunt_hud;
 pub(crate) mod ghost_hunt_result;

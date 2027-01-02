@@ -5,9 +5,11 @@
 //! so screens use [`UiTextService`](crate::ui::UiTextService) automatically
 //! without importing `imgui`, raw draw lists, or font handles.
 
+use std::{cell::RefCell, rc::Rc};
+
 use imgui::Ui;
 
-use crate::imgui::{CachedWidgets, ImguiContext, ImguiUiSurface};
+use crate::imgui::{CachedWidgets, ImguiContext, ImguiUiSurface, TextureResolver};
 use crate::rendering::{RenderTarget, Sprite};
 use crate::ui::{UiDrawLayer, UiSurface};
 
@@ -196,6 +198,7 @@ impl ImmediateWindowOptions {
 pub struct ImmediateUi<'a> {
     ui: &'a Ui,
     context: Option<&'a ImguiContext>,
+    textures: Option<Rc<RefCell<dyn TextureResolver>>>,
     widgets: Option<CachedWidgets<'a>>,
     dpi_scale: f32,
 }
@@ -207,6 +210,7 @@ impl<'a> ImmediateUi<'a> {
         let scope = ImmediateUi {
             ui,
             context: None,
+            textures: None,
             widgets: None,
             dpi_scale: 1.0,
         };
@@ -216,6 +220,7 @@ impl<'a> ImmediateUi<'a> {
     pub(crate) fn run_window<R>(
         ui: &'a Ui,
         context: &'a ImguiContext,
+        textures: Option<Rc<RefCell<dyn TextureResolver>>>,
         dpi_scale: f32,
         title: &str,
         options: ImmediateWindowOptions,
@@ -264,6 +269,7 @@ impl<'a> ImmediateUi<'a> {
             let scope = ImmediateUi {
                 ui,
                 context: Some(context),
+                textures,
                 widgets: Some(CachedWidgets::new(context, ui)),
                 dpi_scale,
             };
@@ -278,6 +284,7 @@ impl<'a> ImmediateUi<'a> {
     pub(crate) fn run_modal_popup<R>(
         ui: &'a Ui,
         context: &'a ImguiContext,
+        textures: Option<Rc<RefCell<dyn TextureResolver>>>,
         dpi_scale: f32,
         title: &str,
         body: impl FnOnce(&ImmediateUi<'a>) -> R,
@@ -286,6 +293,7 @@ impl<'a> ImmediateUi<'a> {
             let scope = ImmediateUi {
                 ui,
                 context: Some(context),
+                textures,
                 widgets: Some(CachedWidgets::new(context, ui)),
                 dpi_scale,
             };
@@ -742,10 +750,13 @@ impl<'a> ImmediateUi<'a> {
     }
 
     pub fn with_window_surface<R>(&self, body: impl FnOnce(&dyn UiSurface) -> R) -> R {
+        let mut textures = self.textures.clone();
         let surface = ImguiUiSurface::new(
             self.ui,
             self.context,
-            None,
+            textures
+                .as_mut()
+                .map(|resolver| resolver as &mut dyn TextureResolver),
             UiDrawLayer::Window,
             self.dpi_scale,
         );

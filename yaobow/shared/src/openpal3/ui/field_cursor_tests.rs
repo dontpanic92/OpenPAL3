@@ -27,7 +27,7 @@ impl Texture for Upload {
 }
 
 #[derive(Default)]
-pub(in crate::openpal3::ui) struct RecordingFactory(RefCell<Vec<Upload>>);
+pub(in crate::openpal3) struct RecordingFactory(RefCell<Vec<Upload>>);
 
 impl ComponentFactory for RecordingFactory {
     fn create_imgui_texture(

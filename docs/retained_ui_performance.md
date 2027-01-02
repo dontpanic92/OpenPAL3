@@ -53,7 +53,16 @@ for layout and input; their cached labels paint on the owning window's draw list
 PAL4 native dialog pages, choice labels, and hint notices also use the cache
 on their foreground layer, retaining the baked font's advances when available
 to preserve native pagination.
-This is not a memory-saving mode yet: unsupported runs and cache misses that
-cannot be admitted still fall back to the legacy atlas, and direct ImGui
-widgets still need it. Cold glyph uploads are synchronous; measure first-use
-frame stalls separately from warm frames.
+Direct ImGui widgets still need the legacy atlas. The dynamic cache rejects
+clipped glyphs before admission and protects visible resident glyphs for the
+current run. When no page can be recycled, it draws a question mark in the
+affected ink bounds without changing the layout. This uses one lazily
+allocated 8×9 Alpha8 texture in addition to the page budget; the
+`ui.glyph_atlas_pressure_replacements` counter tracks drawn substitutions due
+to full pages. Cold glyph uploads are synchronous; measure first-use frame
+stalls separately from warm frames.
+
+On Vulkan, retained additive, cutout, and dissolve sprites inherit the
+submitting surface's clip and draw in order with ordinary sprites and text
+on that surface. The explicit legacy overlay calls still draw before or
+after the retained and window draw lists, as requested by their callers.

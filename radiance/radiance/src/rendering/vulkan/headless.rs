@@ -879,6 +879,164 @@ mod tests {
     use super::*;
     use crate::rendering::vulkan::{pal4_shadow_filter::Pal4ShadowFilter, texture::VulkanTexture};
 
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn vulkan_ui_renders_special_blends_in_draw_list_order() {
+        use crate::{
+            imgui::{ImguiContext, ImguiUiSurface, TextureResolver},
+            ui::{UiBlendMode, UiDrawLayer, UiRect, UiSprite, UiSurface, UiTextureId},
+        };
+
+        struct Sprites([imgui::TextureId; 2]);
+        impl TextureResolver for Sprites {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                self.0.get(usize::try_from(id).ok()?).copied()
+            }
+        }
+
+        let host = HeadlessSceneRenderer::try_new(64, 64).expect("Vulkan device required");
+        let context = ImguiContext::new_headless();
+        {
+            let mut context = context.context_mut();
+            context.set_ini_filename(None);
+            context.io_mut().display_size = [64., 64.];
+            context.fonts().clear();
+        }
+        let mut imgui = super::super::imgui::ImguiRenderer::new(
+            host._allocator.clone(),
+            host.runner.clone(),
+            host.render_pass.vk_render_pass(),
+            host.descriptors.clone(),
+            &context,
+        )
+        .unwrap();
+        let textures = [[255; 4], [255, 255, 255, 0]].map(|rgba| {
+            VulkanTexture::from_base_level(
+                &rgba,
+                [1; 2],
+                &host.device,
+                &host._allocator,
+                &host.runner,
+            )
+            .unwrap()
+        });
+        let mut sprites = Sprites(textures.each_ref().map(|texture| {
+            imgui.upsert_texture(
+                None,
+                host.descriptors
+                    .try_create_texture_descriptor_set(texture)
+                    .unwrap(),
+            )
+        }));
+        let white = UiSprite::new(UiTextureId(0), [0., 0., 1., 1.]);
+        let transparent = UiSprite::new(UiTextureId(1), [0., 0., 1., 1.]);
+        let red = [1., 0., 0., 1.];
+        let green = [0., 1., 0., 1.];
+        let blue = [0., 0., 1., 1.];
+        let yellow = [1., 1., 0., 1.];
+        let frame = context.draw_ui(1. / 60., |ui| {
+            // Submitted first but sorted after the window. This draw list has
+            // only markers, so it must work without ImGui vertices or indices.
+            {
+                let surface =
+                    ImguiUiSurface::new(ui, None, Some(&mut sprites), UiDrawLayer::Foreground, 1.);
+                for (x, mask) in [(40., white), (52., transparent)] {
+                    surface.draw_sprite_blended(
+                        white,
+                        UiRect::new(x, 40., 12., 16.),
+                        yellow,
+                        0.,
+                        UiBlendMode::Dissolve {
+                            threshold: 0.5,
+                            mask: Some(mask),
+                        },
+                    );
+                }
+            }
+            let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0.; 2]));
+            let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+            ui.window("ordered blends")
+                .position([0.; 2], imgui::Condition::Always)
+                .size([64.; 2], imgui::Condition::Always)
+                .title_bar(false)
+                .scroll_bar(false)
+                .draw_background(false)
+                .build(|| {
+                    let surface =
+                        ImguiUiSurface::new(ui, None, Some(&mut sprites), UiDrawLayer::Window, 1.);
+                    surface.draw_rect_filled(UiRect::new(0., 0., 64., 64.), blue, 0.);
+                    surface.clip_rect(UiRect::new(4., 4., 24., 24.), &mut || {
+                        surface.clip_rect(UiRect::new(6., 6., 16., 16.), &mut || {
+                            surface.draw_sprite_blended(
+                                white,
+                                UiRect::new(0., 0., 28., 28.),
+                                red,
+                                std::f32::consts::FRAC_PI_2,
+                                UiBlendMode::Additive,
+                            );
+                        });
+                        surface.draw_rect_filled(UiRect::new(8., 8., 8., 8.), green, 0.);
+                    });
+                    surface.draw_sprite_blended(
+                        white,
+                        UiRect::new(28., 8., 12., 16.),
+                        red,
+                        0.,
+                        UiBlendMode::Cutout(0.5),
+                    );
+                });
+        });
+        host.runner
+            .run_commands_one_shot(|device, &cb| {
+                let clear = [
+                    vk::ClearValue {
+                        color: vk::ClearColorValue {
+                            float32: [0., 0., 0., 1.],
+                        },
+                    },
+                    vk::ClearValue {
+                        depth_stencil: vk::ClearDepthStencilValue {
+                            depth: 1.,
+                            stencil: 0,
+                        },
+                    },
+                ];
+                let begin = vk::RenderPassBeginInfo::default()
+                    .render_pass(host.render_pass.vk_render_pass())
+                    .framebuffer(host.framebuffer)
+                    .render_area(vk::Rect2D::default().extent(host.extent))
+                    .clear_values(&clear);
+                device.cmd_begin_render_pass(cb, &begin, vk::SubpassContents::INLINE);
+                imgui.record_command_buffer(frame, cb).unwrap();
+                device.cmd_end_render_pass(cb);
+            })
+            .unwrap();
+        let color = &host.readback_target().color;
+        let frame = super::super::readback::capture_color_image(
+            &host.device,
+            &host._allocator,
+            &host.runner,
+            color.vk_image(),
+            host.extent,
+            color.vk_format(),
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+        )
+        .unwrap();
+        for (x, y, rgba) in [
+            (5, 5, [0, 0, 255, 255]),
+            (7, 7, [255, 0, 255, 255]),
+            (10, 10, [0, 255, 0, 255]),
+            (32, 16, [255, 0, 0, 255]),
+            (46, 46, [255, 255, 0, 255]),
+            (56, 46, [0, 0, 255, 255]),
+        ] {
+            let i = (y * 64 + x) * 4;
+            assert_eq!(&frame.rgba[i..i + 4], rgba, "pixel ({x}, {y})");
+        }
+        // Release descriptor sets before dropping the image views they reference.
+        drop(imgui);
+    }
+
     fn textured_quad(factory: &dyn ComponentFactory, name: &str) -> ComRc<IScene> {
         use crate::math::Vec3;
         use crate::rendering::{
@@ -1193,14 +1351,10 @@ mod tests {
         let renderer = HeadlessSceneRenderer::try_new(4, 4).expect("Vulkan device required");
         let context = crate::imgui::ImguiContext::new_headless();
         let imgui = ImguiRenderer::new(
-            renderer.instance.clone(),
-            renderer.physical_device,
-            renderer.device.clone(),
-            renderer.runner.queue(),
-            renderer.runner.command_pool(),
+            renderer._allocator.clone(),
+            renderer.runner.clone(),
             renderer.render_pass.vk_render_pass(),
             renderer.descriptors.clone(),
-            1,
             &context,
         )
         .unwrap();
@@ -1239,14 +1393,10 @@ mod tests {
                 .add_font(&[imgui::FontSource::DefaultFontData { config: None }]);
         }
         let imgui = super::super::imgui::ImguiRenderer::new(
-            renderer.instance.clone(),
-            renderer.physical_device,
-            renderer.device.clone(),
-            renderer.runner.queue(),
-            renderer.runner.command_pool(),
+            renderer._allocator.clone(),
+            renderer.runner.clone(),
             renderer.render_pass.vk_render_pass(),
             renderer.descriptors.clone(),
-            1,
             &context,
         )
         .unwrap();
@@ -1396,14 +1546,10 @@ mod tests {
         ));
         let context = crate::imgui::ImguiContext::new_headless();
         let imgui = super::super::imgui::ImguiRenderer::new(
-            renderer.instance.clone(),
-            renderer.physical_device,
-            renderer.device.clone(),
-            renderer.runner.queue(),
-            renderer.runner.command_pool(),
+            renderer._allocator.clone(),
+            renderer.runner.clone(),
             renderer.render_pass.vk_render_pass(),
             renderer.descriptors.clone(),
-            1,
             &context,
         )
         .unwrap();

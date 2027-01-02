@@ -238,8 +238,7 @@ impl DescriptorManager {
 
     /// Allocates a `COMBINED_IMAGE_SAMPLER` descriptor set bound to the
     /// given `image_view` with the UI sampler (CLAMP_TO_EDGE). Used by
-    /// render targets to register their color image with
-    /// `imgui-rs-vulkan-renderer`.
+    /// render targets to register their color image with the Vulkan UI renderer.
     pub(super) fn create_image_view_descriptor_set(
         &self,
         image_view: vk::ImageView,

@@ -35,8 +35,7 @@ serde_json = "1.0"
 syn = { version = "2", features = ["full", "visit"] }
 
 [target.'cfg(not(any(target_os = "vita", all(target_arch = "wasm32", target_os = "unknown"))))'.dependencies]
-ash = { version = "0.38", default-features = false, features = ["loaded"] }
-imgui-rs-vulkan-renderer = { version = "1.16", features = ["vk-mem"] }
+ash = { version = "0.38", default-features = false, features = ["debug", "loaded"] }
 raw-window-handle = "0.6"
 vk-mem = "0.4"
 

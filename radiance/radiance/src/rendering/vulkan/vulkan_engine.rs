@@ -535,11 +535,7 @@ impl RenderingEngine for VulkanRenderingEngine {
     }
 
     fn update_imgui_font_atlas(&mut self, context: &crate::imgui::ImguiContext) {
-        let queue = self.queue;
-        let command_pool = self.command_pool;
-        self.imgui
-            .borrow_mut()
-            .rebuild_font_atlas(queue, command_pool, context);
+        self.imgui.borrow_mut().rebuild_font_atlas(context);
     }
 
     fn capture_last_frame(&mut self) -> Option<crate::rendering::CapturedFrame> {
@@ -910,14 +906,10 @@ impl VulkanRenderingEngine {
         )?;
 
         let imgui = Rc::new(RefCell::new(ImguiRenderer::new(
-            instance.clone(),
-            physical_device,
-            device.clone(),
-            queue,
-            command_pool,
+            allocator.clone(),
+            adhoc_command_runner.clone(),
             swapchain.imgui_render_pass(),
             descriptor_manager.clone(),
-            swapchain.images_len(),
             imgui_context,
         )?));
 

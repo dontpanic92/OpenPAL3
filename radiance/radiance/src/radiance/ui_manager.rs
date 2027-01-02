@@ -768,6 +768,7 @@ impl UiManager {
         crate::ui::ImmediateUi::run_window(
             self.ui(),
             &self.imgui_context,
+            self.texture_resolver(),
             self.dpi_scale,
             title,
             options,
@@ -794,6 +795,7 @@ impl UiManager {
         crate::ui::ImmediateUi::run_modal_popup(
             self.ui(),
             &self.imgui_context,
+            self.texture_resolver(),
             self.dpi_scale,
             title,
             body,
@@ -802,28 +804,17 @@ impl UiManager {
 
     /// Execute `body` with a backend-independent [`UiSurface`] pinned to `layer`.
     pub fn with_surface<R>(&self, layer: UiDrawLayer, body: impl FnOnce(&dyn UiSurface) -> R) -> R {
-        let ui = self.ui();
-        let resolver = self.texture_resolver();
-        if let Some(resolver) = resolver {
-            let mut guard = resolver.borrow_mut();
-            let surface = ImguiUiSurface::new(
-                ui,
-                Some(self.imgui_context.as_ref()),
-                Some(&mut *guard),
-                layer,
-                self.dpi_scale,
-            );
-            body(&surface)
-        } else {
-            let surface = ImguiUiSurface::new(
-                ui,
-                Some(self.imgui_context.as_ref()),
-                None,
-                layer,
-                self.dpi_scale,
-            );
-            body(&surface)
-        }
+        let mut textures = self.texture_resolver();
+        let surface = ImguiUiSurface::new(
+            self.ui(),
+            Some(self.imgui_context.as_ref()),
+            textures
+                .as_mut()
+                .map(|resolver| resolver as &mut dyn TextureResolver),
+            layer,
+            self.dpi_scale,
+        );
+        body(&surface)
     }
 
     /// Render an interactive retained UI inspector for the active frame.

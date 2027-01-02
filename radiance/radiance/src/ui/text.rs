@@ -4,12 +4,17 @@
 //! residency, eviction, or upload errors never change line breaks, alignment,
 //! or pagination.
 
-use std::{collections::HashSet, error::Error, num::NonZeroU64, rc::Rc};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    error::Error,
+    num::NonZeroU64,
+    rc::Rc,
+};
 
 use crate::{
-    rendering::ComponentFactory,
+    rendering::{ComponentFactory, GlyphAtlasPage},
     ui::{
-        glyph_atlas::{GlyphKey, InsertError, RenderGlyphError, RenderedGlyphAtlas},
+        glyph_atlas::{GlyphKey, InsertError, RenderGlyphError, RenderedGlyph, RenderedGlyphAtlas},
         glyph_rasterizer::{GlyphFace, RasterSize},
     },
 };
@@ -65,11 +70,50 @@ pub enum TextResolveError {
     Upload(Box<dyn Error>),
 }
 
+type GlyphBounds = ([f32; 2], [f32; 2]);
+
+fn ink_bounds(glyph: RenderedGlyph) -> GlyphBounds {
+    let [x, y] = glyph.offset.map(|v| v as f32);
+    let [w, h] = glyph.extent.map(f32::from);
+    ([x, y], [x + w, y + h])
+}
+
+fn translate_bounds((min, max): GlyphBounds, [x, y]: [f32; 2]) -> GlyphBounds {
+    ([min[0] + x, min[1] + y], [max[0] + x, max[1] + y])
+}
+
+fn overlaps((min, max): GlyphBounds, (clip_min, clip_max): GlyphBounds) -> bool {
+    max[0] > clip_min[0] && min[0] < clip_max[0] && max[1] > clip_min[1] && min[1] < clip_max[1]
+}
+
+// A padded question mark independent of font size and of the evictable pages.
+const REPLACEMENT_EXTENT: [u16; 2] = [8, 9];
+const REPLACEMENT_UV: [f32; 4] = [1. / 8., 1. / 9., 6. / 8., 8. / 9.];
+
+fn create_replacement(
+    factory: &dyn ComponentFactory,
+) -> Result<Box<dyn GlyphAtlasPage>, Box<dyn Error>> {
+    let mut page = factory.create_glyph_atlas_page(REPLACEMENT_EXTENT)?;
+    let coverage = b"........\
+                     ..###...\
+                     .#...#..\
+                     ....#...\
+                     ...#....\
+                     ...#....\
+                     ........\
+                     ...#....\
+                     ........"
+        .map(|pixel| if pixel == b'#' { 255 } else { 0 });
+    page.upload([0, 0], REPLACEMENT_EXTENT, &coverage)?;
+    Ok(page)
+}
+
 /// Radiance-owned text layout and glyph residency service.
 pub struct UiTextService {
     faces: Vec<GlyphFace>,
     fallback_chain: Vec<UiTextFaceId>,
     atlas: RenderedGlyphAtlas,
+    replacement: Option<Box<dyn GlyphAtlasPage>>,
     factory: Rc<dyn ComponentFactory>,
     serial: u64,
 }
@@ -88,6 +132,7 @@ impl UiTextService {
             faces: Vec::new(),
             fallback_chain: Vec::new(),
             atlas: RenderedGlyphAtlas::new(extent, page_count)?,
+            replacement: None,
             factory,
             serial: 0,
         })
@@ -271,32 +316,29 @@ impl UiTextService {
     /// Resolve a [`TextLayout`] into textured quads, collecting all unseen
     /// glyphs first and uploading them in a single batched submission.
     ///
-    /// Atlas pressure (`InsertError::Full`) or oversize glyphs skip only the
-    /// affected glyph instead of rejecting the run or disabling cached text.
+    /// Under atlas pressure, draw a permanent replacement mark in the
+    /// affected glyph's ink bounds without changing the layout or advance.
     pub fn resolve_quads(
         &mut self,
         layout: &TextLayout,
         [x, y]: [f32; 2],
-        clip: Option<([f32; 2], [f32; 2])>,
+        clip: Option<GlyphBounds>,
     ) -> Result<Vec<UiGlyphQuad>, TextResolveError> {
         let Some(serial) = NonZeroU64::new(self.serial) else {
             return Err(TextResolveError::FrameNotBegun);
         };
         let (x, y) = (x.floor(), y.floor());
-        let line_height = layout.line_height;
-
-        // Pass 1: collect visible inked glyph references.
+        let mut frame = self
+            .atlas
+            .begin_ordered_frame(serial, self.factory.as_ref())
+            .expect("current UI frame serial");
+        let replacement_bounds = ([0., -layout.ascent], [layout.line_height * 0.5, 0.]);
+        // Reject clipped glyphs and pin every visible hit before admitting any misses.
         let mut visible = Vec::new();
+        let mut misses = Vec::new();
+        let mut pending = HashMap::new();
         for (index, line) in layout.lines.iter().enumerate() {
-            let top = y + index as f32 * line_height;
-            if let Some((clip_min, clip_max)) = clip {
-                if top - line_height > clip_max[1] {
-                    break;
-                }
-                if top + line_height * 2. < clip_min[1] {
-                    continue;
-                }
-            }
+            let baseline = y + index as f32 * layout.line_height + layout.ascent;
             for glyph in &line.glyphs {
                 if !glyph.has_ink {
                     continue;
@@ -306,25 +348,33 @@ impl UiTextService {
                     glyph_id: glyph.glyph_id,
                     size: layout.size,
                 };
-                visible.push((key, glyph.face_id, glyph.x, top));
+                let pen = [x + glyph.x, baseline];
+                if let Some(clip) = clip {
+                    let face = self.faces.get(key.font_instance as usize);
+                    let bounds = frame
+                        .peek(key)
+                        .map(ink_bounds)
+                        .or_else(|| face?.ink_bounds(key.glyph_id, key.size));
+                    let Some(bounds) = bounds.or_else(|| {
+                        (key.glyph_id == 0 || face.is_none()).then_some(replacement_bounds)
+                    }) else {
+                        continue;
+                    };
+                    if !overlaps(translate_bounds(bounds, pen), clip) {
+                        continue;
+                    }
+                }
+                if !frame.pin(key)
+                    && let Entry::Vacant(entry) = pending.entry(key)
+                {
+                    entry.insert(None);
+                    misses.push(key);
+                }
+                visible.push((key, pen));
             }
         }
         if visible.is_empty() {
             return Ok(Vec::new());
-        }
-
-        let mut frame = self
-            .atlas
-            .begin_ordered_frame(serial, self.factory.as_ref())
-            .expect("current UI frame serial");
-
-        // Pass 2: gather unique cold misses and upload them in one batch.
-        let mut seen_misses = HashSet::new();
-        let mut misses = Vec::new();
-        for &(key, face_id, _, _) in &visible {
-            if !frame.contains(key) && seen_misses.insert(key) {
-                misses.push((key, face_id));
-            }
         }
 
         if !misses.is_empty() {
@@ -336,26 +386,40 @@ impl UiTextService {
                 }
             };
             let mut upload_err: Option<Box<dyn Error>> = None;
-            for (key, face_id) in misses {
-                let Some(face) = self.faces.get(face_id.0 as usize) else {
-                    continue;
+            for key in misses {
+                let face = self.faces.get(key.font_instance as usize);
+                let pressure = if let Some(face) = face {
+                    match frame.resolve(key, face) {
+                        Ok(Some(_)) => continue,
+                        Ok(None) if key.glyph_id != 0 => continue,
+                        Err(RenderGlyphError::Insert(InsertError::Upload(error))) => {
+                            upload_err = Some(error);
+                            break;
+                        }
+                        Err(RenderGlyphError::Insert(InsertError::Full)) => true,
+                        Ok(None) => false,
+                        Err(error) => {
+                            log::debug!("replacing UI glyph {key:?}: {error:?}");
+                            false
+                        }
+                    }
+                } else {
+                    log::warn!("replacing UI glyph with unknown face {key:?}");
+                    false
                 };
-                match frame.resolve(key, face) {
-                    Ok(_) => {}
-                    Err(RenderGlyphError::Insert(InsertError::Upload(error))) => {
-                        upload_err = Some(error);
-                        break;
-                    }
-                    Err(RenderGlyphError::Insert(InsertError::Full)) => {
-                        log::debug!("glyph atlas full under pressure; skipping {:?}", key);
-                    }
-                    Err(RenderGlyphError::Raster(error)) => {
-                        log::debug!("skipping unrasterizable glyph {:?}: {:?}", key, error);
-                    }
-                    Err(RenderGlyphError::Insert(error)) => {
-                        log::debug!("skipping glyph {:?}: {:?}", key, error);
+                if self.replacement.is_none() {
+                    match create_replacement(self.factory.as_ref()) {
+                        Ok(page) => self.replacement = Some(page),
+                        Err(error) => {
+                            upload_err = Some(error);
+                            break;
+                        }
                     }
                 }
+                let bounds = face
+                    .and_then(|face| face.ink_bounds(key.glyph_id, key.size))
+                    .unwrap_or(replacement_bounds);
+                pending.insert(key, Some((bounds, pressure)));
             }
             if batch_opened && let Err(error) = self.factory.try_end_upload_batch() {
                 if upload_err.is_none() {
@@ -367,35 +431,38 @@ impl UiTextService {
             }
         }
 
-        // Pass 3: emit quads for resident visible glyphs.
         let mut quads = Vec::with_capacity(visible.len());
-        for (key, face_id, advance, top) in visible {
-            if !frame.contains(key) {
-                continue;
-            }
-            let Some(face) = self.faces.get(face_id.0 as usize) else {
+        let mut pressure_replacements = 0;
+        for (key, pen) in visible {
+            let (texture, uv, bounds, pressure) = if let Some(glyph) = frame.peek(key) {
+                (glyph.texture, glyph.uv, ink_bounds(glyph), false)
+            } else if let Some(Some((bounds, pressure))) = pending.get(&key) {
+                (
+                    self.replacement.as_ref().unwrap().texture_id(),
+                    REPLACEMENT_UV,
+                    *bounds,
+                    *pressure,
+                )
+            } else {
                 continue;
             };
-            if let Ok(Some(glyph)) = frame.resolve(key, face) {
-                let [dx, dy] = glyph.offset;
-                let [w, h] = glyph.extent.map(f32::from);
-                let min = [x + advance + dx as f32, top + layout.ascent + dy as f32];
-                let max = [min[0] + w, min[1] + h];
-                if let Some((clip_min, clip_max)) = clip
-                    && !(max[0] >= clip_min[0]
-                        && min[0] <= clip_max[0]
-                        && max[1] >= clip_min[1]
-                        && min[1] <= clip_max[1])
-                {
-                    continue;
-                }
-                quads.push(UiGlyphQuad {
-                    texture: glyph.texture,
-                    uv: glyph.uv,
-                    min,
-                    max,
-                });
+            let (min, max) = translate_bounds(bounds, pen);
+            if clip.is_some_and(|clip| !overlaps((min, max), clip)) {
+                continue;
             }
+            pressure_replacements += u64::from(pressure);
+            quads.push(UiGlyphQuad {
+                texture,
+                uv,
+                min,
+                max,
+            });
+        }
+        if pressure_replacements > 0 {
+            crate::perf::count(
+                "ui.glyph_atlas_pressure_replacements",
+                pressure_replacements,
+            );
         }
         Ok(quads)
     }
@@ -547,9 +614,8 @@ mod tests {
     }
 
     #[test]
-    fn atlas_pressure_skips_unadmittable_glyphs_without_corrupting_layout_or_disabling_service() {
+    fn atlas_pressure_replaces_each_visible_glyph_without_shifting_its_bounds() {
         let factory = Rc::new(BatchTrackingFactory::default());
-        // Tiny 24x24 single-page atlas that can hold at most 1-2 glyphs at 18px.
         let mut service = UiTextService::with_atlas_budget(factory.clone(), [24, 24], 1).unwrap();
         let primary = service
             .register_face(radiance_assets::FONT_SOURCE_HAN_SERIF)
@@ -558,25 +624,89 @@ mod tests {
         let layout = service
             .layout(primary, 18., TextConstraints::default(), text)
             .unwrap();
-        let expected_bounds = layout.bounds();
-
-        // Under severe atlas pressure, resolve_quads succeeds with partial quads
-        // instead of failing the run or disabling the service.
         service.begin_frame();
         let quads = service.resolve_quads(&layout, [0., 0.], None).unwrap();
-        assert!(!quads.is_empty());
-        assert!(quads.len() < text.chars().count());
-
-        // Layout and measurement remain identical after pressure, and next frame still works.
-        assert_eq!(
-            service.measure(primary, 18., 0., text).unwrap(),
-            expected_bounds
+        assert_eq!(quads.len(), text.chars().count());
+        assert_ne!(quads[0].texture, quads[1].texture);
+        assert!(
+            quads[1..]
+                .iter()
+                .all(|quad| quad.texture == quads[1].texture)
         );
-        service.begin_frame();
-        let next = service
-            .layout(primary, 18., TextConstraints::default(), "永")
+        assert_eq!(factory.uploads.get(), 2);
+        assert_eq!(factory.uploads.get(), factory.batched_uploads.get());
+
+        let mut roomy = UiTextService::new(Rc::new(BatchTrackingFactory::default()));
+        roomy
+            .register_face(radiance_assets::FONT_SOURCE_HAN_SERIF)
             .unwrap();
-        let next_quads = service.resolve_quads(&next, [0., 0.], None).unwrap();
-        assert_eq!(next_quads.len(), 1);
+        roomy.begin_frame();
+        let reference = roomy.resolve_quads(&layout, [0., 0.], None).unwrap();
+        for (actual, full) in quads.iter().zip(reference) {
+            assert_eq!((actual.min, actual.max), (full.min, full.max));
+        }
+        service.begin_frame();
+        assert_eq!(
+            service.resolve_quads(&layout, [0., 0.], None).unwrap(),
+            quads
+        );
+        assert_eq!(
+            factory.uploads.get(),
+            2,
+            "replacement must not need reupload"
+        );
+    }
+
+    #[test]
+    fn cold_admission_preserves_the_oldest_page_when_it_is_visible() {
+        let factory = Rc::new(BatchTrackingFactory::default());
+        let mut service = UiTextService::with_atlas_budget(factory.clone(), [24, 24], 2).unwrap();
+        let primary = service
+            .register_face(radiance_assets::FONT_SOURCE_HAN_SERIF)
+            .unwrap();
+        let layout = |service: &UiTextService, text| {
+            service
+                .layout(primary, 18., TextConstraints::default(), text)
+                .unwrap()
+        };
+        service.begin_frame();
+        let oldest = service
+            .resolve_quads(&layout(&service, "永"), [0.; 2], None)
+            .unwrap()[0];
+        service.begin_frame();
+        let newer = service
+            .resolve_quads(&layout(&service, "国"), [0.; 2], None)
+            .unwrap()[0];
+        assert_ne!(oldest.texture, newer.texture);
+        service.begin_frame();
+        // The cold glyph comes first, but the later resident glyph must pin its page first.
+        let quads = service
+            .resolve_quads(&layout(&service, "天永"), [0.; 2], None)
+            .unwrap();
+        assert_eq!(
+            quads.iter().map(|q| q.texture).collect::<Vec<_>>(),
+            [newer.texture, oldest.texture]
+        );
+        assert_eq!(factory.uploads.get(), 3);
+    }
+
+    #[test]
+    fn horizontal_clip_does_not_admit_offscreen_glyphs_but_keeps_partial_ink() {
+        let factory = Rc::new(BatchTrackingFactory::default());
+        let mut service = UiTextService::with_atlas_budget(factory.clone(), [24, 24], 1).unwrap();
+        let primary = service
+            .register_face(radiance_assets::FONT_SOURCE_HAN_SERIF)
+            .unwrap();
+        let layout = service
+            .layout(primary, 18., TextConstraints::default(), "永国天地")
+            .unwrap();
+        let pen = layout.lines[0].glyphs[2].x;
+        service.begin_frame();
+        let painted = service
+            .resolve_quads(&layout, [0.; 2], Some(([pen + 8., -20.], [pen + 9., 40.])))
+            .unwrap();
+        assert_eq!(painted.len(), 1);
+        assert!(painted[0].min[0] < pen + 8. && painted[0].max[0] > pen + 9.);
+        assert_eq!(factory.uploads.get(), 1);
     }
 }

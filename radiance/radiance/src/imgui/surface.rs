@@ -10,7 +10,7 @@ use crate::ui::{
 
 use super::{
     GameFontSize, ImguiContext, PositionedDrawLayer, TextureResolver,
-    additive::{OverlayBlend, OverlayImage, OverlayMask, add_background_image, add_image},
+    additive::{OverlayBlend, OverlayImage, OverlayMask, add_inline_image},
     game_font, native_game_font_at, regular_game_font,
 };
 
@@ -232,11 +232,7 @@ impl UiSurface for ImguiUiSurface<'_, '_> {
                     rotation,
                     blend: overlay_blend,
                 };
-                if self.layer == UiDrawLayer::Background {
-                    add_background_image(image);
-                } else {
-                    add_image(image);
-                }
+                add_inline_image(self.draw_layer(), image);
             }
         }
     }
@@ -460,5 +456,72 @@ impl UiFrameHost for ImguiFrameHost<'_> {
 
     fn draw_passive_inspector(&self, frame: &UiInspectionFrame) {
         UiInspector::draw_passive(self.ui, frame);
+    }
+}
+
+#[cfg(all(test, not(vita)))]
+mod tests {
+    use super::*;
+    use crate::imgui::additive::{inline_image_command, take_inline_images};
+
+    #[test]
+    fn special_blends_capture_the_nested_clip_on_the_inline_commands() {
+        struct Resolver;
+
+        impl TextureResolver for Resolver {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::new(id.unsigned_abs() as usize))
+            }
+        }
+
+        let mut context = imgui::Context::create();
+        context.set_ini_filename(None);
+        context.io_mut().display_size = [200., 160.];
+        context.fonts().build_rgba32_texture();
+        let ui = context.frame();
+        let mut resolver = Resolver;
+        let surface =
+            ImguiUiSurface::new(ui, None, Some(&mut resolver), UiDrawLayer::Foreground, 1.);
+        let rect = UiRect::new(0., 0., 180., 140.);
+        surface.clip_rect(UiRect::new(10., 20., 90., 80.), &mut || {
+            surface.clip_rect(UiRect::new(40., 0., 80., 60.), &mut || {
+                for (id, blend) in [
+                    (-5, UiBlendMode::Additive),
+                    (-7, UiBlendMode::Cutout(0.5)),
+                    (
+                        -9,
+                        UiBlendMode::Dissolve {
+                            threshold: 0.5,
+                            mask: None,
+                        },
+                    ),
+                ] {
+                    surface.draw_sprite_blended(
+                        UiSprite::new(UiTextureId(id), [0., 0., 1., 1.]),
+                        rect,
+                        [1.; 4],
+                        0.5,
+                        blend,
+                    );
+                }
+            });
+        });
+        let inline = take_inline_images();
+        let data = context.render();
+        let list = data
+            .draw_lists()
+            .next()
+            .expect("marker-only foreground draw list");
+        let commands: Vec<_> = list
+            .commands()
+            .map(|command| {
+                let imgui::DrawCmd::RawCallback { callback, raw_cmd } = command else {
+                    panic!("expected inline blend marker");
+                };
+                let (index, clip) = unsafe { inline_image_command(callback, raw_cmd) }.unwrap();
+                (inline[index].texture.id(), clip)
+            })
+            .collect();
+        assert_eq!(commands, [5, 7, 9].map(|id| (id, [40., 20., 100., 60.])));
     }
 }

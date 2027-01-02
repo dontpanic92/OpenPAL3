@@ -125,8 +125,18 @@ pub struct RenderedGlyphFrame<'a> {
 }
 
 impl RenderedGlyphFrame<'_> {
+    /// Check residency without protecting the page from eviction.
     pub fn contains(&self, key: GlyphKey) -> bool {
         self.atlas.contains(key)
+    }
+
+    pub(super) fn peek(&self, key: GlyphKey) -> Option<RenderedGlyph> {
+        Some(self.rendered(*self.atlas.atlas.entries.get(&key)?))
+    }
+
+    /// Protect a resident glyph's page before admitting misses for this run.
+    pub(super) fn pin(&mut self, key: GlyphKey) -> bool {
+        self.atlas.get(key).is_some()
     }
 
     /// Resolve a visible glyph for this frame. Whitespace returns no quad. The
@@ -157,11 +167,15 @@ impl RenderedGlyphFrame<'_> {
                 })
                 .map_err(RenderGlyphError::Insert)?
         };
+        Ok(Some(self.rendered(cached)))
+    }
+
+    fn rendered(&self, cached: AtlasGlyph) -> RenderedGlyph {
         let region = cached.region;
         let [x, y] = region.origin;
         let [w, h] = region.extent;
         let [page_w, page_h] = self.extent.map(f32::from);
-        Ok(Some(RenderedGlyph {
+        RenderedGlyph {
             texture: self.pages[region.page].as_ref().unwrap().texture_id(),
             uv: [
                 f32::from(x) / page_w,
@@ -171,7 +185,7 @@ impl RenderedGlyphFrame<'_> {
             ],
             offset: cached.offset,
             extent: region.extent,
-        }))
+        }
     }
 }
 
@@ -254,12 +268,13 @@ impl GlyphAtlasFrame<'_> {
         self.atlas.extent.map(|n| n - 2)
     }
 
-    /// Look up a glyph and protect its page until this frame finishes. Do not retain returned
-    /// locations across frames without looking them up again.
+    /// Check residency without protecting the page from eviction.
     pub fn contains(&self, key: GlyphKey) -> bool {
         self.atlas.entries.contains_key(&key)
     }
 
+    /// Look up a glyph and protect its page until this frame finishes. Do not retain returned
+    /// locations across frames without looking them up again.
     pub fn get(&mut self, key: GlyphKey) -> Option<AtlasGlyph> {
         let glyph = *self.atlas.entries.get(&key)?;
         self.atlas.pages[glyph.region.page].last_use = self.submission;

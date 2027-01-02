@@ -2442,8 +2442,6 @@ impl Drop for SwapChain {
 #[cfg(test)]
 mod fullscreen_ui_tests {
     use super::*;
-    use imgui_rs_vulkan_renderer::{Options, Renderer};
-    use std::sync::{Arc, Mutex};
 
     fn effect(capture_ui: bool) -> crate::rendering::CustomFullscreenEffect {
         crate::rendering::CustomFullscreenEffect {
@@ -2492,8 +2490,15 @@ mod fullscreen_ui_tests {
         let pool = device
             .create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(family))
             .unwrap();
-        let runner =
-            AdhocCommandRunner::new(device.clone(), pool, device.get_device_queue(family, 0));
+        let runner = Rc::new(AdhocCommandRunner::new(
+            device.clone(),
+            pool,
+            device.get_device_queue(family, 0),
+        ));
+        let descriptors = Rc::new(
+            DescriptorManager::new(device.clone(), &instance, physical, &allocator, &runner)
+                .unwrap(),
+        );
         let extent = vk::Extent2D {
             width: 2,
             height: 1,
@@ -2518,8 +2523,12 @@ mod fullscreen_ui_tests {
                 .unwrap();
         let views = [color_view.vk_image_view(), depth_view.vk_image_view()];
         let mut readback = Buffer::new_staging_dst(&allocator, 8).unwrap();
-        let mut imgui = imgui::Context::create();
-        imgui.set_ini_filename(None);
+        let imgui = crate::imgui::ImguiContext::new_headless();
+        {
+            let mut context = imgui.context_mut();
+            context.set_ini_filename(None);
+            context.fonts().clear();
+        }
         for logical in [false, true] {
             let output_pass = if logical {
                 RenderPass::new_imgui_only(device.clone(), format)
@@ -2527,31 +2536,17 @@ mod fullscreen_ui_tests {
                 RenderPass::try_new(device.clone(), format, depth.vk_format())
             }
             .unwrap();
-            let renderer_allocator = unsafe {
-                vk_mem::Allocator::new(vk_mem::AllocatorCreateInfo::new(
-                    instance.vk_instance(),
-                    device.vk_device(),
-                    physical,
-                ))
-                .unwrap()
-            };
-            let mut renderer = Renderer::with_vk_mem_allocator(
-                Arc::new(Mutex::new(renderer_allocator)),
-                device.vk_device().clone(),
-                device.get_device_queue(family, 0),
-                pool,
+            let mut renderer = ImguiRenderer::new(
+                allocator.clone(),
+                runner.clone(),
                 output_pass.vk_render_pass(),
-                &mut imgui,
-                Some(Options {
-                    enable_depth_test: true,
-                    enable_depth_write: true,
-                    ..Options::default()
-                }),
+                descriptors.clone(),
+                &imgui,
             )
             .unwrap();
             let scale = if logical { 2. } else { 1. };
-            imgui.io_mut().display_size = [2. * scale, scale];
-            imgui.io_mut().display_framebuffer_scale = [1. / scale; 2];
+            imgui.context_mut().io_mut().display_size = [2. * scale, scale];
+            imgui.context_mut().io_mut().display_framebuffer_scale = [1. / scale; 2];
             let (pass, scene_layout) = if logical {
                 (
                     RenderPass::new_offscreen_blit_src(device.clone(), format, depth.vk_format())
@@ -2584,13 +2579,15 @@ mod fullscreen_ui_tests {
             )
             .unwrap();
             for capture_ui in [false, true] {
-                imgui
-                    .frame()
-                    .get_background_draw_list()
-                    .add_rect([0., 0.], [scale, scale], [0., 0., 1., 1.])
-                    .filled(true)
-                    .build();
-                let draw_data = imgui.render();
+                if capture_ui {
+                    renderer.rebuild_font_atlas(&imgui);
+                }
+                let frame = imgui.draw_ui(1. / 60., |ui| {
+                    ui.get_background_draw_list()
+                        .add_rect([0., 0.], [scale, scale], [0., 0., 1., 1.])
+                        .filled(true)
+                        .build();
+                });
                 let range = vk::ImageSubresourceRange::default()
                     .aspect_mask(vk::ImageAspectFlags::COLOR)
                     .level_count(1)
@@ -2618,12 +2615,18 @@ mod fullscreen_ui_tests {
                             vk::SubpassContents::INLINE,
                         );
                         device.cmd_end_render_pass(*cb);
-                        let output = route_fullscreen_ui(Some(&effect(capture_ui)), (), |()| {
-                            target.record(*cb, 0, color.vk_image(), scene_layout, extent, || {
-                                Ok(renderer.cmd_draw(*cb, draw_data)?)
+                        let output =
+                            route_fullscreen_ui(Some(&effect(capture_ui)), frame, |frame| {
+                                target.record(
+                                    *cb,
+                                    0,
+                                    color.vk_image(),
+                                    scene_layout,
+                                    extent,
+                                    || Ok(renderer.record_command_buffer(frame, *cb)?),
+                                )
                             })
-                        })
-                        .unwrap();
+                            .unwrap();
                         let layout = if output.is_some() {
                             scene_layout
                         } else {

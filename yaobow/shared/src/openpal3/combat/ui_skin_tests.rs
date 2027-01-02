@@ -14,6 +14,87 @@ fn raw_ui_frame<R>(manager: &UiManager, body: impl FnOnce(&imgui::Ui) -> R) -> R
     result.unwrap()
 }
 
+#[cfg(not(vita))]
+#[test]
+#[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH pointing to original installs"]
+fn command_wheel_emits_resolved_window_sprites_in_paint_order() {
+    use crate::openpal3::{scene::mechanism_tests::UnusedFactory, ui::RecordingFactory};
+    use radiance_scripting::services::ImguiTextureCache;
+
+    for (game, install) in [
+        (GameType::PAL3, "PAL3_ASSET_PATH"),
+        (GameType::PAL3A, "PAL3A_ASSET_PATH"),
+    ] {
+        let path = std::env::var_os(install).unwrap_or_else(|| panic!("{install} is required"));
+        let assets = AssetManager::new_for_game(
+            Rc::new(UnusedFactory),
+            Rc::new(packfs::init_virtual_fs(path, None)),
+            game,
+        );
+        let cache = Rc::new(RefCell::new(ImguiTextureCache::new(Rc::new(
+            RecordingFactory::default(),
+        ))));
+        let uploader = SpriteUploader::new(&cache.borrow());
+        let skin = BattleUiSkin::load(&assets, &uploader, cache.clone()).unwrap();
+        let manager = crate::test_imgui::ui_manager();
+        manager.set_texture_resolver(cache.clone());
+
+        let mut enabled = [true; 9];
+        enabled[1] = false;
+        manager.frame(1. / 60., |manager| {
+            manager.with_immediate_window(
+                "Command wheel output",
+                ImmediateWindowOptions::fullscreen_overlay([800., 600.]),
+                |imm| {
+                    skin.commands(
+                        imm,
+                        enabled,
+                        1.,
+                        &mut CommandButtons::default(),
+                        0,
+                        true,
+                        None,
+                    )
+                },
+            );
+        });
+
+        let mut expected = vec![&skin.background];
+        for (index, sprites) in skin.buttons.iter().enumerate() {
+            expected.push(&sprites[0]);
+            if !enabled[index] {
+                expected.push(&sprites[3]);
+            }
+        }
+        if let Some(sword) = &skin.magic_sword {
+            expected.push(&sword[0]);
+        }
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|sprite| {
+                cache
+                    .borrow_mut()
+                    .resolve(i64::from(sprite.com_id()))
+                    .unwrap()
+            })
+            .collect();
+        let context = manager.imgui_context();
+        let mut raw = context.context_mut();
+        let mut painted = Vec::new();
+        for list in raw.render().draw_lists() {
+            for command in list.commands() {
+                if let imgui::DrawCmd::Elements { count, cmd_params } = command
+                    && cmd_params.texture_id != imgui::TextureId::new(0)
+                {
+                    assert_eq!(count, 6, "{install}");
+                    painted.push(cmd_params.texture_id);
+                }
+            }
+        }
+        assert_eq!(painted, expected, "{install}");
+    }
+}
+
 #[test]
 #[ignore = "requires PAL3_ASSET_PATH and PAL3_SPELL_NAME_ORACLE"]
 fn shipped_spell_name_banners_match_native_shared_widgets_and_artwork() {

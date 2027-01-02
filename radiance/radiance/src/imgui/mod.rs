@@ -456,6 +456,7 @@ impl ImguiContext {
 
     pub fn draw_ui<F: FnOnce(&Ui)>(&self, delta_sec: f32, draw: F) -> ImguiFrame {
         additive::take_images();
+        additive::take_inline_images();
         self.update_delta_time(delta_sec);
         if let Some(platform) = &self.platform {
             platform.borrow_mut().new_frame();

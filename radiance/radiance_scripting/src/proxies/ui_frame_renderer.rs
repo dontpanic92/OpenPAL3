@@ -63,14 +63,14 @@ impl UiFrameRenderer for ImguiUiFrameRenderer {
         // deletion queue. Runs every frame regardless of registered
         // layers, so games whose active director is not a UI layer
         // (e.g. PAL3's AdventureDirector) still release dropped UI
-        // textures. Borrow is short-lived and dropped before the
-        // frame-state borrow below.
+        // textures. Borrow the shared cache only for individual calls so a
+        // native window inside a layer can resolve sprites through it too.
         self.textures.borrow_mut().advance_frame();
 
         let ui = self.ui_manager.ui();
         let fonts: Vec<imgui::FontId> = ui.fonts().fonts().to_vec();
-        let mut tex = self.textures.borrow_mut();
-        let mut frame = ImguiFrameState::new(ui, &mut *tex, &fonts, self.ui_manager.dpi_scale())
+        let mut tex = self.textures.clone();
+        let mut frame = ImguiFrameState::new(ui, &mut tex, &fonts, self.ui_manager.dpi_scale())
             .with_context(self.ui_manager.imgui_context());
         with_imgui_frame(&mut frame, || {
             for layer in &layers {
