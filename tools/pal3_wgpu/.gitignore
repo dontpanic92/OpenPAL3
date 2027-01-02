@@ -1,0 +1,7 @@
+/node_modules/
+/web/yaobow_lib.js
+/web/yaobow_lib.d.ts
+/web/yaobow_lib_bg.wasm
+/web/yaobow_lib_bg.wasm.d.ts
+/web/snippets/
+/web/wasi-shim/

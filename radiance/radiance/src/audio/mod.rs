@@ -1,7 +1,7 @@
 mod decoders;
 mod mix;
 mod mixer;
-#[cfg(all(not(target_os = "vita"), not(ohos)))]
+#[cfg(all(not(any(target_os = "vita", wgpu_web)), not(ohos)))]
 mod sink_cpal;
 #[cfg(ohos)]
 #[path = "sink_cpal_ohos.rs"]
@@ -136,3 +136,7 @@ pub trait AudioMemorySource: AudioSource {
 pub trait AudioCustomDecoderSource: AudioSource {
     fn set_decoder(&mut self, reader: Box<dyn Decoder>);
 }
+
+#[cfg(wgpu_web)]
+#[path = "sink_web.rs"]
+mod sink_cpal;

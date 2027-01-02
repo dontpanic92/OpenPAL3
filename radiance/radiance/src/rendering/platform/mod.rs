@@ -14,3 +14,6 @@ pub use windows::Window;
 pub use dummy::Window;
 #[cfg(ohos)]
 pub use ohos::Window;
+
+#[cfg(wgpu_web)]
+pub struct Window;

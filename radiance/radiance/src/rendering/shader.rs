@@ -20,12 +20,12 @@ pub static TEXTURED_NO_LIGHT_PROGRAM: ProgramDesc = ProgramDesc {
     color_override: ColorOverridePolicy::PrelitTintFlag,
     surface_role: SurfaceRole::Standard,
     custom_spec_constants: &[],
-    #[cfg(vulkan)]
+    #[cfg(any(vulkan,wgpu_web))]
     vulkan: VulkanProgramArtifacts::Spirv {
         vert: include_bytes!(concat!(env!("OUT_DIR"), "/simple_triangle.vert.spv")),
         frag: include_bytes!(concat!(env!("OUT_DIR"), "/simple_triangle.frag.spv")),
     },
-    #[cfg(not(vulkan))]
+    #[cfg(not(any(vulkan,wgpu_web)))]
     vulkan: VulkanProgramArtifacts::Unsupported,
     #[cfg(vitagl)]
     vitagl: VitaGlProgramArtifacts::Cg {
@@ -51,12 +51,12 @@ pub static TEXTURED_LIGHTMAP_PROGRAM: ProgramDesc = ProgramDesc {
     color_override: ColorOverridePolicy::PrelitTintFlag,
     surface_role: SurfaceRole::Standard,
     custom_spec_constants: &[],
-    #[cfg(vulkan)]
+    #[cfg(any(vulkan,wgpu_web))]
     vulkan: VulkanProgramArtifacts::Spirv {
         vert: include_bytes!(concat!(env!("OUT_DIR"), "/lightmap_texture.vert.spv")),
         frag: include_bytes!(concat!(env!("OUT_DIR"), "/lightmap_texture.frag.spv")),
     },
-    #[cfg(not(vulkan))]
+    #[cfg(not(any(vulkan,wgpu_web)))]
     vulkan: VulkanProgramArtifacts::Unsupported,
     #[cfg(vitagl)]
     vitagl: VitaGlProgramArtifacts::Cg {
@@ -83,12 +83,12 @@ pub static TEXTURED_DUAL_UV_PROGRAM: ProgramDesc = ProgramDesc {
     color_override: ColorOverridePolicy::Unsupported,
     surface_role: SurfaceRole::Standard,
     custom_spec_constants: &[],
-    #[cfg(vulkan)]
+    #[cfg(any(vulkan,wgpu_web))]
     vulkan: VulkanProgramArtifacts::Spirv {
         vert: include_bytes!(concat!(env!("OUT_DIR"), "/dual_uv.vert.spv")),
         frag: include_bytes!(concat!(env!("OUT_DIR"), "/dual_uv.frag.spv")),
     },
-    #[cfg(not(vulkan))]
+    #[cfg(not(any(vulkan,wgpu_web)))]
     vulkan: VulkanProgramArtifacts::Unsupported,
     vitagl: VitaGlProgramArtifacts::Unsupported,
 };
@@ -106,12 +106,12 @@ pub static GRADIENT_Y_PROGRAM: ProgramDesc = ProgramDesc {
     color_override: ColorOverridePolicy::Unsupported,
     surface_role: SurfaceRole::Standard,
     custom_spec_constants: &[],
-    #[cfg(vulkan)]
+    #[cfg(any(vulkan,wgpu_web))]
     vulkan: VulkanProgramArtifacts::Spirv {
         vert: include_bytes!(concat!(env!("OUT_DIR"), "/gradient_y.vert.spv")),
         frag: include_bytes!(concat!(env!("OUT_DIR"), "/gradient_y.frag.spv")),
     },
-    #[cfg(not(vulkan))]
+    #[cfg(not(any(vulkan,wgpu_web)))]
     vulkan: VulkanProgramArtifacts::Unsupported,
     #[cfg(vitagl)]
     vitagl: VitaGlProgramArtifacts::Cg {
@@ -137,12 +137,12 @@ pub static TEXTURED_DYNAMIC_LIT_PROGRAM: ProgramDesc = ProgramDesc {
     color_override: ColorOverridePolicy::Unsupported,
     surface_role: SurfaceRole::Standard,
     custom_spec_constants: &[],
-    #[cfg(vulkan)]
+    #[cfg(any(vulkan,wgpu_web))]
     vulkan: VulkanProgramArtifacts::Spirv {
         vert: include_bytes!(concat!(env!("OUT_DIR"), "/actor_lit.vert.spv")),
         frag: include_bytes!(concat!(env!("OUT_DIR"), "/actor_lit.frag.spv")),
     },
-    #[cfg(not(vulkan))]
+    #[cfg(not(any(vulkan,wgpu_web)))]
     vulkan: VulkanProgramArtifacts::Unsupported,
     // VitaGL has no per-pixel lit shader yet; fall back to unlit textured while keeping NORMAL stride.
     vitagl: VitaGlProgramArtifacts::FallbackTextured,

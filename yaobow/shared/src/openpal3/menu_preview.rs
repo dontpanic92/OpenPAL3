@@ -1,7 +1,7 @@
+use radiance::platform_time::Instant;
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
-    time::Instant,
 };
 
 use crosscom::ComRc;

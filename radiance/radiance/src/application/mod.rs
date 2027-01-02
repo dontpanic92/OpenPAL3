@@ -26,3 +26,11 @@ pub use vita::Platform;
 pub use windows::Platform;
 
 pub use application::{Application, EngineReadyCallback, IApplicationExt};
+
+#[cfg(wgpu_web)]
+mod web;
+#[cfg(wgpu_web)]
+pub use web::{Platform, WebEvent};
+
+#[cfg(wgpu_web)]
+pub use web::{web_key, web_mouse, web_stop, web_tick};

@@ -223,10 +223,10 @@ impl YaobowConfig {
     }
 
     fn try_load_from(path: &std::path::Path) -> Option<Self> {
-        if !path.exists() {
+        if !crate::storage::exists(&path) {
             return None;
         }
-        match std::fs::read_to_string(path) {
+        match crate::storage::read_to_string(path) {
             Ok(text) => match toml::from_str::<YaobowConfig>(&text) {
                 Ok(cfg) => Some(cfg),
                 Err(e) => {
@@ -252,10 +252,10 @@ impl YaobowConfig {
 
     pub(crate) fn save_to_path(&self, path: &std::path::Path) -> anyhow::Result<()> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            crate::storage::create_dir_all(parent)?;
         }
         let text = toml::to_string_pretty(self)?;
-        std::fs::write(path, text)?;
+        crate::storage::write(path, text)?;
         Ok(())
     }
 

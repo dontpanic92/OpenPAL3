@@ -4,9 +4,9 @@ use std::sync::OnceLock;
 
 use radiance::rendering::{CustomFullscreenEffect, FullscreenSource, RenderingEngine};
 
-#[cfg(vulkan)]
+#[cfg(any(vulkan,wgpu_web))]
 static PAL3_SCREEN_FRAG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal3_screen.frag.spv"));
-#[cfg(not(any(vulkan, vitagl)))]
+#[cfg(not(any(vulkan, vitagl, wgpu_web)))]
 static PAL3_SCREEN_FRAG: &[u8] = &[];
 
 #[cfg(any(test, vitagl))]
@@ -33,8 +33,8 @@ fn bump_map(seed: u32) -> image::RgbaImage {
 fn bump_seed() -> u32 {
     static SEED: OnceLock<u32> = OnceLock::new();
     *SEED.get_or_init(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        radiance::platform_time::SystemTime::now()
+            .duration_since(radiance::platform_time::UNIX_EPOCH)
             .unwrap_or_else(|error| error.duration())
             .as_millis() as u32
     })
@@ -48,8 +48,14 @@ impl Pal3ScreenBump {
         CustomFullscreenEffect {
             id: "openpal3.screen_bump",
             source: FullscreenSource::StaticShader(PAL3_SCREEN_FRAG),
+            #[cfg(not(wgpu_web))]
             push_constants: [bump_seed(), 0, 0, 0],
+            #[cfg(wgpu_web)]
+            push_constants: [1, bump_seed(), 0, 0],
+            #[cfg(not(wgpu_web))]
             push_constant_bytes: 4,
+            #[cfg(wgpu_web)]
+            push_constant_bytes: 8,
             capture_ui: false,
         }
     }

@@ -114,6 +114,11 @@ pub trait RenderTarget {
         None
     }
 
+    #[cfg(wgpu_web)]
+    fn as_wgpu_mut(&mut self) -> Option<&mut super::wgpu_backend::WgpuRenderTarget> {
+        None
+    }
+
     #[cfg(vitagl)]
     fn as_vitagl_mut(&mut self) -> Option<&mut super::vitagl::VitaGLRenderTarget> {
         None

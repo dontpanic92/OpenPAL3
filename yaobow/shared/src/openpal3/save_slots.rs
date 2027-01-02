@@ -25,7 +25,7 @@ pub fn slot_count_for(app_name: &str) -> i32 {
 }
 
 fn selected_slot_in(directory: &Path, count: i32) -> i32 {
-    std::fs::read_to_string(directory.join("last-loaded-slot"))
+    crate::storage::read_to_string(directory.join("last-loaded-slot"))
         .ok()
         .and_then(|s| s.trim().parse::<i32>().ok())
         .unwrap_or(1)
@@ -57,13 +57,13 @@ pub(super) fn record_selected_slot_in(
             "invalid save slot",
         ));
     }
-    std::fs::create_dir_all(directory)?;
+    crate::storage::create_dir_all(directory)?;
     let path = directory.join("last-loaded-slot");
-    let temporary = directory.join(format!("last-loaded-slot.{}.tmp", std::process::id()));
-    let result = std::fs::write(&temporary, slot.to_string())
-        .and_then(|_| std::fs::rename(&temporary, &path));
+    let temporary = directory.join(format!("last-loaded-slot.{}.tmp", crate::storage::process_id()));
+    let result = crate::storage::write(&temporary, slot.to_string())
+        .and_then(|_| crate::storage::rename(&temporary, &path));
     if result.is_err() {
-        let _ = std::fs::remove_file(temporary);
+        let _ = crate::storage::remove_file(temporary);
     }
     result
 }
@@ -85,7 +85,7 @@ fn delete_slot_in(directory: &Path, slot: i32) -> std::io::Result<()> {
             "invalid or reserved save slot",
         ));
     }
-    std::fs::remove_file(directory.join(format!("{slot}.json")))
+    crate::storage::remove_file(directory.join(format!("{slot}.json")))
 }
 
 #[derive(Default)]
@@ -166,7 +166,7 @@ impl Pal3SaveSlots {
                         }),
                     },
                     Err(_) => Slot {
-                        status: if path.exists() { 2 } else { 0 },
+                        status: if crate::storage::exists(&path) { 2 } else { 0 },
                         ..Slot::default()
                     },
                 }

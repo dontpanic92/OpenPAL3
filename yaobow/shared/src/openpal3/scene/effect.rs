@@ -273,12 +273,12 @@ fn build_sprite(
         TexCoord::new(1. - u, v),
         TexCoord::new(u, v),
     ];
-    #[cfg(any(vulkan, vitagl))]
+    #[cfg(any(vulkan, vitagl, wgpu_web))]
     let (program, texture) = (
         &crate::openpal3::presentation::PAL3_SCENE_SPRITE_PROGRAM,
         TextureStore::get_or_update_straight(texture_name, || Some(image)),
     );
-    #[cfg(not(any(vulkan, vitagl)))]
+    #[cfg(not(any(vulkan, vitagl, wgpu_web)))]
     let (program, texture) = (
         &radiance::rendering::TEXTURED_NO_LIGHT_PROGRAM,
         TextureStore::get_or_update(texture_name, || Some(image)),
@@ -304,15 +304,15 @@ fn build_sprite(
     if animated {
         material = material.make_unique();
     }
-    #[cfg(not(any(vulkan, vitagl)))]
+    #[cfg(not(any(vulkan, vitagl, wgpu_web)))]
     let (verts, uv, indices) = (
         [verts, verts.map(|p| Vec3::new(0., p.y, p.x))].concat(),
         vec![[uv, uv].concat()],
         vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7],
     );
-    #[cfg(any(vulkan, vitagl))]
+    #[cfg(any(vulkan, vitagl, wgpu_web))]
     let indices = vec![0, 1, 2, 0, 2, 3];
-    #[cfg(any(vulkan, vitagl))]
+    #[cfg(any(vulkan, vitagl, wgpu_web))]
     let uv = [uv.to_vec()];
     let geometry = Geometry::new(&verts, None, &uv, indices, material);
     let entity = CoreEntity::create(name, true);

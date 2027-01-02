@@ -1,4 +1,9 @@
+#[cfg(vulkan)]
 use super::shadow_map::{CASCADE_BLEND_FRACTION, CASCADE_COUNT};
+#[cfg(wgpu_web)]
+const CASCADE_COUNT: usize = 3;
+#[cfg(wgpu_web)]
+const CASCADE_BLEND_FRACTION: f32 = 0.12;
 use crate::components::billboard::TreeWind;
 use crate::math::{Mat44, Vec3};
 use crate::scene::SceneLightShading;

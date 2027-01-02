@@ -707,7 +707,7 @@ impl CompletionSave {
     }
 
     pub(super) fn read(path: &Path) -> anyhow::Result<Option<Self>> {
-        let content = match std::fs::read(path) {
+        let content = match crate::storage::read(path) {
             Ok(content) => content,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),

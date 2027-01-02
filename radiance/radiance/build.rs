@@ -6,7 +6,7 @@ fn main() {
     features::enable_features();
     generate_comdef("radiance.idl", "radiance_comdef.rs");
 
-    if radiance_shader_build::target_supports_vulkan() {
+    if radiance_shader_build::target_supports_spirv() {
         build_vulkan_shader("ui_additive.vert");
         build_vulkan_shader("ui_additive.frag");
         build_vulkan_shader("simple_triangle.vert");
@@ -19,6 +19,8 @@ fn main() {
         build_vulkan_shader("gradient_y.frag");
         build_vulkan_shader("actor_lit.vert");
         build_vulkan_shader("actor_lit.frag");
+    }
+    if radiance_shader_build::target_supports_vulkan() {
         build_vulkan_shader("shadow_depth.vert");
         build_vulkan_shader("shadow_depth_cutout.vert");
         build_vulkan_shader_variant(

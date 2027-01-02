@@ -1,3 +1,4 @@
+use radiance::platform_time::Instant;
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 #[cfg(not(vita))]
@@ -15,7 +16,7 @@ use radiance_scripting::{
 };
 #[cfg(not(vita))]
 use std::sync::Arc;
-use std::{cell::RefCell, rc::Rc, time::Instant};
+use std::{cell::RefCell, rc::Rc};
 
 use crate::openpal3::{
     asset_manager::AssetManager,

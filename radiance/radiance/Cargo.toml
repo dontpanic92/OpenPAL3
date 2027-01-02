@@ -34,13 +34,13 @@ radiance-shader-build = { path = "../shader-build" }
 serde_json = "1.0"
 syn = { version = "2", features = ["full", "visit"] }
 
-[target.'cfg(not(target_os = "vita"))'.dependencies]
+[target.'cfg(not(any(target_os = "vita", all(target_arch = "wasm32", target_os = "unknown"))))'.dependencies]
 ash = { version = "0.38", default-features = false, features = ["loaded"] }
 imgui-rs-vulkan-renderer = { version = "1.16", features = ["vk-mem"] }
 raw-window-handle = "0.6"
 vk-mem = "0.4"
 
-[target.'cfg(not(any(target_os = "vita", target_env = "ohos")))'.dependencies]
+[target.'cfg(not(any(target_os = "vita", all(target_arch = "wasm32", target_os = "unknown"), target_env = "ohos")))'.dependencies]
 ash-window = "0.13"
 cpal = "0.15"
 winit = "0.30"
@@ -51,7 +51,7 @@ libc = "0.2"
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30", features = ["android-native-activity"] }
 
-[target.'cfg(not(any(target_os = "ios", target_os = "vita", target_env = "ohos")))'.dependencies]
+[target.'cfg(not(any(target_os = "ios", target_os = "vita", all(target_arch = "wasm32", target_os = "unknown"), target_env = "ohos")))'.dependencies]
 gilrs = "0.10.10"
 
 [target.'cfg(target_os = "vita")'.dependencies]
@@ -59,7 +59,7 @@ imgui-rs-vitagl-renderer = { git = "https://github.com/dontpanic92/imgui-rs-vita
 vitagl-sys = { git = "https://github.com/dontpanic92/vitagl-sys" }
 vitasdk-sys = { git = "https://github.com/dontpanic92/vitasdk-sys", branch = "yaobow"}
 
-[target.'cfg(not(any(target_os = "android", target_os = "ios", target_os = "vita", target_env = "ohos")))'.dependencies]
+[target.'cfg(not(any(target_os = "android", target_os = "ios", target_os = "vita", all(target_arch = "wasm32", target_os = "unknown"), target_env = "ohos")))'.dependencies]
 arboard = { version = "3.4.0", default-features = false }
 imgui-winit-support = "0.13"
 
@@ -73,7 +73,16 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [build-dependencies]
-cc = "1.0"
 cfg_aliases = "0.2"
 crosscom-ccidl = { path = "../../crosscom/ccidl-rs" }
 radiance-shader-build = { path = "../shader-build" }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "webgpu", "wgsl", "naga-ir"] }
+naga = { version = "=31.0.1", features = ["spv-in", "wgsl-out"] }
+web-sys = { version = "0.3", features = ["OffscreenCanvas"] }
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+web-time = "1"
+futures-channel = "0.3"
+uuid = { workspace = true, features = ["js"] }

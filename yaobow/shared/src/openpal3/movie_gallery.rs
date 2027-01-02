@@ -48,7 +48,7 @@ impl MovieUnlocks {
     }
 
     pub fn load(path: &Path) -> anyhow::Result<Self> {
-        match std::fs::read(path) {
+        match crate::storage::read(path) {
             Ok(data) => Ok(serde_json::from_slice(&data)?),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error.into()),
@@ -83,11 +83,11 @@ impl MovieUnlocks {
             return Ok(());
         }
         progress.masks[index / 32] |= 1 << (index % 32);
-        std::fs::create_dir_all(path.parent().unwrap())?;
-        let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
-        std::fs::write(&temporary, serde_json::to_vec_pretty(&progress)?)?;
-        if let Err(error) = std::fs::rename(&temporary, path) {
-            let _ = std::fs::remove_file(temporary);
+        crate::storage::create_dir_all(path.parent().unwrap())?;
+        let temporary = path.with_extension(format!("json.{}.tmp", crate::storage::process_id()));
+        crate::storage::write(&temporary, serde_json::to_vec_pretty(&progress)?)?;
+        if let Err(error) = crate::storage::rename(&temporary, path) {
+            let _ = crate::storage::remove_file(temporary);
             return Err(error.into());
         }
         Ok(())

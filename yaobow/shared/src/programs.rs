@@ -217,10 +217,10 @@ pub static PAL4_BUMP_REFLECTION_PROGRAM: ProgramDesc = ProgramDesc {
     vitagl: VitaGlProgramArtifacts::Unsupported,
 };
 
-#[cfg(all(any(feature = "pal3-runtime", feature = "pal5-runtime"), vulkan))]
+#[cfg(all(any(feature = "pal3-runtime", feature = "pal5-runtime"), any(vulkan,wgpu_web)))]
 pub(crate) static PAL3_QUAD_VERT: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pal3_quad.vert.spv"));
-#[cfg(all(any(feature = "pal3-runtime", feature = "pal5-runtime"), vulkan))]
+#[cfg(all(any(feature = "pal3-runtime", feature = "pal5-runtime"), any(vulkan,wgpu_web)))]
 static PAL3_QUAD_FRAG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal3_quad.frag.spv"));
 
 /// Clip-space textured quad program used by PAL3 effects and as a fallback
@@ -240,12 +240,12 @@ pub static PAL3_QUAD_PROGRAM: ProgramDesc = ProgramDesc {
     color_override: ColorOverridePolicy::Unsupported,
     surface_role: SurfaceRole::Standard,
     custom_spec_constants: &[],
-    #[cfg(vulkan)]
+    #[cfg(any(vulkan,wgpu_web))]
     vulkan: VulkanProgramArtifacts::Spirv {
         vert: PAL3_QUAD_VERT,
         frag: PAL3_QUAD_FRAG,
     },
-    #[cfg(not(vulkan))]
+    #[cfg(not(any(vulkan,wgpu_web)))]
     vulkan: VulkanProgramArtifacts::Unsupported,
     vitagl: VitaGlProgramArtifacts::Unsupported,
 };

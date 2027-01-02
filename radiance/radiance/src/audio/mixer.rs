@@ -667,6 +667,10 @@ impl AudioEngine for SoftwareAudioEngine {
 
     fn update(&self, _delta_sec: f32) {
         self.mixer.update();
+        #[cfg(wgpu_web)]
+        if let Some(sink) = &self._sink {
+            sink.update(&self.mixer, _delta_sec);
+        }
     }
 
     fn set_listener(&self, position: [f32; 3], forward: [f32; 3], up: [f32; 3]) {

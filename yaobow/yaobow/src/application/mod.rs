@@ -129,6 +129,8 @@ impl IComponentImpl for YaobowApplicationLoader {
     fn on_loading(&self) {
         self.app.set_title("妖弓 - Project Yaobow");
 
+        #[cfg(wgpu_web)]
+        log::info!("Web boot: creating game services");
         let host_context = YaobowHostContext::create(self.app.clone(), self.config.clone());
         self.host_context.replace(Some(host_context.clone()));
 
@@ -167,6 +169,8 @@ impl IComponentImpl for YaobowApplicationLoader {
                     .borrow()
                     .clone()
                     .unwrap_or_else(|| self.config.borrow().asset_path_for(game).to_string());
+                #[cfg(wgpu_web)]
+                log::info!("Web boot: launching original PAL3 director");
                 if let Err(err) = self.direct_boot(game, asset_path, &host_context, &scene_manager)
                 {
                     log::warn!("direct-boot launch for {} failed: {err}", game.app_name());

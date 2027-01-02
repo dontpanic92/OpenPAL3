@@ -42,7 +42,8 @@ use radiance::scene::CoreEntity;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use radiance::platform_time::Instant;
 
 pub struct ScnScene {
     scene: ComRc<IScene>,

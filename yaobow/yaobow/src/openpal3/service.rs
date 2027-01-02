@@ -139,6 +139,8 @@ impl Pal3Service {
     }
 
     fn build_start_menu(&self, asset_path: &str) -> ComRc<IDirector> {
+        #[cfg(wgpu_web)]
+        log::info!("Web boot: loading PAL3 menu resources");
         let assets = self.asset_manager_for(asset_path);
         let font = self.build_save_font(&assets);
         let engine = self.app.engine().borrow().audio_engine();
@@ -270,7 +272,11 @@ impl Pal3Service {
         let component_factory = engine.rendering_component_factory();
         drop(engine);
 
+        #[cfg(wgpu_web)]
+        log::info!("Web boot: indexing local game CPK tables");
         let vfs = init_virtual_fs(&PathBuf::from(asset_path), None);
+        #[cfg(wgpu_web)]
+        log::info!("Web boot: local VFS mounted");
         let am = Rc::new(AssetManager::new_for_game(
             component_factory,
             Rc::new(vfs),
@@ -608,6 +614,8 @@ impl IPal3ServiceImpl for Pal3Service {
         // the file is missing; the editor/title selector keep the bundled
         // font. Registered once here; the engine rebuilds the atlas next
         // frame.
+        #[cfg(wgpu_web)]
+        log::info!("Web boot: loading local PAL3 font");
         if let Some(bytes) = shared::load_game_font(shared::GameType::PAL3, asset_path) {
             self.app
                 .engine()
@@ -621,6 +629,8 @@ impl IPal3ServiceImpl for Pal3Service {
         // an exclusive engine borrow, which is not safe to take from
         // inside the title director's update path that called us; we
         // queue it for the next `pump_pre_update`.
+        #[cfg(wgpu_web)]
+        log::info!("Web boot: local font checked");
         let _ = self.asset_manager_for(asset_path);
         self.pending_debug_install.set(true);
 
@@ -750,12 +760,9 @@ impl IPal3ServiceImpl for Pal3Service {
             GameType::PAL3A => "P01",
             _ => "PI01",
         };
-        // `load_music_data` panics on a missing track; isolate it so a
-        // partial asset set still yields a (silent) menu.
-        let data = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            asset_mgr.load_music_data(track)
-        }))
-        .ok()?;
+        // Missing optional menu music should not abort a browser build
+        // that cannot recover from a panic.
+        let data = asset_mgr.try_load_music_data(track).ok()?;
         let mut source =
             audio_engine.create_source_for_channel(radiance::audio::AudioChannel::Music);
         source.set_data(data, AudioCodec::Mp3);

@@ -394,7 +394,7 @@ pub(crate) fn create_animation_from_msh(
             params.ambient = material.ambient;
             params.emissive = material.emissive;
             // Unlike MV3, MSH also requires a runtime node blend to select skin_t.
-            #[cfg(vulkan)]
+            #[cfg(any(vulkan, wgpu_web))]
             if material.diffuse[3] < 1. {
                 params.strict_alpha_coverage = Some(Pal3ActorMaterialDef::COVERAGE_ALPHA);
             }

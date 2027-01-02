@@ -583,7 +583,7 @@ impl PersistentState {
     }
 
     pub(crate) fn load_from_path(app_name: &str, path: &std::path::Path) -> anyhow::Result<Self> {
-        let content = std::fs::read_to_string(path)?;
+        let content = crate::storage::read_to_string(path)?;
         let mut state: Self = serde_json::from_str(&content)?;
         anyhow::ensure!(
             state.scene.as_ref().is_some_and(|s| !s.is_empty())
@@ -628,11 +628,11 @@ impl PersistentState {
     }
 
     pub(crate) fn write_save_file(path: &std::path::Path, content: &[u8]) -> anyhow::Result<()> {
-        std::fs::create_dir_all(path.parent().unwrap())?;
-        let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
-        std::fs::write(&temporary, content)?;
-        if let Err(error) = std::fs::rename(&temporary, path) {
-            let _ = std::fs::remove_file(&temporary);
+        crate::storage::create_dir_all(path.parent().unwrap())?;
+        let temporary = path.with_extension(format!("json.{}.tmp", crate::storage::process_id()));
+        crate::storage::write(&temporary, content)?;
+        if let Err(error) = crate::storage::rename(&temporary, path) {
+            let _ = crate::storage::remove_file(&temporary);
             return Err(error.into());
         }
         Ok(())

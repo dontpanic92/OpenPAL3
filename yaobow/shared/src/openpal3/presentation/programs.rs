@@ -57,43 +57,43 @@ macro_rules! sprite_cg {
     };
 }
 
-#[cfg(vulkan)]
+#[cfg(any(vulkan,wgpu_web))]
 static PAL3_ACTOR_VERT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal3_actor.vert.spv"));
-#[cfg(vulkan)]
+#[cfg(any(vulkan,wgpu_web))]
 static PAL3_ACTOR_FRAG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal3_actor.frag.spv"));
 
-#[cfg(vulkan)]
+#[cfg(any(vulkan,wgpu_web))]
 static PAL3_GEOM_VERT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal3_geom.vert.spv"));
-#[cfg(vulkan)]
+#[cfg(any(vulkan,wgpu_web))]
 static PAL3_GEOM_FRAG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal3_geom.frag.spv"));
 
-#[cfg(vulkan)]
+#[cfg(any(vulkan,wgpu_web))]
 static PAL3_LIGHTMAP_VERT: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pal3_lightmap.vert.spv"));
-#[cfg(vulkan)]
+#[cfg(any(vulkan,wgpu_web))]
 static PAL3_LIGHTMAP_FRAG: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pal3_lightmap.frag.spv"));
 
-#[cfg(vulkan)]
+#[cfg(any(vulkan,wgpu_web))]
 static PAL3_PROP_VERT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal3_prop.vert.spv"));
-#[cfg(vulkan)]
+#[cfg(any(vulkan,wgpu_web))]
 static PAL3_PROP_FRAG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pal3_prop.frag.spv"));
 
-#[cfg(vulkan)]
+#[cfg(any(vulkan,wgpu_web))]
 static PAL3_PARTICLE_FRAG: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pal3_particle.frag.spv"));
 
-#[cfg(vulkan)]
+#[cfg(any(vulkan,wgpu_web))]
 static PAL3A_SHADOW_VERT: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pal3a_shadow.vert.spv"));
-#[cfg(vulkan)]
+#[cfg(any(vulkan,wgpu_web))]
 static PAL3A_SHADOW_FRAG: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pal3a_shadow.frag.spv"));
 
-#[cfg(vulkan)]
+#[cfg(any(vulkan,wgpu_web))]
 static PAL3_SCENE_SPRITE_VERT: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pal3_scene_sprite.vert.spv"));
-#[cfg(vulkan)]
+#[cfg(any(vulkan,wgpu_web))]
 static PAL3_SCENE_SPRITE_FRAG: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pal3_scene_sprite.frag.spv"));
 
@@ -111,12 +111,12 @@ pub static PAL3_ACTOR_PROGRAM: ProgramDesc = ProgramDesc {
     color_override: ColorOverridePolicy::Unsupported,
     surface_role: SurfaceRole::Standard,
     custom_spec_constants: &[],
-    #[cfg(vulkan)]
+    #[cfg(any(vulkan,wgpu_web))]
     vulkan: VulkanProgramArtifacts::Spirv {
         vert: PAL3_ACTOR_VERT,
         frag: PAL3_ACTOR_FRAG,
     },
-    #[cfg(not(vulkan))]
+    #[cfg(not(any(vulkan,wgpu_web)))]
     vulkan: VulkanProgramArtifacts::Unsupported,
     #[cfg(vitagl)]
     vitagl: object_cg!("#define ACTOR\n"),
@@ -153,12 +153,12 @@ pub static PAL3_GEOM_PROGRAM: ProgramDesc = ProgramDesc {
     color_override: ColorOverridePolicy::Unsupported,
     surface_role: SurfaceRole::Standard,
     custom_spec_constants: &[],
-    #[cfg(vulkan)]
+    #[cfg(any(vulkan,wgpu_web))]
     vulkan: VulkanProgramArtifacts::Spirv {
         vert: PAL3_GEOM_VERT,
         frag: PAL3_GEOM_FRAG,
     },
-    #[cfg(not(vulkan))]
+    #[cfg(not(any(vulkan,wgpu_web)))]
     vulkan: VulkanProgramArtifacts::Unsupported,
     #[cfg(vitagl)]
     vitagl: object_cg!("#define PRELIT\n"),
@@ -181,12 +181,12 @@ pub static PAL3_LIGHTMAP_PROGRAM: ProgramDesc = ProgramDesc {
     color_override: ColorOverridePolicy::Unsupported,
     surface_role: SurfaceRole::Standard,
     custom_spec_constants: &[],
-    #[cfg(vulkan)]
+    #[cfg(any(vulkan,wgpu_web))]
     vulkan: VulkanProgramArtifacts::Spirv {
         vert: PAL3_LIGHTMAP_VERT,
         frag: PAL3_LIGHTMAP_FRAG,
     },
-    #[cfg(not(vulkan))]
+    #[cfg(not(any(vulkan,wgpu_web)))]
     vulkan: VulkanProgramArtifacts::Unsupported,
     #[cfg(vitagl)]
     vitagl: world_cg!(
@@ -212,12 +212,12 @@ pub static PAL3_PROP_PROGRAM: ProgramDesc = ProgramDesc {
     color_override: ColorOverridePolicy::Unsupported,
     surface_role: SurfaceRole::Standard,
     custom_spec_constants: &[],
-    #[cfg(vulkan)]
+    #[cfg(any(vulkan,wgpu_web))]
     vulkan: VulkanProgramArtifacts::Spirv {
         vert: PAL3_PROP_VERT,
         frag: PAL3_PROP_FRAG,
     },
-    #[cfg(not(vulkan))]
+    #[cfg(not(any(vulkan,wgpu_web)))]
     vulkan: VulkanProgramArtifacts::Unsupported,
     #[cfg(vitagl)]
     vitagl: object_cg!(""),
@@ -239,12 +239,12 @@ pub static PAL3_PARTICLE_PROGRAM: ProgramDesc = ProgramDesc {
     color_override: ColorOverridePolicy::Unsupported,
     surface_role: SurfaceRole::Standard,
     custom_spec_constants: &[],
-    #[cfg(vulkan)]
+    #[cfg(any(vulkan,wgpu_web))]
     vulkan: VulkanProgramArtifacts::Spirv {
         vert: crate::programs::PAL3_QUAD_VERT,
         frag: PAL3_PARTICLE_FRAG,
     },
-    #[cfg(not(vulkan))]
+    #[cfg(not(any(vulkan,wgpu_web)))]
     vulkan: VulkanProgramArtifacts::Unsupported,
     vitagl: VitaGlProgramArtifacts::Unsupported,
 };
@@ -261,12 +261,12 @@ pub static PAL3A_SHADOW_PROGRAM: ProgramDesc = ProgramDesc {
     color_override: ColorOverridePolicy::Unsupported,
     surface_role: SurfaceRole::Standard,
     custom_spec_constants: &[],
-    #[cfg(vulkan)]
+    #[cfg(any(vulkan,wgpu_web))]
     vulkan: VulkanProgramArtifacts::Spirv {
         vert: PAL3A_SHADOW_VERT,
         frag: PAL3A_SHADOW_FRAG,
     },
-    #[cfg(not(vulkan))]
+    #[cfg(not(any(vulkan,wgpu_web)))]
     vulkan: VulkanProgramArtifacts::Unsupported,
     #[cfg(vitagl)]
     vitagl: sprite_cg!("#define ROLE_SHADOW\n"),
@@ -286,12 +286,12 @@ pub static PAL3_SCENE_SPRITE_PROGRAM: ProgramDesc = ProgramDesc {
     color_override: ColorOverridePolicy::Unsupported,
     surface_role: SurfaceRole::Standard,
     custom_spec_constants: &[],
-    #[cfg(vulkan)]
+    #[cfg(any(vulkan,wgpu_web))]
     vulkan: VulkanProgramArtifacts::Spirv {
         vert: PAL3_SCENE_SPRITE_VERT,
         frag: PAL3_SCENE_SPRITE_FRAG,
     },
-    #[cfg(not(vulkan))]
+    #[cfg(not(any(vulkan,wgpu_web)))]
     vulkan: VulkanProgramArtifacts::Unsupported,
     #[cfg(vitagl)]
     vitagl: sprite_cg!(""),

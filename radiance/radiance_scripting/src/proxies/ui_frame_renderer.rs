@@ -57,7 +57,7 @@ impl ImguiUiFrameRenderer {
 
 impl UiFrameRenderer for ImguiUiFrameRenderer {
     fn render_frame(&self, layers: Vec<ComRc<IUiLayer>>, dt: f32) {
-        let frame_start = std::time::Instant::now();
+        let frame_start = radiance::platform_time::Instant::now();
 
         // Once-per-presented-frame tick of the frame-gated texture
         // deletion queue. Runs every frame regardless of registered
@@ -74,7 +74,7 @@ impl UiFrameRenderer for ImguiUiFrameRenderer {
             .with_context(self.ui_manager.imgui_context());
         with_imgui_frame(&mut frame, || {
             for layer in &layers {
-                let render_start = std::time::Instant::now();
+                let render_start = radiance::platform_time::Instant::now();
                 layer.render(self.ui_host.clone(), dt);
                 radiance::perf::count(
                     "ui.layer_render_total_ns",

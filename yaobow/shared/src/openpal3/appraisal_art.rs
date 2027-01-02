@@ -1,4 +1,4 @@
-use std::time::Instant;
+use radiance::platform_time::Instant;
 
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;

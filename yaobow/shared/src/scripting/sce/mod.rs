@@ -2476,7 +2476,7 @@ impl SceState {
 
     pub(crate) fn render_weather(
         &mut self,
-        frame_time: std::time::Instant,
+        frame_time: radiance::platform_time::Instant,
         camera: &radiance::scene::Camera,
     ) {
         let flags = self.global_state.persistent_state().weather();

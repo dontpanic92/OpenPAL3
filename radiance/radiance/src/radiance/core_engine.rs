@@ -160,8 +160,8 @@ impl CoreRadianceEngine {
     }
 
     pub fn update(&self, delta_sec: f32) {
-        let frame_start = std::time::Instant::now();
-        let phase_start = std::time::Instant::now();
+        let frame_start = crate::platform_time::Instant::now();
+        let phase_start = crate::platform_time::Instant::now();
         self.rendering_engine.borrow_mut().begin_frame();
         crate::perf::count(
             "engine.begin_frame_total_ns",
@@ -179,7 +179,7 @@ impl CoreRadianceEngine {
             Some(extent)
         });
 
-        let phase_start = std::time::Instant::now();
+        let phase_start = crate::platform_time::Instant::now();
         self.input_engine.borrow_mut().update(delta_sec);
         crate::perf::count(
             "engine.input_update_total_ns",
@@ -213,7 +213,7 @@ impl CoreRadianceEngine {
         // the ui_manager closure so a renderer impl that re-enters
         // engine methods doesn't double-borrow `ui_renderer`.
         let ui_renderer = self.ui_renderer.borrow().clone();
-        let phase_start = std::time::Instant::now();
+        let phase_start = crate::platform_time::Instant::now();
         let ui_frame = self.ui_manager.update(delta_sec, |ui| {
             // Drive the registered UI layers *before*
             // scene_manager.update so their `render` runs in
@@ -237,7 +237,7 @@ impl CoreRadianceEngine {
                 }
                 renderer.render_frame(layers, delta_sec);
             }
-            let scene_update_start = std::time::Instant::now();
+            let scene_update_start = crate::platform_time::Instant::now();
             scene_manager.update(delta_sec);
             crate::perf::count(
                 "engine.scene_update_total_ns",
@@ -282,7 +282,7 @@ impl CoreRadianceEngine {
         );
 
         use crate::{math::Rect, scene::Viewport};
-        let phase_start = std::time::Instant::now();
+        let phase_start = crate::platform_time::Instant::now();
         let scene = if self.skip_scene_draw.replace(false) {
             None
         } else {
@@ -324,7 +324,7 @@ impl CoreRadianceEngine {
             phase_start.elapsed().as_nanos() as u64,
         );
 
-        let phase_start = std::time::Instant::now();
+        let phase_start = crate::platform_time::Instant::now();
         self.rendering_engine.borrow_mut().end_frame();
         crate::perf::count(
             "engine.end_frame_total_ns",

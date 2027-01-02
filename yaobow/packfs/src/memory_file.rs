@@ -1,5 +1,6 @@
 use std::io::{Cursor, Read, Seek};
 
+#[cfg(any(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "browser-runtime"))]
 use mini_fs::UserFile;
 
 pub struct MemoryFile {
@@ -16,6 +17,7 @@ impl MemoryFile {
     }
 }
 
+#[cfg(any(not(all(target_arch = "wasm32", target_os = "unknown")), feature = "browser-runtime"))]
 impl UserFile for MemoryFile {}
 
 impl Read for MemoryFile {

@@ -32,7 +32,7 @@ pub(in crate::openpal3) enum TextureKind {
     Geom,
     Cvd,
     Menu,
-    #[cfg(any(vulkan, vitagl))]
+    #[cfg(any(vulkan, vitagl, wgpu_web))]
     Baked,
     Lightmap,
 }
@@ -93,8 +93,8 @@ impl TextureRequest {
     ) -> io::Result<Arc<TextureDef>> {
         let straight = match kind {
             TextureKind::Cvd => true,
-            TextureKind::Geom => cfg!(any(vulkan, vitagl)),
-            #[cfg(any(vulkan, vitagl))]
+            TextureKind::Geom => cfg!(any(vulkan, vitagl, wgpu_web)),
+            #[cfg(any(vulkan, vitagl, wgpu_web))]
             TextureKind::Baked => true,
             TextureKind::Menu | TextureKind::Lightmap => false,
         };
@@ -102,7 +102,7 @@ impl TextureRequest {
         let native_cvd = matches!(kind, TextureKind::Cvd);
         let flip_tga = native_cvd || matches!(kind, TextureKind::Menu);
         let white_if_missing = match kind {
-            #[cfg(any(vulkan, vitagl))]
+            #[cfg(any(vulkan, vitagl, wgpu_web))]
             TextureKind::Baked => true,
             TextureKind::Lightmap => true,
             _ => false,
@@ -198,12 +198,12 @@ impl TextureRequest {
         error.map_or(Ok(texture), Err)
     }
 
-    #[cfg(any(vulkan, vitagl))]
+    #[cfg(any(vulkan, vitagl, wgpu_web))]
     pub(super) fn authored(&self) -> &Path {
         &self.authored
     }
 
-    #[cfg(any(vulkan, vitagl))]
+    #[cfg(any(vulkan, vitagl, wgpu_web))]
     pub(super) fn is_dxt3(&self, vfs: &MiniFs) -> io::Result<bool> {
         self.resolve(vfs).is_dxt3(vfs)
     }
@@ -214,7 +214,7 @@ impl TextureProbe {
         self.opened.take().map_or_else(|| vfs.open(&self.path), Ok)
     }
 
-    #[cfg(any(vulkan, vitagl))]
+    #[cfg(any(vulkan, vitagl, wgpu_web))]
     fn is_dxt3(&self, vfs: &MiniFs) -> io::Result<bool> {
         use std::io::Seek;
 

@@ -2,7 +2,8 @@ use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use radiance::platform_time::Instant;
 
 use imgui::TextureId;
 use infinitier_bik_decoder::{

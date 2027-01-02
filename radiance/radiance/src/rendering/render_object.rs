@@ -196,6 +196,8 @@ mod tests {
 /// `UvAnimationComponent` keep working unchanged through [`Self::as_dyn`].
 pub struct RenderObjectHandle {
     dyn_view: Rc<dyn RenderObject>,
+    #[cfg(wgpu_web)]
+    wgpu: Option<Rc<super::wgpu_backend::WgpuRenderObject>>,
     #[cfg(vulkan)]
     vulkan: Option<Rc<super::vulkan::VulkanRenderObject>>,
     #[cfg(vitagl)]
@@ -230,6 +232,15 @@ impl std::fmt::Display for DrawResourceError {
 impl std::error::Error for DrawResourceError {}
 
 impl RenderObjectHandle {
+    #[cfg(wgpu_web)]
+    pub(super) fn from_wgpu(obj: Rc<super::wgpu_backend::WgpuRenderObject>) -> Self {
+        Self { dyn_view: obj.clone(), wgpu: Some(obj) }
+    }
+    #[cfg(wgpu_web)]
+    pub(super) fn as_wgpu(&self) -> Option<&Rc<super::wgpu_backend::WgpuRenderObject>> {
+        self.wgpu.as_ref()
+    }
+
     /// Construct a handle from a backend-erased `Rc<dyn RenderObject>`.
     /// Backends that don't have a typed-handle pathway (test doubles)
     /// use this; the engine then has no typed view available for these
@@ -237,6 +248,8 @@ impl RenderObjectHandle {
     pub fn from_dyn(obj: Rc<dyn RenderObject>) -> Self {
         Self {
             dyn_view: obj,
+            #[cfg(wgpu_web)]
+            wgpu: None,
             #[cfg(vulkan)]
             vulkan: None,
             #[cfg(vitagl)]

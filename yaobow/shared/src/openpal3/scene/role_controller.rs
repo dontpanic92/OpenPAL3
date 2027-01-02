@@ -2641,7 +2641,7 @@ pub(crate) fn create_mv3_animation_from_open_file(
             params.ambient = ambient;
             params.emissive = emissive;
             params.light_sample_point = light_sample;
-            #[cfg(vulkan)]
+            #[cfg(any(vulkan, wgpu_web))]
             let material = {
                 params.strict_alpha_coverage = Some(Pal3ActorMaterialDef::COVERAGE_ALPHA);
                 if diffuse[3] < 1. {

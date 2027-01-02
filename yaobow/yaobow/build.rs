@@ -6,6 +6,16 @@ mod features;
 mod lua51_build;
 
 fn main() {
+    if std::env::var("TARGET").as_deref() == Ok("wasm32-unknown-unknown") {
+        let sdk=PathBuf::from(std::env::var_os("WASI_SDK_PATH").expect("WASI_SDK_PATH"));
+        let libs=sdk.join("share/wasi-sysroot/lib/wasm32-wasip1");
+        println!("cargo:rustc-link-search=native={}",libs.display());
+        println!("cargo:rustc-link-search=native={}",libs.join("noeh").display());
+        println!("cargo:rustc-link-lib=static=c");
+        println!("cargo:rustc-link-lib=static=c++abi");
+    }
+
+
     #[cfg(feature = "pal5-runtime")]
     lua51_build::build();
     features::enable_features();

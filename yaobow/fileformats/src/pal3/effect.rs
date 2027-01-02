@@ -234,6 +234,7 @@ impl EffectCatalog {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn decompress_exact(packed: &[u8], expected_size: usize) -> io::Result<Vec<u8>> {
     let lzo = minilzo_rs::LZO::init()
         .map_err(|error| io::Error::new(ErrorKind::InvalidData, error.to_string()))?;
@@ -247,6 +248,17 @@ fn decompress_exact(packed: &[u8], expected_size: usize) -> io::Result<Vec<u8>> 
     }
     lzo.decompress_safe(packed, expected_size)
         .map_err(|error| io::Error::new(ErrorKind::InvalidData, error.to_string()))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn decompress_exact(packed: &[u8], expected_size: usize) -> io::Result<Vec<u8>> {
+    let mut output = vec![0; expected_size];
+    let actual = lzokay::decompress::decompress(packed, &mut output)
+        .map_err(|error| io::Error::new(ErrorKind::InvalidData, error.to_string()))?;
+    if actual != expected_size {
+        return Err(invalid());
+    }
+    Ok(output)
 }
 
 fn integer(bytes: &[u8], offset: usize) -> u32 {

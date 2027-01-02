@@ -38,3 +38,15 @@ extern crate lazy_static;
 
 #[macro_use]
 extern crate bitflags;
+
+/// Monotonic browser time; native targets continue using the standard library.
+pub mod platform_time {
+    #[cfg(wgpu_web)]
+    pub use web_time::{Instant, SystemTime};
+    #[cfg(not(wgpu_web))]
+    pub use std::time::{Instant, SystemTime};
+    #[cfg(wgpu_web)]
+    pub const UNIX_EPOCH: SystemTime = SystemTime::UNIX_EPOCH;
+    #[cfg(not(wgpu_web))]
+    pub use std::time::UNIX_EPOCH;
+}

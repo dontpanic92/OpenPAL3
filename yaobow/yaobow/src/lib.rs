@@ -80,3 +80,6 @@ pub extern "C" fn yaobow_ios_main() {
         });
     run_app(opts);
 }
+
+#[cfg(wgpu_web)]
+mod web;

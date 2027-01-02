@@ -404,7 +404,8 @@ pub(crate) fn draw_hud(
                 } else {
                     count
                 };
-                let enabled = available > 0 && !(item == SHADOW_TOOL && !cfg!(vulkan));
+                let enabled =
+                    available > 0 && !(item == SHADOW_TOOL && !cfg!(any(vulkan, wgpu_web)));
                 let aiming = arena.aiming_tool() == Some(item);
                 let over = pointer.over(x, TOOL_Y, TOOL_W, TOOL_H);
                 let idx = slot + 1;

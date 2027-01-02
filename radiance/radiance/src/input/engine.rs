@@ -35,6 +35,8 @@ pub struct CoreInputEngine {
     last_mouse_wheel: f32,
     mouse_wheel: f32,
 
+    #[cfg(wgpu_web)]
+    web_cursor: Option<(i32, i32)>,
     keyboard: KeyboardInput,
     gamepad: GamepadInput,
     mouse: MouseInput,
@@ -71,6 +73,8 @@ impl CoreInputEngine {
             mouse_delta: (0.0, 0.0),
             last_mouse_wheel: 0.0,
             mouse_wheel: 0.0,
+            #[cfg(wgpu_web)]
+            web_cursor: None,
             keyboard: KeyboardInput,
             gamepad: GamepadInput::new(),
             mouse: MouseInput::new(),
@@ -86,6 +90,57 @@ impl CoreInputEngine {
     }
 
     fn append_message_callback_to(_self: Rc<RefCell<Self>>, platform: &mut Platform) {
+        #[cfg(wgpu_web)]
+        {
+            use crate::application::WebEvent;
+            platform.add_input_callback(Box::new(move |events| {
+                let mut me = _self.borrow_mut();
+                for event in events {
+                    match *event {
+                        WebEvent::Key(key, down) => {
+                            let state = &mut me.last_key_states[key as usize];
+                            if state.is_down() != down {
+                                state.set_down(down);
+                                if down {
+                                    state.set_pressed(true);
+                                } else {
+                                    state.set_released(true);
+                                }
+                            }
+                        }
+                        WebEvent::Mouse { kind, x, y, value } => {
+                            if let Some((px, py)) = me.web_cursor {
+                                if kind == 0 {
+                                    me.last_mouse_delta.0 += x - px as f32;
+                                    me.last_mouse_delta.1 += y - py as f32;
+                                }
+                            }
+                            me.web_cursor = Some((x as i32, y as i32));
+                            if kind == 7 {
+                                me.last_mouse_wheel += value;
+                            } else if (1..=6).contains(&kind) {
+                                let button = match (kind - 1) / 2 {
+                                    0 => MouseButton::Left,
+                                    1 => MouseButton::Right,
+                                    _ => MouseButton::Middle,
+                                };
+                                let down = kind % 2 == 1;
+                                let state = &mut me.last_mouse_button_states[button as usize];
+                                if state.is_down() != down {
+                                    state.set_down(down);
+                                    if down {
+                                        state.set_pressed(true);
+                                    } else {
+                                        state.set_released(true);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }));
+        }
+
         #[cfg(ohos)]
         {
             let input_self = _self.clone();
@@ -225,6 +280,11 @@ impl InputEngine for CoreInputEngine {
 
     fn get_mouse_wheel(&self) -> f32 {
         self.mouse_wheel
+    }
+
+    #[cfg(wgpu_web)]
+    fn get_client_cursor_pos(&self) -> Option<(i32, i32)> {
+        self.web_cursor
     }
 
     #[cfg(ohos)]

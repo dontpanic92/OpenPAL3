@@ -19,3 +19,8 @@ pub use self::winit_mobile::ImguiPlatform;
 pub use vita::ImguiPlatform;
 #[cfg(windows)]
 pub use windows::ImguiPlatform;
+
+#[cfg(wgpu_web)]
+mod web;
+#[cfg(wgpu_web)]
+pub use web::ImguiPlatform;
