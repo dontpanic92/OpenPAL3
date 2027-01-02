@@ -215,13 +215,13 @@ impl<'a> CachedWidgets<'a> {
 
     /// Measure text for custom drawing in the current window, in display coordinates.
     pub fn text_size(&self, text: &str) -> [f32; 2] {
-        self.measure(text)
+        self.measure(text, 0.)
             .unwrap_or_else(|| self.ui.calc_text_size(text))
     }
 
     /// Paint on the current window without advancing its layout cursor.
     pub fn text_at(&self, pos: [f32; 2], color: [f32; 4], text: &str) {
-        self.paint(pos, color, text, None);
+        self.paint(pos, color, text, 0., None);
     }
 }
 
