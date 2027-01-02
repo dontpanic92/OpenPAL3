@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use ash::vk;
 use crosscom::ComRc;
-use gpui::{DevicePixels, Size};
+use gpui::{DevicePixels, Pixels, Size};
 use gpui_renderer_wgpu::{PreparedGpuSurface, WgpuGpuSurface};
 use radiance::{
     comdef::IScene,
@@ -25,7 +25,10 @@ use radiance::{
 use send_wrapper::SendWrapper;
 use wgpu::hal::api::Vulkan;
 
-use crate::vulkan_viewport::{create_target, encoder, extent, tracked_clear};
+use crate::{
+    model_preview::{Framing, ModelData},
+    vulkan_viewport::{create_target, encoder, extent, tracked_clear},
+};
 
 const PENDING: u8 = 0;
 const COMPLETE: u8 = 1;
@@ -51,11 +54,13 @@ impl Drop for Completion {
 struct Frame {
     renderer: HostSceneRenderer,
     scene: ComRc<IScene>,
+    framing: Option<Framing>,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     device: wgpu::Device,
     initialized: bool,
     completion: Option<Arc<AtomicU8>>,
+    recorded_orbit: Option<Orbit>,
 }
 
 impl Drop for Frame {
@@ -65,26 +70,102 @@ impl Drop for Frame {
             .as_ref()
             .is_some_and(|state| state.load(Ordering::Acquire) == PENDING)
         {
-            // Only window teardown can reach this with submitted work pending.
+            // Closing a preview or tearing down the window may retire a live slot.
             if let Err(error) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
                 eprintln!("retire Radiance viewport at teardown: {error}");
             }
         }
+        self.scene.unload();
     }
 }
 
 pub fn new() -> Arc<WgpuGpuSurface> {
+    surface(None, Rc::default())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Orbit {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub zoom: f32,
+}
+
+impl Default for Orbit {
+    fn default() -> Self {
+        Self {
+            yaw: 0.45,
+            pitch: 0.16,
+            zoom: 1.,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct ModelView {
+    orbit: Orbit,
+    pub error: Option<String>,
+    last_paint_size: Option<(Size<Pixels>, f32)>,
+    settled: bool,
+}
+
+impl ModelView {
+    pub fn adjust(&mut self, adjust: impl FnOnce(&mut Orbit)) {
+        adjust(&mut self.orbit);
+        self.settled = false;
+    }
+
+    pub fn needs_frame(&mut self, size: Size<Pixels>, scale: f32) -> bool {
+        if self.last_paint_size.replace((size, scale)) != Some((size, scale)) {
+            self.settled = false;
+        }
+        !self.settled && f32::from(size.width) * scale >= 1. && f32::from(size.height) * scale >= 1.
+    }
+}
+
+pub fn model_surface(model: ModelData, view: Rc<RefCell<ModelView>>) -> Arc<WgpuGpuSurface> {
+    surface(Some(model), view)
+}
+
+fn surface(model: Option<ModelData>, view: Rc<RefCell<ModelView>>) -> Arc<WgpuGpuSurface> {
     let start = Instant::now();
     // GPUI's desktop window renderer invokes and releases the retained
     // surface on the UI thread. Radiance scene state must stay there.
-    let frame = SendWrapper::new(RefCell::new(None));
+    let state = SendWrapper::new((RefCell::new(None), model, view));
     Arc::new(WgpuGpuSurface(Box::new(move |device, size| {
-        prepare(
+        let (frame, model, view) = &*state;
+        let orbit = view.borrow().orbit;
+        let result = prepare(
             device,
             size,
             &mut frame.borrow_mut(),
             start.elapsed().as_secs_f32(),
-        )
+            model.as_ref(),
+            orbit,
+        );
+        match result {
+            Err(error) if model.is_some() => {
+                view.borrow_mut().error = Some(format!("{error:#}"));
+                let (width, height) = extent(device, size)?;
+                let texture = create_target(device, width, height, wgpu::TextureUsages::empty());
+                let view = texture.create_view(&Default::default());
+                Ok(PreparedGpuSurface {
+                    commands: vec![tracked_clear(device, &view).finish()],
+                    view,
+                    on_complete: None,
+                })
+            }
+            Ok(prepared) if model.is_some() => {
+                view.borrow_mut().settled = prepared.commands.is_empty()
+                    && frame.borrow().as_ref().is_some_and(|frame| {
+                        frame.recorded_orbit == Some(orbit)
+                            && frame.completion.as_ref().is_some_and(|completion| {
+                                completion.load(Ordering::Acquire) == COMPLETE
+                            })
+                    });
+                Ok(prepared)
+            }
+            result => result,
+        }
     })))
 }
 
@@ -93,6 +174,8 @@ fn prepare(
     size: Size<DevicePixels>,
     slot: &mut Option<Frame>,
     seconds: f32,
+    model: Option<&ModelData>,
+    orbit: Orbit,
 ) -> Result<PreparedGpuSurface> {
     let (width, height) = extent(device, size)?;
     if slot.as_ref().is_some_and(|frame| frame.device != *device) {
@@ -102,11 +185,11 @@ fn prepare(
         device
             .poll(wgpu::PollType::Poll)
             .context("poll Radiance viewport")?;
-        match frame
+        let completion = frame
             .completion
             .as_ref()
-            .map(|state| state.load(Ordering::Acquire))
-        {
+            .map(|state| state.load(Ordering::Acquire));
+        match completion {
             Some(PENDING) => {
                 return Ok(PreparedGpuSurface {
                     commands: Vec::new(),
@@ -125,6 +208,12 @@ fn prepare(
         if !frame.initialized || (frame.texture.width(), frame.texture.height()) != (width, height)
         {
             *slot = None;
+        } else if completion == Some(COMPLETE) && frame.recorded_orbit == Some(orbit) {
+            return Ok(PreparedGpuSurface {
+                commands: Vec::new(),
+                view: frame.view.clone(),
+                on_complete: None,
+            });
         }
     }
 
@@ -145,15 +234,35 @@ fn prepare(
                 .context("Radiance viewport encoder is not Vulkan")?
                 .raw_handle();
             if slot.is_none() {
-                *slot = Some(create_frame(device, width, height, commands)?);
+                *slot = Some(create_frame(device, width, height, commands, model)?);
             }
             let frame = slot.as_mut().context("missing Radiance viewport frame")?;
             let mut camera = frame.scene.camera_mut();
-            let angle = seconds * 0.65;
-            camera
-                .transform_mut()
-                .set_position(&Vec3::new(5. * angle.cos(), 3., 5. * angle.sin()))
-                .look_at(&Vec3::new(0., 0., 0.));
+            if let Some(framing) = &frame.framing {
+                let aspect = frame.texture.width() as f32 / frame.texture.height() as f32;
+                let half_tan = 0.42 * aspect.min(1.);
+                let distance = framing.radius / half_tan.atan().sin() * 1.15 * orbit.zoom;
+                let horizontal = orbit.pitch.cos() * distance;
+                let offset = Vec3::new(
+                    orbit.yaw.sin() * horizontal,
+                    orbit.pitch.sin() * distance,
+                    orbit.yaw.cos() * horizontal,
+                );
+                camera.set_clip_planes(
+                    (distance - framing.radius * 1.1).max(framing.radius * 0.01),
+                    distance + framing.radius * 2.,
+                );
+                camera
+                    .transform_mut()
+                    .set_position(&Vec3::add(&framing.center, &offset))
+                    .look_at(&framing.center);
+            } else {
+                let angle = seconds * 0.65;
+                camera
+                    .transform_mut()
+                    .set_position(&Vec3::new(5. * angle.cos(), 3., 5. * angle.sin()))
+                    .look_at(&Vec3::new(0., 0., 0.));
+            }
             drop(camera);
 
             // The tracked clear and raw pass use the same color layout. Order
@@ -190,6 +299,7 @@ fn prepare(
     let state = Arc::new(AtomicU8::new(PENDING));
     let completion = Completion(state.clone());
     frame.completion = Some(state);
+    frame.recorded_orbit = model.map(|_| orbit);
     let view = frame.view.clone();
     // wgpu tracks COLOR_TARGET across the raw pass and performs the barrier
     // from the raw attachment write to GPUI's subsequent sampled read.
@@ -205,6 +315,7 @@ unsafe fn create_frame(
     width: u32,
     height: u32,
     commands: vk::CommandBuffer,
+    model: Option<&ModelData>,
 ) -> Result<Frame> {
     let texture = create_target(device, width, height, wgpu::TextureUsages::empty());
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -234,16 +345,29 @@ unsafe fn create_frame(
         )
     }
     .map_err(|error| anyhow!("create Radiance viewport: {error}"))?;
-    let scene = cube(&renderer, width as f32 / height as f32)?;
+    let aspect = width as f32 / height as f32;
+    let (scene, framing) = if let Some(model) = model {
+        let (scene, framing) = model.scene(&renderer)?;
+        {
+            let mut camera = scene.camera_mut();
+            camera.set_aspect(aspect);
+            camera.set_perspective_vertical_half_tan(0.42);
+        }
+        (scene, Some(framing))
+    } else {
+        (cube(&renderer, aspect)?, None)
+    };
     renderer.finish_initialization();
     Ok(Frame {
         renderer,
         scene,
+        framing,
         texture,
         view,
         device: device.clone(),
         initialized: false,
         completion: None,
+        recorded_orbit: None,
     })
 }
 

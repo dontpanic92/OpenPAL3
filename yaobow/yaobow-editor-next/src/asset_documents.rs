@@ -11,7 +11,7 @@ use gpui::RenderImage;
 use mini_fs::{MiniFs, StoreExt};
 use texture_image as image;
 
-use crate::game_library::GameSession;
+use crate::{game_library::GameSession, radiance_viewport::ModelView};
 
 type Job = Box<dyn FnOnce(&MiniFs) + Send>;
 
@@ -67,6 +67,10 @@ pub enum Preview {
     Metadata,
     Loading,
     Texture(TexturePreview),
+    Model {
+        surface: Arc<gpui_renderer_wgpu::WgpuGpuSurface>,
+        view: std::rc::Rc<std::cell::RefCell<ModelView>>,
+    },
     Failed(String),
 }
 

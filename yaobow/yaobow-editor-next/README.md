@@ -29,8 +29,10 @@ library to browse the mounted files in **Files**, or use the adjacent
 **Search** tab to search by filename or path and filter by asset type. Both
 tabs share the selection and inspector. Click an asset to open it in the
 reusable preview tab, or double-click to pin it. Texture previews support PNG, TGA, BMP, JPEG,
-and supported DDS encodings, with independent zoom per tab. Other assets show
-metadata until a viewer is available.
+and supported DDS encodings, with independent zoom per tab. Open a PAL4 DFF to
+see its model and textures in the Radiance viewport. Use the orbit and zoom
+buttons to inspect the bind pose; pinned tabs remember their camera. Animation
+playback is not yet supported. Other assets show metadata.
 
 Use **Export Original…** in the inspector to copy the selected asset as-is,
 including files inside CPK archives. Export does not overwrite existing files

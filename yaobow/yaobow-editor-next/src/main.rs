@@ -1,5 +1,6 @@
 mod asset_documents;
 mod game_library;
+mod model_preview;
 mod radiance_viewport;
 mod search_field;
 mod vulkan_probe;

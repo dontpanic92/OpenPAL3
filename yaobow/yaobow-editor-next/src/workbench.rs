@@ -9,6 +9,8 @@ use gpui::{
 use crate::{
     asset_documents::{self, AssetReader, Document, Preview},
     game_library::{self, AssetKind, Entry, GameSession, PAL4, ROOT},
+    model_preview::ModelData,
+    radiance_viewport::{self, ModelView, Orbit},
     search_field::SearchField,
 };
 
@@ -240,20 +242,37 @@ impl Workbench {
         } else {
             let mut document = Document::new(id, pinned);
             let path = work.game.assets[id].path.clone();
-            if let Some(format) = asset_documents::texture_format(&path) {
+            let texture = asset_documents::texture_format(&path);
+            let dff = std::path::Path::new(&path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("dff"));
+            if texture.is_some() || dff {
                 document.preview = Preview::Loading;
                 let reader = work.reader.clone();
                 document.task = Some(cx.spawn(async move |this, cx| {
-                    let result = reader
-                        .run(move |vfs| asset_documents::preview_texture(vfs, &path, format))
-                        .await;
+                    let result = if let Some(format) = texture {
+                        reader
+                            .run(move |vfs| asset_documents::preview_texture(vfs, &path, format))
+                            .await
+                            .map(Preview::Texture)
+                    } else {
+                        reader
+                            .run(move |vfs| ModelData::load(vfs, &path))
+                            .await
+                            .map(|model| {
+                                let view =
+                                    std::rc::Rc::new(std::cell::RefCell::new(ModelView::default()));
+                                let surface = radiance_viewport::model_surface(model, view.clone());
+                                Preview::Model { surface, view }
+                            })
+                    };
                     let _ =
                         this.update(cx, |this, cx| {
                             if let Some(doc) = this.workspace.as_mut().and_then(|work| {
                                 work.documents.iter_mut().find(|doc| doc.asset == id)
                             }) {
                                 doc.preview = match result {
-                                    Ok(texture) => Preview::Texture(texture),
+                                    Ok(preview) => preview,
                                     Err(error) => Preview::Failed(format!("{error:#}")),
                                 };
                                 cx.notify();
@@ -441,7 +460,61 @@ impl Workbench {
                     Preview::Metadata => {
                         panel.child(heading("Preview unavailable for this asset type."))
                     }
-                    Preview::Loading => panel.child(heading("Loading texture...")),
+                    Preview::Model { surface, view } => {
+                        if let Some(error) = &view.borrow().error {
+                            panel.child(heading(error.clone()))
+                        } else {
+                            let surface = surface.clone();
+                            let controls: [(&str, fn(&mut Orbit)); 7] = [
+                                ("←", |orbit| orbit.yaw -= 0.25),
+                                ("→", |orbit| orbit.yaw += 0.25),
+                                ("↑", |orbit| orbit.pitch = (orbit.pitch + 0.2).min(1.45)),
+                                ("↓", |orbit| orbit.pitch = (orbit.pitch - 0.2).max(-1.45)),
+                                ("+", |orbit| orbit.zoom = (orbit.zoom / 1.2).max(0.4)),
+                                ("−", |orbit| orbit.zoom = (orbit.zoom * 1.2).min(4.)),
+                                ("Reset", |orbit| *orbit = Orbit::default()),
+                            ];
+                            panel
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_2()
+                                        .p_2()
+                                        .child("Orbit")
+                                        .children(controls.into_iter().enumerate().map(
+                                            |(index, (label, adjust))| {
+                                                let view = view.clone();
+                                                button(("model-camera", index), label).on_click(
+                                                    cx.listener(move |_, _, _, cx| {
+                                                        view.borrow_mut().adjust(adjust);
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                            },
+                                        )),
+                                )
+                                .child(
+                                    gpui::canvas(|_, _, _| (), {
+                                        let view = view.clone();
+                                        move |bounds, _, window, _| {
+                                            window.paint_gpu_surface(bounds, surface);
+                                            if view
+                                                .borrow_mut()
+                                                .needs_frame(bounds.size, window.scale_factor())
+                                            {
+                                                window.request_animation_frame();
+                                            }
+                                        }
+                                    })
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full(),
+                                )
+                        }
+                    }
+                    Preview::Loading => panel.child(heading("Loading asset preview...")),
                     Preview::Failed(error) => panel.child(heading(error.clone())),
                 },
                 None => panel.child(heading("Select an asset to open a preview tab.")),
