@@ -14,7 +14,7 @@ impl UiRenderer {
             entries: &[
                 BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: ShaderStages::VERTEX,
+                    visibility: ShaderStages::VERTEX_FRAGMENT,
                     ty: BindingType::Buffer {
                         ty: BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -44,7 +44,7 @@ impl UiRenderer {
             label: Some("ImGui"),
             source: ShaderSource::Wgsl(
                 r#"
-struct Screen { origin: vec2f, size: vec2f };
+struct Screen { origin: vec2f, size: vec2f, glyph: vec4f };
 @group(0) @binding(0) var<uniform> screen:Screen;
 @group(0) @binding(1) var tex:texture_2d<f32>;
 @group(0) @binding(2) var samp:sampler;
@@ -53,7 +53,10 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1
  let xy=(p-screen.origin)/screen.size;
  return VOut(vec4f(xy.x*2.-1.,1.-xy.y*2.,0.,1.),uv,col);
 }
-@fragment fn fs(v: VOut)->@location(0) vec4f {return textureSample(tex,samp,v.uv)*v.col;}
+@fragment fn fs(v: VOut)->@location(0) vec4f {
+ let texel = textureSample(tex,samp,v.uv);
+ return select(texel, vec4f(1., 1., 1., texel.r), screen.glyph.x != 0.) * v.col;
+}
 "#
                 .into(),
             ),
@@ -128,11 +131,19 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1
             data.display_pos[1],
             data.display_size[0],
             data.display_size[1],
+            0.,
+            0.,
+            0.,
+            0.,
         ];
-        let buffer = d.create_buffer_init(&util::BufferInitDescriptor {
-            label: None,
-            contents: bytes(&screen),
-            usage: BufferUsages::UNIFORM,
+        let buffers = [false, true].map(|glyph| {
+            let mut screen = screen;
+            screen[4] = if glyph { 1. } else { 0. };
+            d.create_buffer_init(&util::BufferInitDescriptor {
+                label: None,
+                contents: bytes(&screen),
+                usage: BufferUsages::UNIFORM,
+            })
         });
         let images = f.images.borrow();
         let mut groups = std::collections::HashMap::new();
@@ -142,13 +153,14 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1
                     let id = cmd_params.texture_id;
                     groups.entry(id).or_insert_with(|| {
                         let t = images.get(&id.id()).unwrap_or(&f.white);
+                        let glyph = t.texture.format() == TextureFormat::R8Unorm;
                         d.create_bind_group(&BindGroupDescriptor {
                             label: None,
                             layout: &self.layout,
                             entries: &[
                                 BindGroupEntry {
                                     binding: 0,
-                                    resource: buffer.as_entire_binding(),
+                                    resource: buffers[usize::from(glyph)].as_entire_binding(),
                                 },
                                 BindGroupEntry {
                                     binding: 1,

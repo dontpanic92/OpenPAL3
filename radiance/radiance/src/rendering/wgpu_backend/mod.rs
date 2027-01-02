@@ -304,7 +304,7 @@ impl RenderingEngine for WgpuRenderingEngine {
         self.quads.extend(draws);
         Ok(())
     }
-    fn render(&mut self, scene: Option<ComRc<IScene>>, viewport: Viewport, _ui: ImguiFrame) {
+    fn render(&mut self, scene: Option<ComRc<IScene>>, viewport: Viewport, ui_frame: ImguiFrame) {
         let frame = match self.ctx.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(f) | CurrentSurfaceTexture::Suboptimal(f) => f,
             _ => {
@@ -357,7 +357,7 @@ impl RenderingEngine for WgpuRenderingEngine {
             [0., 0., 0., 1.],
             self.start.elapsed().as_millis() as u64,
         );
-        if effect.is_some_and(|e| e.capture_ui) {
+        if ui_frame.frame_begun && effect.is_some_and(|e| e.capture_ui) {
             self.ui
                 .render(&self.factory, &mut encoder, scene_target, size);
         }
@@ -365,7 +365,7 @@ impl RenderingEngine for WgpuRenderingEngine {
             self.fullscreen
                 .draw(&self.ctx.device, &mut encoder, &target, effect);
         }
-        if !effect.is_some_and(|e| e.capture_ui) {
+        if ui_frame.frame_begun && !effect.is_some_and(|e| e.capture_ui) {
             self.ui.render(&self.factory, &mut encoder, &target, size);
         }
         let capture = if self.ctx.config.usage.contains(TextureUsages::COPY_SRC) {
@@ -612,34 +612,53 @@ pub async fn test_webgpu_renderer(
     imgui.io_mut().display_size = [128., 128.];
     imgui.io_mut().delta_time = 1. / 60.;
     imgui.fonts().build_rgba32_texture();
-    imgui.frame().get_background_draw_list().add_image(
+    let mut glyphs = factory
+        .create_glyph_atlas_page([4, 4])
+        .map_err(|e| err(&e))?;
+    let glyph_id = glyphs.texture_id();
+    glyphs
+        .upload([2, 2], [2, 2], &[128; 4])
+        .map_err(|e| err(&e))?;
+    if glyphs.texture_id() != glyph_id {
+        return Err(JsValue::from_str("glyph page changed its binding on upload"));
+    }
+    let draw = imgui.frame().get_background_draw_list();
+    draw.add_image(
         imgui::TextureId::new(preview.imgui_texture_id() as usize),
-        [0., 0.], [128., 128.],
-    ).build();
+        [0., 0.],
+        [128., 128.],
+    )
+    .build();
+    draw.add_image(imgui::TextureId::new(glyph_id.raw()), [0., 0.], [16., 16.])
+        .uv_min([0.5, 0.5])
+        .build();
+    drop(draw);
     ui::UiRenderer::new(&factory, format).render(&factory, &mut encoder, &t.view, (128, 128));
     let read = device.create_buffer(&BufferDescriptor {
         label: None,
-        size: 256,
+        size: 512,
         usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    encoder.copy_texture_to_buffer(
-        TexelCopyTextureInfo {
-            texture: &t.texture,
-            mip_level: 0,
-            origin: Origin3d { x: 80, y: 52, z: 0 },
-            aspect: TextureAspect::All,
-        },
-        TexelCopyBufferInfo {
-            buffer: &read,
-            layout: TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(256),
-                rows_per_image: None,
+    for (x, y, offset) in [(80, 52, 0), (8, 8, 256)] {
+        encoder.copy_texture_to_buffer(
+            TexelCopyTextureInfo {
+                texture: &t.texture,
+                mip_level: 0,
+                origin: Origin3d { x, y, z: 0 },
+                aspect: TextureAspect::All,
             },
-        },
-        extent(1, 1),
-    );
+            TexelCopyBufferInfo {
+                buffer: &read,
+                layout: TexelCopyBufferLayout {
+                    offset,
+                    bytes_per_row: Some(256),
+                    rows_per_image: None,
+                },
+            },
+            extent(1, 1),
+        );
+    }
     queue.submit([encoder.finish()]);
     if let Some(e) = scope.pop().await {
         return Err(JsValue::from_str(&format!("WebGPU validation: {e:?}")));
@@ -649,15 +668,22 @@ pub async fn test_webgpu_renderer(
         let _ = tx.send(r);
     });
     rx.await.map_err(|e| err(&e))?.map_err(|e| err(&e))?;
-    let pixel = read
-        .slice(..)
-        .get_mapped_range()
-        .map_err(|e| JsValue::from_str(&format!("{e:?}")))?[..4]
-        .to_vec();
+    let (pixel, glyph_pixel) = {
+        let data = read
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
+        (data[..4].to_vec(), data[256..260].to_vec())
+    };
     read.unmap();
     if pixel != [20, 210, 210, 255] {
         return Err(JsValue::from_str(&format!(
             "unexpected renderer pixel {pixel:?}"
+        )));
+    }
+    if glyph_pixel != [128, 128, 128, 255] {
+        return Err(JsValue::from_str(&format!(
+            "unexpected glyph atlas pixel {glyph_pixel:?}"
         )));
     }
     // Compile and actually submit all PAL3-specific program pipelines, using

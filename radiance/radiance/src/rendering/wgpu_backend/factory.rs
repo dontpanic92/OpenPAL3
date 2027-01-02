@@ -1,4 +1,5 @@
 use super::*;
+use crate::rendering::factory::{GlyphAtlasPage, GlyphAtlasTextureId, check_glyph_upload};
 use imgui::TextureId;
 use std::{
     cell::{Cell, RefMut},
@@ -65,6 +66,56 @@ impl GpuTexture {
         );
     }
 }
+struct GpuGlyphAtlasPage {
+    texture: Rc<GpuTexture>,
+    images: Rc<RefCell<HashMap<usize, Rc<GpuTexture>>>>,
+    id: GlyphAtlasTextureId,
+    extent: [u16; 2],
+    queue: Queue,
+}
+
+impl GlyphAtlasPage for GpuGlyphAtlasPage {
+    fn texture_id(&self) -> GlyphAtlasTextureId {
+        self.id
+    }
+
+    fn upload(
+        &mut self,
+        origin: [u16; 2],
+        size: [u16; 2],
+        coverage: &[u8],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        check_glyph_upload(self.extent, origin, size, coverage)?;
+        let [width, height] = size.map(u32::from);
+        self.queue.write_texture(
+            TexelCopyTextureInfo {
+                texture: &self.texture.texture,
+                mip_level: 0,
+                origin: Origin3d {
+                    x: origin[0].into(),
+                    y: origin[1].into(),
+                    z: 0,
+                },
+                aspect: TextureAspect::All,
+            },
+            coverage,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width),
+                rows_per_image: Some(height),
+            },
+            extent(width, height),
+        );
+        Ok(())
+    }
+}
+
+impl Drop for GpuGlyphAtlasPage {
+    fn drop(&mut self) {
+        self.images.borrow_mut().remove(&self.id.raw());
+    }
+}
+
 pub struct WgpuRenderObject {
     pub(super) cpu: RefCell<VertexBuffer>,
     pub(super) vertex: Buffer,
@@ -304,6 +355,32 @@ impl GpuFactory {
     }
 }
 impl ComponentFactory for GpuFactory {
+    fn create_glyph_atlas_page(
+        &self,
+        size: [u16; 2],
+    ) -> Result<Box<dyn GlyphAtlasPage>, Box<dyn std::error::Error>> {
+        let [width, height] = size.map(u32::from);
+        let limit = self.device.limits().max_texture_dimension_2d;
+        if width == 0 || height == 0 || width > limit || height > limit {
+            return Err("invalid WebGPU glyph atlas extent".into());
+        }
+        let texture = Rc::new(GpuTexture::new(
+            &self.device,
+            width,
+            height,
+            TextureFormat::R8Unorm,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        ));
+        let id = self.register(texture.clone(), None);
+        Ok(Box::new(GpuGlyphAtlasPage {
+            texture,
+            images: self.images.clone(),
+            id: GlyphAtlasTextureId::from_raw(id.id()),
+            extent: size,
+            queue: self.queue.clone(),
+        }))
+    }
+
     fn program_support(&self, d: &ProgramDesc) -> ProgramSupport {
         if matches!(d.vulkan, VulkanProgramArtifacts::Unsupported) {
             ProgramSupport::Unsupported

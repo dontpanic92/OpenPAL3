@@ -113,3 +113,8 @@ Video decoders publish opaque frame handles, and glyph layout returns
 renderer-local atlas bindings. The ImGui adapters translate these handles
 to draw-list texture IDs; production game crates do not depend directly on
 ImGui. Linux CI enforces that dependency boundary.
+
+The browser WebGPU backend uses the same minimal game atlas and uploads
+dynamic glyph coverage into single-channel `R8Unorm` pages. Its ImGui
+adapter samples those pages as white with coverage in alpha. WebGPU does
+not yet implement the ordered special-blend commands used by Vulkan.

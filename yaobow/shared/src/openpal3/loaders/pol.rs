@@ -822,13 +822,11 @@ fn load_texture_animation(
     ))
 }
 
-#[cfg(any(vulkan, vitagl))]
 fn texture_animation_config(path: &Path) -> Option<(&str, PathBuf)> {
     let prefix = path.file_stem()?.to_str()?.strip_suffix("01")?;
     Some((prefix, path.with_file_name(format!("{prefix}_cfg.txt"))))
 }
 
-#[cfg(any(vulkan, vitagl))]
 fn parse_texture_animation_config(bytes: &[u8]) -> Option<(u16, std::num::NonZeroU32)> {
     let mut fields = std::str::from_utf8(bytes).ok()?.split_ascii_whitespace();
     let count = fields.next()?.parse().ok()?;
@@ -836,7 +834,6 @@ fn parse_texture_animation_config(bytes: &[u8]) -> Option<(u16, std::num::NonZer
     (count != 0).then_some((count, frame_ms))
 }
 
-#[cfg(any(vulkan, vitagl))]
 fn texture_animation_frame(path: &Path, prefix: &str, index: u16) -> PathBuf {
     path.with_file_name(format!("{prefix}{index:02}.tga"))
 }
