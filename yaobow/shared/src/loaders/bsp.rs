@@ -7,6 +7,7 @@ use fileformats::rwbs::{
     material::Material,
     read_bsp,
     sector::{AtomicSector, Sector},
+    world::World,
 };
 use mini_fs::{MiniFs, StoreExt};
 use radiance::{
@@ -60,6 +61,26 @@ pub fn create_entity_from_bsp_world<P: AsRef<Path>>(
     )
 }
 
+pub fn create_entity_from_bsp_world_data(
+    component_factory: &Rc<dyn ComponentFactory>,
+    vfs: &MiniFs,
+    path: &Path,
+    entity: ComRc<IEntity>,
+    config: &DffLoaderConfig,
+    world: &World,
+) {
+    create_geometries(
+        entity,
+        component_factory,
+        &world.sector,
+        &world.materials,
+        vfs,
+        path,
+        config,
+        &mut 0,
+    );
+}
+
 pub(crate) fn load_bsp_model<P: AsRef<Path>>(
     component_factory: &Rc<dyn ComponentFactory>,
     vfs: &MiniFs,
@@ -92,15 +113,13 @@ pub(crate) fn load_bsp_model<P: AsRef<Path>>(
                 .inner::<CoreEntity>()
                 .set_user_data(Some(Rc::new(BspDrawWorld)));
         }
-        create_geometries(
-            entity.clone(),
+        create_entity_from_bsp_world_data(
             component_factory,
-            &world.sector,
-            &world.materials,
             vfs,
-            path,
+            path.as_ref(),
+            entity.clone(),
             config,
-            &mut 0,
+            world,
         );
     }
     Ok(entity)

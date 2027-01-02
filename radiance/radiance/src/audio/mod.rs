@@ -12,7 +12,7 @@ use std::sync::Arc;
 pub use decoders::mp3_decoded_duration;
 pub use decoders::{Decoder, Samples};
 pub use mix::{AudioChannel, AudioMix, create_mixed_source, mixed_source};
-pub use mixer::{SoftwareAudioEngine, SoftwareMixer};
+pub use mixer::{SoftwareAudioEngine, SoftwareMixer, create_decoder};
 
 #[derive(Copy, Clone, PartialEq)]
 pub enum Codec {

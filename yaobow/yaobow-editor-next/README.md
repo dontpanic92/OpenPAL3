@@ -34,9 +34,16 @@ segmented tabs share the selection and inspector. Click an asset to open it in t
 reusable preview tab, or double-click to pin it. Texture previews support PNG, TGA, BMP, JPEG,
 and supported DDS encodings, with independent zoom per tab. Open a PAL4 DFF to
 see its model and textures in the Radiance viewport. Use the orbit and zoom
-buttons to inspect the bind pose; pinned tabs remember their camera. Animation
-playback is not yet supported. Common text files such as INI, TXT, Lua, and
-XML open in a read-only editor with line numbers, search, and copy. The
+buttons to inspect the model; pinned tabs remember their camera. The Animation
+menu lists `.anm` clips in the model's folder. Select a compatible clip to loop
+it, pause or resume with the playback button, or choose Bind pose to stop and
+restore the original pose. BSP files show the static world geometry in the
+same orbit viewport; placed objects, actors, and scripts aren't loaded.
+Audio previews support WAV, MP3, and Ogg. Bink movies play with their
+first audio track when present. Switching tabs pauses playback. Open ANM
+files to inspect their actions or AMF files to inspect their event timing.
+Common text files such as INI, TXT, Lua, and XML open in a read-only editor
+with line numbers, search, and copy. The
 preview supports UTF-8, BOM-marked Unicode, and GBK files up to 512 KiB.
 Other assets show metadata.
 

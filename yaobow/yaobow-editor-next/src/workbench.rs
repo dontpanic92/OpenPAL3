@@ -23,11 +23,13 @@ use gpui_kit::component::{
     toolbar::Toolbar,
     tree::{TreeItem, TreeState, tree},
 };
+use radiance::audio::{AudioEngine, AudioSourceState, SoftwareAudioEngine};
+use radiance::video::{VideoStream as _, VideoStreamState};
 
 use crate::{
-    asset_documents::{self, AssetReader, Document, Preview},
+    asset_documents::{self, AssetReader, AudioPreview, Document, Preview, VideoPreview},
     game_library::{self, AssetKind, Entry, GameSession, PAL4, ROOT},
-    model_preview::ModelData,
+    model_preview::{ModelClip, ModelData},
     radiance_viewport::{self, ModelView, Orbit},
 };
 
@@ -68,7 +70,30 @@ impl Workspace {
         }
     }
 
-    fn select(&mut self, id: usize, reveal: bool, cx: &mut gpui::App) {
+    fn select(&mut self, id: usize, reveal: bool, window: &mut Window, cx: &mut gpui::App) {
+        if self.selected != Some(id)
+            && let Some(preview) = self
+                .documents
+                .iter()
+                .find(|doc| Some(doc.asset) == self.selected)
+                .map(|doc| &doc.preview)
+        {
+            match preview {
+                Preview::Model { view, .. } => view.borrow_mut().pause(),
+                Preview::Audio(audio) => {
+                    let mut source = audio.source.borrow_mut();
+                    if source.state() == AudioSourceState::Playing {
+                        source.pause();
+                    }
+                }
+                Preview::Video(video) => {
+                    let mut video = video.borrow_mut();
+                    video.stream.pause();
+                    video.release_image(window, cx);
+                }
+                _ => {}
+            }
+        }
         self.selected = Some(id);
         if reveal {
             let key = id.to_string().into();
@@ -115,6 +140,7 @@ pub struct Workbench {
     settings: Option<PathBuf>,
     games: Vec<PathBuf>,
     workspace: Option<Workspace>,
+    audio_engine: Option<std::rc::Rc<SoftwareAudioEngine>>,
     search: Entity<InputState>,
     _search_changed: Subscription,
     query: String,
@@ -146,6 +172,7 @@ impl Workbench {
             settings,
             games,
             workspace: None,
+            audio_engine: None,
             search,
             _search_changed,
             query: String::new(),
@@ -264,7 +291,7 @@ impl Workbench {
         let Some(work) = &mut self.workspace else {
             return;
         };
-        work.select(id, reveal, cx);
+        work.select(id, reveal, window, cx);
         if let Some(document) = work.documents.iter_mut().find(|doc| doc.asset == id) {
             document.pinned |= pinned;
         } else {
@@ -272,10 +299,14 @@ impl Workbench {
             let path = work.game.assets[id].path.clone();
             let texture = asset_documents::texture_format(&path);
             let text = asset_documents::is_text(&path);
-            let dff = std::path::Path::new(&path)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("dff"));
-            if texture.is_some() || text || dff {
+            let audio = asset_documents::audio_codec(&path);
+            let data = asset_documents::DataFormat::from_path(&path);
+            let model_ext = path
+                .rsplit_once('.')
+                .map(|(_, ext)| ext.to_ascii_lowercase());
+            let geometry = matches!(model_ext.as_deref(), Some("dff" | "bsp"));
+            let video = model_ext.as_deref() == Some("bik");
+            if texture.is_some() || text || geometry || audio.is_some() || data.is_some() || video {
                 document.preview = Preview::Loading;
                 let reader = work.reader.clone();
                 document.task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -297,6 +328,33 @@ impl Workbench {
                                     }))
                                 })
                             })
+                    } else if let Some(format) = data {
+                        reader
+                            .run(move |vfs| format.read(vfs, &path))
+                            .await
+                            .map(Preview::Data)
+                    } else if let Some(codec) = audio {
+                        match reader
+                            .run(move |vfs| asset_documents::read_audio(vfs, &path, codec))
+                            .await
+                        {
+                            Ok(decoder) => this
+                                .update(cx, |this, _| this.create_audio_preview(decoder))
+                                .and_then(|result| result),
+                            Err(error) => Err(error),
+                        }
+                    } else if video {
+                        match reader
+                            .run(move |vfs| {
+                                asset_documents::read_bounded(vfs, &path, 256 * 1024 * 1024)
+                            })
+                            .await
+                        {
+                            Ok(bytes) => this
+                                .update(cx, |this, _| this.create_video_preview(bytes))
+                                .and_then(|result| result),
+                            Err(error) => Err(error),
+                        }
                     } else {
                         reader
                             .run(move |vfs| ModelData::load(vfs, &path))
@@ -332,29 +390,117 @@ impl Workbench {
         cx.notify();
     }
 
-    fn close_document(&mut self, id: usize, cx: &mut Context<Self>) {
+    fn create_audio_preview(
+        &mut self,
+        decoder: Box<dyn radiance::audio::Decoder>,
+    ) -> anyhow::Result<Preview> {
+        let engine = self.audio_output()?;
+        let mut source = engine.create_custom_decoder_source();
+        source.set_relative(true);
+        source.set_decoder(decoder);
+        Ok(Preview::Audio(AudioPreview {
+            source: std::rc::Rc::new(std::cell::RefCell::new(source)),
+        }))
+    }
+
+    fn audio_output(&mut self) -> anyhow::Result<std::rc::Rc<SoftwareAudioEngine>> {
+        if let Some(engine) = &self.audio_engine {
+            return Ok(engine.clone());
+        }
+        let engine = std::rc::Rc::new(
+            SoftwareAudioEngine::try_new_with_output().context("Open the audio output device")?,
+        );
+        self.audio_engine = Some(engine.clone());
+        Ok(engine)
+    }
+
+    fn create_video_preview(&mut self, bytes: Vec<u8>) -> anyhow::Result<Preview> {
+        let stream = shared::video::VideoStreamBink::open_rgba(
+            Box::new(std::io::Cursor::new(bytes)),
+            self.audio_output()?,
+        )
+        .context("Decode Bink video")?;
+        Ok(Preview::Video(std::rc::Rc::new(std::cell::RefCell::new(
+            VideoPreview::new(stream),
+        ))))
+    }
+
+    fn close_document(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(work) = &mut self.workspace else {
             return;
         };
         if let Some(index) = work.documents.iter().position(|doc| doc.asset == id) {
-            work.documents.remove(index);
+            if let Preview::Video(video) = work.documents.remove(index).preview {
+                video.borrow_mut().release_image(window, cx);
+            }
             if work.selected == Some(id) {
                 work.selected = None;
                 if let Some(doc) = work
                     .documents
                     .get(index.min(work.documents.len().saturating_sub(1)))
                 {
-                    work.select(doc.asset, true, cx);
+                    work.select(doc.asset, true, window, cx);
                 } else {
                     work.tree
                         .update(cx, |tree, cx| tree.set_selected_index(None, cx));
                 }
+
                 work.reveal_selected_document();
             }
             cx.notify();
         }
     }
 
+    fn select_clip(
+        &mut self,
+        id: usize,
+        clip: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(work) = &mut self.workspace else {
+            return;
+        };
+        let Some(doc) = work.documents.iter_mut().find(|doc| doc.asset == id) else {
+            return;
+        };
+        let Preview::Model { view, .. } = &doc.preview else {
+            return;
+        };
+        doc.task = None;
+        view.borrow_mut().set_clip(None);
+        if let Some(clip) = clip {
+            let asset = &work.game.assets[clip];
+            let (path, name) = (asset.path.clone(), asset.name.clone());
+            let reader = work.reader.clone();
+            view.borrow_mut().clip_loading = true;
+            doc.task = Some(cx.spawn_in(window, async move |this, cx| {
+                let result = reader.run(move |vfs| ModelClip::load(vfs, &path)).await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(work) = &this.workspace
+                        && let Some(doc) = work.documents.iter().find(|doc| doc.asset == id)
+                        && let Preview::Model { view, .. } = &doc.preview
+                    {
+                        let mut view = view.borrow_mut();
+                        match result {
+                            Ok(clip) => {
+                                view.set_clip(Some((name, clip)));
+                                if work.selected != Some(id) {
+                                    view.pause();
+                                }
+                            }
+                            Err(error) => {
+                                view.clip_loading = false;
+                                view.clip_error = Some(format!("{error:#}"));
+                            }
+                        }
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+        cx.notify();
+    }
     fn export_selected(
         &mut self,
         id: usize,
@@ -439,7 +585,12 @@ impl Workbench {
         .detach();
     }
 
-    fn documents(&self, work: &Workspace, cx: &mut Context<Self>) -> impl IntoElement {
+    fn documents(
+        &self,
+        work: &Workspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let active = work
             .documents
             .iter()
@@ -485,9 +636,9 @@ impl Workbench {
                                         .icon(IconName::Close)
                                         .accessibility_label(format!("Close {name}"))
                                         .tooltip("Close tab")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_click(cx.listener(move |this, _, window, cx| {
                                             cx.stop_propagation();
-                                            this.close_document(id, cx);
+                                            this.close_document(id, window, cx);
                                         })),
                                 )
                         })),
@@ -556,6 +707,100 @@ impl Workbench {
                             .aria_label("Text preview")
                             .size_full(),
                     ),
+                    Preview::Data(data) => {
+                        let columns = |values: [String; 3]| {
+                            div().flex().gap_3().px_3().py_1().text_sm().children(values.map(|value| {
+                                div().flex_1().min_w_0().truncate().child(value)
+                            }))
+                        };
+                        let rows = data.rows.clone();
+                        panel.child(columns(data.columns.map(str::to_owned)).bg(cx.theme().muted))
+                            .when(rows.is_empty(), |panel| panel.child(empty_state(
+                                "No records", "This file contains no records to display.",
+                            )))
+                            .when(!rows.is_empty(), |panel| panel.child(
+                                uniform_list(("data-rows", doc.asset), rows.len(), move |range, _, _| {
+                                    range.map(|index| columns(rows[index].clone())).collect::<Vec<_>>()
+                                }).flex_1().min_h_0(),
+                            ))
+                    }
+                    Preview::Video(video) => {
+                        let (image, state, error) = {
+                            let mut video = video.borrow_mut();
+                            let image = video.frame(window, cx);
+                            (image, video.stream.get_state(), video.error.clone())
+                        };
+                        let playing = state == VideoStreamState::Playing;
+                        if playing {
+                            window.request_animation_frame();
+                        }
+                        panel
+                            .child(Toolbar::new("video-toolbar").flex_shrink_0()
+                                .child(Button::new("video-play").small()
+                                    .label(if playing { "Pause" } else { "Play" })
+                                    .disabled(error.is_some())
+                                    .on_click(cx.listener({
+                                        let video = video.clone();
+                                        move |_, _, _, cx| {
+                                            let mut video = video.borrow_mut();
+                                            match video.stream.get_state() {
+                                                VideoStreamState::Playing => video.stream.pause(),
+                                                VideoStreamState::Paused => video.stream.resume(),
+                                                VideoStreamState::Stopped => video.restart(),
+                                            }
+                                            cx.notify();
+                                        }
+                                    })))
+                                .child(Button::new("video-restart").small().label("Restart")
+                                    .disabled(error.is_some())
+                                    .on_click(cx.listener({
+                                        let video = video.clone();
+                                        move |_, _, _, cx| {
+                                            video.borrow_mut().restart();
+                                            cx.notify();
+                                        }
+                                    }))))
+                            .when_some(error, |panel, error| panel.child(Alert::error("video-error", error)))
+                            .when_some(image, |panel, image| panel.child(
+                                img(image).flex_1().min_h_0().w_full().object_fit(ObjectFit::Contain)
+                            ))
+                    }
+                    Preview::Audio(audio) => {
+                        let source = audio.source.clone();
+                        let state = source.borrow().state();
+                        panel.child(
+                            Toolbar::new("audio-toolbar").flex_shrink_0()
+                                .child(Button::new("audio-play").small()
+                                    .label(if state == AudioSourceState::Playing { "Pause" } else { "Play" })
+                                    .on_click(cx.listener({
+                                        let source = source.clone();
+                                        move |_, _, _, cx| {
+                                            let mut source = source.borrow_mut();
+                                            match source.state() {
+                                                AudioSourceState::Playing => source.pause(),
+                                                AudioSourceState::Paused => source.resume(),
+                                                AudioSourceState::Stopped => source.restart_with_looping(false),
+                                            }
+                                            cx.notify();
+                                        }
+                                    })))
+                                .child(Button::new("audio-stop").small().label("Stop")
+                                    .disabled(state == AudioSourceState::Stopped)
+                                    .on_click(cx.listener({
+                                        let source = source.clone();
+                                        move |_, _, _, cx| {
+                                            source.borrow_mut().stop();
+                                            cx.notify();
+                                        }
+                                    }))),
+                        ).child(gpui::canvas(|_, _, _| (), move |_, _, window, _| {
+                            let mut source = source.borrow_mut();
+                            if source.state() == AudioSourceState::Playing {
+                                source.update();
+                                window.request_animation_frame();
+                            }
+                        }).flex_1().min_h_0().w_full())
+                    }
                     Preview::Metadata => panel.child(empty_state(
                         "No preview available",
                         "Use the inspector to export the original file.",
@@ -568,6 +813,24 @@ impl Workbench {
                             )
                         } else {
                             let surface = surface.clone();
+                            let id = doc.asset;
+                            let clip_options: Vec<_> = work.game.assets[id].path.rsplit_once('/')
+                                .filter(|(_, file)| file.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("dff")))
+                                .and_then(|(folder, _)| work.game.folders.get(folder))
+                                .into_iter().flatten().filter_map(|entry| {
+                                    let Entry::File(index) = entry else { return None };
+                                    let asset = &work.game.assets[*index];
+                                    asset.name.rsplit_once('.').filter(|(_, ext)| ext.eq_ignore_ascii_case("anm"))
+                                        .map(|_| (*index, asset.name.clone()))
+                                }).collect();
+                            let model_view = view.borrow();
+                            let clip_name = model_view.clip_name.clone();
+                            let clip_error = model_view.clip_error.clone();
+                            let playing = model_view.playing();
+                            let clip_loading = model_view.clip_loading;
+                            drop(model_view);
+                            let can_play = clip_name.is_some() && clip_error.is_none();
+                            let this = cx.weak_entity();
                             let controls: [(&str, &str, fn(&mut Orbit)); 7] = [
                                 ("←", "Orbit left", |orbit| orbit.yaw -= 0.25),
                                 ("→", "Orbit right", |orbit| orbit.yaw += 0.25),
@@ -606,6 +869,39 @@ impl Workbench {
                                             },
                                         )),
                                 )
+                                .when(!clip_options.is_empty(), |panel| {
+                                    let label = if clip_loading { "Loading animation…".into() } else {
+                                        clip_name.clone().unwrap_or_else(|| "Bind pose".into())
+                                    };
+                                    panel.child(Toolbar::new("animation-toolbar")
+                                        .flex_shrink_0()
+                                        .content("Animation")
+                                        .content(Button::new("animation-clips").small().label(label)
+                                            .dropdown_caret(true)
+                                            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                                                std::iter::once((None, "Bind pose".to_owned()))
+                                                    .chain(clip_options.iter().map(|(index, name)| (Some(*index), name.clone())))
+                                                    .fold(menu.scrollable(true), |menu, (clip, name)| {
+                                                        let checked = !clip_loading && clip_name.as_deref().map_or(clip.is_none(), |current| current == name);
+                                                        let this = this.clone();
+                                                        menu.item(PopupMenuItem::new(name).checked(checked).on_click(move |_, window, cx| {
+                                                            let _ = this.update(cx, |this, cx| this.select_clip(id, clip, window, cx));
+                                                        }))
+                                                    })
+                                            }))
+                                        .child(Button::new("animation-play").small()
+                                            .label(if playing { "Pause" } else { "Play" }).disabled(!can_play)
+                                            .on_click(cx.listener({
+                                                let view = view.clone();
+                                                move |_, _, _, cx| {
+                                                    view.borrow_mut().toggle_playing();
+                                                    cx.notify();
+                                                }
+                                            }))))
+                                })
+                                .when_some(clip_error, |panel, error| {
+                                    panel.child(Alert::error("animation-error", error).title("Could not play animation"))
+                                })
                                 .child(
                                     gpui::canvas(|_, _, _| (), {
                                         let view = view.clone();
@@ -860,9 +1156,17 @@ impl Workbench {
                             .ghost()
                             .label("Game Library")
                             .disabled(self.busy)
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 if !this.busy {
-                                    this.workspace = None;
+                                    if let Some(work) = this.workspace.take()
+                                        && let Some(doc) = work
+                                            .documents
+                                            .iter()
+                                            .find(|doc| Some(doc.asset) == work.selected)
+                                        && let Preview::Video(video) = &doc.preview
+                                    {
+                                        video.borrow_mut().release_image(window, cx);
+                                    }
                                     this.error = None;
                                     this.notice = None;
                                     cx.notify();
@@ -875,7 +1179,12 @@ impl Workbench {
             .child(crate::appearance::menu(cx))
     }
 
-    fn explorer(&self, work: &Workspace, cx: &mut Context<Self>) -> impl IntoElement {
+    fn explorer(
+        &self,
+        work: &Workspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let selected = work.selected.and_then(|id| work.game.assets.get(id));
         div()
             .flex_1()
@@ -939,7 +1248,7 @@ impl Workbench {
                                         .min_h_0()
                                         .flex()
                                         .flex_col()
-                                        .child(self.documents(work, cx)),
+                                        .child(self.documents(work, window, cx)),
                                 ),
                         )
                         .child(
@@ -1060,7 +1369,7 @@ impl Workbench {
 }
 
 impl Render for Workbench {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
             .flex()
@@ -1075,7 +1384,7 @@ impl Render for Workbench {
                 view.child(Alert::success("workbench-notice", notice))
             })
             .map(|view| match &self.workspace {
-                Some(work) => view.child(self.explorer(work, cx)),
+                Some(work) => view.child(self.explorer(work, window, cx)),
                 None => view.child(self.library(cx)),
             })
     }

@@ -10,6 +10,7 @@ use futures_channel::oneshot;
 use gpui::RenderImage;
 use gpui_kit::component::input::EditorState;
 use mini_fs::{MiniFs, StoreExt};
+use radiance::video::VideoStream as _;
 use texture_image as image;
 
 use crate::{game_library::GameSession, radiance_viewport::ModelView};
@@ -69,11 +70,162 @@ pub enum Preview {
     Loading,
     Text(gpui::Entity<EditorState>),
     Texture(TexturePreview),
+    Audio(AudioPreview),
+    Video(std::rc::Rc<std::cell::RefCell<VideoPreview>>),
+    Data(StructuredPreview),
     Model {
         surface: Arc<gpui_renderer_wgpu::WgpuGpuSurface>,
         view: std::rc::Rc<std::cell::RefCell<ModelView>>,
     },
     Failed(String),
+}
+
+pub struct StructuredPreview {
+    pub columns: [&'static str; 3],
+    pub rows: Arc<[[String; 3]]>,
+}
+
+#[derive(Clone, Copy)]
+pub enum DataFormat {
+    Anm,
+    Amf,
+}
+
+impl DataFormat {
+    pub fn from_path(path: &str) -> Option<Self> {
+        match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+            "anm" => Some(Self::Anm),
+            "amf" => Some(Self::Amf),
+            _ => None,
+        }
+    }
+
+    pub fn read(self, vfs: &MiniFs, path: &str) -> Result<StructuredPreview> {
+        let data = read_bounded(vfs, path, 32 * 1024 * 1024)?;
+        Ok(match self {
+            Self::Anm => StructuredPreview {
+                columns: ["Action", "Duration (s)", "Keyframes"],
+                rows: fileformats::rwbs::read_anm(&data)
+                    .with_context(|| format!("decode {path}"))?
+                    .iter()
+                    .enumerate()
+                    .map(|(index, action)| {
+                        [
+                            (index + 1).to_string(),
+                            format!("{:.3}", action.duration),
+                            action.keyframes.len().to_string(),
+                        ]
+                    })
+                    .collect(),
+            },
+            Self::Amf => {
+                use fileformats::{binrw::BinRead, pal4::amf::AmfFile};
+                let file = AmfFile::read(&mut io::Cursor::new(data))
+                    .with_context(|| format!("decode {path}"))?;
+                StructuredPreview {
+                    columns: ["Index", "Event", "Time (s)"],
+                    rows: file
+                        .events()
+                        .iter()
+                        .enumerate()
+                        .map(|(index, event)| {
+                            [
+                                (index + 1).to_string(),
+                                event.get_name(),
+                                format!("{:.3}", event.get_tick()),
+                            ]
+                        })
+                        .collect(),
+                }
+            }
+        })
+    }
+}
+
+pub struct AudioPreview {
+    pub source: std::rc::Rc<std::cell::RefCell<Box<dyn radiance::audio::AudioCustomDecoderSource>>>,
+}
+
+pub struct VideoPreview {
+    pub stream: shared::video::VideoStreamBink,
+    image: Option<(usize, Arc<RenderImage>)>,
+    pub error: Option<String>,
+}
+
+impl VideoPreview {
+    pub fn new(stream: shared::video::VideoStreamBink) -> Self {
+        Self {
+            stream,
+            image: None,
+            error: None,
+        }
+    }
+
+    pub fn frame(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> Option<Arc<RenderImage>> {
+        if self.error.is_none() {
+            if let Err(error) = self.refresh_frame(window, cx) {
+                self.stream.stop();
+                self.error = Some(format!("{error:#}"));
+            }
+        }
+        self.image.as_ref().map(|(_, image)| image.clone())
+    }
+
+    fn refresh_frame(&mut self, window: &mut gpui::Window, cx: &mut gpui::App) -> Result<()> {
+        let (index, width, height, pixels) = self.stream.rgba_frame()?;
+        if self.image.as_ref().is_none_or(|(last, _)| *last != index) {
+            let rgba = image::RgbaImage::from_raw(width, height, pixels.to_vec())
+                .context("Invalid decoded video frame dimensions")?;
+            let image = Arc::new(RenderImage::from_rgba(rgba)?);
+            self.release_image(window, cx);
+            self.image = Some((index, image));
+        }
+        Ok(())
+    }
+
+    pub fn release_image(&mut self, window: &mut gpui::Window, cx: &mut gpui::App) {
+        if let Some((_, image)) = self.image.take() {
+            cx.drop_image(image, Some(window));
+        }
+    }
+
+    pub fn restart(&mut self) {
+        if let Err(error) = self.stream.restart_rgba() {
+            self.error = Some(format!("{error:#}"));
+        }
+    }
+}
+
+pub fn audio_codec(path: &str) -> Option<radiance::audio::Codec> {
+    use radiance::audio::Codec::*;
+    match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "mp3" => Some(Mp3),
+        "ogg" => Some(Ogg),
+        "wav" => Some(Wav),
+        _ => None,
+    }
+}
+
+pub fn read_audio(
+    vfs: &MiniFs,
+    path: &str,
+    codec: radiance::audio::Codec,
+) -> Result<Box<dyn radiance::audio::Decoder>> {
+    let data = read_bounded(vfs, path, 128 * 1024 * 1024)?;
+    let mut decoder = radiance::audio::create_decoder(data, codec);
+    ensure!(
+        decoder
+            .fetch_samples()
+            .context("decode the first audio frame")?
+            .is_some_and(|samples| !samples.data.is_empty()),
+        "This audio file contains no playable samples."
+    );
+    decoder.reset();
+    Ok(decoder)
 }
 
 pub struct TexturePreview {
@@ -108,7 +260,7 @@ pub fn preview_texture(
     })
 }
 
-fn read_bounded(vfs: &MiniFs, path: &str, limit: u64) -> Result<Vec<u8>> {
+pub(crate) fn read_bounded(vfs: &MiniFs, path: &str, limit: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     vfs.open(path)
         .with_context(|| format!("open {path}"))?
@@ -299,6 +451,85 @@ impl Document {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires a local PAL4 installation"]
+    fn pal4_media_and_animation_data_previews() -> anyhow::Result<()> {
+        use super::*;
+        use radiance::{audio::AudioEngine, video::VideoStreamState};
+        let root = std::env::var_os("YAOBOW_TEST_PAL4").context("set YAOBOW_TEST_PAL4")?;
+        let (game, vfs) = GameSession::open(Path::new(&root))?;
+        let fixture = |ext: &str| {
+            game.assets
+                .iter()
+                .find(|asset| {
+                    asset
+                        .path
+                        .rsplit_once('.')
+                        .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case(ext))
+                })
+                .with_context(|| format!("no {ext} fixture in PAL4"))
+        };
+        let audio = fixture("wav")?;
+        let mut decoder = read_audio(&vfs, &audio.path, radiance::audio::Codec::Wav)?;
+        assert!(
+            decoder
+                .fetch_samples()?
+                .is_some_and(|samples| !samples.data.is_empty())
+        );
+        let engine = std::rc::Rc::new(radiance::audio::SoftwareAudioEngine::new_headless(48000));
+        let mut source = engine.create_custom_decoder_source();
+        source.set_relative(true);
+        source.set_decoder(decoder);
+        source.restart_with_looping(false);
+        let mut output = [0.; 960];
+        assert!((0..10).any(|_| {
+            source.update();
+            engine.mixer().render_stereo_f32(&mut output);
+            output.iter().any(|&sample| sample != 0.)
+        }));
+        source.pause();
+        engine.mixer().render_stereo_f32(&mut output);
+        assert!(output.iter().all(|&sample| sample == 0.));
+        source.stop();
+        for (ext, format) in [("amf", DataFormat::Amf), ("anm", DataFormat::Anm)] {
+            assert!(
+                game.assets
+                    .iter()
+                    .filter(|asset| {
+                        asset
+                            .path
+                            .rsplit_once('.')
+                            .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case(ext))
+                    })
+                    .any(|asset| format
+                        .read(&vfs, &asset.path)
+                        .is_ok_and(|data| !data.rows.is_empty())),
+                "no readable nonempty {ext} preview"
+            );
+        }
+        let movie = fixture("bik")?;
+        let data = read_bounded(&vfs, &movie.path, 256 * 1024 * 1024)?;
+        let mut video =
+            shared::video::VideoStreamBink::open_rgba(Box::new(io::Cursor::new(data)), engine)?;
+        assert_eq!(video.get_state(), VideoStreamState::Paused);
+        let (first, width, height, pixels) = video.rgba_frame()?;
+        assert!(width > 0 && height > 0);
+        assert_eq!(pixels.len(), (width * height * 4) as usize);
+        video.resume();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while video.rgba_frame()?.0 == first && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        video.pause();
+        let paused = video.rgba_frame()?.0;
+        assert!(paused > first);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(video.rgba_frame()?.0, paused);
+        video.restart_rgba()?;
+        assert_eq!(video.rgba_frame()?.0, first);
+        Ok(())
+    }
+
     use super::*;
     use mini_fs::LocalFs;
     use std::fs;

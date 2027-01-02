@@ -7,25 +7,99 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use crosscom::ComRc;
-use fileformats::rwbs::{clump::Clump, read_dff};
+use fileformats::rwbs::{
+    clump::Clump, material::Material, read_anm, read_bsp, read_dff, world::World,
+};
 use mini_fs::{MiniFs, StoreExt};
 use radiance::{
-    comdef::{IEntity, IScene, ISkinnedMeshComponent, IStaticMeshComponent},
-    components::mesh::StaticMeshComponent,
+    comdef::{IArmatureComponent, IEntity, IScene, ISkinnedMeshComponent, IStaticMeshComponent},
+    components::mesh::{
+        StaticMeshComponent, armature::ArmatureComponent, skinned_mesh::AnimKeyFrame,
+    },
     math::{Vec3, transform_aabb},
     rendering::{HostSceneRenderer, MipmapMode, SamplerDef, TextureStore},
-    scene::{CoreScene, IEntityExt},
+    scene::{CoreEntity, CoreScene, IEntityExt},
 };
 use shared::loaders::{
     Pal4TextureResolver, TextureResolver,
+    bsp::create_entity_from_bsp_world_data,
     dff::{DffLoaderConfig, create_entity_from_dff_chunks_ref},
 };
 
+pub struct ModelClip {
+    pub tracks: Vec<Vec<AnimKeyFrame>>,
+    pub duration: f32,
+}
+
+impl ModelClip {
+    pub fn load(vfs: &MiniFs, path: &str) -> Result<Self> {
+        let data = crate::asset_documents::read_bounded(vfs, path, 32 * 1024 * 1024)?;
+        let actions = read_anm(&data).with_context(|| format!("Decode animation {path}"))?;
+        let action = actions
+            .first()
+            .context("This animation contains no actions.")?;
+        let stride = match action.kf_type {
+            1 => 36,
+            2 => 24,
+            kind => anyhow::bail!("Unsupported animation keyframe type {kind}."),
+        };
+        for (index, key) in action.keyframes.iter().enumerate() {
+            ensure!(
+                [
+                    key.ts, key.rot.x, key.rot.y, key.rot.z, key.rot.w, key.pos.x, key.pos.y,
+                    key.pos.z
+                ]
+                .into_iter()
+                .all(f32::is_finite),
+                "Animation keyframe {index} contains non-finite values."
+            );
+            if key.ts != 0. {
+                let offset = key.pref_frame_off as usize;
+                let previous = offset / stride;
+                ensure!(
+                    offset % stride == 0
+                        && previous < index
+                        && action.keyframes[previous].ts < key.ts,
+                    "Animation keyframe {index} has an invalid predecessor."
+                );
+            }
+        }
+        let tracks = shared::loaders::anm::load_anm_action(action);
+        ensure!(
+            tracks.iter().all(|track| track
+                .windows(2)
+                .all(|pair| pair[0].timestamp < pair[1].timestamp)),
+            "Animation tracks contain keys out of order."
+        );
+        let duration = tracks
+            .iter()
+            .filter_map(|track| track.last())
+            .map(|key| key.timestamp)
+            .fold(0., f32::max);
+        ensure!(
+            duration.is_finite() && duration > 0.,
+            "This animation has no playable duration."
+        );
+        Ok(Self { tracks, duration })
+    }
+
+    pub fn install(&self, armature: &ComRc<IArmatureComponent>) {
+        let armature = armature.inner::<ArmatureComponent>();
+        armature.set_animation(self.tracks.clone(), vec![]);
+        armature.set_bones_external_clock(true);
+    }
+}
+
 pub struct ModelData {
     path: PathBuf,
-    chunks: Vec<Clump>,
+    geometry: ModelGeometry,
     textures: PreviewTextures,
     texture_namespace: String,
+}
+
+enum ModelGeometry {
+    Dff(Vec<Clump>),
+    Bsp(Box<World>),
 }
 
 #[derive(Default)]
@@ -47,12 +121,28 @@ impl TextureResolver for PreviewTextures {
 
 impl ModelData {
     pub fn load(vfs: &MiniFs, path: &str) -> Result<Self> {
+        if path
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("bsp"))
+        {
+            let bytes = crate::asset_documents::read_bounded(vfs, path, 128 * 1024 * 1024)?;
+            let world = read_bsp(&bytes)
+                .with_context(|| format!("parse {path}"))?
+                .into_iter()
+                .next()
+                .context("This BSP file contains no world geometry.")?;
+            return Ok(Self::prepare(
+                vfs,
+                PathBuf::from(path),
+                ModelGeometry::Bsp(Box::new(world)),
+            ));
+        }
         let mut bytes = Vec::new();
         vfs.open(path)
             .with_context(|| format!("open {path}"))?
             .read_to_end(&mut bytes)
             .with_context(|| format!("read {path}"))?;
-        let mut chunks = read_dff(&bytes).with_context(|| format!("parse {path}"))?;
+        let chunks = read_dff(&bytes).with_context(|| format!("parse {path}"))?;
         ensure!(
             chunks.iter().any(|chunk| !chunk.atomics.is_empty()),
             "This DFF does not contain any meshes."
@@ -73,18 +163,30 @@ impl ModelData {
                 "{path} has an invalid frame parent",
             );
         }
-        let path = PathBuf::from(path);
+        Ok(Self::prepare(
+            vfs,
+            PathBuf::from(path),
+            ModelGeometry::Dff(chunks),
+        ))
+    }
+
+    fn prepare(vfs: &MiniFs, path: PathBuf, mut geometry: ModelGeometry) -> Self {
         static NEXT_PREVIEW: AtomicU64 = AtomicU64::new(0);
         let texture_namespace = format!(
             "editor-next:model:{}:",
             NEXT_PREVIEW.fetch_add(1, Ordering::Relaxed)
         );
         let mut textures = PreviewTextures::default();
-        for material in chunks
-            .iter_mut()
-            .flat_map(|chunk| &mut chunk.geometries)
-            .flat_map(|geometry| &mut geometry.materials)
-        {
+        let materials: Box<dyn Iterator<Item = &mut Material>> = match &mut geometry {
+            ModelGeometry::Dff(chunks) => Box::new(
+                chunks
+                    .iter_mut()
+                    .flat_map(|chunk| &mut chunk.geometries)
+                    .flat_map(|geometry| &mut geometry.materials),
+            ),
+            ModelGeometry::Bsp(world) => Box::new(world.materials.iter_mut()),
+        };
+        for material in materials {
             for texture in [
                 &mut material.texture,
                 &mut material.bump_map,
@@ -106,32 +208,51 @@ impl ModelData {
                 }
             }
         }
-        Ok(Self {
+        Self {
             path,
-            chunks,
+            geometry,
             textures,
             texture_namespace,
-        })
+        }
     }
 
-    pub fn scene(&self, renderer: &HostSceneRenderer) -> Result<(ComRc<IScene>, Framing)> {
+    pub fn scene(&self, renderer: &HostSceneRenderer) -> Result<ModelScene> {
         let scene = CoreScene::create();
-        let model = create_entity_from_dff_chunks_ref(
-            &renderer.factory(),
-            &MiniFs::new(false),
-            &self.path,
-            self.path.display().to_string(),
-            true,
-            &DffLoaderConfig::new(&self.textures),
-            &self.chunks,
-        );
+        let factory = renderer.factory();
+        let vfs = MiniFs::new(false);
+        let name = self.path.display().to_string();
+        let config = DffLoaderConfig::new(&self.textures);
+        let model = match &self.geometry {
+            ModelGeometry::Dff(chunks) => create_entity_from_dff_chunks_ref(
+                &factory, &vfs, &self.path, name, true, &config, chunks,
+            ),
+            ModelGeometry::Bsp(world) => {
+                let entity = CoreEntity::create(name, true);
+                create_entity_from_bsp_world_data(
+                    &factory,
+                    &vfs,
+                    &self.path,
+                    entity.clone(),
+                    &config,
+                    world,
+                );
+                entity
+            }
+        };
         // Vulkan consumes the decoded pixels. Keep the definitions for this
         // scene, not in the global cache where the next renderer would find them.
         TextureStore::evict_named_prefix(&self.texture_namespace);
         scene.add_entity(model.clone());
         scene.load();
         let mut pending = vec![model.clone()];
+        let mut armatures = Vec::new();
         while let Some(entity) = pending.pop() {
+            if let Some(armature) = entity
+                .get_component(IArmatureComponent::uuid())
+                .and_then(|component| component.query_interface::<IArmatureComponent>())
+            {
+                armatures.push(armature);
+            }
             let has_drawable_mesh = entity
                 .get_component(ISkinnedMeshComponent::uuid())
                 .is_some()
@@ -156,8 +277,18 @@ impl ModelData {
             scene.unload();
             anyhow::bail!("The preview could not find a drawable mesh with valid bounds.");
         };
-        Ok((scene, framing))
+        Ok(ModelScene {
+            scene,
+            framing,
+            armatures,
+        })
     }
+}
+
+pub struct ModelScene {
+    pub scene: ComRc<IScene>,
+    pub framing: Framing,
+    pub armatures: Vec<ComRc<IArmatureComponent>>,
 }
 
 #[cfg(test)]
@@ -180,7 +311,8 @@ mod tests {
             })
             .context("PAL4 actor 101 not found")?;
         let model = ModelData::load(&vfs, &asset.path)?;
-        assert!(model.chunks.iter().any(|chunk| !chunk.atomics.is_empty()));
+        assert!(matches!(&model.geometry, ModelGeometry::Dff(chunks)
+            if chunks.iter().any(|chunk| !chunk.atomics.is_empty())));
         assert!(
             model
                 .textures

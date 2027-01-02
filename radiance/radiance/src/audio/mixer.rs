@@ -613,13 +613,8 @@ impl SoftwareAudioEngine {
     pub fn new() -> Self {
         #[cfg(not(target_os = "vita"))]
         {
-            match super::sink_cpal::CpalAudioSink::start(|sample_rate| {
-                Arc::new(SoftwareMixer::new(sample_rate))
-            }) {
-                Ok((mixer, sink)) => Self {
-                    mixer,
-                    _sink: Some(sink),
-                },
+            match Self::try_new_with_output() {
+                Ok(engine) => engine,
                 Err(err) => {
                     log::warn!(
                         "Audio: failed to initialize cpal output device ({}); running headless",
@@ -634,6 +629,18 @@ impl SoftwareAudioEngine {
         {
             Self::new_headless(44100)
         }
+    }
+
+    #[cfg(not(target_os = "vita"))]
+    pub fn try_new_with_output() -> anyhow::Result<Self> {
+        let (mixer, sink) = super::sink_cpal::CpalAudioSink::start(|sample_rate| {
+            Arc::new(SoftwareMixer::new(sample_rate))
+        })
+        .map_err(anyhow::Error::msg)?;
+        Ok(Self {
+            mixer,
+            _sink: Some(sink),
+        })
     }
 
     /// Construct a silent/headless engine with a fixed sample rate. Call
@@ -821,7 +828,7 @@ fn fetch_repeated_samples(
     }))
 }
 
-fn create_decoder(data: Vec<u8>, codec: Codec) -> Box<dyn Decoder> {
+pub fn create_decoder(data: Vec<u8>, codec: Codec) -> Box<dyn Decoder> {
     match codec {
         Codec::Mp3 => Box::new(SymphoniaDecoder::new(data)),
         Codec::Ogg => Box::new(OggDecoder::new(data)),

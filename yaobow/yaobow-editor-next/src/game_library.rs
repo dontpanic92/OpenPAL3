@@ -89,7 +89,7 @@ impl AssetKind {
             "mp3" | "wav" | "ogg" => Self::Audio,
             "bik" => Self::Video,
             "sce" | "nod" | "asm" => Self::Script,
-            "ini" | "txt" | "cfg" | "csv" | "xml" | "json" => Self::Data,
+            "amf" | "ini" | "txt" | "cfg" | "csv" | "xml" | "json" => Self::Data,
             _ => Self::Other,
         }
     }

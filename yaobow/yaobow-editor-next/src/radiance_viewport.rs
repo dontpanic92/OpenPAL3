@@ -14,7 +14,8 @@ use crosscom::ComRc;
 use gpui::{DevicePixels, Pixels, Size};
 use gpui_renderer_wgpu::{PreparedGpuSurface, WgpuGpuSurface};
 use radiance::{
-    comdef::IScene,
+    comdef::{IArmatureComponent, IScene},
+    components::mesh::armature::ArmatureComponent,
     math::Vec3,
     rendering::{
         BlendMode, CullMode, HostSceneRenderer, MipmapMode, SamplerDef, SimpleMaterialDef,
@@ -26,7 +27,7 @@ use send_wrapper::SendWrapper;
 use wgpu::hal::api::Vulkan;
 
 use crate::{
-    model_preview::{Framing, ModelData},
+    model_preview::{Framing, ModelClip, ModelData},
     vulkan_viewport::{create_target, encoder, extent, tracked_clear},
 };
 
@@ -62,6 +63,9 @@ struct Frame {
     initialized: bool,
     completion: Option<Arc<AtomicU8>>,
     recorded_orbit: Option<Orbit>,
+    armatures: Vec<ComRc<IArmatureComponent>>,
+    recorded_pose: Option<ModelPose>,
+    clip_error: bool,
 }
 
 impl Drop for Frame {
@@ -107,9 +111,72 @@ pub struct ModelView {
     pub error: Option<String>,
     last_paint_size: Option<(Size<Pixels>, f32)>,
     settled: bool,
+    pub clip_name: Option<String>,
+    pub clip_error: Option<String>,
+    pub clip_loading: bool,
+    clip: Option<Rc<ModelClip>>,
+    playing_since: Option<Instant>,
+    time: f32,
+}
+
+#[derive(Clone)]
+struct ModelPose {
+    clip: Rc<ModelClip>,
+    time: f32,
+}
+
+impl PartialEq for ModelPose {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.clip, &other.clip) && self.time == other.time
+    }
 }
 
 impl ModelView {
+    pub fn set_clip(&mut self, clip: Option<(String, ModelClip)>) {
+        let (name, clip) = match clip {
+            Some((name, clip)) => (Some(name), Some(Rc::new(clip))),
+            None => (None, None),
+        };
+        self.clip_name = name;
+        self.clip = clip;
+        self.time = 0.;
+        self.playing_since = self.clip.as_ref().map(|_| Instant::now());
+        self.clip_error = None;
+        self.clip_loading = false;
+        self.settled = false;
+    }
+
+    pub fn playing(&self) -> bool {
+        self.playing_since.is_some()
+    }
+
+    pub fn toggle_playing(&mut self) {
+        if self.playing() {
+            self.pause();
+        } else if self.clip.is_some() && self.clip_error.is_none() {
+            self.playing_since = Some(Instant::now());
+        }
+        self.settled = false;
+    }
+
+    pub fn pause(&mut self) {
+        if let Some(pose) = self.pose() {
+            self.time = pose.time;
+        }
+        self.playing_since = None;
+    }
+
+    fn pose(&self) -> Option<ModelPose> {
+        let clip = self.clip.clone()?;
+        let elapsed = self
+            .playing_since
+            .map_or(0., |start| start.elapsed().as_secs_f32());
+        Some(ModelPose {
+            time: (self.time + elapsed) % clip.duration,
+            clip,
+        })
+    }
+
     pub fn adjust(&mut self, adjust: impl FnOnce(&mut Orbit)) {
         adjust(&mut self.orbit);
         self.settled = false;
@@ -119,7 +186,9 @@ impl ModelView {
         if self.last_paint_size.replace((size, scale)) != Some((size, scale)) {
             self.settled = false;
         }
-        !self.settled && f32::from(size.width) * scale >= 1. && f32::from(size.height) * scale >= 1.
+        (!self.settled || self.playing())
+            && f32::from(size.width) * scale >= 1.
+            && f32::from(size.height) * scale >= 1.
     }
 }
 
@@ -134,7 +203,10 @@ fn surface(model: Option<ModelData>, view: Rc<RefCell<ModelView>>) -> Arc<WgpuGp
     let state = SendWrapper::new((RefCell::new(None), model, view));
     Arc::new(WgpuGpuSurface(Box::new(move |device, size| {
         let (frame, model, view) = &*state;
-        let orbit = view.borrow().orbit;
+        let (orbit, pose) = {
+            let view = view.borrow();
+            (view.orbit, view.pose())
+        };
         let result = prepare(
             device,
             size,
@@ -142,6 +214,7 @@ fn surface(model: Option<ModelData>, view: Rc<RefCell<ModelView>>) -> Arc<WgpuGp
             start.elapsed().as_secs_f32(),
             model.as_ref(),
             orbit,
+            pose.as_ref(),
         );
         match result {
             Err(error) if model.is_some() => {
@@ -156,9 +229,19 @@ fn surface(model: Option<ModelData>, view: Rc<RefCell<ModelView>>) -> Arc<WgpuGp
                 })
             }
             Ok(prepared) if model.is_some() => {
-                view.borrow_mut().settled = prepared.commands.is_empty()
-                    && frame.borrow().as_ref().is_some_and(|frame| {
+                let frame = frame.borrow();
+                let mut view = view.borrow_mut();
+                if frame.as_ref().is_some_and(|frame| frame.clip_error)
+                    && !prepared.commands.is_empty()
+                {
+                    view.pause();
+                    view.clip_error =
+                        Some("This animation does not match the model's bone tracks.".into());
+                }
+                view.settled = prepared.commands.is_empty()
+                    && frame.as_ref().is_some_and(|frame| {
                         frame.recorded_orbit == Some(orbit)
+                            && frame.recorded_pose.as_ref() == pose.as_ref()
                             && frame.completion.as_ref().is_some_and(|completion| {
                                 completion.load(Ordering::Acquire) == COMPLETE
                             })
@@ -177,6 +260,7 @@ fn prepare(
     seconds: f32,
     model: Option<&ModelData>,
     orbit: Orbit,
+    pose: Option<&ModelPose>,
 ) -> Result<PreparedGpuSurface> {
     let (width, height) = extent(device, size)?;
     if slot.as_ref().is_some_and(|frame| frame.device != *device) {
@@ -206,10 +290,18 @@ fn prepare(
             }
             _ => {}
         }
-        if !frame.initialized || (frame.texture.width(), frame.texture.height()) != (width, height)
+        if !frame.initialized
+            || (frame.texture.width(), frame.texture.height()) != (width, height)
+            || frame
+                .recorded_pose
+                .as_ref()
+                .is_some_and(|old| pose.is_none_or(|pose| !Rc::ptr_eq(&old.clip, &pose.clip)))
         {
             *slot = None;
-        } else if completion == Some(COMPLETE) && frame.recorded_orbit == Some(orbit) {
+        } else if completion == Some(COMPLETE)
+            && frame.recorded_orbit == Some(orbit)
+            && frame.recorded_pose.as_ref() == pose
+        {
             return Ok(PreparedGpuSurface {
                 commands: Vec::new(),
                 view: frame.view.clone(),
@@ -238,6 +330,32 @@ fn prepare(
                 *slot = Some(create_frame(device, width, height, commands, model)?);
             }
             let frame = slot.as_mut().context("missing Radiance viewport frame")?;
+            if let Some(pose) = pose {
+                if !frame
+                    .recorded_pose
+                    .as_ref()
+                    .is_some_and(|old| Rc::ptr_eq(&old.clip, &pose.clip))
+                {
+                    frame.clip_error = frame.armatures.is_empty()
+                        || frame.armatures.iter().any(|armature| {
+                            armature.inner::<ArmatureComponent>().bones().len()
+                                != pose.clip.tracks.len()
+                        });
+                    if !frame.clip_error {
+                        for armature in &frame.armatures {
+                            pose.clip.install(armature);
+                        }
+                    }
+                }
+                if !frame.clip_error {
+                    for armature in &frame.armatures {
+                        armature
+                            .inner::<ArmatureComponent>()
+                            .seek_sampled_animation(pose.time);
+                    }
+                    frame.scene.update(0.);
+                }
+            }
             let mut camera = frame.scene.camera_mut();
             if let Some(framing) = &frame.framing {
                 let aspect = frame.texture.width() as f32 / frame.texture.height() as f32;
@@ -301,6 +419,7 @@ fn prepare(
     let completion = Completion(state.clone());
     frame.completion = Some(state);
     frame.recorded_orbit = model.map(|_| orbit);
+    frame.recorded_pose = pose.cloned();
     let view = frame.view.clone();
     // wgpu tracks COLOR_TARGET across the raw pass and performs the barrier
     // from the raw attachment write to GPUI's subsequent sampled read.
@@ -352,18 +471,22 @@ unsafe fn create_frame(
     }
     .map_err(|error| anyhow!("create Radiance viewport: {error}"))?;
     let aspect = width as f32 / height as f32;
-    let (scene, framing) = if let Some(model) = model {
-        let (scene, framing) = model.scene(&renderer)?;
+    let (scene, framing, armatures) = if let Some(model) = model {
+        let crate::model_preview::ModelScene {
+            scene,
+            framing,
+            armatures,
+        } = model.scene(&renderer)?;
         {
             let mut camera = scene.camera_mut();
             camera.set_aspect(aspect);
             camera.set_perspective_vertical_half_tan(0.42);
         }
-        (scene, Some(framing))
+        (scene, Some(framing), armatures)
     } else {
         let scene = cube(&renderer, aspect);
         TextureStore::evict_named_prefix(CUBE_TEXTURE_NAMESPACE);
-        (scene?, None)
+        (scene?, None, vec![])
     };
     renderer.finish_initialization();
     Ok(Frame {
@@ -376,6 +499,9 @@ unsafe fn create_frame(
         initialized: false,
         completion: None,
         recorded_orbit: None,
+        armatures,
+        recorded_pose: None,
+        clip_error: false,
     })
 }
 
@@ -458,7 +584,7 @@ mod tests {
     #[ignore = "requires a local PAL4 installation and Vulkan"]
     fn static_and_skinned_models_render_before_and_after_resize() -> Result<()> {
         let root = std::env::var_os("YAOBOW_TEST_PAL4").context("set YAOBOW_TEST_PAL4")?;
-        let (_, vfs) = crate::game_library::GameSession::open(Path::new(&root))?;
+        let (game, vfs) = crate::game_library::GameSession::open(Path::new(&root))?;
         let (device, queue) = gpui::block_on(async {
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends: wgpu::Backends::VULKAN,
@@ -476,7 +602,8 @@ mod tests {
         let draw = |model: &ModelData,
                     slot: &mut Option<Frame>,
                     width: i32,
-                    height: i32|
+                    height: i32,
+                    pose: Option<&ModelPose>|
          -> Result<Vec<u8>> {
             let prepared = prepare(
                 &device,
@@ -485,6 +612,7 @@ mod tests {
                 0.,
                 Some(model),
                 Orbit::default(),
+                pose,
             )?;
             let frame = slot.as_ref().context("missing test frame")?;
             assert_eq!(frame.texture.size().width, width as u32);
@@ -532,25 +660,61 @@ mod tests {
         for path in [
             "/gamedata/PALActor/101/101.dff",
             "/gamedata/palweapon/WTC/WTC.dff",
+            "/gamedata/Q01/q01/Q01/Q01.bsp",
         ] {
             let model = ModelData::load(&vfs, path)?;
             let mut slot = None;
-            let before =
-                draw(&model, &mut slot, 320, 320).with_context(|| format!("render {path}"))?;
+            let before = draw(&model, &mut slot, 320, 320, None)
+                .with_context(|| format!("render {path}"))?;
             let background = &before[..4];
             let colors: std::collections::HashSet<_> = before
                 .chunks_exact(4)
                 .filter(|pixel| *pixel != background)
                 .collect();
             assert!(colors.len() > 100, "expected a textured model for {path}");
-            draw(&model, &mut slot, 384, 256)?;
-            let after = draw(&model, &mut slot, 320, 320)?;
+            draw(&model, &mut slot, 384, 256, None)?;
+            let after = draw(&model, &mut slot, 320, 320, None)?;
             let changed = before
                 .chunks_exact(4)
                 .zip(after.chunks_exact(4))
                 .filter(|(a, b)| a != b)
                 .count();
             assert_eq!(changed, 0, "{path} pixels changed after resizing back");
+            if path.ends_with("/101.dff") {
+                let clip_asset = game
+                    .assets
+                    .iter()
+                    .find(|asset| {
+                        let lower = asset.path.to_ascii_lowercase();
+                        lower.starts_with("/gamedata/palactor/101/") && lower.ends_with(".anm")
+                    })
+                    .context("PAL4 actor 101 has no animation fixture")?;
+                let clip = Rc::new(ModelClip::load(&vfs, &clip_asset.path)?);
+                let first = ModelPose {
+                    clip: clip.clone(),
+                    time: 0.,
+                };
+                let later = ModelPose {
+                    time: clip.duration * 0.47,
+                    clip,
+                };
+                let first = draw(&model, &mut slot, 320, 320, Some(&first))?;
+                let later_pixels = draw(&model, &mut slot, 320, 320, Some(&later))?;
+                assert!(
+                    first != later_pixels,
+                    "{} did not animate the model",
+                    clip_asset.path
+                );
+                draw(&model, &mut slot, 384, 256, Some(&later))?;
+                assert!(
+                    later_pixels == draw(&model, &mut slot, 320, 320, Some(&later))?,
+                    "resizing changed the sampled pose"
+                );
+                assert!(
+                    before == draw(&model, &mut slot, 320, 320, None)?,
+                    "clearing the animation did not restore bind pose"
+                );
+            }
         }
         Ok(())
     }

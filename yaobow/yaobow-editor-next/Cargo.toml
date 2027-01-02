@@ -28,7 +28,7 @@ packfs = { path = "../packfs", features = ["cpk"] }
 radiance = { path = "../../radiance/radiance" }
 send_wrapper = "0.6"
 serde_json = "1"
-shared = { path = "../shared", features = ["pal4", "gltf-export"] }
+shared = { path = "../shared", features = ["pal4", "gltf-export", "video-bink"] }
 tempfile = "3"
 texture-image = { package = "image", version = "0.25.10", default-features = false, features = ["bmp", "dds", "jpeg", "png", "tga"] }
 wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "vulkan-portability", "wgsl"] }

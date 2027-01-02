@@ -10,14 +10,14 @@ use infinitier_bik_decoder::{
     AudioDecoder, AudioTrack, BikHeader, VideoDecoder, VideoFrame, parse_header,
 };
 use log::{error, warn};
-use radiance::audio::{AudioCustomDecoderSource, AudioEngine, Decoder, Samples};
+use radiance::audio::{AudioCustomDecoderSource, AudioEngine, AudioSourceState, Decoder, Samples};
 use radiance::rendering::{ComponentFactory, Texture};
 use radiance::utils::SeekRead;
 use radiance::video::{VideoStream, VideoStreamState};
 
 pub struct VideoStreamBink {
     reader: Option<Box<dyn SeekRead>>,
-    factory: Rc<dyn ComponentFactory>,
+    factory: Option<Rc<dyn ComponentFactory>>,
     audio_engine: Rc<dyn AudioEngine>,
     playback: Option<BinkPlayback>,
     state: VideoStreamState,
@@ -105,7 +105,11 @@ impl VideoStreamBink {
         factory: Rc<dyn ComponentFactory>,
         audio_engine: Rc<dyn AudioEngine>,
     ) -> Box<dyn VideoStream> {
-        Box::new(Self {
+        Box::new(Self::new(Some(factory), audio_engine))
+    }
+
+    fn new(factory: Option<Rc<dyn ComponentFactory>>, audio_engine: Rc<dyn AudioEngine>) -> Self {
+        Self {
             reader: None,
             factory,
             audio_engine,
@@ -114,42 +118,87 @@ impl VideoStreamBink {
             looping: false,
             clock: PlaybackClock::new(0),
             current_texture: None,
-        })
+        }
     }
 
-    fn start(&mut self) -> Option<(u32, u32)> {
-        let reader = self.reader.take()?;
-        let mut playback = match BinkPlayback::new(reader) {
-            Ok(playback) => playback,
-            Err(error) => {
-                error!("failed to open Bink video: {error}");
-                self.state = VideoStreamState::Stopped;
-                return None;
-            }
-        };
-        playback.set_audio_source(self.audio_engine.create_custom_decoder_source());
-        if let Err(error) = playback.decode_next() {
-            error!("failed to decode first Bink frame: {error}");
-            self.state = VideoStreamState::Stopped;
-            return None;
+    pub fn open_rgba(
+        reader: Box<dyn SeekRead>,
+        audio_engine: Rc<dyn AudioEngine>,
+    ) -> anyhow::Result<Self> {
+        let mut stream = Self::new(None, audio_engine);
+        stream.initialize(reader, false)?;
+        Ok(stream)
+    }
+
+    fn initialize(
+        &mut self,
+        reader: Box<dyn SeekRead>,
+        playing: bool,
+    ) -> anyhow::Result<(u32, u32)> {
+        let mut playback = BinkPlayback::new(reader)?;
+        let mut source = self.audio_engine.create_custom_decoder_source();
+        if self.factory.is_none() {
+            source.set_relative(true);
         }
-        let frame = playback.current_frame.as_ref()?;
+        playback.set_audio_source(source);
+        playback.decode_next()?;
+        let frame = playback
+            .current_frame
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("The Bink video contains no frames."))?;
         let size = (frame.width, frame.height);
         self.clock = PlaybackClock::new(playback.duration_us());
         self.clock.seek(0);
-        if let Some(source) = playback.audio_source.as_mut() {
+        if playing && let Some(source) = playback.audio_source.as_mut() {
             source.play(self.looping);
         }
+        self.state = if playing {
+            VideoStreamState::Playing
+        } else {
+            VideoStreamState::Paused
+        };
+        if !playing {
+            self.clock.pause();
+        }
         self.playback = Some(playback);
-        Some(size)
+        Ok(size)
     }
 
-    fn update_frame(&mut self) {
+    pub fn rgba_frame(&mut self) -> anyhow::Result<(usize, u32, u32, &[u8])> {
+        self.update_frame()?;
+        self.audio_engine.update(0.);
+        let playback = self
+            .playback
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("No active video."))?;
+        let frame = playback
+            .current_frame
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("No decoded video frame."))?;
+        Ok((playback.frame_idx, frame.width, frame.height, &frame.pixels))
+    }
+
+    pub fn restart_rgba(&mut self) -> anyhow::Result<()> {
+        self.stop();
+        let playback = self
+            .playback
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("No active video."))?;
+        playback.seek_frame(0)?;
+        if let Some(source) = playback.audio_source.as_mut() {
+            source.play(false);
+        }
+        self.clock = PlaybackClock::new(playback.duration_us());
+        self.state = VideoStreamState::Playing;
+        Ok(())
+    }
+
+    fn update_frame(&mut self) -> anyhow::Result<()> {
         if self.state != VideoStreamState::Playing {
-            return;
+            return Ok(());
         }
         let Some(playback) = self.playback.as_mut() else {
-            return;
+            return Ok(());
         };
         let frame_duration_us = playback.frame_duration_us();
         let position_us = self.clock.position_us();
@@ -161,7 +210,7 @@ impl VideoStreamBink {
             if let Some(source) = playback.audio_source.as_mut() {
                 source.stop();
             }
-            return;
+            return Ok(());
         }
         let target_frame = if self.looping {
             target_frame % frame_count
@@ -170,9 +219,8 @@ impl VideoStreamBink {
         };
         if self.looping && target_frame < playback.frame_idx.saturating_sub(1) {
             if let Err(error) = playback.seek_frame(0) {
-                error!("failed to loop Bink video: {error}");
-                self.state = VideoStreamState::Stopped;
-                return;
+                self.stop();
+                return Err(error.into());
             }
             self.clock.seek(0);
         }
@@ -180,14 +228,11 @@ impl VideoStreamBink {
         let playback = self.playback.as_mut().unwrap();
         while playback.frame_idx <= target_frame {
             if let Err(error) = playback.decode_next() {
-                error!("failed to decode Bink frame {target_frame}: {error}");
-                self.state = VideoStreamState::Stopped;
-                if let Some(source) = playback.audio_source.as_mut() {
-                    source.stop();
-                }
-                return;
+                self.stop();
+                return Err(error.into());
             }
         }
+        Ok(())
     }
 }
 
@@ -198,8 +243,17 @@ impl VideoStream for VideoStreamBink {
 
     fn play(&mut self, looping: bool) -> (u32, u32) {
         self.looping = looping;
-        self.state = VideoStreamState::Playing;
-        self.start().unwrap_or((0, 0))
+        let Some(reader) = self.reader.take() else {
+            return (0, 0);
+        };
+        match self.initialize(reader, true) {
+            Ok(size) => size,
+            Err(error) => {
+                self.stop();
+                error!("failed to start Bink video: {error:#}");
+                (0, 0)
+            }
+        }
     }
 
     fn stop(&mut self) {
@@ -230,16 +284,23 @@ impl VideoStream for VideoStreamBink {
             self.clock.resume();
             if let Some(playback) = self.playback.as_mut() {
                 if let Some(source) = playback.audio_source.as_mut() {
-                    source.resume();
+                    if self.factory.is_none() && source.state() == AudioSourceState::Stopped {
+                        source.play(self.looping);
+                    } else {
+                        source.resume();
+                    }
                 }
             }
         }
     }
 
     fn get_texture(&mut self, texture_id: Option<TextureId>) -> Option<TextureId> {
-        self.update_frame();
+        if let Err(error) = self.update_frame() {
+            error!("failed to decode Bink video: {error:#}");
+        }
+        let factory = self.factory.as_ref()?;
         let frame = self.playback.as_ref()?.current_frame.as_ref()?;
-        let (texture, id) = self.factory.create_imgui_texture(
+        let (texture, id) = factory.create_imgui_texture(
             &frame.pixels,
             frame.width,
             frame.width,
