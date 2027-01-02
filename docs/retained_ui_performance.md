@@ -42,7 +42,9 @@ pages (1 MiB of texel data, excluding driver overhead and staging).
 
 Positioned text uses font-outline metrics without baking glyphs for layout.
 This includes captions in PAL5/PAL5Q retained canvases, including the
-foreground PAL5Q gameplay difficulty picker.
+foreground PAL5Q gameplay difficulty picker, and text in PAL5/PAL5Q's
+system menu and choice prompts. Those menus still use native ImGui controls
+for layout and input; their cached labels paint on the owning window's draw list.
 This is not a memory-saving mode yet: unsupported runs and cache misses that
 cannot be admitted still fall back to the legacy atlas, and direct ImGui
 widgets still need it. Cold glyph uploads are synchronous; measure first-use

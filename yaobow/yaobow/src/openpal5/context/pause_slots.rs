@@ -1,4 +1,5 @@
 use imgui::{MouseButton, StyleColor};
+use radiance::imgui::CachedWidgets;
 use radiance::ui::{
     ControlKind, UiEvent, UiInspectionCollector, UiInspectionFrame, UiInspectionSpace, UiInspector,
     UiLayerId, UiNode, UiPaintContext, UiPainter, UiPointer, UiRect, UiScreenId, UiSurface, UiTree,
@@ -50,7 +51,7 @@ mod tests {
                 .size([320., 240.], imgui::Condition::Always)
                 .movable(false)
                 .build(|| {
-                    let result = slots.render(ui, &surface, &Default::default(), blocked);
+                    let result = slots.render(ui, &surface, None, &Default::default(), blocked);
                     let save = &result.1.as_ref().unwrap().layers[0].trees[0].nodes[1];
                     mouse = [save.bounds.x + 4., save.bounds.y + 4.];
                     result
@@ -296,6 +297,7 @@ impl PauseSlots {
         &mut self,
         ui: &imgui::Ui,
         surface: &dyn UiSurface,
+        widgets: Option<&CachedWidgets<'_>>,
         summaries: &[Option<String>; 5],
         blocked: bool,
     ) -> (Option<SlotCommand>, Option<UiInspectionFrame>, bool) {
@@ -307,13 +309,20 @@ impl PauseSlots {
         let style = ui.clone_style();
         let [pad_x, pad_y] = style.frame_padding;
         let gap = style.item_spacing[0];
-        let save_width = ui.calc_text_size(SAVE_LABEL)[0] + pad_x * 2.;
-        let load_width = ui.calc_text_size(LOAD_LABEL)[0] + pad_x * 2.;
+        let text_width = |text: &str| {
+            widgets.map_or_else(
+                || ui.calc_text_size(text),
+                |widgets| widgets.text_size(text),
+            )[0]
+        };
+        let save_width = text_width(SAVE_LABEL) + pad_x * 2.;
+        let load_width = text_width(LOAD_LABEL) + pad_x * 2.;
         let line_height = ui.frame_height();
         let pitch = ui.frame_height_with_spacing();
+        let label_widths = labels.each_ref().map(|label| text_width(label));
         let rects = std::array::from_fn(|index| {
             let (row, part) = (index / 3, index % 3);
-            let width = ui.calc_text_size(&labels[row])[0];
+            let width = label_widths[row];
             let y = row as f32 * pitch;
             match part {
                 0 => UiRect::new(0., y, width, line_height),
@@ -356,7 +365,6 @@ impl PauseSlots {
             )
         });
         let (prepared, command) = self.prepare(surface, origin, &rects, occupied, pointer);
-        let draw = ui.get_window_draw_list();
         let color = |kind| {
             let mut rgba = ui.style_color(kind);
             rgba[3] *= style.alpha;
@@ -376,6 +384,7 @@ impl PauseSlots {
                 _ => LOAD_LABEL,
             };
             if part != 0 {
+                let draw = ui.get_window_draw_list();
                 let kind = match (ctx.hovered, ctx.pressed) {
                     (true, true) => StyleColor::ButtonActive,
                     (true, false) => StyleColor::ButtonHovered,
@@ -392,14 +401,15 @@ impl PauseSlots {
                         .build();
                 }
             }
-            draw.add_text(
-                [x + if part == 0 { 0. } else { pad_x }, y + pad_y],
-                color(StyleColor::Text),
-                label,
-            );
+            let pos = [x + if part == 0 { 0. } else { pad_x }, y + pad_y];
+            if let Some(widgets) = widgets {
+                widgets.text_at(pos, ui.style_color(StyleColor::Text), label);
+            } else {
+                ui.get_window_draw_list()
+                    .add_text(pos, color(StyleColor::Text), label);
+            }
         };
         prepared.present(surface, &painter, inspection.as_mut());
-        drop(draw);
         ui.dummy([width, height]);
         (command, inspection.map(UiInspectionCollector::finish), over)
     }

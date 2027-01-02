@@ -4,10 +4,12 @@ use common::store_ext::StoreExt2;
 use fileformats::pal5::uvlist::UvListFile;
 use mini_fs::MiniFs;
 use radiance::comdef::ISceneExt;
+use radiance::imgui::CachedWidgets;
 use radiance::input::Key;
 use radiance::math::Rect;
 use radiance::rendering::{ComponentFactory, Sprite};
 use radiance::scene::Viewport;
+use radiance_scripting::services::ui_host::UiManagerImmediateExt;
 
 use super::pause_slots::SlotCommand;
 use super::{ActiveBattle, ActiveChoice, Dialog, Pal5SaveData, Pal5ScriptContext};
@@ -491,16 +493,24 @@ impl Pal5ScriptContext {
         }
     }
 
-    fn draw_title_selection(&self, ui: &imgui::Ui, blocked: bool) -> Option<(i32, Option<i32>)> {
+    fn draw_title_selection(
+        &self,
+        ui: &imgui::Ui,
+        widgets: &CachedWidgets<'_>,
+        blocked: bool,
+    ) -> Option<(i32, Option<i32>)> {
         let _disabled = ui.begin_disabled(blocked);
         if self.game != shared::GameType::PAL5Q || self.party.is_empty() {
             return None;
         }
         let definitions = self.asset_loader.titles();
         ui.separator();
-        ui.text("称号");
+        widgets.text("称号");
         if definitions.is_empty() {
-            ui.text_disabled("称号资料不可用");
+            widgets.text_colored(
+                ui.style_color(imgui::StyleColor::TextDisabled),
+                "称号资料不可用",
+            );
         }
         for &role in &self.party {
             let current = self.equipped_titles.get(role);
@@ -511,27 +521,28 @@ impl Pal5ScriptContext {
                     .unwrap_or_else(|| format!("称号 #{id}")),
                 None => "未装备".into(),
             };
-            ui.text(self.party_member_display_name(role));
+            widgets.text(self.party_member_display_name(role));
             ui.same_line();
             ui.set_next_item_width(180.0);
-            if let Some(_combo) = ui.begin_combo(format!("##title_role_{role}"), preview) {
-                if ui
-                    .selectable_config("未装备")
-                    .selected(current.is_none())
-                    .build()
-                {
-                    return Some((role, None));
+            let selected = widgets.combo(&format!("title_role_{role}"), &preview, || {
+                if widgets.selectable("unequipped", "未装备", current.is_none()) {
+                    return Some(None);
                 }
                 for (&id, title) in definitions {
                     if self.title_progress.can_equip(role, id, title)
-                        && ui
-                            .selectable_config(format!("{}##title_{id}", title.name))
-                            .selected(current == Some(id))
-                            .build()
+                        && widgets.selectable(
+                            &format!("title_{id}"),
+                            &title.name,
+                            current == Some(id),
+                        )
                     {
-                        return Some((role, Some(id)));
+                        return Some(Some(id));
                     }
                 }
+                None
+            });
+            if let Some(Some(title)) = selected {
+                return Some((role, title));
             }
         }
         None
@@ -561,6 +572,8 @@ impl Pal5ScriptContext {
         let blocked = self
             .pause_slots
             .route_inspector(ui.is_mouse_down(imgui::MouseButton::Left));
+        let context = self.ui.imgui_context();
+        let widgets = CachedWidgets::new(&context, ui);
         let [w, h] = ui.io().display_size;
         let result = ui
             .window("pal5_pause_menu")
@@ -574,24 +587,32 @@ impl Pal5ScriptContext {
             .bg_alpha(0.92)
             .build(|| {
                 let _font = radiance::imgui::native_game_font().map(|(font, _)| ui.push_font(font));
-                ui.text("仙剑奇侠传五 — 系统菜单");
+                widgets.text("仙剑奇侠传五 — 系统菜单");
                 ui.separator();
-                ui.text(format!("场景: {map_name}   主线进度: {progress}"));
-                ui.text(format!("队伍: {party_label}   金钱: {money} 文"));
+                widgets.text(format!("场景: {map_name}   主线进度: {progress}"));
+                widgets.text(format!("队伍: {party_label}   金钱: {money} 文"));
                 ui.separator();
-                let surface =
-                    crate::openpal5::ui::UiCanvas::without_host(&self.ui, &|_, _| {}, &|_| {});
-                let slots =
-                    self.pause_slots
-                        .render(ui, &surface, &self.pause_slot_summaries, blocked);
-                let title_selection = self.draw_title_selection(ui, blocked);
+                let slots = self.ui.with_ui_host(|host| {
+                    self.pause_slots.render(
+                        ui,
+                        host,
+                        Some(&widgets),
+                        &self.pause_slot_summaries,
+                        blocked,
+                    )
+                });
+                let slots = slots.unwrap_or_else(|| {
+                    log::error!("PAL5: pause save slots have no UI texture resolver");
+                    (None, None, false)
+                });
+                let title_selection = self.draw_title_selection(ui, &widgets, blocked);
                 if let Some(msg) = &self.pause_status_msg {
                     ui.separator();
-                    ui.text_colored([0.5, 1.0, 0.5, 1.0], msg);
+                    widgets.text_colored([0.5, 1.0, 0.5, 1.0], msg);
                 }
                 ui.separator();
                 let _disabled = ui.begin_disabled(blocked);
-                let close_menu = ui.button("继续游戏 (Esc)");
+                let close_menu = widgets.button("resume", "继续游戏 (Esc)");
                 (title_selection, slots, close_menu)
             });
         let Some((title_selection, (slot_command, inspection, over_slots), close_menu)) = result
@@ -655,6 +676,8 @@ impl Pal5ScriptContext {
         }
 
         let ui = self.ui.ui();
+        let context = self.ui.imgui_context();
+        let widgets = CachedWidgets::new(&context, ui);
         let [w, h] = ui.io().display_size;
         ui.window("pal5_choice_dialog")
             .position([w * 0.5, h * 0.5], imgui::Condition::Always)
@@ -668,7 +691,7 @@ impl Pal5ScriptContext {
             .build(|| {
                 let _font = radiance::imgui::native_game_font().map(|(font, _)| ui.push_font(font));
                 if !choice.prompt.is_empty() {
-                    ui.text(&choice.prompt);
+                    widgets.text(&choice.prompt);
                     ui.separator();
                 }
                 for (i, label) in choice.options.iter().enumerate() {
@@ -677,7 +700,8 @@ impl Pal5ScriptContext {
                     } else {
                         format!("  {label}")
                     };
-                    if ui.button(&btn_text) {
+                    let _id = ui.push_id_usize(i);
+                    if widgets.button("option", &btn_text) {
                         picked = Some(i + 1);
                     }
                 }

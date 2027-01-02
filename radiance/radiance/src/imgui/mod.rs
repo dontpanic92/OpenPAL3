@@ -18,6 +18,10 @@ pub use self::theme::{DEFAULT_THEME, available_themes, menu_item_padding, regist
 
 use self::theme::{apply_theme as apply_named_theme, resolve_theme_name, scale_menu_item_padding};
 
+mod cached_widgets;
+
+pub use cached_widgets::CachedWidgets;
+
 use crate::application::Platform;
 use imgui::*;
 use platform::ImguiPlatform;
@@ -28,12 +32,13 @@ use std::{
 
 pub struct FontIndex;
 
-/// Layer for absolute UI primitives; window widgets keep their own draw list.
+/// ImGui draw list used for positioned primitives.
 #[derive(Clone, Copy, Debug, Default)]
 pub enum PositionedDrawLayer {
     #[default]
     Background,
     Foreground,
+    Window,
 }
 
 impl PositionedDrawLayer {
@@ -41,16 +46,19 @@ impl PositionedDrawLayer {
         match self {
             Self::Background => ui.get_background_draw_list(),
             Self::Foreground => ui.get_foreground_draw_list(),
+            Self::Window => ui.get_window_draw_list(),
         }
     }
 
     /// # Safety
-    /// The current ImGui context must have an open frame.
+    /// The current ImGui context must have an open frame and, for `Window`,
+    /// an active window.
     pub unsafe fn raw_draw_list(self) -> *mut sys::ImDrawList {
         unsafe {
             match self {
                 Self::Background => sys::igGetBackgroundDrawList_Nil(),
                 Self::Foreground => sys::igGetForegroundDrawList_Nil(),
+                Self::Window => sys::igGetWindowDrawList(),
             }
         }
     }

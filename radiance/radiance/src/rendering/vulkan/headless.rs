@@ -1226,6 +1226,8 @@ mod tests {
     fn glyph_atlas_positioned_text_works_without_a_baked_cjk_font() {
         use std::cell::RefCell;
 
+        use imgui::{Condition, DrawCmd, MouseButton};
+
         let renderer = HeadlessSceneRenderer::try_new(64, 64).expect("Vulkan device required");
         let context = crate::imgui::ImguiContext::new_headless();
         {
@@ -1296,15 +1298,85 @@ mod tests {
                 });
             assert!(!context.draw_cached_text(ui, layer, [0., 0.], 18., 0., [1.; 4], "\u{10ffff}"));
         });
-        let mut imgui = context.context_mut();
-        let draw = imgui.render();
-        let mut lists = draw.draw_lists();
-        let vertices = lists.next().unwrap().vtx_buffer();
-        assert!(lists.next().is_none());
-        assert_eq!(vertices.len(), 12);
-        let first = vertices[4].pos;
-        let second = vertices[8].pos;
-        assert!(second[1] - first[1] > 12., "{first:?} -> {second:?}");
+        let glyph_texture = {
+            let mut imgui = context.context_mut();
+            let draw = imgui.render();
+            let mut lists = draw.draw_lists();
+            let list = lists.next().unwrap();
+            let vertices = list.vtx_buffer();
+            assert!(lists.next().is_none());
+            assert_eq!(vertices.len(), 12);
+            let first = vertices[4].pos;
+            let second = vertices[8].pos;
+            assert!(second[1] - first[1] > 12., "{first:?} -> {second:?}");
+            match list.commands().nth(1).unwrap() {
+                DrawCmd::Elements { cmd_params, .. } => cmd_params.texture_id,
+                _ => panic!("expected cached glyph draw command"),
+            }
+        };
+
+        context.context_mut().io_mut().display_size = [320., 240.];
+        let glyph_count = |list: &imgui::DrawList| -> usize {
+            list.commands()
+                .filter_map(|command| match command {
+                    DrawCmd::Elements { count, cmd_params }
+                        if cmd_params.texture_id == glyph_texture =>
+                    {
+                        Some(count / 6)
+                    }
+                    _ => None,
+                })
+                .sum()
+        };
+        let show = |mouse, click, second_label| {
+            {
+                let mut ctx = context.context_mut();
+                let io = ctx.io_mut();
+                io.add_mouse_pos_event(mouse);
+                if let Some(down) = click {
+                    io.add_mouse_button_event(MouseButton::Left, down);
+                }
+            }
+            let (mut button, mut combo) = ([0.; 2], [0.; 2]);
+            let (mut pressed, mut opened) = (false, false);
+            let _frame = context.draw_ui(1. / 60., |ui| {
+                ui.window("cached_widgets")
+                    .position([10., 10.], Condition::Always)
+                    .size([200., 160.], Condition::Always)
+                    .title_bar(false)
+                    .build(|| {
+                        let widgets = crate::imgui::CachedWidgets::new(&context, ui);
+                        widgets.text("永");
+                        widgets.button("first", "国");
+                        pressed = widgets.button("second", second_label);
+                        let [x, y] = ui.item_rect_min();
+                        button = [x + 6., y + 6.];
+                        ui.set_next_item_width(120.);
+                        opened = widgets
+                            .combo("pick", "永国", || {
+                                widgets.selectable("row", "国", true);
+                            })
+                            .is_some();
+                        let [x, y] = ui.item_rect_min();
+                        combo = [x + 6., y + 6.];
+                    });
+            });
+            let mut ctx = context.context_mut();
+            let counts: Vec<_> = ctx.render().draw_lists().map(glyph_count).collect();
+            assert_eq!(
+                counts[0], 5,
+                "cached labels must paint on the parent window"
+            );
+            (button, combo, pressed, opened, counts)
+        };
+        let (button, combo, ..) = show([0., 0.], None, "国");
+        assert!(!show(button, Some(true), "国").2);
+        assert!(show(button, Some(false), "永").2);
+        show(combo, Some(true), "永");
+        show(combo, Some(false), "永");
+        let (_, _, _, opened, counts) = show(combo, None, "永");
+        assert!(opened);
+        assert_eq!(counts, [5, 1], "popup labels must stay on the popup list");
     }
 
     #[test]
