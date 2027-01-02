@@ -627,11 +627,13 @@ impl Swd5Scene {
                     .as_ref()
                     .and_then(|a| find_bone_by_id(a, SWDHC_HEAD_BONE_ID));
 
-                let hair_armature = asset_loader.load_role_hair_dff(role_id).and_then(|hair| {
-                    let hair_arm = find_armature(&hair);
-                    entity.attach(hair);
-                    hair_arm
-                });
+                let hair_armature = asset_loader
+                    .load_role_hair_dff(role_id, armature.as_ref())
+                    .and_then(|hair| {
+                        let hair_arm = find_armature(&hair);
+                        entity.attach(hair);
+                        hair_arm
+                    });
 
                 let (face_entity, face_armature) = match asset_loader.load_role_face_dff(role_id) {
                     Some(face) => {
@@ -1252,6 +1254,37 @@ mod tests {
     fn stock_swd_head_turns_leave_the_body_facing_and_restore_the_sample() {
         use radiance::{rendering::HeadlessSceneRenderer, scene::CoreScene};
 
+        fn collect_draw_positions(entity: &ComRc<IEntity>, positions: &mut Vec<[f32; 3]>) {
+            if let Some(rendering) = entity.get_rendering_component() {
+                for object in rendering.vulkan_render_objects() {
+                    let vertices = object.vertices();
+                    positions.extend((0..vertices.count()).map(|i| {
+                        let p = vertices.position(i).unwrap();
+                        [p.x, p.y, p.z]
+                    }));
+                }
+            }
+            for child in entity.children() {
+                collect_draw_positions(&child, positions);
+            }
+        }
+
+        fn head_skin_positions(field: &Swd5Scene, game: GameType) -> Vec<[f32; 3]> {
+            let body = &field.roles[&1].entity;
+            let model = if game == GameType::SWD5 {
+                body.clone()
+            } else {
+                body.children()
+                    .into_iter()
+                    .find(|entity| entity.name() == "role_1_hair")
+                    .expect("stock lead has a separate head/hair mesh")
+            };
+            let mut positions = vec![];
+            collect_draw_positions(&model, &mut positions);
+            assert!(!positions.is_empty(), "{game:?}: no head skin draw");
+            positions
+        }
+
         let renderer = HeadlessSceneRenderer::try_new(320, 240).unwrap();
         for (game, root_var) in [
             (GameType::SWD5, "SWD5_ASSET_ROOT"),
@@ -1276,6 +1309,11 @@ mod tests {
             };
             let mut field = make_scene();
             let mut reference = make_scene();
+            assert_eq!(
+                head_skin_positions(&field, game),
+                head_skin_positions(&reference, game),
+                "{game:?}: initial head skin"
+            );
             let role = &field.roles[&1];
             let head = role.head_bone.clone().unwrap();
             let body = role.entity.clone();
@@ -1301,6 +1339,11 @@ mod tests {
             assert_eq!(field.get_role_dir(1), 0.);
             assert_eq!(*body.transform().borrow().matrix().floats(), body_pose);
             assert_ne!(head_matrix(&head), head_matrix(&reference_head), "{game:?}");
+            assert_ne!(
+                head_skin_positions(&field, game),
+                head_skin_positions(&reference, game),
+                "{game:?}: watch turn did not reach the head skin draw"
+            );
             assert_eq!(
                 head_matrix(&head),
                 *socket.world_transform().matrix().floats()
@@ -1325,6 +1368,11 @@ mod tests {
                 }
             }
             assert_eq!(head_matrix(&head), head_matrix(&reference_head), "{game:?}");
+            assert_eq!(
+                head_skin_positions(&field, game),
+                head_skin_positions(&reference, game),
+                "{game:?}: head skin did not return to the unmodified animation"
+            );
         }
     }
 

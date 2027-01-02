@@ -27,7 +27,7 @@ use fileformats::{
 };
 use mini_fs::{EntryKind, MiniFs, StoreExt};
 use radiance::{
-    comdef::{IEntity, IEntityExt, IScene},
+    comdef::{IArmatureComponent, IEntity, IEntityExt, IScene},
     components::mesh::skinned_mesh::AnimKeyFrame,
     math::{Mat44, Quaternion, Transform, Vec3},
     rendering::{ComponentFactory, ResolvedTexture, Sprite, TextureDef, TextureStore},
@@ -42,7 +42,7 @@ use crate::{
         anm::load_anm,
         dff::{
             DffLoaderConfig, DffMaterialDraw, create_entity_from_dff_chunks,
-            create_entity_with_material_draw, frame_transform,
+            create_entity_with_material_draw, create_entity_with_shared_skin_pose, frame_transform,
         },
         uv_anim::attach_swd_uv_anim,
     },
@@ -452,12 +452,34 @@ impl AssetLoader {
         })
     }
 
-    pub fn load_role_hair_dff(&self, role_id: i32) -> Option<ComRc<IEntity>> {
+    pub(super) fn load_role_hair_dff(
+        &self,
+        role_id: i32,
+        body_armature: Option<&ComRc<IArmatureComponent>>,
+    ) -> Option<ComRc<IEntity>> {
         if role_id <= 0 {
             return None;
         }
         let entry = self.hair_index.get((role_id - 1) as usize)?.as_ref()?;
-        match self.load_atp_dff(entry, format!("role_{role_id}_hair")) {
+        let name = format!("role_{role_id}_hair");
+        let load = || -> anyhow::Result<_> {
+            let path = self.atp_dff_path(entry, &name)?;
+            let Some(body_armature) = body_armature else {
+                return self.load_swd_dff(&path, name);
+            };
+            let entity = create_entity_with_shared_skin_pose(
+                &self.component_factory,
+                &self.vfs,
+                Path::new(&path),
+                name,
+                &DffLoaderConfig::new(&self.texture_resolver),
+                &self.read_swd_dff(&path)?,
+                body_armature,
+            );
+            self.attach_sibling_uva(&entity, Path::new(&path));
+            Ok(entity)
+        };
+        match load() {
             Ok(e) => Some(e),
             Err(err) => {
                 log::debug!("No hair DFF for role {role_id}: {err}");

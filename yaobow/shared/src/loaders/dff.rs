@@ -359,6 +359,29 @@ pub(crate) fn create_entity_with_material_draw(
     (entity, draw.into_inner())
 }
 
+#[cfg(feature = "swd5-runtime")]
+pub(crate) fn create_entity_with_shared_skin_pose(
+    component_factory: &Rc<dyn ComponentFactory>,
+    vfs: &MiniFs,
+    path: &Path,
+    name: String,
+    config: &DffLoaderConfig,
+    chunks: &[Clump],
+    pose_source: &ComRc<IArmatureComponent>,
+) -> ComRc<IEntity> {
+    create_dff_entity(
+        component_factory,
+        vfs,
+        path,
+        name,
+        true,
+        config,
+        chunks,
+        DffHooks::SharedSkinPose(pose_source),
+        &[],
+    )
+}
+
 #[cfg(feature = "pal4")]
 fn pal4_face_atomic(chunks: &[Clump]) -> Option<(usize, String)> {
     pal4_marked_atomic(chunks, "FACE")
@@ -612,9 +635,11 @@ pub(crate) fn create_pal4_weapon_from_dff_chunks(
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DffHooks {
+#[derive(Clone, Copy)]
+enum DffHooks<'a> {
     None,
+    #[cfg_attr(not(feature = "swd5-runtime"), allow(dead_code))]
+    SharedSkinPose(&'a ComRc<IArmatureComponent>),
     #[cfg(feature = "pal4")]
     Pal4,
     #[cfg(feature = "pal4")]
@@ -631,7 +656,7 @@ enum DffHooks {
     Pal4Effect,
 }
 
-impl DffHooks {
+impl DffHooks<'_> {
     fn uses_pal4_dds_reader(self) -> bool {
         match self {
             #[cfg(all(feature = "pal4", vulkan))]
@@ -686,7 +711,7 @@ fn create_dff_entity(
     visible: bool,
     config: &DffLoaderConfig,
     chunks: &[Clump],
-    hooks: DffHooks,
+    hooks: DffHooks<'_>,
     captures: &[AtomicMaterialCapture<'_>],
 ) -> ComRc<IEntity> {
     let entity = CoreEntity::create(name, visible);
@@ -718,6 +743,21 @@ struct HAnimBone {
     // `SkinPlugin.matrix` that holds its inverse-bind matrix, and also the
     // value RW writes into per-vertex `SkinPlugin.bone_indices`.
     slot_to_hanim_index: Vec<u32>,
+}
+
+fn skin_slots_match(local_bones: &[ComRc<IEntity>], pose_bones: &[ComRc<IEntity>]) -> bool {
+    fn bone_id(bone: &ComRc<IEntity>) -> Option<u32> {
+        bone.get_component(IHAnimBoneComponent::uuid())?
+            .query_interface::<IHAnimBoneComponent>()
+            .map(|bone| bone.bone_id())
+    }
+
+    !local_bones.is_empty()
+        && local_bones.len() == pose_bones.len()
+        && local_bones
+            .iter()
+            .zip(pose_bones)
+            .all(|(local, source)| bone_id(local).is_some_and(|id| bone_id(source) == Some(id)))
 }
 
 /// How a frame should be wired into the clump's entity hierarchy.
@@ -946,7 +986,7 @@ fn load_clump(
     path: &Path,
     config: &DffLoaderConfig,
     clump_index: usize,
-    hooks: DffHooks,
+    hooks: DffHooks<'_>,
     single_clump: bool,
     captures: &[AtomicMaterialCapture<'_>],
 ) {
@@ -973,7 +1013,7 @@ fn load_clump(
         None
     };
     #[cfg(feature = "pal4")]
-    let field_clump = if hooks == DffHooks::Pal4Object && single_clump {
+    let field_clump = if matches!(hooks, DffHooks::Pal4Object) && single_clump {
         let mut occupied = vec![false; chunk.frames.len()];
         let rigid_unique_frames = chunk.atomics.iter().all(|atomic| {
             let frame = atomic.frame as usize;
@@ -1023,7 +1063,7 @@ fn load_clump(
             }
             let mut m = frame_transform(f);
             #[cfg(feature = "pal4")]
-            if hooks == DffHooks::Pal4Effect && i == 0 {
+            if matches!(hooks, DffHooks::Pal4Effect) && i == 0 {
                 // The EFT model setters replace the streamed Clump root.
                 // The containing entity supplies the live effect transform.
                 m = Mat44::new_identity();
@@ -1209,6 +1249,18 @@ fn load_clump(
             }
         }
         (None, _) => None,
+    };
+    let skin_armature = match (hooks, &hanim_bone) {
+        (DffHooks::SharedSkinPose(source), Some(skeleton)) if has_skinned_geometry => {
+            // Only swap the pose source: the part retains its own inverse binds and skin indices.
+            if skin_slots_match(&skeleton.bones, &source.bones()) {
+                Some(source.clone())
+            } else {
+                log::warn!("DFF {path:?} has incompatible skin slots; using its own armature");
+                armature.clone()
+            }
+        }
+        _ => armature.clone(),
     };
     let pal5_skin_lighting = config.pal5_material_rules
         && has_skinned_geometry
@@ -1519,7 +1571,7 @@ fn load_clump(
             hooks.uses_eft_bin_mesh(),
             ordinal,
             hanim_bone.as_ref(),
-            armature.clone(),
+            skin_armature.clone(),
             pal5_skin_lighting,
             pal5_skin_source
                 .as_ref()

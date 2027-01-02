@@ -9311,9 +9311,14 @@ also have forward modes 3 and 4, five units above or below the head.
 The local turn follows the retail easing and limits: each model update
 moves one sixth of the remaining angle and snaps within one degree.
 `Set_Role_Watch_Back` eases the offset to zero without restarting the
-animation. The separate face mesh uses the same published pose as the
-body skin (native model updates: SWD5 `0x4c590e`, SWDHC `0x52b232`, SWDCF
-`0x52b21f`).
+animation (native model updates: SWD5 `0x4c590e`, SWDHC `0x52b232`, SWDCF
+`0x52b21f`). Retail binds compatible skinned parts to the primary
+hierarchy (SWD5 `0x4c52b7`, SWDHC `0x52abd7`, SWDCF `0x52ac07`). The
+stock SWDHC and SWDCF leads have a separate head/hair skin with the same
+HAnim slots as the body and weights on `5400`. Yaobow binds such skins
+to the body's published pose but keeps each part's own inverse binds
+and weights. The separate face follows the published `5400` transform
+and retains its independent expression animation.
 
 #### SWD opening prompt text
 
