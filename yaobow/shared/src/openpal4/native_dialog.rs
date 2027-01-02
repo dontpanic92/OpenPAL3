@@ -2,9 +2,11 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use anyhow::Context;
 use common::store_ext::StoreExt2;
-use imgui::{MouseButton, Ui};
+use imgui::{MouseButton, Ui, sys};
 use radiance::{
+    imgui::{CachedWidgets, ImguiContext, PositionedDrawLayer},
     input::{InputEngine, Key},
+    radiance::UiManager,
     ui::{
         ControlKind, SpriteFrame, SpriteSequence, StateVisuals, UiEvent, UiNineSlice, UiNode,
         UiPointer, UiRect, UiSprite, UiSurface, UiTree, UiVisual, surface::draw_visual_scaled,
@@ -93,11 +95,18 @@ impl UiSurface for ForegroundSurface<'_> {
     }
 
     fn clip_rect(&self, rect: UiRect, body: &mut dyn FnMut()) {
-        self.ui.get_foreground_draw_list().with_clip_rect(
-            [rect.x, rect.y],
-            [rect.x + rect.width, rect.y + rect.height],
-            body,
-        );
+        // A cached glyph acquires the foreground draw-list guard itself.
+        unsafe {
+            let list = PositionedDrawLayer::Foreground.raw_draw_list();
+            sys::ImDrawList_PushClipRect(
+                list,
+                [rect.x, rect.y].into(),
+                [rect.x + rect.width, rect.y + rect.height].into(),
+                true,
+            );
+            body();
+            sys::ImDrawList_PopClipRect(list);
+        }
     }
 
     fn text_width(&self, size: f32, text: &str) -> f32 {
@@ -599,16 +608,90 @@ fn paginate(
     pages
 }
 
-fn draw_text(ui: &Ui, text: &str, x: f32, y: f32, size: f32, color: [f32; 4], canvas: Canvas) {
-    let [x, y] = canvas.point(x, y);
-    ForegroundSurface::new(ui, &[], 0.0).draw_text(x, y, size * canvas.scale, 0.0, color, text);
+struct ForegroundText<'a> {
+    ui: &'a Ui,
+    context: &'a ImguiContext,
+    canvas: Canvas,
 }
 
-pub(crate) fn draw_hint_notice(ui: &Ui, loader: &AssetLoader, text: &str, center: [f32; 2]) {
+impl ForegroundText<'_> {
+    fn advance(&self, ch: char, size: f32) -> f32 {
+        let mut buf = [0; 4];
+        let text = ch.encode_utf8(&mut buf);
+        let base = self.ui.current_font_size();
+        // Keep PAL4's existing page breaks for baked glyphs. Outline metrics
+        // replace ImGui's missing-glyph advance when the atlas omits a glyph.
+        if unsafe { sys::ImFont_FindGlyphNoFallback(sys::igGetFont(), ch as u32).is_null() }
+            && let Some([width, _]) =
+                self.context
+                    .measure_cached_text(self.ui.current_font().id(), base, 0., text)
+        {
+            return width.ceil() * size / base;
+        }
+        self.ui.calc_text_size(text)[0] * size / base
+    }
+
+    fn draw(&self, text: &str, [x, y]: [f32; 2], size: f32, color: [f32; 4]) {
+        let position = self.canvas.point(x, y);
+        let size = size * self.canvas.scale;
+        if !self.context.draw_cached_text(
+            self.ui,
+            PositionedDrawLayer::Foreground,
+            position,
+            size,
+            0.,
+            color,
+            text,
+        ) {
+            ForegroundSurface::new(self.ui, &[], 0.).draw_text(
+                position[0],
+                position[1],
+                size,
+                0.,
+                color,
+                text,
+            );
+        }
+    }
+
+    fn paint_page(&self, [x, y]: [f32; 2], size: f32, glyphs: &[Glyph]) {
+        for glyph in glyphs {
+            let mut buf = [0; 4];
+            self.draw(
+                glyph.ch.encode_utf8(&mut buf),
+                [x + glyph.x, y + glyph.y],
+                size,
+                glyph.color,
+            );
+        }
+    }
+
+    fn paint_choice(&self, text: &str, [x, y, width, height]: Rect) {
+        let clip = UiRect::new(x, y, width, height)
+            .scaled([self.canvas.x, self.canvas.y], self.canvas.scale);
+        ForegroundSurface::new(self.ui, &[], 0.).clip_rect(clip, &mut || {
+            self.draw(text, [x + 4., y + 5.], 13., [0., 0., 0., 1.]);
+        });
+    }
+}
+
+pub(crate) fn draw_hint_notice(
+    manager: &UiManager,
+    loader: &AssetLoader,
+    text: &str,
+    center: [f32; 2],
+) {
     let Some(art) = loader.dialog_artwork() else {
         return;
     };
+    let ui = manager.ui();
     let canvas = Canvas::new(ui.io().display_size);
+    let context = manager.imgui_context();
+    let foreground = ForegroundText {
+        ui,
+        context: &context,
+        canvas,
+    };
     let default = art
         .widgets
         .get("hintWindow/EditMessage")
@@ -625,10 +708,7 @@ pub(crate) fn draw_hint_notice(ui: &Ui, loader: &AssetLoader, text: &str, center
     let _font = native_font.map(|(font, _)| ui.push_font(font));
     let size = 13.;
     let draw_size = native_font.map_or(size, |(_, size)| size);
-    let measure = |ch: char| {
-        let mut buffer = [0; 4];
-        ui.calc_text_size(ch.encode_utf8(&mut buffer))[0] * draw_size / ui.current_font_size()
-    };
+    let measure = |ch| foreground.advance(ch, draw_size);
     let width = plain
         .lines()
         .map(|line| line.chars().map(measure).sum::<f32>())
@@ -646,18 +726,7 @@ pub(crate) fn draw_hint_notice(ui: &Ui, loader: &AssetLoader, text: &str, center
         height + 29.,
     ];
     art.draw(ui, "hintWindow/ImgFrame", rect, 0, canvas);
-    for glyph in &glyphs[0] {
-        let mut buffer = [0; 4];
-        draw_text(
-            ui,
-            glyph.ch.encode_utf8(&mut buffer),
-            rect[0] + 21. + glyph.x,
-            rect[1] + 15. + glyph.y,
-            draw_size,
-            glyph.color,
-            canvas,
-        );
-    }
+    foreground.paint_page([rect[0] + 21., rect[1] + 15.], draw_size, &glyphs[0]);
 }
 
 /// Native `WorldMapWindow` constructor (`0x00483700..0x00483ceb`) mapping
@@ -797,10 +866,12 @@ impl NativeDialogPresenter {
     pub(crate) fn update(
         &mut self,
         dialog: &DialogBox,
-        ui: &Ui,
+        manager: &UiManager,
         input: &dyn InputEngine,
         delta_sec: f32,
     ) -> Option<i32> {
+        let ui = manager.ui();
+        let context = manager.imgui_context();
         if delta_sec.is_finite() && delta_sec > 0. {
             self.animation_elapsed += delta_sec as f64;
         }
@@ -815,8 +886,10 @@ impl NativeDialogPresenter {
                     .always_auto_resize(true)
                     .collapsible(false)
                     .build(|| {
+                        let widgets = CachedWidgets::new(&context, ui);
                         for (index, label) in self.choices.iter().enumerate() {
-                            if ui.button(label) && inp.armed {
+                            let _id = ui.push_id_usize(index);
+                            if widgets.button("inn_choice", label) && inp.armed {
                                 answer = Some(index as i32 + 1);
                             }
                         }
@@ -830,6 +903,11 @@ impl NativeDialogPresenter {
             return None;
         };
         let canvas = Canvas::new(ui.io().display_size);
+        let foreground = ForegroundText {
+            ui,
+            context: &context,
+            canvas,
+        };
         let [x, y] = ui.io().mouse_pos;
         let pointer_moved = self.pointer_position.replace([x, y]) != Some([x, y]);
         let mouse = [(x - canvas.x) / canvas.scale, (y - canvas.y) / canvas.scale];
@@ -846,11 +924,7 @@ impl NativeDialogPresenter {
                         f32::INFINITY,
                         line_spacing,
                         art.common_line_spacing,
-                        |ch| {
-                            let mut buf = [0; 4];
-                            ui.calc_text_size(ch.encode_utf8(&mut buf))[0] * draw_size
-                                / ui.current_font_size()
-                        },
+                        |ch| foreground.advance(ch, draw_size),
                     )
                     .pop()
                     .unwrap();
@@ -883,22 +957,14 @@ impl NativeDialogPresenter {
                     0,
                     canvas,
                 );
-                for glyph in glyphs {
-                    let mut buf = [0; 4];
-                    draw_text(
-                        ui,
-                        glyph.ch.encode_utf8(&mut buf),
-                        origin[0] + message[0] + glyph.x,
-                        origin[1] + message[1] + glyph.y,
-                        draw_size,
-                        glyph.color,
-                        canvas,
-                    );
-                }
+                foreground.paint_page(
+                    [origin[0] + message[0], origin[1] + message[1]],
+                    draw_size,
+                    glyphs,
+                );
                 return self.update_choice_buttons(
-                    ui,
+                    &foreground,
                     input,
-                    canvas,
                     button_offset,
                     1,
                     mouse,
@@ -940,11 +1006,6 @@ impl NativeDialogPresenter {
         if text_rect[2] < size {
             text_rect[2] = size;
         }
-        let measure = |ch: char| {
-            let mut buf = [0; 4];
-            ui.calc_text_size(ch.encode_utf8(&mut buf))[0] * size
-                / unsafe { imgui::sys::igGetFontSize() }
-        };
         let rows = self.choices.len().clamp(1, 18);
         let offset = self.panel_offset(rows);
         let pages = self.pages.get_or_insert_with(|| {
@@ -954,7 +1015,7 @@ impl NativeDialogPresenter {
                 text_rect[3],
                 size,
                 spacing,
-                measure,
+                |ch| foreground.advance(ch, size),
             )
         });
         self.page = self.page.min(pages.len() - 1);
@@ -978,18 +1039,11 @@ impl NativeDialogPresenter {
         } else {
             pages[self.page].len()
         };
-        for glyph in pages[self.page].iter().take(visible) {
-            let mut buf = [0; 4];
-            draw_text(
-                ui,
-                glyph.ch.encode_utf8(&mut buf),
-                text_rect[0] + glyph.x,
-                text_rect[1] + glyph.y,
-                size,
-                glyph.color,
-                canvas,
-            );
-        }
+        foreground.paint_page(
+            [text_rect[0], text_rect[1]],
+            size,
+            &pages[self.page][..visible],
+        );
         if !last || talk {
             if inp.confirm || inp.release {
                 if !talk || self.reveal.advance(pages[self.page].len()) {
@@ -1014,7 +1068,7 @@ impl NativeDialogPresenter {
             }
             return None;
         }
-        self.update_choice_buttons(ui, input, canvas, offset, rows, mouse, pointer_moved, inp)
+        self.update_choice_buttons(&foreground, input, offset, rows, mouse, pointer_moved, inp)
     }
 
     fn poll_input(&mut self, ui: &Ui, input: &dyn InputEngine) -> DialogInput {
@@ -1061,15 +1115,15 @@ impl NativeDialogPresenter {
     #[allow(clippy::too_many_arguments)]
     fn update_choice_buttons(
         &mut self,
-        ui: &Ui,
+        foreground: &ForegroundText<'_>,
         input: &dyn InputEngine,
-        canvas: Canvas,
         offset: [f32; 2],
         rows: usize,
         mouse: [f32; 2],
         pointer_moved: bool,
         inp: DialogInput,
     ) -> Option<i32> {
+        let ForegroundText { ui, canvas, .. } = *foreground;
         let art = self.art.as_ref()?;
         let selection = self.kind.selection_layout();
         let tutorial = self.kind == DialogKind::Tutorial;
@@ -1160,20 +1214,7 @@ impl NativeDialogPresenter {
             };
             art.draw(ui, name, rect, state, canvas);
             if selection {
-                let text = dialog_markup::strip(&self.choices[index]);
-                let clip = UiRect::new(rect[0], rect[1], rect[2], rect[3])
-                    .scaled([canvas.x, canvas.y], canvas.scale);
-                surface.clip_rect(clip, &mut || {
-                    draw_text(
-                        ui,
-                        &text,
-                        rect[0] + 4.,
-                        rect[1] + 5.,
-                        13.,
-                        [0., 0., 0., 1.],
-                        canvas,
-                    );
-                });
+                foreground.paint_choice(&dialog_markup::strip(&self.choices[index]), rect);
             }
         }
         if inp.confirm {
@@ -1312,6 +1353,40 @@ fn draw_panel_chrome(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_dialog_measures_unbaked_cjk_without_moving_baked_glyphs() {
+        use crate::openpal4::platforms::tests::UnrenderedFactory;
+
+        let manager = UiManager::new_headless();
+        let context = manager.imgui_context();
+        {
+            let mut imgui = context.context_mut();
+            imgui.io_mut().display_size = [800., 600.];
+            imgui.fonts().clear();
+            imgui.fonts().build_alpha8_texture();
+        }
+        context.enable_cached_text(Rc::new(UnrenderedFactory(false)));
+        let _frame = manager.update(1. / 60., |ui| {
+            let text = ForegroundText {
+                ui,
+                context: &context,
+                canvas: Canvas::new(ui.io().display_size),
+            };
+            assert!(unsafe {
+                sys::ImFont_FindGlyphNoFallback(sys::igGetFont(), '永' as u32).is_null()
+            });
+            let advance = |ch| text.advance(ch, 20.);
+            let legacy = |s| ui.calc_text_size(s)[0] * 20. / ui.current_font_size();
+            assert_eq!(advance('A'), legacy("A"));
+            assert!(advance('永') > legacy("永"));
+            let content = dialog_markup::parse("永A", [1.; 4]);
+            let width = legacy("永") + advance('A');
+            let pages = paginate(&content, width, 20., 20., 0., advance);
+            assert_eq!(pages.len(), 2);
+            assert_eq!(pages[1][0].ch, 'A');
+        });
+    }
 
     #[test]
     fn choice_capture_does_not_follow_a_replaced_visible_row() {

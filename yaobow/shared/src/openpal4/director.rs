@@ -1944,7 +1944,7 @@ impl IUiLayerImpl for OpenPAL4Director {
             }
             if let Some((text, center)) = session.hint_notice() {
                 super::native_dialog::draw_hint_notice(
-                    vm.vm_context.ui.ui(),
+                    &vm.vm_context.ui,
                     &vm.vm_context.loader,
                     text,
                     center,

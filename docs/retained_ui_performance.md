@@ -45,6 +45,9 @@ This includes captions in PAL5/PAL5Q retained canvases, including the
 foreground PAL5Q gameplay difficulty picker, and text in PAL5/PAL5Q's
 system menu and choice prompts. Those menus still use native ImGui controls
 for layout and input; their cached labels paint on the owning window's draw list.
+PAL4 native dialog pages, choice labels, and hint notices also use the cache
+on their foreground layer, retaining the baked font's advances when available
+to preserve native pagination.
 This is not a memory-saving mode yet: unsupported runs and cache misses that
 cannot be admitted still fall back to the legacy atlas, and direct ImGui
 widgets still need it. Cold glyph uploads are synchronous; measure first-use

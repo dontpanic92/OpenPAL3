@@ -102,7 +102,10 @@ impl AutomaticEntryPrompt {
             self.presenter.prime_input(ui, input);
             self.primed = true;
         }
-        match self.presenter.update(&self.dialog, ui, input, delta_sec) {
+        match self
+            .presenter
+            .update(&self.dialog, &self.ui, input, delta_sec)
+        {
             Some(1) => Some(true),
             Some(2) => Some(false),
             _ => None,

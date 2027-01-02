@@ -311,7 +311,7 @@ fn open_dialog(
                 } else {
                     presenter.update(
                         &vm.vm_context.dialog_box,
-                        vm.vm_context.ui.ui(),
+                        &vm.vm_context.ui,
                         &*vm.vm_context.input.borrow(),
                         delta_sec,
                     )
