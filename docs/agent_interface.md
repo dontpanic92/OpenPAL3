@@ -1086,7 +1086,12 @@ These are separate from framed failure notices and the plain reward toasts.
 Its in-game tabs
 are Status, Inventory, Equipment, Magic (read-only), Formation, RWTS
 (read-only), and System; PAL3's Sword/Handbook toolbar entries are not
-PAL3A tabs. Formation now lets both titles select a leader and assign
+PAL3A tabs. Inventory and System paint through retained layers, including
+the screen backdrop, toolbar, and Inventory's additive selection highlight.
+The retained UI inspector can inspect those layers; System dialogs block
+picking the toolbar behind them. Toolbar navigation and Escape dismissal
+present the outgoing Inventory or System screen before leaving it.
+Formation now lets both titles select a leader and assign
 adventure formation slots 1–6, swapping occupied slots with another present
 member. The live adventure control follows the selected leader. Experimental battle
 presentation includes ordinary world encounters in both titles and title-specific

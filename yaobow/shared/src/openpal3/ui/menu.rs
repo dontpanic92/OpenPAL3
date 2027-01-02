@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use crosscom::ComRc;
-use radiance::ui::{UiEvent, UiInspectionCollector, UiLayerId, UiScreenId, UiTree};
+use radiance::ui::{UiEvent, UiInspectionCollector, UiLayerId, UiRect, UiScreenId, UiTree};
 use radiance_scripting::comdef::services::ISprite;
 
 use super::{
@@ -40,6 +40,8 @@ const ITEM_SORTS: [&str; 3] = ["SortUse", "SortPrice", "SortFunc"];
 const LIST_UP: [f64; 4] = [536., 216., 22., 26.];
 const LIST_DOWN: [f64; 4] = [536., 448., 22., 26.];
 const LIST_TRACK: [f64; 4] = [536., 242., 22., 206.];
+const SYSTEM_CHROME: (u64, &str, bool) = (9, "System chrome", false);
+const MENU_TOOLBAR: (u64, &str, bool) = (14, "Menu toolbar", false);
 
 enum InventoryRowAction {
     Select { index: i32, item: i32 },
@@ -97,6 +99,13 @@ pub(super) struct Menu {
     native_targeting: bool,
     feedback: String,
     browser: Browser,
+    backdrop: Option<Rc<UiTree>>,
+    toolbar: Option<Rc<UiTree>>,
+    inventory_frame: Option<Rc<UiTree>>,
+    inventory_chrome: Option<Rc<UiTree>>,
+    inventory_details: Option<Rc<UiTree>>,
+    inventory_grid: Option<Rc<UiTree>>,
+    inventory_selection: Option<Rc<UiTree>>,
     inventory_rows: Option<Rc<UiTree>>,
     inventory_categories: Option<Rc<UiTree>>,
     inventory_scroll: Option<Rc<UiTree>>,
@@ -105,6 +114,7 @@ pub(super) struct Menu {
     inventory_party: Option<Rc<UiTree>>,
     confirmation_dialog: ConfirmationDialog,
     audio: AudioControls,
+    system_chrome: Option<Rc<UiTree>>,
     system_exit: SystemExitButton,
     exit_confirmation: bool,
     journal_exit: Option<JournalExit>,
@@ -196,6 +206,13 @@ impl Default for Menu {
             native_targeting: false,
             feedback: String::new(),
             browser: Browser::default(),
+            backdrop: None,
+            toolbar: None,
+            inventory_frame: None,
+            inventory_chrome: None,
+            inventory_details: None,
+            inventory_grid: None,
+            inventory_selection: None,
             inventory_rows: None,
             inventory_categories: None,
             inventory_scroll: None,
@@ -204,6 +221,7 @@ impl Default for Menu {
             inventory_party: None,
             confirmation_dialog: ConfirmationDialog::default(),
             audio: AudioControls::default(),
+            system_chrome: None,
             system_exit: SystemExitButton::default(),
             exit_confirmation: false,
             journal_exit: None,
@@ -314,6 +332,7 @@ impl Menu {
 
     pub fn on_close(&mut self, game: &ComRc<IPal3MenuState>) {
         self.audio.finish(game);
+        self.toolbar = None;
         self.reset_inventory_pointer();
         self.composition_dialog = None;
         self.lineup_notice = None;
@@ -789,6 +808,7 @@ impl Menu {
             self.cancel_item();
             self.held = -1;
             self.system_exit.reset();
+            self.toolbar = None;
             self.reset_inventory_pointer();
             self.feedback.clear();
         }
@@ -853,6 +873,7 @@ impl Menu {
             || exiting
             || self.journal_exit.is_some()
             || (self.tab == 7 && keys.confirm);
+        let mut close = false;
         if (keys.cancel || (right_click && self.magic_target.is_some())) && !modal {
             if self.using_item != 0 || self.magic_target.is_some() {
                 self.cancel_item();
@@ -862,6 +883,16 @@ impl Menu {
                 self.second_click = false;
                 p.press = false;
                 p.release = false;
+                keys = BrowserKeys::default();
+            } else if matches!(self.tab, 1 | 7) {
+                close = true;
+                p = Pointer {
+                    x: -1.,
+                    y: -1.,
+                    press: false,
+                    release: false,
+                    down: false,
+                };
                 keys = BrowserKeys::default();
             } else {
                 if keys.cancel && self.tab == 5 && game.is_pal3a() {
@@ -888,18 +919,28 @@ impl Menu {
                 down: false,
             };
         }
-        c.ui.fill_rect(
+        let screen = Canvas::screen(c.ui, c.atlas);
+        let mut backdrop = BrowserLayer::layout(&mut self.backdrop, || {
+            [(0, "Menu backdrop", [0.; 4], false)]
+        });
+        backdrop.node_mut(0).rect = UiRect::new(
             0.,
             0.,
             c.ui.display_size_x() as f32,
             c.ui.display_size_y() as f32,
-            0.,
-            0.,
-            0.,
-            0.8,
+        );
+        backdrop.record(0, &screen, |c, [x, y, w, h]| {
+            c.fill([x, y, x + w, y + h], [0., 0., 0., 0.8]);
+        });
+        backdrop.prepare(&screen, &mut self.backdrop).present(
+            &screen,
+            inspection,
+            (11, "Menu backdrop", false),
         );
         let pal3a = game.is_pal3a();
-        if self.tab != 7 {
+        if self.tab == 1 {
+            self.paint_inventory_frame(c, game, pal3a, inspection);
+        } else if self.tab != 7 {
             if pal3a {
                 if self.tab <= 3 {
                     c.blit(&format!("{COMMON}Frame.tga"), 597., 0., 203., 549.);
@@ -1032,11 +1073,22 @@ impl Menu {
                 c.menu_text(190., 240., "队伍中没有角色", true);
             }
         } else if !game.available() {
-            c.menu_text(180., 240., "此游戏的角色与物品数据尚未接入", true);
+            if matches!(self.tab, 1 | 7) {
+                let mut cache = None;
+                let mut layer = BrowserLayer::layout(&mut cache, || {
+                    [(0, "Menu data unavailable", [180., 240., 440., 24.], false)]
+                });
+                layer.record(0, c, |c, [x, y, ..]| {
+                    c.menu_text(x, y, "此游戏的角色与物品数据尚未接入", true);
+                });
+                layer
+                    .prepare(c, &mut cache)
+                    .present(c, inspection, (15, "Menu notice", false));
+            } else {
+                c.menu_text(180., 240., "此游戏的角色与物品数据尚未接入", true);
+            }
         }
 
-        let pal3a = game.is_pal3a();
-        let mut close = false;
         if self.tab == 7 {
             if game.take_load_failed() {
                 self.browser.slots = Some(game.save_slots());
@@ -1047,10 +1099,33 @@ impl Menu {
             } else {
                 keys
             };
-            let slot = self.browser.paint_frame(c, false, p, exiting, inspection);
+            if let Some(capture) = inspection {
+                if !pal3a {
+                    capture.ensure_layer(
+                        UiLayerId(SYSTEM_CHROME.0),
+                        SYSTEM_CHROME.1,
+                        SYSTEM_CHROME.2,
+                    );
+                }
+                capture.ensure_layer(UiLayerId(MENU_TOOLBAR.0), MENU_TOOLBAR.1, MENU_TOOLBAR.2);
+            }
+            let slot = self
+                .browser
+                .paint_frame(c, false, p, exiting || close, inspection);
             if !pal3a {
-                c.blit(&format!("{COMMON}Frame_Line.tga"), 784., 44., 17., 526.);
-                paint_time_money(c, game, false);
+                let mut chrome = BrowserLayer::layout(&mut self.system_chrome, || {
+                    [
+                        (0, "System frame edge", [784., 44., 17., 526.], false),
+                        (1, "System time and money", [596., 0., 203., 64.], false),
+                    ]
+                });
+                chrome.record(0, c, |c, [x, y, w, h]| {
+                    c.blit(&format!("{COMMON}Frame_Line.tga"), x, y, w, h);
+                });
+                chrome.record(1, c, |c, _| paint_time_money(c, game, false));
+                chrome
+                    .prepare(c, &mut self.system_chrome)
+                    .present(c, inspection, SYSTEM_CHROME);
             }
             for cue in self.browser.take_sounds() {
                 game.play_save_browser_sound(cue as i32);
@@ -1102,79 +1177,22 @@ impl Menu {
             }
         }
 
-        let slide_y = self.toolbar_slide_y();
-        for (name, x, w) in [
-            ("StpBarL", 0., 256.),
-            ("StpBarM", 256., 512.),
-            ("StpBarR", 768., 32.),
-        ] {
-            c.blit(&format!("{TOOLBAR}{name}.tga"), x, 543. + slide_y, w, 57.);
-        }
-        let tabs: &[(i32, &str)] = if pal3a {
-            &[
-                (0, "State"),
-                (1, "Prop"),
-                (2, "Equip"),
-                (3, "Magic"),
-                (4, "Battle_Array"),
-                (5, "RWTS"),
-                (7, "System"),
-            ]
-        } else {
-            &[
-                (0, "State"),
-                (1, "Prop"),
-                (2, "Equip"),
-                (3, "Magic"),
-                (4, "Battle_Array"),
-                (5, "Sword"),
-                (6, "JusticeBook"),
-                (7, "System"),
-            ]
-        };
-        for (position, &(i, name)) in tabs.iter().enumerate() {
-            let x = if pal3a {
-                let fallback = [39., 137., 235., 333., 431., 529., 626.][position];
-                c.pos(&format!("{TOOLBAR}{name}1.tga"), (fallback, 547.)).0
+        if let Some(command) =
+            self.paint_toolbar(c, game, p, modal || inspector_blocks || close, inspection)
+        {
+            game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
+            if command == 20 {
+                close = true;
             } else {
-                38. + i as f64 * 88.
-            };
-            let over = !modal && p.over(x + 35., 551., 39., 40.);
-            let enabled = game.menu_page_available(i as i32);
-            let art = if self.tab == i {
-                format!("{TOOLBAR}Un{name}.tga")
-            } else if !pal3a && !enabled && matches!(i, 5 | 6) {
-                format!("{TOOLBAR}No{name}.tga")
-            } else {
-                format!(
-                    "{TOOLBAR}{name}{}.tga",
-                    if enabled { variant(over, p.down) } else { "0" }
-                )
-            };
-            c.blit(&art, x, 546. + slide_y, 110., 50.);
-            if enabled && !modal && self.button(i, over, p) {
-                game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
-                self.tab = i;
+                self.tab = command as i32;
                 self.enter_panel(game);
                 self.feedback.clear();
-                if i == 7 {
+                if command == 7 {
                     self.browser.begin_adventure(game.save_slots(), pal3a, true);
                 }
             }
         }
-        let over = !modal && p.over(763., 547., 37., 48.);
-        c.blit(
-            &format!("{TOOLBAR}Exit{}.tga", variant(over, p.down)),
-            763.,
-            547.,
-            37.,
-            48.,
-        );
-        if !modal && self.button(20, over, p) {
-            game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
-            close = true;
-        }
-        if self.tab != 7 {
+        if self.tab != 7 || close {
             self.audio.finish(game);
         }
         const EXIT_PROMPT: &str = "\n        退出游戏并返回主菜单？\n未保存的进度将丢失。";
@@ -1307,6 +1325,163 @@ impl Menu {
 }
 
 impl Menu {
+    fn paint_toolbar(
+        &mut self,
+        c: &Canvas,
+        game: &ComRc<IPal3MenuState>,
+        p: Pointer,
+        blocked: bool,
+        inspection: &mut Option<UiInspectionCollector>,
+    ) -> Option<u32> {
+        const BAR: [&str; 3] = ["StpBarL", "StpBarM", "StpBarR"];
+        const NAME: [&str; 8] = [
+            "Status",
+            "Inventory",
+            "Equipment",
+            "Magic",
+            "Formation",
+            "Sword / RWTS",
+            "Handbook",
+            "System",
+        ];
+        let slide = self.toolbar_slide_y();
+        let pal3a = game.is_pal3a();
+        let art = if pal3a {
+            [
+                "State",
+                "Prop",
+                "Equip",
+                "Magic",
+                "Battle_Array",
+                "RWTS",
+                "",
+                "System",
+            ]
+        } else {
+            [
+                "State",
+                "Prop",
+                "Equip",
+                "Magic",
+                "Battle_Array",
+                "Sword",
+                "JusticeBook",
+                "System",
+            ]
+        };
+        let mut toolbar = BrowserLayer::layout(&mut self.toolbar, || {
+            std::array::from_fn::<_, 12, _>(|index| match index {
+                0..=2 => (8 + index as u32, "Toolbar frame", [0.; 4], false),
+                3..=10 => ((index - 3) as u32, NAME[index - 3], [0.; 4], true),
+                _ => (20, "Close menu", [763., 547., 37., 48.], true),
+            })
+        });
+        for (index, (name, (x, width))) in BAR
+            .into_iter()
+            .zip([(0., 256.), (256., 512.), (768., 32.)])
+            .enumerate()
+        {
+            let id = 8 + index as u32;
+            toolbar.node_mut(id).rect = UiRect::new(x, (543. + slide) as f32, width, 57.);
+            toolbar.record(id, c, |c, [x, y, w, h]| {
+                c.blit(&format!("{TOOLBAR}{name}.tga"), x, y, w, h)
+            });
+        }
+        for (index, name) in art.into_iter().enumerate() {
+            let visible = !name.is_empty();
+            let enabled = visible && game.menu_page_available(index as i32);
+            let id = index as u32;
+            let x = if pal3a && visible {
+                let fallback = [39., 137., 235., 333., 431., 529., 0., 626.][index];
+                c.pos(&format!("{TOOLBAR}{name}1.tga"), (fallback, 547.)).0
+            } else {
+                38. + index as f64 * 88.
+            };
+            let node = toolbar.node_mut(id);
+            node.set_visible(visible);
+            node.set_enabled(enabled && !blocked);
+            // Retail keeps the tab hit area fixed while the opening artwork slides.
+            node.rect = UiRect::new((x + 35.) as f32, 551., 39., 40.);
+            let over = !blocked && toolbar.over(id, p);
+            toolbar.record(id, c, |c, [x, y, ..]| {
+                if !visible {
+                    return;
+                }
+                let path = if self.tab == index as i32 {
+                    format!("{TOOLBAR}Un{name}.tga")
+                } else if !pal3a && !enabled && matches!(index, 5 | 6) {
+                    format!("{TOOLBAR}No{name}.tga")
+                } else {
+                    format!(
+                        "{TOOLBAR}{name}{}.tga",
+                        if enabled { variant(over, p.down) } else { "0" }
+                    )
+                };
+                c.blit(&path, x - 35., y - 5. + slide, 110., 50.);
+            });
+        }
+        toolbar.node_mut(20).set_enabled(!blocked);
+        let over = !blocked && toolbar.over(20, p);
+        toolbar.record(20, c, |c, [x, y, w, h]| {
+            c.blit(
+                &format!("{TOOLBAR}Exit{}.tga", variant(over, p.down)),
+                x,
+                y,
+                w,
+                h,
+            );
+        });
+        let clicked = inventory_release(toolbar.update_pointer(c, p, !blocked), p);
+        toolbar.select_visual(Some(self.tab as u32));
+        toolbar
+            .prepare(c, &mut self.toolbar)
+            .present(c, inspection, MENU_TOOLBAR);
+        clicked
+    }
+
+    fn paint_inventory_frame(
+        &mut self,
+        c: &Canvas,
+        game: &ComRc<IPal3MenuState>,
+        pal3a: bool,
+        inspection: &mut Option<UiInspectionCollector>,
+    ) {
+        let mut layer = BrowserLayer::layout(&mut self.inventory_frame, || {
+            [
+                (0, "Inventory party frame", [0.; 4], false),
+                (1, "Inventory frame edge", [784., 44., 17., 526.], false),
+                (2, "Inventory time and money", [0.; 4], false),
+            ]
+        });
+        layer.node_mut(0).rect = if pal3a {
+            UiRect::new(597., 0., 203., 549.)
+        } else {
+            UiRect::new(592., 18., 192., 526.)
+        };
+        layer.node_mut(1).set_visible(!pal3a);
+        layer.node_mut(2).rect = if pal3a {
+            UiRect::new(597., 0., 203., 41.)
+        } else {
+            UiRect::new(596., 0., 203., 64.)
+        };
+        layer.record(0, c, |c, [x, y, w, h]| {
+            if pal3a {
+                c.blit(&format!("{COMMON}Frame.tga"), x, y, w, h);
+            } else {
+                c.blit(&format!("{ROOT}Prop/Frame.tga"), x, y, w, h);
+            }
+        });
+        layer.record(1, c, |c, [x, y, w, h]| {
+            c.blit(&format!("{COMMON}Frame_Line.tga"), x, y, w, h);
+        });
+        layer.record(2, c, |c, _| paint_time_money(c, game, pal3a));
+        layer.prepare(c, &mut self.inventory_frame).present(
+            c,
+            inspection,
+            (12, "Inventory frame", false),
+        );
+    }
+
     fn paint_inventory_party(
         &mut self,
         c: &Canvas,
@@ -1395,18 +1570,34 @@ impl Menu {
         p: Pointer,
         inspection: &mut Option<UiInspectionCollector>,
     ) {
-        paint_item_header(c, game, self.role, 1, None);
-        if game.is_pal3a() {
-            c.blit(&format!("{COMMON}ListFrame.tga"), 254., 121., 339., 418.);
+        let pal3a = game.is_pal3a();
+        let list_bounds = if pal3a {
+            [254., 121., 339., 418.]
         } else {
-            c.blit(
-                &format!("{ROOT}Equip/ListFrame.tga"),
-                251.,
-                125.,
-                336.,
-                393.,
-            );
-        }
+            [251., 125., 336., 393.]
+        };
+        let mut chrome = BrowserLayer::layout(&mut self.inventory_chrome, || {
+            [
+                (0, "Inventory header", [0., 0., 593., 122.], false),
+                (1, "Inventory list frame", list_bounds, false),
+            ]
+        });
+        let [x, y, w, h] = list_bounds.map(|value| value as f32);
+        chrome.node_mut(1).rect = radiance::ui::UiRect::new(x, y, w, h);
+        chrome.record(0, c, |c, _| paint_item_header(c, game, self.role, 1, None));
+        chrome.record(1, c, |c, [x, y, w, h]| {
+            let path = if pal3a {
+                "ui/GameMainUI/Communal/ListFrame.tga"
+            } else {
+                "ui/GameMainUI/Equip/ListFrame.tga"
+            };
+            c.blit(path, x, y, w, h);
+        });
+        chrome.prepare(c, &mut self.inventory_chrome).present(
+            c,
+            inspection,
+            (9, "Inventory chrome", false),
+        );
         let mut categories = BrowserLayer::layout(&mut self.inventory_categories, || {
             std::array::from_fn::<_, 6, _>(|i| {
                 let x = if i == 5 { 529. } else { 266. + i as f64 * 53. };
@@ -1441,14 +1632,34 @@ impl Menu {
             self.feedback.clear();
         }
         let selected_y = self.paint_list(c, game, p, inspection);
-        self.paint_item(
+        let mut details = BrowserLayer::layout(&mut self.inventory_details, || {
+            [(0, "Inventory item details", [10., 125., 232., 414.], false)]
+        });
+        let word = format!("{}_word.tga", INVENTORY_CATEGORIES[self.category]);
+        details.record(0, c, |c, _| self.paint_item(c, game, &word, p));
+        details.prepare(c, &mut self.inventory_details).present(
             c,
-            game,
-            &format!("{}_word.tga", INVENTORY_CATEGORIES[self.category]),
-            p,
+            inspection,
+            (10, "Inventory details", false),
         );
+        let selected_item = self.item;
         self.paint_action(c, game, p, inspection);
-        self.paint_list_selection(c, selected_y);
+        if let Some(y) = selected_y.filter(|_| self.composition_dialog.is_none()) {
+            let mut selection = BrowserLayer::layout(&mut self.inventory_selection, || {
+                [(0, "Selected inventory item", [272., 0., 253., 21.], false)]
+            });
+            let node = selection.node_mut(0);
+            node.rect.y = y as f32;
+            node.set_binding_key(Some(selected_item as u32 as u64));
+            selection.record(0, c, |c, [x, y, w, h]| {
+                c.blit_additive_overlay(LIST_SELECTION_SPRITE, [x, y, x + w, y + h]);
+            });
+            selection.prepare(c, &mut self.inventory_selection).present(
+                c,
+                inspection,
+                (16, "Inventory selection", false),
+            );
+        }
     }
 
     fn paint_equipment(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
@@ -1675,8 +1886,24 @@ impl Menu {
         }
         let panel = if self.tab == 2 { "Equip" } else { "Prop" };
         let grid = format!("{ROOT}{panel}/List_Grid.tga");
-        for row in 0..12 {
-            c.blit(&grid, 269., 201. + f64::from(row) * 23., 256., 24.);
+        let paint_grid = |c: &Canvas, [x, y, width, _]: [f64; 4]| {
+            for row in 0..INVENTORY_VISIBLE_ROWS {
+                c.blit(&grid, x, y + row as f64 * 23., width, 24.);
+            }
+        };
+        const GRID: [f64; 4] = [269., 201., 256., 277.];
+        if self.tab == 1 {
+            let mut layer = BrowserLayer::layout(&mut self.inventory_grid, || {
+                [(0, "Inventory grid", GRID, false)]
+            });
+            layer.record(0, c, paint_grid);
+            layer.prepare(c, &mut self.inventory_grid).present(
+                c,
+                inspection,
+                (13, "Inventory grid", false),
+            );
+        } else {
+            paint_grid(c, GRID);
         }
         let mut selected_y = None;
         if self.tab == 1 {
@@ -2057,7 +2284,10 @@ impl Menu {
         };
         let mut action = (self.tab == 1).then(|| {
             BrowserLayer::layout(&mut self.inventory_action, || {
-                [(0, "Use or cancel item", [269., 494., 256., 24.], true)]
+                [
+                    (0, "Use or cancel item", [269., 494., 256., 24.], true),
+                    (1, "Inventory feedback", [269., 524., 256., 22.], false),
+                ]
             })
         });
         let clicked = if let Some(action) = &mut action {
@@ -2075,6 +2305,10 @@ impl Menu {
                 }
                 c.small_text(x, y + 6., label);
             });
+            action.node_mut(1).set_visible(!self.feedback.is_empty());
+            action.record(1, c, |c, [x, y, ..]| {
+                c.menu_text(x, y, &self.feedback, true)
+            });
             clicked
         } else {
             if enabled && over {
@@ -2089,8 +2323,7 @@ impl Menu {
                 inspection,
                 (6, "Inventory action", false),
             );
-        }
-        if !self.feedback.is_empty() {
+        } else if !self.feedback.is_empty() {
             c.menu_text(269., 524., &self.feedback, true);
         }
         if clicked {

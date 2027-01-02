@@ -111,7 +111,12 @@ impl BrowserLayer {
         self.update_pointer(canvas, pointer, enabled)
     }
 
-    fn update_pointer(&mut self, canvas: &Canvas, pointer: Pointer, enabled: bool) -> Vec<UiEvent> {
+    pub(super) fn update_pointer(
+        &mut self,
+        canvas: &Canvas,
+        pointer: Pointer,
+        enabled: bool,
+    ) -> Vec<UiEvent> {
         let tree = Rc::make_mut(self.tree.as_mut().expect("browser layout"));
         if !enabled {
             tree.reset_pointer();

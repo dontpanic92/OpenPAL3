@@ -95,22 +95,7 @@ impl<'a> Canvas<'a> {
 
     pub fn blit_additive_overlay(&self, name: &str, rect: [f64; 4]) {
         if let Some(sprite) = self.atlas.and_then(|atlas| atlas.sprite(name)) {
-            let [x0, y0, x1, y1] = self.rect(rect);
-            self.ui.image_rect_additive(
-                sprite.com_id(),
-                x0,
-                y0,
-                x1,
-                y1,
-                sprite.u0(),
-                sprite.v0(),
-                sprite.u1(),
-                sprite.v1(),
-                1.,
-                1.,
-                1.,
-                1.,
-            );
+            self.emit(Draw::Additive(sprite, self.rect(rect)));
         }
     }
 
@@ -376,6 +361,7 @@ impl PaintTransform {
 
 enum Draw {
     Image(i32, [f32; 4], [f32; 4], Option<ComRc<ISprite>>),
+    Additive(ComRc<ISprite>, [f32; 4]),
     Tinted(i32, [f32; 4], [f32; 4], [f32; 4], Option<ComRc<ISprite>>),
     Text([f32; 2], f32, [f32; 4], String),
     Fill([f32; 4], [f32; 4]),
@@ -389,6 +375,24 @@ impl Draw {
             Self::Image(id, bounds, [u0, v0, u1, v1], _owner) => {
                 let [x0, y0, x1, y1] = transform.rect(*bounds);
                 ui.image_rect(*id, x0, y0, x1, y1, *u0, *v0, *u1, *v1)
+            }
+            Self::Additive(sprite, bounds) => {
+                let [x0, y0, x1, y1] = transform.rect(*bounds);
+                ui.image_rect_additive(
+                    sprite.com_id(),
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    sprite.u0(),
+                    sprite.v0(),
+                    sprite.u1(),
+                    sprite.v1(),
+                    1.,
+                    1.,
+                    1.,
+                    1.,
+                );
             }
             Self::Tinted(id, bounds, [u0, v0, u1, v1], [r, g, b, a], _owner) => {
                 let [x0, y0, x1, y1] = transform.rect(*bounds);

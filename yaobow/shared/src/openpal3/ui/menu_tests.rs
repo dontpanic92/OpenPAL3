@@ -8947,6 +8947,8 @@ fn retained_ui_acceptance_pal3_system_inspects_the_outgoing_confirmation_above_c
     };
     assert_eq!(pick(&snapshot, 1108., 135.), Some(UiLayerId(7)));
     assert_eq!(pick(&snapshot, 1130., 490.), Some(UiLayerId(6)));
+    assert_eq!(pick(&snapshot, 1030., 20.), Some(UiLayerId(9)));
+    assert_eq!(pick(&snapshot, 560., 570.), Some(UiLayerId(14)));
 
     let (_, snapshot) = frame(
         idle,
@@ -8959,6 +8961,8 @@ fn retained_ui_acceptance_pal3_system_inspects_the_outgoing_confirmation_above_c
     let snapshot = snapshot.unwrap();
     assert_eq!(pick(&snapshot, 1108., 135.), None);
     assert_eq!(pick(&snapshot, 1130., 490.), None);
+    assert_eq!(pick(&snapshot, 1030., 20.), None);
+    assert_eq!(pick(&snapshot, 560., 570.), None);
     assert_eq!(pick(&snapshot, 721., 290.), Some(UiLayerId(5)));
     frame(
         idle,
@@ -8995,6 +8999,50 @@ fn retained_ui_acceptance_pal3_system_inspects_the_outgoing_confirmation_above_c
             .inner::<Pal3MenuState>()
             .take_requested_return_to_menu()
     );
+}
+
+#[test]
+fn retained_ui_acceptance_pal3_menu_toolbar_presents_before_navigation_or_keyboard_close() {
+    let harness = StatusHarness::new(Some(Rc::new(menu_data())), &[]);
+    harness.recorder.set_display_size(800, 600);
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&harness.ui, Some(&atlas)).unwrap();
+    let mut menu = Menu {
+        tab: 1,
+        ..Menu::default()
+    };
+    let press = Pointer {
+        x: 700.,
+        y: 570.,
+        press: true,
+        down: true,
+        release: false,
+    };
+    let release = Pointer {
+        press: false,
+        down: false,
+        release: true,
+        ..press
+    };
+    let has_art = |name: &str| {
+        harness.recorder.calls.borrow().iter().any(|call| {
+            matches!(call, UiCall::ImageRect { texture_com_id, .. }
+            if *texture_com_id == sprite_id(&format!("{TOOLBAR}{name}.tga")))
+        })
+    };
+    assert!(menu.paint(&c, &harness.game, press));
+    assert_eq!(menu.tab, 1);
+    harness.recorder.calls.borrow_mut().clear();
+    assert!(menu.paint(&c, &harness.game, release));
+    assert_eq!(menu.tab, 7);
+    assert!(has_art("UnProp"));
+    assert!(!has_art("UnSystem"));
+
+    harness.recorder.calls.borrow_mut().clear();
+    menu.keys.cancel = true;
+    assert!(!menu.paint(&c, &harness.game, release));
+    assert_eq!(menu.tab, 7);
+    assert!(has_art("UnSystem"));
 }
 
 struct TestSprite(i32);
@@ -9847,14 +9895,23 @@ fn retained_ui_acceptance_pal3_inventory_scroll_capture_and_sort_settlement() {
             .map(|layer| layer.name.as_str())
             .collect::<Vec<_>>(),
         [
+            "Inventory chrome",
             "Inventory categories",
             "Inventory scrolling",
+            "Inventory grid",
             "Inventory items",
             "Inventory sorting",
+            "Inventory details",
             "Inventory action"
         ],
     );
-    for (point, layer) in [([720., 133.], 2), ([945., 400.], 3), ([790., 530.], 4)] {
+    for (point, layer) in [
+        ([475., 50.], 9),
+        ([460., 190.], 10),
+        ([720., 133.], 2),
+        ([945., 400.], 3),
+        ([790., 530.], 4),
+    ] {
         assert_eq!(
             snapshot
                 .pick(point, UiInspectionSpace::Screen)
@@ -9872,12 +9929,28 @@ fn retained_ui_acceptance_pal3_inventory_scroll_capture_and_sort_settlement() {
     assert_eq!(frame(&mut menu, 390., 530., 1, false).1, 0);
     let (page, sort, snapshot) = frame(&mut menu, 390., 530., -1, true);
     let snapshot = snapshot.unwrap();
-    let sort_nodes = &snapshot.layers[3].trees[0].nodes;
+    let sort_nodes = &snapshot
+        .layers
+        .iter()
+        .find(|layer| layer.name == "Inventory sorting")
+        .unwrap()
+        .trees[0]
+        .nodes;
     assert_eq!((page, sort), (0, 1));
     assert!(sort_nodes[0].selected);
     assert!(!sort_nodes[1].selected);
     let (_, _, snapshot) = frame(&mut menu, 0., 0., 0, true);
-    assert!(snapshot.unwrap().layers[3].trees[0].nodes[1].selected);
+    assert!(
+        snapshot
+            .unwrap()
+            .layers
+            .iter()
+            .find(|layer| layer.name == "Inventory sorting")
+            .unwrap()
+            .trees[0]
+            .nodes[1]
+            .selected
+    );
 
     recorder.set_mouse_wheel(-3.);
     assert_eq!(frame(&mut menu, 300., 250., 0, false).0, 1);
@@ -9886,11 +9959,12 @@ fn retained_ui_acceptance_pal3_inventory_scroll_capture_and_sort_settlement() {
     assert_eq!(menu.category, 0);
     let (page, _, snapshot) = frame(&mut menu, 330., 140., -1, true);
     assert_eq!((page, menu.category), (0, 1));
-    assert!(
+    assert_eq!(
         snapshot
             .unwrap()
             .pick([700., 208.], UiInspectionSpace::Screen)
-            .is_none()
+            .map(|target| target.layer),
+        Some(UiLayerId(13)),
     );
 }
 
