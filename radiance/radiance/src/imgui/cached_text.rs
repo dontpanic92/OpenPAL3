@@ -2,6 +2,7 @@ use std::{num::NonZeroU64, rc::Rc};
 
 use imgui::{FontId, Ui, sys};
 
+use super::PositionedDrawLayer;
 use crate::{
     rendering::ComponentFactory,
     ui::{
@@ -82,6 +83,7 @@ impl CachedText {
     pub(super) fn draw(
         &mut self,
         ui: &Ui,
+        layer: PositionedDrawLayer,
         [x, y]: [f32; 2],
         size: f32,
         wrap_width: f32,
@@ -117,7 +119,7 @@ impl CachedText {
         let mut clip_min = sys::ImVec2::default();
         let mut clip_max = sys::ImVec2::default();
         unsafe {
-            let draw = sys::igGetBackgroundDrawList_Nil();
+            let draw = layer.raw_draw_list();
             sys::ImDrawList_GetClipRectMin(&mut clip_min, draw);
             sys::ImDrawList_GetClipRectMax(&mut clip_max, draw);
         }
@@ -169,7 +171,7 @@ impl CachedText {
             }
         }
 
-        let draw = ui.get_background_draw_list();
+        let draw = layer.draw_list(ui);
         for (glyph, min, max) in quads {
             let [u0, v0, u1, v1] = glyph.uv;
             draw.add_image(glyph.texture, min, max)

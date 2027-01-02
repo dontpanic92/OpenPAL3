@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 
 use crosscom::ComRc;
 use radiance::comdef::IUiHost;
+use radiance::imgui::PositionedDrawLayer;
 
 use super::ImguiUiHost;
 use crate::services::texture_resolver::TextureResolver;
@@ -16,6 +17,7 @@ pub struct ImguiFrameState<'a> {
     pub fonts: &'a [imgui::FontId],
     pub dpi_scale: f32,
     pub(super) imgui_context: Option<std::rc::Rc<radiance::imgui::ImguiContext>>,
+    pub(super) positioned_layer: PositionedDrawLayer,
     pub(super) fullscreen_window_depth: Cell<u32>,
     pub(super) table_counter: Cell<u32>,
     pub(super) multiline_counter: Cell<u32>,
@@ -49,7 +51,8 @@ pub(super) fn submit_image_batch(
             continue;
         };
         if kind == 0 {
-            f.ui.get_background_draw_list()
+            f.positioned_layer
+                .draw_list(f.ui)
                 .add_image(
                     texture_id,
                     [c[0] * scale, c[1] * scale],
@@ -67,7 +70,8 @@ pub(super) fn submit_image_batch(
                     (c[9] + (x - c[8]) * sin + (y - c[9]) * cos) * scale,
                 ]
             };
-            f.ui.get_background_draw_list()
+            f.positioned_layer
+                .draw_list(f.ui)
                 .add_image_quad(
                     texture_id,
                     point(c[0], c[1]),
@@ -95,6 +99,7 @@ impl<'a> ImguiFrameState<'a> {
             fonts,
             dpi_scale,
             imgui_context: None,
+            positioned_layer: PositionedDrawLayer::Background,
             fullscreen_window_depth: Cell::new(0),
             table_counter: Cell::new(0),
             multiline_counter: Cell::new(0),
@@ -241,10 +246,27 @@ pub fn with_ui_host<R>(
     textures: &mut dyn TextureResolver,
     body: impl FnOnce(&ComRc<IUiHost>) -> R,
 ) -> R {
+    with_ui_host_on_layer(
+        ui_manager,
+        textures,
+        PositionedDrawLayer::Background,
+        ui_manager.dpi_scale(),
+        body,
+    )
+}
+
+fn with_ui_host_on_layer<R>(
+    ui_manager: &radiance::radiance::UiManager,
+    textures: &mut dyn TextureResolver,
+    layer: PositionedDrawLayer,
+    coordinate_scale: f32,
+    body: impl FnOnce(&ComRc<IUiHost>) -> R,
+) -> R {
     let ui = ui_manager.ui();
     let fonts: Vec<imgui::FontId> = ui.fonts().fonts().to_vec();
-    let mut frame = ImguiFrameState::new(ui, textures, &fonts, ui_manager.dpi_scale())
+    let mut frame = ImguiFrameState::new(ui, textures, &fonts, coordinate_scale)
         .with_context(ui_manager.imgui_context());
+    frame.positioned_layer = layer;
     let ui_host = ImguiUiHost::create();
     with_imgui_frame(&mut frame, || body(&ui_host))
 }
@@ -277,6 +299,11 @@ pub trait UiManagerImmediateExt {
     /// while the engine's imgui frame is open (from within a director
     /// `update`), not nested inside the renderer's own frame scope.
     fn with_ui_host<R>(&self, body: impl FnOnce(&ComRc<IUiHost>) -> R) -> Option<R>;
+
+    /// Draws positioned primitives above ImGui windows in ImGui display
+    /// coordinates, with no additional DPI scaling. Window widgets and
+    /// special blend passes retain their normal layering.
+    fn with_foreground_ui_host<R>(&self, body: impl FnOnce(&ComRc<IUiHost>) -> R) -> Option<R>;
 }
 
 struct SharedTextureResolver(std::rc::Rc<std::cell::RefCell<dyn TextureResolver>>);
@@ -291,6 +318,17 @@ impl UiManagerImmediateExt for radiance::radiance::UiManager {
     fn with_ui_host<R>(&self, body: impl FnOnce(&ComRc<IUiHost>) -> R) -> Option<R> {
         let mut resolver = SharedTextureResolver(self.texture_resolver()?);
         Some(with_ui_host(self, &mut resolver, body))
+    }
+
+    fn with_foreground_ui_host<R>(&self, body: impl FnOnce(&ComRc<IUiHost>) -> R) -> Option<R> {
+        let mut resolver = SharedTextureResolver(self.texture_resolver()?);
+        Some(with_ui_host_on_layer(
+            self,
+            &mut resolver,
+            PositionedDrawLayer::Foreground,
+            1.0,
+            body,
+        ))
     }
 }
 

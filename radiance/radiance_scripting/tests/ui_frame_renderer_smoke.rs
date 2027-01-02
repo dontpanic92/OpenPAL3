@@ -64,6 +64,73 @@ static EVENTS: Mutex<Vec<(i64, i64)>> = Mutex::new(Vec::new());
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
+fn foreground_host_keeps_clipped_art_and_text_above_the_backdrop() {
+    use std::{cell::RefCell, rc::Rc};
+
+    use radiance::radiance::UiManager;
+    use radiance::ui::{UiRect, UiSurface};
+    use radiance_scripting::{TextureResolver, services::ui_host::UiManagerImmediateExt};
+
+    struct TestTexture;
+    impl TextureResolver for TestTexture {
+        fn resolve(&mut self, _: i64) -> Option<imgui::TextureId> {
+            Some(imgui::TextureId::new(2))
+        }
+    }
+
+    let _lock = TEST_LOCK.lock().unwrap();
+    let manager = UiManager::new_headless();
+    manager.set_texture_resolver(Rc::new(RefCell::new(TestTexture)));
+    let context = manager.imgui_context();
+    {
+        let mut ctx = context.context_mut();
+        ctx.io_mut().display_size = [200., 160.];
+        ctx.io_mut().display_framebuffer_scale = [2., 2.];
+        ctx.fonts().clear();
+        ctx.fonts().build_rgba32_texture();
+        ctx.fonts().tex_id = imgui::TextureId::new(1);
+    }
+
+    let _frame = manager.update(1. / 60., |ui| {
+        ui.get_foreground_draw_list()
+            .add_rect([0., 0.], [200., 160.], [0., 0., 0., 1.])
+            .filled(true)
+            .build();
+        manager
+            .with_foreground_ui_host(|host| {
+                UiSurface::clip_rect(host, UiRect::new(10., 20., 80., 60.), &mut || {
+                    host.image_rect(1, 14., 22., 40., 40., 0., 0., 1., 1.);
+                    UiSurface::draw_text(host, 30., 30., 16., 0., [1.; 4], "A");
+                });
+            })
+            .unwrap();
+    });
+    let mut ctx = context.context_mut();
+    let draw = ctx.render();
+    let mut lists = draw.draw_lists();
+    let list = lists.next().unwrap();
+    assert!(lists.next().is_none());
+    let commands: Vec<_> = list
+        .commands()
+        .filter_map(|command| match command {
+            imgui::DrawCmd::Elements { cmd_params, .. } => {
+                Some((cmd_params.texture_id.id(), cmd_params.clip_rect))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        commands,
+        [
+            (1, [0., 0., 200., 160.]),
+            (2, [10., 20., 90., 80.]),
+            (1, [10., 20., 90., 80.]),
+        ],
+    );
+    assert_eq!(list.vtx_buffer()[4].pos, [14., 22.]);
+}
+
+#[test]
 fn live_path_popup_shows_text_input_and_closes_inside_its_body() {
     use radiance_scripting::services::ui_host::{ImguiFrameState, ImguiUiHost, with_imgui_frame};
 

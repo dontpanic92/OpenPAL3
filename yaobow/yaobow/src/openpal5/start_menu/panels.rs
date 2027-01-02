@@ -410,7 +410,7 @@ impl Pal5StartMenuDirector {
             self.draw_sprite_id(ui, id, rect);
         };
         let play_sound = |id: u32| self.audio.play_sound(id);
-        let canvas = UiCanvas::new(ui, &self.ui, &draw_sprite, &play_sound);
+        let canvas = UiCanvas::new(ui, &draw_sprite, &play_sound);
 
         let embedded_save = save_load_template
             .filter(|_| panel.kind == PanelKind::Load)

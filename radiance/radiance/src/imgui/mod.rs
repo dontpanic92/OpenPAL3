@@ -27,6 +27,34 @@ use std::{
 };
 
 pub struct FontIndex;
+
+/// Layer for absolute UI primitives; window widgets keep their own draw list.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum PositionedDrawLayer {
+    #[default]
+    Background,
+    Foreground,
+}
+
+impl PositionedDrawLayer {
+    pub fn draw_list(self, ui: &Ui) -> DrawListMut<'_> {
+        match self {
+            Self::Background => ui.get_background_draw_list(),
+            Self::Foreground => ui.get_foreground_draw_list(),
+        }
+    }
+
+    /// # Safety
+    /// The current ImGui context must have an open frame.
+    pub unsafe fn raw_draw_list(self) -> *mut sys::ImDrawList {
+        unsafe {
+            match self {
+                Self::Background => sys::igGetBackgroundDrawList_Nil(),
+                Self::Foreground => sys::igGetForegroundDrawList_Nil(),
+            }
+        }
+    }
+}
 impl FontIndex {
     pub const LARGE_FONT: usize = 0;
 
@@ -185,6 +213,7 @@ impl ImguiContext {
     pub fn draw_cached_text(
         &self,
         ui: &Ui,
+        layer: PositionedDrawLayer,
         position: [f32; 2],
         size: f32,
         wrap_width: f32,
@@ -194,7 +223,7 @@ impl ImguiContext {
         self.cached_text
             .borrow_mut()
             .as_mut()
-            .is_some_and(|cache| cache.draw(ui, position, size, wrap_width, color, text))
+            .is_some_and(|cache| cache.draw(ui, layer, position, size, wrap_width, color, text))
     }
 
     /// Measure positioned text from its font outlines, without touching the GPU atlas.

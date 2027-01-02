@@ -410,7 +410,7 @@ impl MusicGallery {
         drop(input);
         let draw_sprite = |id, rect| menu.draw_sprite_id(ui, id, rect);
         let play_sound = |id| menu.audio.play_sound(id);
-        let canvas = UiCanvas::new(ui, &menu.ui, &draw_sprite, &play_sound);
+        let canvas = UiCanvas::new(ui, &draw_sprite, &play_sound);
         let (prepared, commands) = self.prepare(
             &mut state,
             &canvas,
@@ -571,8 +571,6 @@ mod tests {
     fn retained_ui_acceptance_pal5q_gallery_moves_and_replays_the_outgoing_tab() {
         use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
 
-        let _imgui = crate::openpal5::IMGUI_TEST_LOCK.lock().unwrap();
-
         let panel = crate::openpal5::start_menu::layout::parse_music_panel(
             br#"<Head><Planemusic Left="10" Top="15" Width="780" Height="400" NormalPic="10">
                 <Planeditu Left="4" Top="6" Width="750" Height="390" NormalPic="11"/>
@@ -587,9 +585,8 @@ mod tests {
             inspection_frame: Cell::default(),
         };
         let (recording, ui) = RecordingUiHost::create();
-        let manager = radiance::radiance::UiManager::new_headless();
         let draw_symbol = |id, rect| UiSurface::draw_texture(&ui, id as i32, rect);
-        let canvas = UiCanvas::new(&ui, &manager, &draw_symbol, &|_| {});
+        let canvas = UiCanvas::new(&ui, &draw_symbol, &|_| {});
         let mut state = State::default();
         let input = |pointer| GalleryInput {
             pointer,

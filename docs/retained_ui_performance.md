@@ -41,6 +41,8 @@ game fonts. The Vulkan and VitaGL paths allocate up to four 512×512 Alpha8
 pages (1 MiB of texel data, excluding driver overhead and staging).
 
 Positioned text uses font-outline metrics without baking glyphs for layout.
+This includes captions in PAL5/PAL5Q retained canvases, including the
+foreground PAL5Q gameplay difficulty picker.
 This is not a memory-saving mode yet: unsupported runs and cache misses that
 cannot be admitted still fall back to the legacy atlas, and direct ImGui
 widgets still need it. Cold glyph uploads are synchronous; measure first-use

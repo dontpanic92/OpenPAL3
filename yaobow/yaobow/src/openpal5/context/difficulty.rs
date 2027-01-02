@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 
 use common::store_ext::StoreExt2;
 use imgui::MouseButton;
+use radiance_scripting::services::ui_host::UiManagerImmediateExt;
 
 use super::Pal5ScriptContext;
 pub(super) use crate::openpal5::dialogs::difficulty::{Difficulty, DifficultyDialog as Picker};
@@ -51,10 +52,10 @@ impl Pal5ScriptContext {
 
         let missing = Cell::new(None);
         let sound = Cell::new(None);
-        let confirmed = {
+        let confirmed = self.ui.with_foreground_ui_host(|host| {
             let ui = self.ui.ui();
-            let draw = ui.get_foreground_draw_list();
-            draw.add_rect([0.0, 0.0], display, [0.0, 0.0, 0.0, 1.0])
+            ui.get_foreground_draw_list()
+                .add_rect([0.0, 0.0], display, [0.0, 0.0, 0.0, 1.0])
                 .filled(true)
                 .build();
             let vfs = self.asset_loader.vfs();
@@ -65,7 +66,7 @@ impl Pal5ScriptContext {
                 if !atlas.borrow_mut().draw(
                     vfs,
                     factory,
-                    &draw,
+                    &ui.get_foreground_draw_list(),
                     pic,
                     ([rect.x, rect.y], [rect.width, rect.height]),
                     false,
@@ -74,12 +75,17 @@ impl Pal5ScriptContext {
                 }
             };
             let play_sound = |id: u32| sound.set(Some(id));
-            let canvas = UiCanvas::without_host(&self.ui, &draw_sprite, &play_sound);
+            let canvas = UiCanvas::new(host, &draw_sprite, &play_sound);
             picker.render(
                 &canvas,
                 display,
                 UiPointer::new(mouse_pos, left_down, left_clicked),
             )
+        });
+        let Some(confirmed) = confirmed else {
+            log::error!("PAL5Q: difficulty picker UI host has no texture resolver");
+            self.difficulty_picker = Some(picker);
+            return;
         };
 
         if let Some(picture) = missing.get() {

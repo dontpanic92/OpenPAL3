@@ -82,6 +82,7 @@ fn draw_sized_text(
         if f.imgui_context.as_ref().is_some_and(|context| {
             context.draw_cached_text(
                 f.ui,
+                f.positioned_layer,
                 [x * dpi, y * dpi],
                 size * dpi,
                 wrap_width * dpi,
@@ -95,7 +96,7 @@ fn draw_sized_text(
         let color = imgui::ImColor32::from_rgba_f32s(r, g, b, a).to_bits();
         unsafe {
             imgui::sys::ImDrawList_AddText_FontPtr(
-                imgui::sys::igGetBackgroundDrawList_Nil(),
+                f.positioned_layer.raw_draw_list(),
                 imgui::sys::igGetFont(),
                 size * dpi,
                 imgui::sys::ImVec2 {
@@ -334,28 +335,10 @@ impl IUiHostImpl for ImguiUiHost {
             };
 
             // The script UI layer draws through two lists: cursor-positioned
-            // widgets land on the current window's list, while absolutely
-            // placed art (`image_rect` / `text_at`) goes on the background
-            // list. `igPushClipRect` only covers the former, so the
-            // background list needs its own push or overhanging art would
-            // escape the region.
-            //
-            // Both pushes use raw `imgui-sys` rather than the safe
-            // `DrawListMut::with_clip_rect_intersect`. That wrapper holds a
-            // `DrawListMut` token for the duration of its closure, and
-            // imgui-rs allows only ONE live instance of the background draw
-            // list — so any widget inside `body` that calls `image_rect` /
-            // `text_at` (which re-acquire it) panics with "The DrawListMut
-            // instance for the background draw list is already loaded!".
-            // That is precisely what a clipped `Sprite` does, so the safe
-            // form aborts the process on the first clipped frame. Pushing
-            // and popping around the body keeps no token alive while script
-            // code runs.
-            //
-            // `intersect_with_current_clip_rect = true` on both, so nesting
-            // composes and a child region can never widen its parent's.
+            // Clip both window widgets and positioned art. Use a raw list
+            // push so body can acquire its own DrawListMut without panicking.
             unsafe {
-                let bg = imgui::sys::igGetBackgroundDrawList_Nil();
+                let positioned = f.positioned_layer.raw_draw_list();
                 // PushClipRect marks the current window as written. Absolute
                 // canvases must not activate imgui's implicit "Debug" window.
                 let window = imgui::sys::igGetCurrentWindowRead();
@@ -363,14 +346,14 @@ impl IUiHostImpl for ImguiUiHost {
                 if clip_window {
                     imgui::sys::igPushClipRect(min, max, true);
                 }
-                if !bg.is_null() {
-                    imgui::sys::ImDrawList_PushClipRect(bg, min, max, true);
+                if !positioned.is_null() {
+                    imgui::sys::ImDrawList_PushClipRect(positioned, min, max, true);
                 }
 
                 body.invoke();
 
-                if !bg.is_null() {
-                    imgui::sys::ImDrawList_PopClipRect(bg);
+                if !positioned.is_null() {
+                    imgui::sys::ImDrawList_PopClipRect(positioned);
                 }
                 if clip_window {
                     imgui::sys::igPopClipRect();
@@ -888,7 +871,8 @@ impl IUiHostImpl for ImguiUiHost {
         let _ = with_frame("fill_rect", |f| {
             let s = if f.dpi_scale > 0.0 { f.dpi_scale } else { 1.0 };
             let color = imgui::ImColor32::from_rgba_f32s(r, g, b, a);
-            f.ui.get_background_draw_list()
+            f.positioned_layer
+                .draw_list(f.ui)
                 .add_rect([x0 * s, y0 * s], [x1 * s, y1 * s], color)
                 .filled(true)
                 .build();
@@ -952,7 +936,8 @@ impl IUiHostImpl for ImguiUiHost {
                 return;
             };
             let s = if f.dpi_scale > 0.0 { f.dpi_scale } else { 1.0 };
-            f.ui.get_background_draw_list()
+            f.positioned_layer
+                .draw_list(f.ui)
                 .add_image(texture_id, [x0 * s, y0 * s], [x1 * s, y1 * s])
                 .uv_min([u0, v0])
                 .uv_max([u1, v1])
@@ -995,7 +980,8 @@ impl IUiHostImpl for ImguiUiHost {
                     (pivot_y + (x - pivot_x) * sin + (y - pivot_y) * cos) * scale,
                 ]
             };
-            f.ui.get_background_draw_list()
+            f.positioned_layer
+                .draw_list(f.ui)
                 .add_image_quad(
                     texture_id,
                     point(x0, y0),
@@ -1056,7 +1042,7 @@ impl IUiHostImpl for ImguiUiHost {
                 y: y1 * scale,
             };
             unsafe {
-                let bg = imgui::sys::igGetBackgroundDrawList_Nil();
+                let bg = f.positioned_layer.raw_draw_list();
                 if !bg.is_null() {
                     imgui::sys::ImDrawList_PushClipRect(bg, min, max, true);
                 }
@@ -1116,7 +1102,8 @@ impl IUiHostImpl for ImguiUiHost {
             let token = f.ui.push_font(font);
             let scale = if f.dpi_scale > 0.0 { f.dpi_scale } else { 1.0 };
             let color = imgui::ImColor32::from_rgba_f32s(r, g, b, a);
-            f.ui.get_background_draw_list()
+            f.positioned_layer
+                .draw_list(f.ui)
                 .add_text([x * scale, y * scale], color, s);
             token.pop();
         });
@@ -1152,7 +1139,8 @@ impl IUiHostImpl for ImguiUiHost {
             let token = f.ui.push_font(font);
             let scale = if f.dpi_scale > 0.0 { f.dpi_scale } else { 1.0 };
             let color = imgui::ImColor32::from_rgba_f32s(r, g, b, a);
-            f.ui.get_background_draw_list()
+            f.positioned_layer
+                .draw_list(f.ui)
                 .add_text([x * scale, y * scale], color, s);
             token.pop();
         });
@@ -1221,6 +1209,7 @@ impl IUiHostImpl for ImguiUiHost {
                 if f.imgui_context.as_ref().is_some_and(|context| {
                     context.draw_cached_text(
                         f.ui,
+                        f.positioned_layer,
                         position,
                         draw_size * scale,
                         0.,
@@ -1232,7 +1221,7 @@ impl IUiHostImpl for ImguiUiHost {
                 }
                 unsafe {
                     imgui::sys::ImDrawList_AddText_FontPtr(
-                        imgui::sys::igGetBackgroundDrawList_Nil(),
+                        f.positioned_layer.raw_draw_list(),
                         imgui::sys::igGetFont(),
                         draw_size * scale,
                         imgui::sys::ImVec2 {

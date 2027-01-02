@@ -1276,15 +1276,34 @@ mod tests {
                     .unwrap()[1],
                 36.
             );
-            assert!(context.draw_cached_text(ui, [0., 0.], 18., 1., [1.; 4], "永国"));
-            assert!(!context.draw_cached_text(ui, [0., 0.], 18., 0., [1.; 4], "\u{10ffff}"));
+            let layer = crate::imgui::PositionedDrawLayer::Foreground;
+            layer
+                .draw_list(ui)
+                .add_rect([0., 0.], [80., 80.], [0., 0., 0., 1.])
+                .filled(true)
+                .build();
+            ui.get_background_draw_list()
+                .with_clip_rect([100., 100.], [110., 110.], || {
+                    assert!(context.draw_cached_text(
+                        ui,
+                        layer,
+                        [0., 0.],
+                        18.,
+                        1.,
+                        [1.; 4],
+                        "永国"
+                    ));
+                });
+            assert!(!context.draw_cached_text(ui, layer, [0., 0.], 18., 0., [1.; 4], "\u{10ffff}"));
         });
         let mut imgui = context.context_mut();
         let draw = imgui.render();
-        let mut vertices = draw.draw_lists().flat_map(|list| list.vtx_buffer());
-        let first = vertices.next().unwrap().pos;
-        let second = vertices.nth(3).unwrap().pos;
-        assert_eq!(draw.total_vtx_count, 8);
+        let mut lists = draw.draw_lists();
+        let vertices = lists.next().unwrap().vtx_buffer();
+        assert!(lists.next().is_none());
+        assert_eq!(vertices.len(), 12);
+        let first = vertices[4].pos;
+        let second = vertices[8].pos;
         assert!(second[1] - first[1] > 12., "{first:?} -> {second:?}");
     }
 
