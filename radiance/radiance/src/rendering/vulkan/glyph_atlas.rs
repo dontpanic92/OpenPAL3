@@ -89,26 +89,30 @@ impl GlyphAtlasPage for VulkanGlyphAtlasPage {
                     .aspect_mask(vk::ImageAspectFlags::COLOR)
                     .layer_count(1),
             );
-        self.command_runner.run_commands_one_shot(|device, cb| {
-            let transfer = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
-            self.image
-                .record_transit_layout_range(old_layout, transfer, 0, 1, device, cb);
-            device.cmd_copy_buffer_to_image(
-                *cb,
-                staging.vk_buffer(),
-                self.image.vk_image(),
-                transfer,
-                &[region],
-            );
-            self.image.record_transit_layout_range(
-                transfer,
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                0,
-                1,
-                device,
-                cb,
-            );
-        })?;
+        self.command_runner.run_commands_batched_with_staging(
+            staging,
+            self.image.upload_destination(),
+            |device, cb, staging| {
+                let transfer = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
+                self.image
+                    .record_transit_layout_range(old_layout, transfer, 0, 1, device, cb);
+                device.cmd_copy_buffer_to_image(
+                    *cb,
+                    staging.vk_buffer(),
+                    self.image.vk_image(),
+                    transfer,
+                    &[region],
+                );
+                self.image.record_transit_layout_range(
+                    transfer,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    0,
+                    1,
+                    device,
+                    cb,
+                );
+            },
+        )?;
         self.initialized = true;
         Ok(())
     }

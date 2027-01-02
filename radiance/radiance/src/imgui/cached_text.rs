@@ -1,57 +1,58 @@
-use std::{num::NonZeroU64, rc::Rc};
+use std::rc::Rc;
 
 use imgui::{FontId, Ui, sys};
 
 use super::PositionedDrawLayer;
 use crate::{
     rendering::ComponentFactory,
-    ui::{
-        glyph_atlas::{GlyphKey, InsertError, RenderGlyphError, RenderedGlyphAtlas},
-        glyph_rasterizer::{GlyphFace, RasterSize},
-    },
+    ui::{TextConstraints, TextResolveError, UiTextFaceId, UiTextService},
 };
 
-struct Face {
+struct FaceBinding {
     fonts: Vec<FontId>,
-    outline: GlyphFace,
+    face_id: UiTextFaceId,
 }
 
+/// Thin ImGui adapter over [`UiTextService`], mapping `imgui::FontId` slots to
+/// Radiance-owned text faces and emitting resolved glyph quads to draw lists.
 pub(super) struct CachedText {
-    faces: Vec<Face>,
-    atlas: RenderedGlyphAtlas,
-    factory: Rc<dyn ComponentFactory>,
-    serial: u64,
-    upload_failed: bool,
+    bindings: Vec<FaceBinding>,
+    service: UiTextService,
 }
 
 impl CachedText {
     pub(super) fn new(factory: Rc<dyn ComponentFactory>) -> Self {
         Self {
-            faces: Vec::new(),
-            atlas: RenderedGlyphAtlas::new([512, 512], 4).expect("valid glyph atlas budget"),
-            factory,
-            serial: 0,
-            upload_failed: false,
+            bindings: Vec::new(),
+            service: UiTextService::new(factory),
         }
     }
 
-    pub(super) fn register(&mut self, fonts: Vec<FontId>, bytes: &[u8]) {
-        match GlyphFace::new(bytes.to_vec(), 0) {
-            Ok(outline) => self.faces.push(Face { fonts, outline }),
-            Err(error) => log::warn!("register cached UI face: {error}"),
+    pub(super) fn register(&mut self, fonts: Vec<FontId>, bytes: &[u8]) -> Option<UiTextFaceId> {
+        let face_id = self.service.register_face(bytes)?;
+        self.bindings.push(FaceBinding { fonts, face_id });
+        Some(face_id)
+    }
+
+    pub(super) fn register_fallback(&mut self, bytes: &[u8]) {
+        if let Some(face_id) = self.service.register_face(bytes) {
+            self.service.push_fallback(face_id);
         }
+    }
+
+    pub(super) fn push_fallback(&mut self, face_id: UiTextFaceId) {
+        self.service.push_fallback(face_id);
     }
 
     pub(super) fn begin_frame(&mut self) {
-        self.serial += 1;
+        self.service.begin_frame();
     }
 
-    fn face(&self, font: FontId) -> Option<(usize, &GlyphFace)> {
-        self.faces
+    fn face_id(&self, font: FontId) -> Option<UiTextFaceId> {
+        self.bindings
             .iter()
-            .enumerate()
-            .find(|(_, face)| face.fonts.contains(&font))
-            .map(|(index, face)| (index, &face.outline))
+            .find(|binding| binding.fonts.contains(&font))
+            .map(|binding| binding.face_id)
     }
 
     pub(super) fn measure(
@@ -61,23 +62,8 @@ impl CachedText {
         wrap_width: f32,
         text: &str,
     ) -> Option<[f32; 2]> {
-        if self.upload_failed {
-            return None;
-        }
-        let (_, face) = self.face(font)?;
-        let size_key = RasterSize::from_pixels(size)?;
-        if wrap_width <= 0. && !text.contains('\n') {
-            let width = text
-                .chars()
-                .filter(|&ch| ch != '\r')
-                .try_fold(0., |width, ch| {
-                    Some(width + glyph_step(face, size_key, ch)?.1)
-                })?;
-            return Some([width, size]);
-        }
-        let lines = layout(face, size_key, wrap_width, text)?;
-        let width = lines.iter().map(|line| line.width).fold(0., f32::max);
-        Some([width, lines.len() as f32 * size])
+        let face_id = self.face_id(font)?;
+        self.service.measure(face_id, size, wrap_width, text)
     }
 
     pub(super) fn draw(
@@ -90,32 +76,18 @@ impl CachedText {
         color: [f32; 4],
         text: &str,
     ) -> bool {
-        if self.upload_failed
-            || size <= 0.
-            || ![x, y, size, wrap_width].into_iter().all(f32::is_finite)
-        {
+        if size <= 0. || ![x, y, size, wrap_width].into_iter().all(f32::is_finite) {
             return false;
         }
-        let Some(serial) = NonZeroU64::new(self.serial) else {
+        let Some(face_id) = self.face_id(ui.current_font().id()) else {
             return false;
         };
-        let Some(size_key) = RasterSize::from_pixels(size) else {
-            return false;
-        };
-        let font_id = ui.current_font().id();
-        let Some((face_index, face)) = self
-            .faces
-            .iter()
-            .enumerate()
-            .find(|(_, face)| face.fonts.contains(&font_id))
+        let Some(layout) = self
+            .service
+            .layout(face_id, size, TextConstraints { wrap_width }, text)
         else {
             return false;
         };
-        let face = &face.outline;
-        let Some(lines) = layout(face, size_key, wrap_width, text) else {
-            return false;
-        };
-        let ascent = face.line_metrics(size_key).ascent;
         let mut clip_min = sys::ImVec2::default();
         let mut clip_max = sys::ImVec2::default();
         unsafe {
@@ -123,58 +95,20 @@ impl CachedText {
             sys::ImDrawList_GetClipRectMin(&mut clip_min, draw);
             sys::ImDrawList_GetClipRectMax(&mut clip_max, draw);
         }
-        let mut frame = self
-            .atlas
-            .begin_ordered_frame(serial, self.factory.as_ref())
-            .expect("current UI frame serial");
-        let (x, y) = (x.floor(), y.floor());
-        let mut quads = Vec::new();
-        for (index, line) in lines.iter().enumerate() {
-            let top = y + index as f32 * size;
-            if top - size > clip_max.y {
-                break;
+        let clip = Some(([clip_min.x, clip_min.y], [clip_max.x, clip_max.y]));
+        let quads = match self.service.resolve_quads(&layout, [x, y], clip) {
+            Ok(quads) => quads,
+            Err(TextResolveError::FrameNotBegun) => return false,
+            Err(TextResolveError::Upload(error)) => {
+                log::warn!("cached UI text glyph upload failed: {error}");
+                return false;
             }
-            if top + size * 2. < clip_min.y {
-                continue;
-            }
-            for &(glyph_id, advance, has_ink) in &line.glyphs {
-                if !has_ink {
-                    continue;
-                }
-                let key = GlyphKey {
-                    font_instance: face_index as u32,
-                    glyph_id,
-                    size: size_key,
-                };
-                match frame.resolve(key, face) {
-                    Ok(Some(glyph)) => {
-                        let [dx, dy] = glyph.offset;
-                        let [w, h] = glyph.extent.map(f32::from);
-                        let min = [x + advance + dx as f32, top + ascent + dy as f32];
-                        let max = [min[0] + w, min[1] + h];
-                        if max[0] >= clip_min.x
-                            && min[0] <= clip_max.x
-                            && max[1] >= clip_min.y
-                            && min[1] <= clip_max.y
-                        {
-                            quads.push((glyph, min, max));
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(RenderGlyphError::Insert(InsertError::Upload(error))) => {
-                        log::warn!("disable cached UI text after glyph upload failure: {error}");
-                        self.upload_failed = true;
-                        return false;
-                    }
-                    Err(_) => return false,
-                }
-            }
-        }
+        };
 
         let draw = layer.draw_list(ui);
-        for (glyph, min, max) in quads {
-            let [u0, v0, u1, v1] = glyph.uv;
-            draw.add_image(glyph.texture, min, max)
+        for quad in quads {
+            let [u0, v0, u1, v1] = quad.uv;
+            draw.add_image(quad.texture, quad.min, quad.max)
                 .uv_min([u0, v0])
                 .uv_max([u1, v1])
                 .col(color)
@@ -184,63 +118,10 @@ impl CachedText {
     }
 }
 
-#[derive(Default)]
-struct Line {
-    glyphs: Vec<(u16, f32, bool)>,
-    width: f32,
-}
-
-fn layout(face: &GlyphFace, size: RasterSize, wrap: f32, text: &str) -> Option<Vec<Line>> {
-    let mut lines = Vec::new();
-    for paragraph in text.strip_suffix('\n').unwrap_or(text).split('\n') {
-        let mut line = Line::default();
-        let mut wrap_at = None;
-        for ch in paragraph.chars().filter(|&ch| ch != '\r') {
-            let (id, advance) = glyph_step(face, size, ch)?;
-            let blank = ch == ' ' || ch == '\t';
-            if wrap > 0. && !line.glyphs.is_empty() && line.width + advance > wrap {
-                if let Some((split, before, after)) = wrap_at.take() {
-                    let mut tail = line.glyphs.split_off(split);
-                    for (_, x, _) in &mut tail {
-                        *x -= after;
-                    }
-                    let next = Line {
-                        glyphs: tail,
-                        width: line.width - after,
-                    };
-                    line.width = before;
-                    lines.push(std::mem::replace(&mut line, next));
-                }
-                if !line.glyphs.is_empty() && line.width + advance > wrap {
-                    lines.push(std::mem::take(&mut line));
-                }
-                if blank && line.glyphs.is_empty() {
-                    continue;
-                }
-            }
-            if blank {
-                let before = wrap_at
-                    .filter(|(split, _, _)| *split == line.glyphs.len())
-                    .map_or(line.width, |(_, before, _)| before);
-                wrap_at = Some((line.glyphs.len() + 1, before, line.width + advance));
-            }
-            line.glyphs.push((id, line.width, !ch.is_whitespace()));
-            line.width += advance;
-        }
-        lines.push(line);
-    }
-    Some(lines)
-}
-
-fn glyph_step(face: &GlyphFace, size: RasterSize, ch: char) -> Option<(u16, f32)> {
-    let id = face.glyph_id(if ch == '\t' { ' ' } else { ch })?;
-    let advance = face.advance(id, size) * if ch == '\t' { 4. } else { 1. };
-    Some((id, advance))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::glyph_rasterizer::{GlyphFace, RasterSize};
 
     #[test]
     fn positioned_layout_prefers_a_word_boundary_and_keeps_explicit_lines() {
@@ -248,18 +129,34 @@ mod tests {
         let size = RasterSize::from_pixels(18.).unwrap();
         let width = |text: &str| {
             text.chars()
-                .map(|ch| glyph_step(&face, size, ch).unwrap().1)
+                .map(|ch| {
+                    let id = face.glyph_id(if ch == '\t' { ' ' } else { ch }).unwrap();
+                    face.advance(id, size) * if ch == '\t' { 4. } else { 1. }
+                })
                 .sum::<f32>()
         };
-        let lines = layout(&face, size, width("ab c") + 0.01, "ab cd\r\n永").unwrap();
-        assert_eq!(lines.len(), 3);
-        for (line, text) in lines.iter().zip(["ab", "cd", "永"]) {
+        let mut service = UiTextService::new(Rc::new(UnusedTestFactory::default()));
+        let face_id = service
+            .register_face(radiance_assets::FONT_SOURCE_HAN_SERIF)
+            .unwrap();
+        let layout = service
+            .layout(
+                face_id,
+                18.,
+                TextConstraints {
+                    wrap_width: width("ab c") + 0.01,
+                },
+                "ab cd\r\n永",
+            )
+            .unwrap();
+        assert_eq!(layout.lines.len(), 3);
+        for (line, text) in layout.lines.iter().zip(["ab", "cd", "永"]) {
             assert!((line.width - width(text)).abs() < 0.01);
             let ids: Vec<_> = line
                 .glyphs
                 .iter()
-                .filter(|glyph| glyph.2)
-                .map(|glyph| glyph.0)
+                .filter(|glyph| glyph.has_ink)
+                .map(|glyph| glyph.glyph_id)
                 .collect();
             assert_eq!(
                 ids,
@@ -268,5 +165,145 @@ mod tests {
                     .collect::<Vec<_>>()
             );
         }
+    }
+
+    struct UnusedTestFactory {
+        next_tex: std::cell::Cell<usize>,
+        batch_begins: std::cell::Cell<usize>,
+        batch_ends: std::cell::Cell<usize>,
+        uploads: Rc<std::cell::Cell<usize>>,
+    }
+
+    impl Default for UnusedTestFactory {
+        fn default() -> Self {
+            Self {
+                next_tex: std::cell::Cell::new(0),
+                batch_begins: std::cell::Cell::new(0),
+                batch_ends: std::cell::Cell::new(0),
+                uploads: Rc::new(std::cell::Cell::new(0)),
+            }
+        }
+    }
+
+    struct MockGlyphPage {
+        id: imgui::TextureId,
+        uploads: Rc<std::cell::Cell<usize>>,
+    }
+
+    impl crate::rendering::GlyphAtlasPage for MockGlyphPage {
+        fn texture_id(&self) -> imgui::TextureId {
+            self.id
+        }
+
+        fn upload(
+            &mut self,
+            _origin: [u16; 2],
+            _extent: [u16; 2],
+            _coverage: &[u8],
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            self.uploads.set(self.uploads.get() + 1);
+            Ok(())
+        }
+    }
+
+    impl ComponentFactory for UnusedTestFactory {
+        fn create_glyph_atlas_page(
+            &self,
+            _extent: [u16; 2],
+        ) -> Result<Box<dyn crate::rendering::GlyphAtlasPage>, Box<dyn std::error::Error>> {
+            let id = self.next_tex.get() + 1;
+            self.next_tex.set(id);
+            Ok(Box::new(MockGlyphPage {
+                id: imgui::TextureId::from(id),
+                uploads: self.uploads.clone(),
+            }))
+        }
+
+        fn try_begin_upload_batch(&self) -> Result<(), crate::rendering::UploadBatchError> {
+            self.batch_begins.set(self.batch_begins.get() + 1);
+            Ok(())
+        }
+
+        fn try_end_upload_batch(&self) -> Result<(), crate::rendering::UploadBatchError> {
+            self.batch_ends.set(self.batch_ends.get() + 1);
+            Ok(())
+        }
+
+        fn create_rendering_component(
+            &self,
+            _: Vec<crate::rendering::RenderObjectHandle>,
+        ) -> crate::rendering::RenderingComponent {
+            unimplemented!()
+        }
+        fn create_render_object(
+            &self,
+            _: crate::rendering::VertexBuffer,
+            _: Vec<u32>,
+            _: &crate::rendering::MaterialDef,
+            _: bool,
+        ) -> crate::rendering::RenderObjectHandle {
+            unimplemented!()
+        }
+        fn create_texture(
+            &self,
+            _: &crate::rendering::TextureDef,
+        ) -> Box<dyn crate::rendering::Texture> {
+            unimplemented!()
+        }
+        fn create_imgui_texture(
+            &self,
+            _: &[u8],
+            _: u32,
+            _: u32,
+            _: u32,
+            _: Option<imgui::TextureId>,
+        ) -> (Box<dyn crate::rendering::Texture>, imgui::TextureId) {
+            unimplemented!()
+        }
+        fn remove_imgui_texture(&self, _: Option<imgui::TextureId>) {}
+        fn create_video_player(&self) -> Box<crate::rendering::VideoPlayer> {
+            unimplemented!()
+        }
+    }
+
+    #[test]
+    fn minimal_atlas_omits_cjk_while_cached_text_renders_mixed_language_text() {
+        let context = crate::imgui::ImguiContext::new_headless_minimal_atlas();
+        assert!(context.minimal_atlas());
+        {
+            let mut ctx = context.context_mut();
+            ctx.io_mut().display_size = [320., 240.];
+            let _ = ctx.fonts().build_rgba32_texture();
+        }
+        let factory = Rc::new(UnusedTestFactory::default());
+        context.enable_cached_text(factory.clone());
+
+        let text = "HP 100 永国\u{10FFFF}";
+        context.draw_ui(1. / 60., |ui| {
+            // Minimal ImGui atlas has basic Latin only — no eagerly baked CJK.
+            assert!(unsafe {
+                sys::ImFont_FindGlyphNoFallback(sys::igGetFont(), '永' as u32).is_null()
+            });
+            let measured = context
+                .measure_cached_text(ui.current_font().id(), 18., 0., text)
+                .expect("cached text must measure mixed-language runs");
+            assert!(measured[0] > 0.);
+            assert_eq!(measured[1], 18.);
+
+            let drawn = context.draw_cached_text(
+                ui,
+                PositionedDrawLayer::Foreground,
+                [8., 8.],
+                18.,
+                0.,
+                [1., 1., 1., 1.],
+                text,
+            );
+            assert!(drawn);
+        });
+
+        assert_eq!(factory.batch_begins.get(), 1);
+        assert_eq!(factory.batch_ends.get(), 1);
+        assert!(factory.uploads.get() >= 6);
     }
 }

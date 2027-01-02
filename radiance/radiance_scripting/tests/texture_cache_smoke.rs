@@ -167,6 +167,11 @@ fn host_text_and_buttons_draw_cjk_without_baking_it() {
                 manager
                     .with_ui_host(|host| {
                         let font_size = ui.current_font_size();
+                        let expected_size = context
+                            .measure_cached_text(ui.current_font().id(), font_size, 0., "永国")
+                            .expect("cached text measurement");
+                        assert!((host.calc_text_size_x("永国") - expected_size[0]).abs() < 0.01);
+                        assert!((host.calc_text_size_y("永国") - expected_size[1]).abs() < 0.01);
                         let wrap_at = ui.cursor_pos()[0] + font_size + 1.;
                         {
                             let _wrap = ui.push_text_wrap_pos_with_pos(wrap_at);

@@ -1,0 +1,582 @@
+//! Unified text layout, explicit font fallback, and batched glyph residency.
+//!
+//! Measurement and rendering share [`TextLayout`] directly so glyph atlas
+//! residency, eviction, or upload errors never change line breaks, alignment,
+//! or pagination.
+
+use std::{collections::HashSet, error::Error, num::NonZeroU64, rc::Rc};
+
+use crate::{
+    rendering::ComponentFactory,
+    ui::{
+        glyph_atlas::{GlyphKey, InsertError, RenderGlyphError, RenderedGlyphAtlas},
+        glyph_rasterizer::{GlyphFace, RasterSize},
+    },
+};
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct UiTextFaceId(pub u32);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextConstraints {
+    pub wrap_width: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PositionedGlyph {
+    pub face_id: UiTextFaceId,
+    pub glyph_id: u16,
+    pub x: f32,
+    pub has_ink: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextLine {
+    pub glyphs: Vec<PositionedGlyph>,
+    pub width: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextLayout {
+    pub lines: Vec<TextLine>,
+    pub bounds: [f32; 2],
+    pub ascent: f32,
+    pub line_height: f32,
+    pub size: RasterSize,
+}
+
+impl TextLayout {
+    pub fn bounds(&self) -> [f32; 2] {
+        self.bounds
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UiGlyphQuad {
+    pub texture: imgui::TextureId,
+    pub uv: [f32; 4],
+    pub min: [f32; 2],
+    pub max: [f32; 2],
+}
+
+#[derive(Debug)]
+pub enum TextResolveError {
+    FrameNotBegun,
+    Upload(Box<dyn Error>),
+}
+
+/// Radiance-owned text layout and glyph residency service.
+pub struct UiTextService {
+    faces: Vec<GlyphFace>,
+    fallback_chain: Vec<UiTextFaceId>,
+    atlas: RenderedGlyphAtlas,
+    factory: Rc<dyn ComponentFactory>,
+    serial: u64,
+}
+
+impl UiTextService {
+    pub fn new(factory: Rc<dyn ComponentFactory>) -> Self {
+        Self::with_atlas_budget(factory, [512, 512], 4).expect("valid glyph atlas budget")
+    }
+
+    pub fn with_atlas_budget(
+        factory: Rc<dyn ComponentFactory>,
+        extent: [u16; 2],
+        page_count: usize,
+    ) -> Option<Self> {
+        Some(Self {
+            faces: Vec::new(),
+            fallback_chain: Vec::new(),
+            atlas: RenderedGlyphAtlas::new(extent, page_count)?,
+            factory,
+            serial: 0,
+        })
+    }
+
+    pub fn register_face(&mut self, bytes: &[u8]) -> Option<UiTextFaceId> {
+        match GlyphFace::new(bytes.to_vec(), 0) {
+            Ok(outline) => {
+                let id = UiTextFaceId(self.faces.len() as u32);
+                self.faces.push(outline);
+                Some(id)
+            }
+            Err(error) => {
+                log::warn!("register UI text face: {error}");
+                None
+            }
+        }
+    }
+
+    /// Append a face to the explicit fallback chain if not already present.
+    pub fn push_fallback(&mut self, face_id: UiTextFaceId) {
+        if (face_id.0 as usize) < self.faces.len() && !self.fallback_chain.contains(&face_id) {
+            self.fallback_chain.push(face_id);
+        }
+    }
+
+    pub fn set_fallback_chain(&mut self, chain: Vec<UiTextFaceId>) {
+        self.fallback_chain = chain
+            .into_iter()
+            .filter(|id| (id.0 as usize) < self.faces.len())
+            .collect();
+    }
+
+    pub fn begin_frame(&mut self) {
+        self.serial += 1;
+    }
+
+    fn face(&self, id: UiTextFaceId) -> Option<&GlyphFace> {
+        self.faces.get(id.0 as usize)
+    }
+
+    /// Resolve a character through `primary`, then the explicit fallback chain,
+    /// then a guaranteed replacement glyph (`U+FFFD`, `'?'`, or `.notdef` 0).
+    fn resolve_char(&self, primary: UiTextFaceId, ch: char) -> (UiTextFaceId, u16) {
+        let lookup = if ch == '\t' { ' ' } else { ch };
+        if let Some(id) = self.face(primary).and_then(|f| f.glyph_id(lookup)) {
+            return (primary, id);
+        }
+        for &fallback in &self.fallback_chain {
+            if fallback != primary
+                && let Some(id) = self.face(fallback).and_then(|f| f.glyph_id(lookup))
+            {
+                return (fallback, id);
+            }
+        }
+        for replacement in ['\u{FFFD}', '?'] {
+            if let Some(id) = self.face(primary).and_then(|f| f.glyph_id(replacement)) {
+                return (primary, id);
+            }
+            for &fallback in &self.fallback_chain {
+                if fallback != primary
+                    && let Some(id) = self.face(fallback).and_then(|f| f.glyph_id(replacement))
+                {
+                    return (fallback, id);
+                }
+            }
+        }
+        (primary, 0)
+    }
+
+    fn glyph_step(
+        &self,
+        primary: UiTextFaceId,
+        size: RasterSize,
+        ch: char,
+    ) -> (UiTextFaceId, u16, f32) {
+        let (face_id, glyph_id) = self.resolve_char(primary, ch);
+        let advance = self.face(face_id).map_or(0., |f| f.advance(glyph_id, size))
+            * if ch == '\t' { 4. } else { 1. };
+        (face_id, glyph_id, advance)
+    }
+
+    /// Compute a backend-independent [`TextLayout`] used by both measurement
+    /// and rendering.
+    pub fn layout(
+        &self,
+        primary: UiTextFaceId,
+        size: f32,
+        constraints: TextConstraints,
+        text: &str,
+    ) -> Option<TextLayout> {
+        if !size.is_finite() || size <= 0. || !constraints.wrap_width.is_finite() {
+            return None;
+        }
+        let primary_face = self.face(primary)?;
+        let size_key = RasterSize::from_pixels(size)?;
+        let wrap = constraints.wrap_width;
+        let ascent = primary_face.line_metrics(size_key).ascent;
+
+        let mut lines = Vec::new();
+        for paragraph in text.strip_suffix('\n').unwrap_or(text).split('\n') {
+            let mut line = TextLine::default();
+            let mut wrap_at = None;
+            for ch in paragraph.chars().filter(|&ch| ch != '\r') {
+                let (face_id, glyph_id, advance) = self.glyph_step(primary, size_key, ch);
+                let blank = ch == ' ' || ch == '\t';
+                if wrap > 0. && !line.glyphs.is_empty() && line.width + advance > wrap {
+                    if let Some((split, before, after)) = wrap_at.take() {
+                        let mut tail = line.glyphs.split_off(split);
+                        for glyph in &mut tail {
+                            glyph.x -= after;
+                        }
+                        let next = TextLine {
+                            glyphs: tail,
+                            width: line.width - after,
+                        };
+                        line.width = before;
+                        lines.push(std::mem::replace(&mut line, next));
+                    }
+                    if !line.glyphs.is_empty() && line.width + advance > wrap {
+                        lines.push(std::mem::take(&mut line));
+                    }
+                    if blank && line.glyphs.is_empty() {
+                        continue;
+                    }
+                }
+                if blank {
+                    let before = wrap_at
+                        .filter(|(split, _, _)| *split == line.glyphs.len())
+                        .map_or(line.width, |(_, before, _)| before);
+                    wrap_at = Some((line.glyphs.len() + 1, before, line.width + advance));
+                }
+                line.glyphs.push(PositionedGlyph {
+                    face_id,
+                    glyph_id,
+                    x: line.width,
+                    has_ink: !ch.is_whitespace(),
+                });
+                line.width += advance;
+            }
+            lines.push(line);
+        }
+
+        let width = lines.iter().map(|line| line.width).fold(0., f32::max);
+        let height = lines.len() as f32 * size;
+        Some(TextLayout {
+            lines,
+            bounds: [width, height],
+            ascent,
+            line_height: size,
+            size: size_key,
+        })
+    }
+
+    /// Measure text using the exact same glyph fallback and wrapping rules as
+    /// [`layout`](Self::layout).
+    pub fn measure(
+        &self,
+        primary: UiTextFaceId,
+        size: f32,
+        wrap_width: f32,
+        text: &str,
+    ) -> Option<[f32; 2]> {
+        if !size.is_finite() || size <= 0. || !wrap_width.is_finite() {
+            return None;
+        }
+        self.face(primary)?;
+        let size_key = RasterSize::from_pixels(size)?;
+        if wrap_width <= 0. && !text.contains('\n') {
+            let width = text.chars().filter(|&ch| ch != '\r').fold(0., |width, ch| {
+                width + self.glyph_step(primary, size_key, ch).2
+            });
+            return Some([width, size]);
+        }
+        Some(
+            self.layout(primary, size, TextConstraints { wrap_width }, text)?
+                .bounds,
+        )
+    }
+
+    /// Resolve a [`TextLayout`] into textured quads, collecting all unseen
+    /// glyphs first and uploading them in a single batched submission.
+    ///
+    /// Atlas pressure (`InsertError::Full`) or oversize glyphs skip only the
+    /// affected glyph instead of rejecting the run or disabling cached text.
+    pub fn resolve_quads(
+        &mut self,
+        layout: &TextLayout,
+        [x, y]: [f32; 2],
+        clip: Option<([f32; 2], [f32; 2])>,
+    ) -> Result<Vec<UiGlyphQuad>, TextResolveError> {
+        let Some(serial) = NonZeroU64::new(self.serial) else {
+            return Err(TextResolveError::FrameNotBegun);
+        };
+        let (x, y) = (x.floor(), y.floor());
+        let line_height = layout.line_height;
+
+        // Pass 1: collect visible inked glyph references.
+        let mut visible = Vec::new();
+        for (index, line) in layout.lines.iter().enumerate() {
+            let top = y + index as f32 * line_height;
+            if let Some((clip_min, clip_max)) = clip {
+                if top - line_height > clip_max[1] {
+                    break;
+                }
+                if top + line_height * 2. < clip_min[1] {
+                    continue;
+                }
+            }
+            for glyph in &line.glyphs {
+                if !glyph.has_ink {
+                    continue;
+                }
+                let key = GlyphKey {
+                    font_instance: glyph.face_id.0,
+                    glyph_id: glyph.glyph_id,
+                    size: layout.size,
+                };
+                visible.push((key, glyph.face_id, glyph.x, top));
+            }
+        }
+        if visible.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut frame = self
+            .atlas
+            .begin_ordered_frame(serial, self.factory.as_ref())
+            .expect("current UI frame serial");
+
+        // Pass 2: gather unique cold misses and upload them in one batch.
+        let mut seen_misses = HashSet::new();
+        let mut misses = Vec::new();
+        for &(key, face_id, _, _) in &visible {
+            if !frame.contains(key) && seen_misses.insert(key) {
+                misses.push((key, face_id));
+            }
+        }
+
+        if !misses.is_empty() {
+            let batch_opened = match self.factory.try_begin_upload_batch() {
+                Ok(()) => true,
+                Err(error) => {
+                    log::warn!("begin glyph upload batch: {error}");
+                    false
+                }
+            };
+            let mut upload_err: Option<Box<dyn Error>> = None;
+            for (key, face_id) in misses {
+                let Some(face) = self.faces.get(face_id.0 as usize) else {
+                    continue;
+                };
+                match frame.resolve(key, face) {
+                    Ok(_) => {}
+                    Err(RenderGlyphError::Insert(InsertError::Upload(error))) => {
+                        upload_err = Some(error);
+                        break;
+                    }
+                    Err(RenderGlyphError::Insert(InsertError::Full)) => {
+                        log::debug!("glyph atlas full under pressure; skipping {:?}", key);
+                    }
+                    Err(RenderGlyphError::Raster(error)) => {
+                        log::debug!("skipping unrasterizable glyph {:?}: {:?}", key, error);
+                    }
+                    Err(RenderGlyphError::Insert(error)) => {
+                        log::debug!("skipping glyph {:?}: {:?}", key, error);
+                    }
+                }
+            }
+            if batch_opened && let Err(error) = self.factory.try_end_upload_batch() {
+                if upload_err.is_none() {
+                    upload_err = Some(Box::new(error));
+                }
+            }
+            if let Some(error) = upload_err {
+                return Err(TextResolveError::Upload(error));
+            }
+        }
+
+        // Pass 3: emit quads for resident visible glyphs.
+        let mut quads = Vec::with_capacity(visible.len());
+        for (key, face_id, advance, top) in visible {
+            if !frame.contains(key) {
+                continue;
+            }
+            let Some(face) = self.faces.get(face_id.0 as usize) else {
+                continue;
+            };
+            if let Ok(Some(glyph)) = frame.resolve(key, face) {
+                let [dx, dy] = glyph.offset;
+                let [w, h] = glyph.extent.map(f32::from);
+                let min = [x + advance + dx as f32, top + layout.ascent + dy as f32];
+                let max = [min[0] + w, min[1] + h];
+                if let Some((clip_min, clip_max)) = clip
+                    && !(max[0] >= clip_min[0]
+                        && min[0] <= clip_max[0]
+                        && max[1] >= clip_min[1]
+                        && min[1] <= clip_max[1])
+                {
+                    continue;
+                }
+                quads.push(UiGlyphQuad {
+                    texture: glyph.texture,
+                    uv: glyph.uv,
+                    min,
+                    max,
+                });
+            }
+        }
+        Ok(quads)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rendering::{
+        GlyphAtlasPage, MaterialDef, RenderObjectHandle, RenderingComponent, Texture, TextureDef,
+        UploadBatchError, VertexBuffer, VideoPlayer,
+    };
+    use std::cell::Cell;
+
+    struct MockPage {
+        id: imgui::TextureId,
+        uploads: Rc<Cell<usize>>,
+        active_batch: Rc<Cell<usize>>,
+        batched_uploads: Rc<Cell<usize>>,
+    }
+
+    impl GlyphAtlasPage for MockPage {
+        fn texture_id(&self) -> imgui::TextureId {
+            self.id
+        }
+
+        fn upload(
+            &mut self,
+            _origin: [u16; 2],
+            _extent: [u16; 2],
+            _coverage: &[u8],
+        ) -> Result<(), Box<dyn Error>> {
+            self.uploads.set(self.uploads.get() + 1);
+            if self.active_batch.get() > 0 {
+                self.batched_uploads.set(self.batched_uploads.get() + 1);
+            }
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct BatchTrackingFactory {
+        next_tex: Cell<usize>,
+        batch_begins: Cell<usize>,
+        batch_ends: Cell<usize>,
+        active_batch: Rc<Cell<usize>>,
+        uploads: Rc<Cell<usize>>,
+        batched_uploads: Rc<Cell<usize>>,
+    }
+
+    impl ComponentFactory for BatchTrackingFactory {
+        fn create_glyph_atlas_page(
+            &self,
+            _extent: [u16; 2],
+        ) -> Result<Box<dyn GlyphAtlasPage>, Box<dyn Error>> {
+            let id = self.next_tex.get() + 1;
+            self.next_tex.set(id);
+            Ok(Box::new(MockPage {
+                id: imgui::TextureId::from(id),
+                uploads: self.uploads.clone(),
+                active_batch: self.active_batch.clone(),
+                batched_uploads: self.batched_uploads.clone(),
+            }))
+        }
+
+        fn try_begin_upload_batch(&self) -> Result<(), UploadBatchError> {
+            self.batch_begins.set(self.batch_begins.get() + 1);
+            self.active_batch.set(self.active_batch.get() + 1);
+            Ok(())
+        }
+
+        fn try_end_upload_batch(&self) -> Result<(), UploadBatchError> {
+            self.batch_ends.set(self.batch_ends.get() + 1);
+            self.active_batch
+                .set(self.active_batch.get().saturating_sub(1));
+            Ok(())
+        }
+
+        fn create_rendering_component(&self, _: Vec<RenderObjectHandle>) -> RenderingComponent {
+            unimplemented!()
+        }
+        fn create_render_object(
+            &self,
+            _: VertexBuffer,
+            _: Vec<u32>,
+            _: &MaterialDef,
+            _: bool,
+        ) -> RenderObjectHandle {
+            unimplemented!()
+        }
+        fn create_texture(&self, _: &TextureDef) -> Box<dyn Texture> {
+            unimplemented!()
+        }
+        fn create_imgui_texture(
+            &self,
+            _: &[u8],
+            _: u32,
+            _: u32,
+            _: u32,
+            _: Option<imgui::TextureId>,
+        ) -> (Box<dyn Texture>, imgui::TextureId) {
+            unimplemented!()
+        }
+        fn remove_imgui_texture(&self, _: Option<imgui::TextureId>) {}
+        fn create_video_player(&self) -> Box<VideoPlayer> {
+            unimplemented!()
+        }
+    }
+
+    #[test]
+    fn unified_layout_matches_measurement_and_handles_fallback_and_replacement() {
+        let factory = Rc::new(BatchTrackingFactory::default());
+        let mut service = UiTextService::new(factory.clone());
+        let primary = service
+            .register_face(radiance_assets::FONT_SOURCE_HAN_SERIF)
+            .unwrap();
+        let lucide = service.register_face(radiance_assets::FONT_LUCIDE).unwrap();
+        service.push_fallback(lucide);
+
+        // Mixed Latin + CJK + unmapped codepoint (triggers guaranteed replacement glyph).
+        let text = "HP 100 永国\u{10FFFF}\n第二行";
+        let layout = service
+            .layout(primary, 18., TextConstraints { wrap_width: 0. }, text)
+            .unwrap();
+        let measured = service.measure(primary, 18., 0., text).unwrap();
+        assert_eq!(layout.bounds(), measured);
+        assert_eq!(layout.lines.len(), 2);
+        // Every non-newline character in line 0 produced a positioned glyph without rejecting the run.
+        assert_eq!(
+            layout.lines[0].glyphs.len(),
+            "HP 100 永国\u{10FFFF}".chars().count()
+        );
+
+        service.begin_frame();
+        let quads = service.resolve_quads(&layout, [10., 20.], None).unwrap();
+        assert!(!quads.is_empty());
+        // All cold misses uploaded inside a single batch scope!
+        assert_eq!(factory.batch_begins.get(), 1);
+        assert_eq!(factory.batch_ends.get(), 1);
+        assert_eq!(factory.uploads.get(), factory.batched_uploads.get());
+        assert!(factory.uploads.get() >= 8);
+
+        // Warm replay performs zero uploads and zero upload batches.
+        service.begin_frame();
+        let warm_quads = service.resolve_quads(&layout, [10., 20.], None).unwrap();
+        assert_eq!(warm_quads.len(), quads.len());
+        assert_eq!(factory.batch_begins.get(), 1);
+        assert_eq!(factory.batch_ends.get(), 1);
+    }
+
+    #[test]
+    fn atlas_pressure_skips_unadmittable_glyphs_without_corrupting_layout_or_disabling_service() {
+        let factory = Rc::new(BatchTrackingFactory::default());
+        // Tiny 24x24 single-page atlas that can hold at most 1-2 glyphs at 18px.
+        let mut service = UiTextService::with_atlas_budget(factory.clone(), [24, 24], 1).unwrap();
+        let primary = service
+            .register_face(radiance_assets::FONT_SOURCE_HAN_SERIF)
+            .unwrap();
+        let text = "永国天地玄黄宇宙洪荒";
+        let layout = service
+            .layout(primary, 18., TextConstraints::default(), text)
+            .unwrap();
+        let expected_bounds = layout.bounds();
+
+        // Under severe atlas pressure, resolve_quads succeeds with partial quads
+        // instead of failing the run or disabling the service.
+        service.begin_frame();
+        let quads = service.resolve_quads(&layout, [0., 0.], None).unwrap();
+        assert!(!quads.is_empty());
+        assert!(quads.len() < text.chars().count());
+
+        // Layout and measurement remain identical after pressure, and next frame still works.
+        assert_eq!(
+            service.measure(primary, 18., 0., text).unwrap(),
+            expected_bounds
+        );
+        service.begin_frame();
+        let next = service
+            .layout(primary, 18., TextConstraints::default(), "永")
+            .unwrap();
+        let next_quads = service.resolve_quads(&next, [0., 0.], None).unwrap();
+        assert_eq!(next_quads.len(), 1);
+    }
+}

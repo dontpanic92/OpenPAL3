@@ -47,7 +47,9 @@ impl CoreRadianceEngine {
         ui_manager: Rc<UiManager>,
         scene_manager: ComRc<ISceneManager>,
     ) -> Self {
-        if std::env::var_os("YAOBOW_CACHED_UI_TEXT").is_some_and(|value| value == "1") {
+        if std::env::var_os("YAOBOW_CACHED_UI_TEXT").is_some_and(|value| value == "1")
+            || ui_manager.imgui_context().minimal_atlas()
+        {
             ui_manager
                 .imgui_context()
                 .enable_cached_text(rendering_engine.borrow().component_factory());

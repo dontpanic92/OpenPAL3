@@ -125,6 +125,10 @@ pub struct RenderedGlyphFrame<'a> {
 }
 
 impl RenderedGlyphFrame<'_> {
+    pub fn contains(&self, key: GlyphKey) -> bool {
+        self.atlas.contains(key)
+    }
+
     /// Resolve a visible glyph for this frame. Whitespace returns no quad. The
     /// result is only valid for this submission, not for retained layout.
     pub fn resolve(
@@ -252,6 +256,10 @@ impl GlyphAtlasFrame<'_> {
 
     /// Look up a glyph and protect its page until this frame finishes. Do not retain returned
     /// locations across frames without looking them up again.
+    pub fn contains(&self, key: GlyphKey) -> bool {
+        self.atlas.entries.contains_key(&key)
+    }
+
     pub fn get(&mut self, key: GlyphKey) -> Option<AtlasGlyph> {
         let glyph = *self.atlas.entries.get(&key)?;
         self.atlas.pages[glyph.region.page].last_use = self.submission;

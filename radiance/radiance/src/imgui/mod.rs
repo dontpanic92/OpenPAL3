@@ -107,7 +107,15 @@ pub struct ImguiContext {
     /// ("RefCell already borrowed"). Mirrors `pending_theme`.
     pending_game_font: RefCell<Option<(Vec<u8>, f32)>>,
     pending_native_game_fonts: RefCell<Vec<(usize, Vec<u8>, f32, Option<&'static [u32]>)>>,
+    minimal_atlas: bool,
     mouse_input: Rc<RefCell<SyntheticMouseInput>>,
+}
+
+/// Development toggle (`YAOBOW_MINIMAL_IMGUI_ATLAS=1`) that builds ImGui's
+/// font atlas with basic Latin ranges only — omitting all eager CJK glyphs —
+/// to expose any remaining hidden dependency on ImGui's baked CJK atlas.
+pub fn minimal_imgui_atlas() -> bool {
+    std::env::var_os("YAOBOW_MINIMAL_IMGUI_ATLAS").is_some_and(|value| value == "1")
 }
 
 thread_local! {
@@ -148,14 +156,24 @@ impl ImguiContext {
         let dpi_scale = 1.;
         #[cfg(not(target_os = "ios"))]
         let dpi_scale = platform.dpi_scale();
-        Self::with_platform(Some(platform), dpi_scale)
+        Self::with_platform(Some(platform), dpi_scale, minimal_imgui_atlas())
     }
 
     pub(crate) fn new_headless() -> Self {
-        Self::with_platform(None, 1.)
+        Self::with_platform(None, 1., minimal_imgui_atlas())
     }
 
-    fn with_platform(platform: Option<&mut Platform>, dpi_scale: f32) -> Self {
+    /// Headless ImGui context whose baked atlas contains basic Latin glyphs
+    /// only (no eager CJK ranges), matching `YAOBOW_MINIMAL_IMGUI_ATLAS=1`.
+    pub fn new_headless_minimal_atlas() -> Self {
+        Self::with_platform(None, 1., true)
+    }
+
+    pub fn minimal_atlas(&self) -> bool {
+        self.minimal_atlas
+    }
+
+    fn with_platform(platform: Option<&mut Platform>, dpi_scale: f32, minimal_atlas: bool) -> Self {
         let mut context = Context::create();
         NATIVE_GAME_FONTS.with(|f| f.borrow_mut().clear());
         context.set_ini_filename(None);
@@ -165,8 +183,8 @@ impl ImguiContext {
         scale_menu_item_padding(dpi_scale);
         #[cfg(not(vita))]
         {
-            add_font_with_lucide(&mut context, 28. * dpi_scale);
-            add_font_with_lucide(&mut context, 18. * dpi_scale);
+            add_font_with_lucide(&mut context, 28. * dpi_scale, minimal_atlas);
+            add_font_with_lucide(&mut context, 18. * dpi_scale, minimal_atlas);
         }
 
         #[cfg(vita)]
@@ -175,7 +193,11 @@ impl ImguiContext {
             size_pixels: 18. * dpi_scale,
             config: Some(FontConfig {
                 rasterizer_multiply: 1.,
-                glyph_ranges: FontGlyphRanges::chinese_simplified_common(),
+                glyph_ranges: if minimal_atlas {
+                    FontGlyphRanges::default()
+                } else {
+                    FontGlyphRanges::chinese_simplified_common()
+                },
                 ..FontConfig::default()
             }),
         }]);
@@ -202,12 +224,13 @@ impl ImguiContext {
             atlas_dirty: Cell::new(false),
             pending_game_font: RefCell::new(None),
             pending_native_game_fonts: RefCell::new(Vec::new()),
+            minimal_atlas,
             mouse_input: Rc::new(RefCell::new(SyntheticMouseInput::default())),
         }
     }
 
-    /// Enable the experimental positioned-text atlas. Must be called before drawing
-    /// and before registering game fonts.
+    /// Enable the Radiance-owned cached text service. Must be called before
+    /// drawing and before registering game fonts.
     pub fn enable_cached_text(&self, factory: Rc<dyn crate::rendering::ComponentFactory>) {
         let mut cache = self.cached_text.borrow_mut();
         if cache.is_some() {
@@ -218,7 +241,13 @@ impl ImguiContext {
         let bundled = radiance_assets::FONT_SOURCE_HAN_SERIF;
         #[cfg(vita)]
         let bundled = radiance_assets::FONT_LXGW_NEOXIHEI_SCREEN;
-        text.register(self.context.borrow_mut().fonts().fonts(), bundled);
+        if let Some(bundled_face) =
+            text.register(self.context.borrow_mut().fonts().fonts(), bundled)
+        {
+            text.push_fallback(bundled_face);
+        }
+        #[cfg(not(vita))]
+        text.register_fallback(radiance_assets::FONT_LUCIDE);
         *cache = Some(text);
     }
 
@@ -336,8 +365,10 @@ impl ImguiContext {
                 "Registering game font (size normalization scale {scale:.3}, extra {extra_scale:.3})"
             );
             let mut context = self.context.borrow_mut();
-            let large = add_game_font_face(&mut context, &data, 28. * dpi * scale);
-            let small = add_game_font_face(&mut context, &data, 18. * dpi * scale);
+            let large =
+                add_game_font_face(&mut context, &data, 28. * dpi * scale, self.minimal_atlas);
+            let small =
+                add_game_font_face(&mut context, &data, 18. * dpi * scale, self.minimal_atlas);
             if let Some(cache) = self.cached_text.borrow_mut().as_mut() {
                 cache.register(vec![large, small], &data);
             }
@@ -347,7 +378,13 @@ impl ImguiContext {
         }
         for (slot, data, pixel_size, ranges) in self.pending_native_game_fonts.take() {
             let mut context = self.context.borrow_mut();
-            match add_native_game_font_face(&mut context, &data, pixel_size, ranges) {
+            match add_native_game_font_face(
+                &mut context,
+                &data,
+                pixel_size,
+                ranges,
+                self.minimal_atlas,
+            ) {
                 Some(font) => {
                     if let Some(cache) = self.cached_text.borrow_mut().as_mut() {
                         cache.register(vec![font.0], &data);
@@ -574,20 +611,25 @@ fn cjk_base_font_config() -> FontConfig {
 }
 
 #[cfg(not(vita))]
-fn add_font_with_lucide(context: &mut Context, size_pixels: f32) {
+fn add_font_with_lucide(context: &mut Context, size_pixels: f32, minimal_atlas: bool) {
     // imgui-rs flips `MergeMode` for every FontSource after the first
     // in a single `add_font` call. Listing Source Han Serif first and
     // Lucide second merges Lucide PUA glyphs into the same font slot,
     // so editor scripts can interpolate icons directly into widget
     // labels. `glyph_min_advance_x` keeps each icon a fixed square
     // next to the surrounding CJK text.
+    let glyph_ranges = if minimal_atlas {
+        FontGlyphRanges::default()
+    } else {
+        cjk_glyph_ranges()
+    };
     context.fonts().add_font(&[
         FontSource::TtfData {
             data: radiance_assets::FONT_SOURCE_HAN_SERIF,
             size_pixels,
             config: Some(FontConfig {
                 rasterizer_multiply: 1.75,
-                glyph_ranges: cjk_glyph_ranges(),
+                glyph_ranges,
                 // Source Han Serif renders slightly low within the line box,
                 // so nudge it up a touch (negative y = up) for vertical
                 // centering. Scales with the font size, which the caller has
@@ -676,7 +718,24 @@ fn ideograph_span_ratio(data: &[u8]) -> Option<f32> {
 /// doesn't use editor icons). `.ttc` collections load their first face,
 /// which is the regular font we want (SimSun / MingLiU / Kai).
 #[cfg(not(vita))]
-fn add_game_font_face(context: &mut Context, data: &[u8], size_pixels: f32) -> imgui::FontId {
+fn add_game_font_face(
+    context: &mut Context,
+    data: &[u8],
+    size_pixels: f32,
+    minimal_atlas: bool,
+) -> imgui::FontId {
+    if minimal_atlas {
+        return context.fonts().add_font(&[FontSource::TtfData {
+            data,
+            size_pixels,
+            config: Some(FontConfig {
+                rasterizer_multiply: 1.75,
+                glyph_ranges: FontGlyphRanges::default(),
+                glyph_offset: [0.0, -size_pixels * 0.06],
+                ..cjk_base_font_config()
+            }),
+        }]);
+    }
     static ARROW_RANGES: [u32; 3] = [0x2190, 0x2193, 0];
     context.fonts().add_font(&[
         FontSource::TtfData {
@@ -708,6 +767,7 @@ fn add_native_game_font_face(
     data: &[u8],
     pixel_size: f32,
     ranges: Option<&'static [u32]>,
+    minimal_atlas: bool,
 ) -> Option<(imgui::FontId, f32, f32)> {
     let face = ttf_parser::Face::parse(data, 0).ok()?;
     if !pixel_size.is_finite() || pixel_size <= 0. {
@@ -720,9 +780,13 @@ fn add_native_game_font_face(
     if size <= 0. {
         return None;
     }
-    let glyph_ranges = ranges
-        .map(FontGlyphRanges::from_slice)
-        .unwrap_or_else(cjk_glyph_ranges);
+    let glyph_ranges = if minimal_atlas {
+        FontGlyphRanges::default()
+    } else {
+        ranges
+            .map(FontGlyphRanges::from_slice)
+            .unwrap_or_else(cjk_glyph_ranges)
+    };
     static ARROW_RANGES: [u32; 3] = [0x2190, 0x2193, 0];
     let primary_config = FontConfig {
         oversample_h: 1,
@@ -737,7 +801,7 @@ fn add_native_game_font_face(
         size_pixels: size,
         config: Some(primary_config),
     }];
-    if ranges.is_none() {
+    if ranges.is_none() && !minimal_atlas {
         sources.push(FontSource::TtfData {
             data,
             size_pixels: size,
@@ -771,7 +835,7 @@ mod native_font_tests {
     #[test]
     fn bundled_ui_font_bakes_box_drawing_and_geometric_symbols() {
         let mut context = Context::create();
-        add_font_with_lucide(&mut context, 18.);
+        add_font_with_lucide(&mut context, 18., false);
         let atlas = context.fonts();
         atlas.build_alpha8_texture();
         let font = atlas.get_font(atlas.fonts()[0]).unwrap();
@@ -789,9 +853,10 @@ mod native_font_tests {
         let data = std::fs::read(std::env::var("NATIVE_GAME_FONT_TEST_PATH").unwrap()).unwrap();
         let system = std::fs::read(std::env::var("NATIVE_SYSTEM_FONT_TEST_PATH").unwrap()).unwrap();
         let mut context = Context::create();
-        let (id, size, _) = add_native_game_font_face(&mut context, &data, 13., None).unwrap();
+        let (id, size, _) =
+            add_native_game_font_face(&mut context, &data, 13., None, false).unwrap();
         let (system_id, system_size, line_height) =
-            add_native_game_font_face(&mut context, &system, 13., None).unwrap();
+            add_native_game_font_face(&mut context, &system, 13., None, false).unwrap();
         context.fonts().build_rgba32_texture();
         let font = context.fonts().get_font(id).unwrap();
         for (text, expected) in [

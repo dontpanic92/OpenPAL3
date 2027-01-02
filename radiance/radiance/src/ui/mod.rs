@@ -20,6 +20,7 @@ mod list_box;
 mod navigation;
 mod scrollbar;
 pub mod surface;
+pub mod text;
 pub mod tree;
 pub mod widgets;
 
@@ -40,6 +41,10 @@ pub use scrollbar::ScrollBarPolicy;
 pub use surface::{
     UiBlendMode, UiDrawLayer, UiFont, UiFrameHost, UiFrameInput, UiPaintScope, UiSurface,
     UiTextureId, UiViewport,
+};
+pub use text::{
+    PositionedGlyph, TextConstraints, TextLayout, TextLine, TextResolveError, UiGlyphQuad,
+    UiTextFaceId, UiTextService,
 };
 pub use tree::{
     CaptionStyle, ControlKind, ScrollBarPart, UiControlState, UiEvent, UiNode, UiNodeInspection,

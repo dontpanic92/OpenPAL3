@@ -1296,7 +1296,9 @@ mod tests {
                         "永国"
                     ));
                 });
-            assert!(!context.draw_cached_text(ui, layer, [0., 0.], 18., 0., [1.; 4], "\u{10ffff}"));
+            // Unmapped codepoints resolve to the replacement glyph rather than
+            // rejecting the run back to the legacy path.
+            assert!(context.draw_cached_text(ui, layer, [0., 0.], 18., 0., [1.; 4], "\u{10ffff}"));
         });
         let glyph_texture = {
             let mut imgui = context.context_mut();
@@ -1305,7 +1307,7 @@ mod tests {
             let list = lists.next().unwrap();
             let vertices = list.vtx_buffer();
             assert!(lists.next().is_none());
-            assert_eq!(vertices.len(), 12);
+            assert_eq!(vertices.len(), 16);
             let first = vertices[4].pos;
             let second = vertices[8].pos;
             assert!(second[1] - first[1] > 12., "{first:?} -> {second:?}");

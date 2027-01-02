@@ -1543,7 +1543,18 @@ impl IUiHostImpl for ImguiUiHost {
 
     fn calc_text_size_x(&self, s: &str) -> f32 {
         with_frame("calc_text_size_x", |f| {
-            let [w, _] = f.ui.calc_text_size(s);
+            let w = f
+                .imgui_context
+                .as_ref()
+                .and_then(|context| {
+                    context.measure_cached_text(
+                        f.ui.current_font().id(),
+                        f.ui.current_font_size(),
+                        0.0,
+                        s,
+                    )
+                })
+                .map_or_else(|| f.ui.calc_text_size(s)[0], |[w, _]| w);
             if f.dpi_scale > 0.0 {
                 w / f.dpi_scale
             } else {
@@ -1555,7 +1566,18 @@ impl IUiHostImpl for ImguiUiHost {
 
     fn calc_text_size_y(&self, s: &str) -> f32 {
         with_frame("calc_text_size_y", |f| {
-            let [_, h] = f.ui.calc_text_size(s);
+            let h = f
+                .imgui_context
+                .as_ref()
+                .and_then(|context| {
+                    context.measure_cached_text(
+                        f.ui.current_font().id(),
+                        f.ui.current_font_size(),
+                        0.0,
+                        s,
+                    )
+                })
+                .map_or_else(|| f.ui.calc_text_size(s)[1], |[_, h]| h);
             if f.dpi_scale > 0.0 {
                 h / f.dpi_scale
             } else {
