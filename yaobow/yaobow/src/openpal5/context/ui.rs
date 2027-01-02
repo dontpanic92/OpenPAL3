@@ -1,4 +1,4 @@
-use std::{collections::HashMap, os::raw::c_char};
+use std::{collections::HashMap, os::raw::c_char, rc::Rc};
 
 use common::store_ext::StoreExt2;
 use fileformats::pal5::uvlist::UvListFile;
@@ -8,7 +8,10 @@ use radiance::input::Key;
 use radiance::math::Rect;
 use radiance::rendering::{ComponentFactory, Sprite};
 use radiance::scene::Viewport;
-use radiance::ui::{ImmediateUi, ImmediateWindowOptions, UiDrawLayer};
+use radiance::ui::{
+    ControlKind, ImmediateFrameMetrics, ImmediateUi, ImmediateWindowOptions, UiDrawLayer, UiEvent,
+    UiFont, UiNode, UiPaintContext, UiPointer, UiRect, UiSprite, UiSurface, UiTree, UiVisual,
+};
 
 use super::pause_screen::{PauseCommand, PauseModel, TitleRow};
 use super::{ActiveBattle, ActiveChoice, Dialog, Pal5SaveData, Pal5ScriptContext};
@@ -58,11 +61,13 @@ impl Pal5ScriptContext {
             }
             _ => String::new(),
         };
+        let tree = layout.make_tree(!caption.is_empty());
         self.picture_dialog = Some(PictureDialog {
             pic,
             caption,
             layout,
             opacity: 0,
+            tree,
         });
     }
 
@@ -73,10 +78,12 @@ impl Pal5ScriptContext {
         dialog.opacity = dialog
             .opacity
             .saturating_add((delta_sec * 254.0 * 3.0).max(1.0) as u8);
-        let alpha = f32::from(dialog.opacity) / 255.0;
-        let tint = [1.0, 1.0, 1.0, alpha];
-        let display = self.ui.frame_input().viewport.size;
+        let input = self.ui.frame_input();
+        let display = input.viewport.size;
         let (scale, ox, bottom) = dialog_canvas(display, 1024.0, 768.0);
+        if !scale.is_finite() || scale <= 0. {
+            return;
+        }
         let origin = match &dialog.layout.art {
             PictureDialogArt::Framed { .. } => [ox, bottom * 0.5],
             PictureDialogArt::Centered { canvas } => [
@@ -84,75 +91,33 @@ impl Pal5ScriptContext {
                 (display[1] - canvas.height * scale) * 0.5,
             ],
         };
-        let screen = |rect: PictureRect| {
-            (
-                [origin[0] + rect.x * scale, origin[1] + rect.y * scale],
-                [rect.width * scale, rect.height * scale],
-            )
-        };
         let vfs = self.asset_loader.vfs();
         let factory = self.component_factory.as_ref();
+        let mut sprites = Vec::with_capacity(5);
+        let mut load = |pic| self.ui_atlas.bind_sprite(vfs, factory, pic, &mut sprites);
+        let background = match &dialog.layout.art {
+            PictureDialogArt::Framed { background, .. } => load(background.0),
+            _ => None,
+        };
+        let (normal, hover, pressed) = dialog.layout.close_pics;
+        let art = [
+            background,
+            load(dialog.pic),
+            load(normal),
+            load(hover),
+            load(pressed),
+        ];
+        let accepts_input = self.help_dialog.is_none();
         let mut clicked = false;
         let opts = ImmediateWindowOptions::fullscreen_overlay(display);
         self.ui
             .with_immediate_window("pal5_script_picture", opts, |ui| {
-                let picture_rect = match &dialog.layout.art {
-                    PictureDialogArt::Framed {
-                        background,
-                        picture,
-                        ..
-                    } => {
-                        self.ui_atlas.draw_tinted(
-                            vfs,
-                            factory,
-                            ui,
-                            background.0,
-                            screen(background.1),
-                            false,
-                            tint,
-                        );
-                        *picture
-                    }
-                    PictureDialogArt::Centered { canvas } => *canvas,
-                };
-                self.ui_atlas.draw_tinted(
-                    vfs,
-                    factory,
-                    ui,
-                    dialog.pic,
-                    screen(picture_rect),
-                    false,
-                    tint,
-                );
-                if let PictureDialogArt::Framed { caption, .. } = &dialog.layout.art
-                    && !dialog.caption.is_empty()
-                {
-                    let ([x, y], [width, _]) = screen(caption.rect);
-                    ui.with_native_game_font(|| {
-                        with_dialog_font(ui, |base| {
-                            ui.set_window_font_scale(scale * caption.font_size / base);
-                            ui.set_cursor_pos([x, y]);
-                            ui.with_text_wrap_pos(x + width, || {
-                                let [r, g, b, a] = caption.color;
-                                ui.text_colored([r, g, b, a * alpha], &dialog.caption);
-                            });
-                        });
-                    });
-                }
-                let (pos, size) = screen(dialog.layout.close);
-                ui.set_cursor_pos(pos);
-                let btn = ui.invisible_button("##close_picture", size);
-                clicked = btn.clicked;
-                let pics = dialog.layout.close_pics;
-                let pic = if btn.active {
-                    pics.2
-                } else if btn.hovered {
-                    pics.1
-                } else {
-                    pics.0
-                };
-                self.ui_atlas
-                    .draw_tinted(vfs, factory, ui, pic, (pos, size), false, tint);
+                let pointer = script_window_pointer(ui, input.pointer, accepts_input);
+                clicked = ui.with_native_game_font(|| {
+                    ui.with_window_sprite_table_surface(&sprites, |surface| {
+                        dialog.present(surface, origin, scale, pointer, art)
+                    })
+                });
             });
         if clicked {
             let sound = dialog.layout.close_sound;
@@ -176,25 +141,24 @@ impl Pal5ScriptContext {
     }
 
     pub(super) fn draw_count_dialog(&mut self) {
-        let (Some(flag), Some(layout)) = (self.count_dialog_flag, &self.count_dialog_layout) else {
+        let (Some(flag), Some(layout)) = (self.count_dialog_flag, &mut self.count_dialog_layout)
+        else {
             return;
         };
         let display = self.ui.frame_input().viewport.size;
-        let rects = layout.digit_rects(display);
-        for (pic, rect) in count_picture_ids(&self.flags, flag).into_iter().zip(rects) {
-            if let Ok(pic) = u32::try_from(pic) {
-                self.ui_atlas.draw_on_layer(
-                    self.asset_loader.vfs(),
-                    self.component_factory.as_ref(),
-                    &self.ui,
-                    UiDrawLayer::Background,
-                    pic,
-                    rect,
-                    false,
-                    [1.0; 4],
-                );
-            }
-        }
+        let mut sprites = Vec::with_capacity(2);
+        layout.prepare(display, count_picture_ids(&self.flags, flag), |pic| {
+            self.ui_atlas.bind_sprite(
+                self.asset_loader.vfs(),
+                self.component_factory.as_ref(),
+                u32::try_from(pic).ok()?,
+                &mut sprites,
+            )
+        });
+        self.ui
+            .with_sprite_table_surface(UiDrawLayer::Background, 0., &sprites, |surface| {
+                layout.paint(surface);
+            });
     }
 
     pub fn ui_show_timer_dialog(&mut self, show: f64, seconds: f64) {
@@ -232,11 +196,8 @@ impl Pal5ScriptContext {
         self.ui
             .with_immediate_window("pal5_timer_dialog", opts, |ui| {
                 ui.with_native_game_font(|| {
-                    with_dialog_font(ui, |base| {
-                        layout.time.draw(ui, &caption, [ox, oy], scale, base);
-                        if let Some(label) = &layout.label {
-                            label.draw(ui, &label.text, [ox, oy], scale, base);
-                        }
+                    ui.with_window_surface(|surface| {
+                        layout.paint(surface, &caption, [ox, oy], scale)
                     });
                 });
             });
@@ -296,13 +257,12 @@ impl Pal5ScriptContext {
             options
         );
         self.player_control = false;
-        self.active_choice = Some(ActiveChoice {
+        self.active_choice = Some(ActiveChoice::new(
             prompt,
-            flag_id: flag_id as i32,
-            callback_script_id: callback_script_id.max(0.0) as u32,
+            flag_id as i32,
+            callback_script_id.max(0.0) as u32,
             options,
-            selected: 0,
-        });
+        ));
     }
 
     pub fn ui_popo_choose(
@@ -344,13 +304,12 @@ impl Pal5ScriptContext {
             options
         );
         self.player_control = false;
-        self.active_choice = Some(ActiveChoice {
+        self.active_choice = Some(ActiveChoice::new(
             prompt,
             flag_id,
             callback_script_id,
             options,
-            selected: 0,
-        });
+        ));
     }
 
     pub fn finish_choice(&mut self, one_based_index: usize) {
@@ -411,6 +370,7 @@ impl Pal5ScriptContext {
             monsters,
             end_script,
             fail_script,
+            tree: battle_bridge_tree(),
         });
         self.script_game_state = super::ScriptGameState::Battle;
     }
@@ -576,93 +536,53 @@ impl Pal5ScriptContext {
     }
 
     pub(super) fn update_choice(&mut self) {
-        let Some(mut choice) = self.active_choice.clone() else {
+        let accepts_input = !self.script_picture_modal_open();
+        let Some(choice) = &mut self.active_choice else {
             return;
         };
-        let opt_count = choice.options.len().max(1);
         let mut picked: Option<usize> = None;
-        {
+        if accepts_input {
             let input = self.input_engine.borrow();
-            if input.get_key_state(Key::Up).pressed() || input.get_key_state(Key::W).pressed() {
-                choice.selected = (choice.selected + opt_count - 1) % opt_count;
-            }
-            if input.get_key_state(Key::Down).pressed() || input.get_key_state(Key::S).pressed() {
-                choice.selected = (choice.selected + 1) % opt_count;
-            }
-            if input.get_key_state(Key::Escape).pressed() {
-                picked = Some(opt_count);
-            } else if input.get_key_state(Key::Space).pressed()
-                || input.get_key_state(Key::GamePadSouth).pressed()
-            {
-                picked = Some(choice.selected + 1);
-            }
+            let pressed = |key| input.get_key_state(key).pressed();
+            picked = choice.keyboard(
+                pressed(Key::Up) || pressed(Key::W),
+                pressed(Key::Down) || pressed(Key::S),
+                pressed(Key::Escape),
+                pressed(Key::Space) || pressed(Key::GamePadSouth),
+            );
         }
 
-        let display = self.ui.frame_input().viewport.size;
-        let opts = ImmediateWindowOptions::centered_modal(display);
+        let input = self.ui.frame_input();
+        let opts = ImmediateWindowOptions::centered_modal(input.viewport.size);
         self.ui
             .with_immediate_window("pal5_choice_dialog", opts, |ui| {
                 ui.with_native_game_font(|| {
-                    if !choice.prompt.is_empty() {
-                        ui.text(&choice.prompt);
-                        ui.separator();
-                    }
-                    for (i, label) in choice.options.iter().enumerate() {
-                        let btn_text = if i == choice.selected {
-                            format!("> {label}")
-                        } else {
-                            format!("  {label}")
-                        };
-                        ui.with_id(i, || {
-                            if ui.button("option", &btn_text) {
-                                picked = Some(i + 1);
-                            }
-                        });
-                    }
+                    picked = choice
+                        .present_window(ui, input.pointer, accepts_input)
+                        .or(picked);
                 });
             });
 
         if let Some(one_based) = picked {
             self.finish_choice(one_based);
-        } else if let Some(active) = self.active_choice.as_mut() {
-            active.selected = choice.selected;
         }
     }
 
     pub(super) fn update_battle(&mut self) {
-        let Some(battle) = self.active_battle.clone() else {
+        let accepts_input = self.active_choice.is_none() && !self.script_picture_modal_open();
+        let Some(battle) = &mut self.active_battle else {
             return;
         };
-        let mut outcome: Option<bool> = None;
-        if self.anykey_latch {
-            outcome = Some(true);
-        }
-        let display = self.ui.frame_input().viewport.size;
-        let opts = ImmediateWindowOptions::centered_modal(display);
+        let input = self.ui.frame_input();
+        let keyboard_win = self.anykey_latch && accepts_input;
+        let mut outcome = keyboard_win.then_some(true);
+        let opts = ImmediateWindowOptions::centered_modal(input.viewport.size);
         self.ui
             .with_immediate_window("pal5_battle_bridge", opts, |ui| {
                 ui.with_native_game_font(|| {
-                    ui.text_colored([1.0, 0.85, 0.3, 1.0], "PAL5 Battle Encounter");
-                    ui.separator();
-                    let title = if battle.team_name.is_empty() {
-                        format!("Team #{}", battle.team_id)
-                    } else {
-                        format!("{} (Team #{})", battle.team_name, battle.team_id)
-                    };
-                    ui.text(&title);
-                    ui.text(format!(
-                        "Arena Map #{} | Enemies: {}",
-                        battle.battle_map_id,
-                        battle.monsters.len(),
-                    ));
-                    ui.spacing();
-                    if ui.button("win", "Win Battle [Space / Enter]") {
-                        outcome = Some(true);
-                    }
-                    ui.same_line();
-                    if ui.button("lose", "Lose Battle") {
-                        outcome = Some(false);
-                    }
+                    outcome = battle
+                        .present_window(ui, input.pointer, accepts_input)
+                        .or(outcome);
                 });
             });
         if let Some(won) = outcome {
@@ -681,58 +601,39 @@ impl Pal5ScriptContext {
         }
         if let Some(dialog) = &self.dialog {
             let display = self.ui.frame_input().viewport.size;
-            let layout = &self.dialog_layouts[dialog_layout_index(display)];
+            let layout = &mut self.dialog_layouts[dialog_layout_index(display)];
             let (scale, ox, oy) = dialog_canvas(display, layout.canvas[0], layout.canvas[1]);
-            let oy = oy - bottom_inset;
-            let position = |rect: [f32; 4]| [ox + scale * rect[0], oy + scale * rect[1]];
-            let size = |rect: [f32; 4]| [rect[2] * scale, rect[3] * scale];
-            // The original label renderer places its glyphs below the XML control origin.
-            let label_position = |rect| {
-                let [x, y] = position(rect);
-                [x, y + 3.5 * scale]
-            };
+            if !scale.is_finite() || scale <= 0. {
+                return;
+            }
             let vfs = self.asset_loader.vfs();
             let factory = self.component_factory.as_ref();
+            let mut sprites = Vec::new();
+            let panel = self
+                .ui_atlas
+                .bind_sprite(vfs, factory, layout.panel_pic, &mut sprites);
+            let portrait = dialog.portrait.and_then(|(pic, side)| {
+                let mut sprite = self.ui_atlas.bind_sprite(vfs, factory, pic, &mut sprites)?;
+                if side == 1 {
+                    sprite.uv.swap(0, 2);
+                }
+                Some(sprite)
+            });
+            layout.prepare_portrait(dialog.portrait, self.dialog_head_size);
             let opts = ImmediateWindowOptions::fullscreen_overlay(display)
                 .no_inputs(true)
                 .window_border_size(0.0);
             self.ui.with_immediate_window("pal5_dialog", opts, |ui| {
-                let [x, y] = position(layout.panel);
-                let [w, h] = size(layout.panel);
-                if !self
-                    .ui_atlas
-                    .draw(vfs, factory, ui, layout.panel_pic, ([x, y], [w, h]), false)
-                {
-                    ui.draw_rect_filled([x, y], [w, h], [0.03, 0.04, 0.05, 0.88]);
-                }
-                if let Some((pic, side)) = dialog.portrait {
-                    let rect = layout.portrait_rect(side, self.dialog_head_size);
-                    self.ui_atlas.draw(
-                        vfs,
-                        factory,
-                        ui,
-                        pic,
-                        (position(rect), size(rect)),
-                        side == 1,
-                    );
-                }
                 ui.with_native_game_font(|| {
-                    with_dialog_font(ui, |base| {
-                        if !dialog.name.is_empty() {
-                            ui.set_window_font_scale(scale * layout.name_size / base);
-                            ui.set_cursor_pos(label_position(layout.name));
-                            ui.text_colored(layout.name_color, &dialog.name);
-                        }
-                        let body_size = dialog.body_font_pixels(layout.body_size, scale);
-                        ui.set_window_font_scale(body_size / base);
-                        ui.set_cursor_pos(label_position(layout.body));
-                        ui.with_item_spacing([0.0, 6.0 * scale], || {
-                            render_pal5_dialog_text(
-                                ui,
-                                dialog.text.as_str(),
-                                layout.body[2] * scale,
-                            );
-                        });
+                    ui.with_window_sprite_table_surface(&sprites, |surface| {
+                        layout.paint(
+                            surface,
+                            dialog,
+                            [ox, oy - bottom_inset],
+                            scale,
+                            panel,
+                            portrait,
+                        );
                     });
                 });
             });
@@ -940,10 +841,300 @@ impl Dialog {
     }
 }
 
-pub(super) fn with_dialog_font(ui: &ImmediateUi<'_>, draw: impl FnOnce(f32)) {
-    ui.set_window_font_scale(1.0);
-    draw(ui.current_font_size());
-    ui.set_window_font_scale(1.0);
+const CHOICE_PROMPT: u32 = 0;
+const CHOICE_SEPARATOR: u32 = 1;
+const CHOICE_FIRST_OPTION: u32 = 2;
+
+const BATTLE_HEADING: &str = "PAL5 Battle Encounter";
+const BATTLE_WIN: &str = "Win Battle [Space / Enter]";
+const BATTLE_LOSE: &str = "Lose Battle";
+const BATTLE_WIN_NODE: u32 = 4;
+const BATTLE_LOSE_NODE: u32 = 5;
+
+fn battle_bridge_tree() -> UiTree {
+    UiTree::from_roots(vec![
+        script_overlay_node(0, "Battle heading", UiRect::default(), false),
+        script_overlay_node(1, "Separator", UiRect::default(), false),
+        script_overlay_node(2, "Enemy team", UiRect::default(), false),
+        script_overlay_node(3, "Arena and enemy count", UiRect::default(), false),
+        script_text_button_node(BATTLE_WIN_NODE, BATTLE_WIN),
+        script_text_button_node(BATTLE_LOSE_NODE, BATTLE_LOSE),
+    ])
+}
+
+impl ActiveBattle {
+    fn present_window(
+        &mut self,
+        ui: &ImmediateUi<'_>,
+        pointer: UiPointer,
+        accepts_input: bool,
+    ) -> Option<bool> {
+        let team = if self.team_name.is_empty() {
+            format!("Team #{}", self.team_id)
+        } else {
+            format!("{} (Team #{})", self.team_name, self.team_id)
+        };
+        let arena = format!(
+            "Arena Map #{} | Enemies: {}",
+            self.battle_map_id,
+            self.monsters.len(),
+        );
+        let labels = [BATTLE_HEADING, "", &team, &arena, BATTLE_WIN, BATTLE_LOSE];
+        let style = ui.frame_metrics();
+        let [heading, _, team, arena, win, lose] = labels.map(|label| ui.calc_text_size(label));
+        let win = script_text_button_size(&style, win);
+        let lose = script_text_button_size(&style, lose);
+        let [sx, sy] = style.item_spacing;
+        let button_x = win[0] + sx;
+        let width = heading[0]
+            .max(team[0])
+            .max(arena[0])
+            .max(button_x + lose[0]);
+        let separator_y = heading[1] + sy;
+        let team_y = separator_y + 1. + sy;
+        let arena_y = team_y + team[1] + sy;
+        let button_y = arena_y + arena[1] + 2. * sy;
+        let rects = [
+            UiRect::new(0., 0., heading[0], heading[1]),
+            UiRect::new(0., separator_y, width, 1.),
+            UiRect::new(0., team_y, team[0], team[1]),
+            UiRect::new(0., arena_y, arena[0], arena[1]),
+            UiRect::new(0., button_y, win[0], win[1]),
+            UiRect::new(button_x, button_y, lose[0], lose[1]),
+        ];
+        for (node, rect) in self.tree.roots_mut().iter_mut().zip(rects) {
+            node.rect = rect;
+        }
+        let origin = ui.cursor_screen_pos();
+        ui.dummy([width, button_y + win[1].max(lose[1])]);
+        let pointer = script_window_pointer(ui, pointer, accepts_input);
+        let font_size = ui.current_font_size();
+        ui.with_window_surface(|surface| {
+            let (frame, events) = self
+                .tree
+                .update_frame(surface, origin, [1.; 2], pointer, None);
+            self.tree
+                .paint_frame_scoped(surface, &frame, &|scope, ctx| {
+                    let text = labels[ctx.id as usize];
+                    match ctx.id {
+                        1 => scope.fill_rect(scope.local_bounds(), style.separator_color, 0.),
+                        BATTLE_WIN_NODE | BATTLE_LOSE_NODE => {
+                            paint_script_text_button(scope, ctx, &style, font_size, text);
+                        }
+                        id => {
+                            let color = if id == 0 {
+                                [1., 0.85, 0.3, 1.]
+                            } else {
+                                style.text_color
+                            };
+                            scope.text(UiFont::Current, [0.; 2], Some(font_size), color, text);
+                        }
+                    }
+                });
+            events.iter().find_map(|event| match event {
+                UiEvent::Clicked {
+                    id: BATTLE_WIN_NODE,
+                    ..
+                } => Some(true),
+                UiEvent::Clicked {
+                    id: BATTLE_LOSE_NODE,
+                    ..
+                } => Some(false),
+                _ => None,
+            })
+        })
+    }
+}
+
+fn script_text_button_node(id: u32, label: &str) -> UiNode {
+    let mut node = script_overlay_node(id, label, UiRect::default(), true);
+    node.press_visual_requires_hover = true;
+    node.clip_custom_paint = true;
+    node
+}
+
+fn script_text_button_size(style: &ImmediateFrameMetrics, [w, h]: [f32; 2]) -> [f32; 2] {
+    [
+        w + 2. * style.frame_padding[0],
+        h + 2. * style.frame_padding[1],
+    ]
+}
+
+fn paint_script_text_button(
+    scope: &radiance::ui::UiPaintScope<'_>,
+    ctx: UiPaintContext,
+    style: &ImmediateFrameMetrics,
+    font_size: f32,
+    text: &str,
+) {
+    let rect = scope.local_bounds();
+    let fill = if ctx.pressed {
+        style.button_active_color
+    } else if ctx.hovered {
+        style.button_hovered_color
+    } else {
+        style.button_color
+    };
+    scope.fill_rect(rect, fill, style.frame_rounding);
+    if style.frame_border_size > 0. {
+        scope.stroke_rect(
+            rect,
+            style.border_color,
+            style.frame_border_size,
+            style.frame_rounding,
+        );
+    }
+    scope.text(
+        UiFont::Current,
+        style.frame_padding,
+        Some(font_size),
+        style.text_color,
+        text,
+    );
+}
+
+impl ActiveChoice {
+    fn new(prompt: String, flag_id: i32, callback_script_id: u32, options: Vec<String>) -> Self {
+        let mut nodes = Vec::with_capacity(options.len() + 2);
+        if !prompt.is_empty() {
+            nodes.extend([
+                script_overlay_node(CHOICE_PROMPT, "Choice prompt", UiRect::default(), false),
+                script_overlay_node(CHOICE_SEPARATOR, "Separator", UiRect::default(), false),
+            ]);
+        }
+        nodes.extend(options.iter().enumerate().map(|(index, label)| {
+            script_text_button_node(CHOICE_FIRST_OPTION + index as u32, label)
+        }));
+        Self {
+            prompt,
+            flag_id,
+            callback_script_id,
+            options,
+            selected: 0,
+            tree: UiTree::from_roots(nodes),
+        }
+    }
+
+    fn keyboard(&mut self, up: bool, down: bool, escape: bool, confirm: bool) -> Option<usize> {
+        let count = self.options.len().max(1);
+        if up {
+            self.selected = (self.selected + count - 1) % count;
+        }
+        if down {
+            self.selected = (self.selected + 1) % count;
+        }
+        if escape {
+            Some(count)
+        } else {
+            confirm.then_some(self.selected + 1)
+        }
+    }
+
+    fn present_window(
+        &mut self,
+        ui: &ImmediateUi<'_>,
+        pointer: UiPointer,
+        accepts_input: bool,
+    ) -> Option<usize> {
+        let metrics = ui.frame_metrics();
+        let labels: Vec<_> = self
+            .options
+            .iter()
+            .enumerate()
+            .map(|(index, label)| {
+                let label = label
+                    .split_once("##")
+                    .map_or(label.as_str(), |(visible, _)| visible);
+                let marker = if index == self.selected { "> " } else { "  " };
+                format!("{marker}{label}")
+            })
+            .collect();
+        let extent = self.layout(&metrics, &labels, |text| ui.calc_text_size(text));
+        let origin = ui.cursor_screen_pos();
+        // Only reserve auto-size space; the retained tree owns all content and controls.
+        ui.dummy(extent);
+        let pointer = script_window_pointer(ui, pointer, accepts_input);
+        ui.with_window_surface(|surface| {
+            self.present(
+                surface,
+                origin,
+                pointer,
+                &metrics,
+                ui.current_font_size(),
+                &labels,
+            )
+        })
+    }
+
+    fn layout(
+        &mut self,
+        style: &ImmediateFrameMetrics,
+        labels: &[String],
+        mut measure: impl FnMut(&str) -> [f32; 2],
+    ) -> [f32; 2] {
+        let mut width = 0_f32;
+        let mut y = 0.;
+        for node in self.tree.roots_mut() {
+            let [w, h] = match node.id {
+                CHOICE_PROMPT => measure(&self.prompt),
+                CHOICE_SEPARATOR => [0., 1.],
+                id => script_text_button_size(
+                    style,
+                    measure(&labels[(id - CHOICE_FIRST_OPTION) as usize]),
+                ),
+            };
+            node.rect = UiRect::new(0., y, w, h);
+            width = width.max(w);
+            y += h + style.item_spacing[1];
+        }
+        if let Some(separator) = self.tree.node_mut(CHOICE_SEPARATOR) {
+            separator.rect.width = width;
+        }
+        [width, (y - style.item_spacing[1]).max(0.)]
+    }
+
+    fn present(
+        &mut self,
+        surface: &dyn UiSurface,
+        origin: [f32; 2],
+        pointer: UiPointer,
+        style: &ImmediateFrameMetrics,
+        font_size: f32,
+        labels: &[String],
+    ) -> Option<usize> {
+        let (frame, events) = self
+            .tree
+            .update_frame(surface, origin, [1.; 2], pointer, None);
+        self.tree
+            .paint_frame_scoped(surface, &frame, &|scope, ctx| {
+                let rect = scope.local_bounds();
+                match ctx.id {
+                    CHOICE_PROMPT => {
+                        scope.text(
+                            UiFont::Current,
+                            [0.; 2],
+                            Some(font_size),
+                            style.text_color,
+                            &self.prompt,
+                        );
+                    }
+                    CHOICE_SEPARATOR => scope.fill_rect(rect, style.separator_color, 0.),
+                    id => paint_script_text_button(
+                        scope,
+                        ctx,
+                        style,
+                        font_size,
+                        &labels[(id - CHOICE_FIRST_OPTION) as usize],
+                    ),
+                }
+            });
+        events.iter().find_map(|event| match event {
+            UiEvent::Clicked { id, .. } if *id >= CHOICE_FIRST_OPTION => {
+                Some((*id - CHOICE_FIRST_OPTION) as usize + 1)
+            }
+            _ => None,
+        })
+    }
 }
 
 pub(super) fn dialog_canvas(display: [f32; 2], width: f32, height: f32) -> (f32, f32, f32) {
@@ -982,12 +1173,53 @@ pub(super) struct DialogLayout {
     body: [f32; 4],
     body_size: f32,
     portraits: [[f32; 4]; 2],
+    tree: UiTree,
 }
 
 pub(super) struct TimerDialogLayout {
     canvas: [f32; 2],
     time: TimerLabel,
     label: Option<TimerLabel>,
+    tree: UiTree,
+}
+
+impl TimerDialogLayout {
+    fn paint(&self, surface: &dyn UiSurface, caption: &str, origin: [f32; 2], scale: f32) {
+        if !scale.is_finite() || scale <= 0. {
+            return;
+        }
+        let labels = std::iter::once((&self.time, caption))
+            .chain(self.label.iter().map(|label| (label, label.text.as_str())));
+        let mut text = [(None, [0.; 2]); 2];
+        for ((entry, node), (label, value)) in text.iter_mut().zip(self.tree.roots()).zip(labels) {
+            let [tw, th] = surface.measure_text_with_font(
+                UiFont::Current,
+                Some(label.font_size * scale),
+                0.,
+                value,
+            );
+            *entry = (
+                Some((label, value)),
+                [
+                    (node.rect.width - tw / scale) * label.align_x,
+                    (node.rect.height - th / scale) * label.align_y,
+                ],
+            );
+        }
+        let frame = self.tree.artwork_frame(origin, scale, None, None);
+        self.tree
+            .paint_frame_scoped(surface, &frame, &|scope, ctx| {
+                if let (Some((label, value)), position) = text[ctx.id as usize] {
+                    scope.text(
+                        UiFont::Current,
+                        position,
+                        Some(label.font_size),
+                        label.color,
+                        value,
+                    );
+                }
+            });
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1015,6 +1247,48 @@ impl PictureDialogMode {
 
 type PictureRect = radiance::ui::UiRect;
 
+pub(super) fn script_window_pointer(
+    ui: &ImmediateUi<'_>,
+    pointer: UiPointer,
+    accepts_input: bool,
+) -> UiPointer {
+    if accepts_input && ui.is_window_hovered() {
+        pointer
+    } else {
+        UiPointer::disabled()
+    }
+}
+
+pub(super) fn script_overlay_node(id: u32, name: &str, rect: UiRect, button: bool) -> UiNode {
+    let kind = if button {
+        ControlKind::Button {
+            hover_sound: None,
+            click_sound: None,
+            selected: false,
+        }
+    } else {
+        ControlKind::Static
+    };
+    let mut node = UiNode::new(id, name, rect, kind);
+    node.custom_paint = true;
+    node
+}
+
+pub(super) fn script_button_state(ctx: UiPaintContext) -> usize {
+    if !ctx.enabled {
+        3
+    } else if ctx.pressed {
+        2
+    } else {
+        usize::from(ctx.hovered)
+    }
+}
+
+const PICTURE_BACKGROUND: u32 = 0;
+const PICTURE_IMAGE: u32 = 1;
+const PICTURE_CAPTION: u32 = 2;
+const PICTURE_CLOSE: u32 = 3;
+
 struct PictureCaption {
     rect: PictureRect,
     font_size: f32,
@@ -1039,11 +1313,103 @@ struct PictureDialogLayout {
     close_sound: Option<u32>,
 }
 
+impl PictureDialogLayout {
+    fn make_tree(&self, has_caption: bool) -> UiTree {
+        let mut nodes = Vec::with_capacity(4);
+        let image = match &self.art {
+            PictureDialogArt::Framed {
+                background,
+                picture,
+                ..
+            } => {
+                nodes.push(script_overlay_node(
+                    PICTURE_BACKGROUND,
+                    "Picture frame",
+                    background.1,
+                    false,
+                ));
+                *picture
+            }
+            PictureDialogArt::Centered { canvas } => *canvas,
+        };
+        nodes.push(script_overlay_node(PICTURE_IMAGE, "Picture", image, false));
+        if let PictureDialogArt::Framed { caption, .. } = &self.art
+            && has_caption
+        {
+            nodes.push(script_overlay_node(
+                PICTURE_CAPTION,
+                "Caption",
+                caption.rect,
+                false,
+            ));
+        }
+        nodes.push(script_overlay_node(
+            PICTURE_CLOSE,
+            "Close picture",
+            self.close,
+            true,
+        ));
+        UiTree::from_roots(nodes)
+    }
+}
+
 pub(super) struct PictureDialog {
     pic: u32,
     caption: String,
     layout: PictureDialogLayout,
     opacity: u8,
+    tree: UiTree,
+}
+
+impl PictureDialog {
+    fn present(
+        &mut self,
+        surface: &dyn UiSurface,
+        origin: [f32; 2],
+        scale: f32,
+        pointer: UiPointer,
+        art: [Option<UiSprite>; 5],
+    ) -> bool {
+        let (frame, events) = self
+            .tree
+            .update_frame(surface, origin, [scale; 2], pointer, None);
+        let alpha = f32::from(self.opacity) / 255.;
+        self.tree
+            .paint_frame_scoped(surface, &frame, &|scope, ctx| {
+                let scope = scope.with_opacity(alpha);
+                let sprite = match ctx.id {
+                    PICTURE_BACKGROUND => art[0],
+                    PICTURE_IMAGE => art[1],
+                    PICTURE_CLOSE => art[2 + script_button_state(ctx).min(2)],
+                    PICTURE_CAPTION => {
+                        if let PictureDialogArt::Framed { caption, .. } = &self.layout.art {
+                            scope.text_wrapped(
+                                UiFont::Current,
+                                [0.; 2],
+                                Some(caption.font_size),
+                                scope.local_bounds().width,
+                                caption.color,
+                                &self.caption,
+                            );
+                        }
+                        None
+                    }
+                    _ => unreachable!("unknown picture dialog node"),
+                };
+                if let Some(sprite) = sprite {
+                    scope.sprite(sprite, scope.local_bounds());
+                }
+            });
+        events.iter().any(|event| {
+            matches!(
+                event,
+                UiEvent::Clicked {
+                    id: PICTURE_CLOSE,
+                    ..
+                }
+            )
+        })
+    }
 }
 
 fn parse_picture_dialog(raw: &[u8], mode: PictureDialogMode) -> Option<PictureDialogLayout> {
@@ -1118,9 +1484,32 @@ fn parse_picture_dialog(raw: &[u8], mode: PictureDialogMode) -> Option<PictureDi
 pub(super) struct CountDialogLayout {
     plane: radiance::ui::UiRect,
     digits: [radiance::ui::UiRect; 2],
+    tree: UiTree,
 }
 
 impl CountDialogLayout {
+    fn prepare(
+        &mut self,
+        display: [f32; 2],
+        pictures: [i32; 2],
+        mut resolve: impl FnMut(i32) -> Option<UiSprite>,
+    ) {
+        let rects = self.digit_rects(display);
+        for ((node, ([x, y], [width, height])), picture) in
+            self.tree.roots_mut().iter_mut().zip(rects).zip(pictures)
+        {
+            node.rect = UiRect::new(x, y, width, height);
+            let sprite = resolve(picture);
+            node.visible = sprite.is_some();
+            node.visual = sprite.map_or(UiVisual::None, UiVisual::Sprite);
+        }
+    }
+
+    fn paint(&self, surface: &dyn UiSurface) {
+        let frame = self.tree.artwork_frame([0.; 2], 1., None, None);
+        self.tree.paint_frame(surface, &frame);
+    }
+
     fn digit_rects(&self, display: [f32; 2]) -> [([f32; 2], [f32; 2]); 2] {
         let (scale, ox, _) = dialog_canvas(display, 1024.0, 768.0);
         let scaled = |value: f32| (value * scale).trunc();
@@ -1152,6 +1541,10 @@ fn parse_count_dialog_layout(raw: &[u8]) -> Option<CountDialogLayout> {
     Some(CountDialogLayout {
         plane: local_rect(&plane).ok()?,
         digits: [digit("LabelNumHigh")?, digit("LabelNumLow")?],
+        tree: UiTree::from_roots(vec![
+            UiNode::new(0, "High digit", UiRect::default(), ControlKind::Static),
+            UiNode::new(1, "Low digit", UiRect::default(), ControlKind::Static),
+        ]),
     })
 }
 
@@ -1167,19 +1560,6 @@ struct TimerLabel {
     font_size: f32,
     color: [f32; 4],
     text: String,
-}
-
-impl TimerLabel {
-    fn draw(&self, ui: &ImmediateUi<'_>, text: &str, [ox, oy]: [f32; 2], scale: f32, base: f32) {
-        ui.set_window_font_scale(scale * self.font_size / base);
-        let [tw, th] = ui.calc_text_size(text);
-        let [x, y, w, h] = self.rect;
-        ui.set_cursor_pos([
-            ox + x * scale + (w * scale - tw) * self.align_x,
-            oy + y * scale + (h * scale - th) * self.align_y,
-        ]);
-        ui.text_colored(self.color, text);
-    }
 }
 
 pub(super) fn load_timer_dialog_layout(vfs: &MiniFs) -> Option<TimerDialogLayout> {
@@ -1213,16 +1593,34 @@ fn parse_timer_dialog_layout(raw: &[u8]) -> Option<TimerDialogLayout> {
             text: node.attribute("CapText").unwrap_or_default().to_owned(),
         })
     };
+    let time = parse_label(tag("LabelTime")?)?;
+    let label = match tag("LabelTime0") {
+        Some(node) => Some(parse_label(node)?),
+        None => None,
+    };
+    let node = |id, name, label: &TimerLabel| {
+        let [x, y, width, height] = label.rect;
+        let mut node = UiNode::new(
+            id,
+            name,
+            UiRect::new(x, y, width, height),
+            ControlKind::Static,
+        );
+        node.custom_paint = true;
+        node
+    };
+    let mut roots = vec![node(0, "Time", &time)];
+    if let Some(label) = &label {
+        roots.push(node(1, "Timer label", label));
+    }
     Some(TimerDialogLayout {
         canvas: [
             required_f32(&plane, "Width").ok()?,
             required_f32(&plane, "Height").ok()?,
         ],
-        time: parse_label(tag("LabelTime")?)?,
-        label: match tag("LabelTime0") {
-            Some(node) => Some(parse_label(node)?),
-            None => None,
-        },
+        time,
+        label,
+        tree: UiTree::from_roots(roots),
     })
 }
 
@@ -1231,6 +1629,11 @@ fn timer_dialog_caption(remaining: &mut f32, delta_sec: f32) -> String {
     let seconds = remaining.max(0.0) as i32;
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
 }
+
+const DIALOG_PANEL: u32 = 0;
+const DIALOG_PORTRAIT: u32 = 1;
+const DIALOG_NAME: u32 = 2;
+const DIALOG_BODY: u32 = 3;
 
 pub(super) fn load_dialog_layouts(vfs: &MiniFs) -> [DialogLayout; 2] {
     let standard = DialogLayout {
@@ -1243,6 +1646,7 @@ pub(super) fn load_dialog_layouts(vfs: &MiniFs) -> [DialogLayout; 2] {
         body: [365.0, 920.0, 550.0, 104.0],
         body_size: 25.0,
         portraits: [[0.0, 526.0, 398.0, 498.0], [882.0, 526.0, 398.0, 498.0]],
+        tree: UiTree::default(),
     };
     let wide = DialogLayout {
         canvas: [1440.0, 900.0],
@@ -1251,18 +1655,108 @@ pub(super) fn load_dialog_layouts(vfs: &MiniFs) -> [DialogLayout; 2] {
         name: [445.0, 760.0, 280.0, 35.0],
         body: [445.0, 796.0, 550.0, 104.0],
         portraits: [[0.0, 402.0, 398.0, 498.0], [1042.0, 402.0, 398.0, 498.0]],
+        tree: UiTree::default(),
         ..standard
     };
     [standard, wide].map(|fallback| {
         let path = format!("/UI/DialogBox{}.xml", fallback.canvas[0]);
-        vfs.read_to_end(path)
+        let mut layout = vfs
+            .read_to_end(path)
             .ok()
             .and_then(|bytes| DialogLayout::parse(&bytes))
-            .unwrap_or(fallback)
+            .unwrap_or(fallback);
+        layout.build_tree();
+        layout
     })
 }
 
 impl DialogLayout {
+    fn build_tree(&mut self) {
+        self.tree = UiTree::from_roots(
+            [
+                (DIALOG_PANEL, "Dialog panel", self.panel),
+                (DIALOG_PORTRAIT, "Speaker portrait", self.portraits[0]),
+                (DIALOG_NAME, "Speaker name", self.name),
+                (DIALOG_BODY, "Dialog text", self.body),
+            ]
+            .map(|(id, name, [x, y, w, h])| {
+                script_overlay_node(id, name, UiRect::new(x, y, w, h), false)
+            })
+            .into(),
+        );
+    }
+
+    fn prepare_portrait(&mut self, portrait: Option<(u32, usize)>, size: Option<[f32; 2]>) {
+        self.tree.set_visible(DIALOG_PORTRAIT, portrait.is_some());
+        if let Some((_, side)) = portrait {
+            let [x, y, w, h] = self.portrait_rect(side, size);
+            self.tree.node_mut(DIALOG_PORTRAIT).unwrap().rect = UiRect::new(x, y, w, h);
+        }
+    }
+
+    fn paint(
+        &self,
+        surface: &dyn UiSurface,
+        dialog: &Dialog,
+        origin: [f32; 2],
+        scale: f32,
+        panel: Option<UiSprite>,
+        portrait: Option<UiSprite>,
+    ) {
+        let body = self.tree.node(DIALOG_BODY).unwrap().rect;
+        let font_px = dialog.body_font_pixels(self.body_size, scale);
+        let glyphs =
+            layout_dialog_glyphs(surface, &dialog.text, body.width * scale, font_px, scale);
+        let frame = self.tree.artwork_frame(origin, scale, None, None);
+        self.tree
+            .paint_frame_scoped(surface, &frame, &|scope, ctx| {
+                // The native label baseline is below the XML control origin.
+                const LABEL_INSET: f32 = 3.5;
+                match ctx.id {
+                    DIALOG_PANEL => match panel {
+                        Some(sprite) => scope.sprite(sprite, scope.local_bounds()),
+                        None => scope.fill_rect(scope.local_bounds(), [0.03, 0.04, 0.05, 0.88], 0.),
+                    },
+                    DIALOG_PORTRAIT => {
+                        if let Some(sprite) = portrait {
+                            scope.sprite(sprite, scope.local_bounds());
+                        }
+                    }
+                    DIALOG_NAME if !dialog.name.is_empty() => scope.text(
+                        UiFont::Current,
+                        [0., LABEL_INSET],
+                        Some(self.name_size),
+                        self.name_color,
+                        &dialog.name,
+                    ),
+                    DIALOG_BODY => {
+                        let font_size = Some(font_px / scale);
+                        for &(ch, [px, py], color) in &glyphs {
+                            let mut bytes = [0; 4];
+                            let glyph = ch.encode_utf8(&mut bytes);
+                            for [dx, dy] in [[-1., 0.], [1., 0.], [0., -1.], [0., 1.]] {
+                                scope.text(
+                                    UiFont::Current,
+                                    [(px + dx) / scale, LABEL_INSET + (py + dy) / scale],
+                                    font_size,
+                                    [0., 0., 0., 1.],
+                                    glyph,
+                                );
+                            }
+                            scope.text(
+                                UiFont::Current,
+                                [px / scale, LABEL_INSET + py / scale],
+                                font_size,
+                                color,
+                                glyph,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            });
+    }
+
     fn portrait_rect(&self, side: usize, size: Option<[f32; 2]>) -> [f32; 4] {
         let [x, y, default_width, default_height] = self.portraits[side];
         let [width, height] = size.unwrap_or([default_width, default_height]);
@@ -1302,16 +1796,32 @@ impl DialogLayout {
             body: rect(body)?,
             body_size: body.attribute("CapFontSize")?.parse().ok()?,
             portraits: [rect(tag("Title")?)?, rect(tag("Title1")?)?],
+            tree: UiTree::default(),
         })
     }
 }
 
 pub(super) struct UiAtlas {
     pub uvlist: UvListFile,
-    textures: HashMap<String, Option<Sprite>>,
+    textures: HashMap<String, Option<Rc<Sprite>>>,
 }
 
 impl UiAtlas {
+    pub(super) fn bind_sprite(
+        &mut self,
+        vfs: &MiniFs,
+        factory: &dyn ComponentFactory,
+        pic: u32,
+        sprites: &mut Vec<Rc<Sprite>>,
+    ) -> Option<UiSprite> {
+        let (frame, sprite) = self.sprite_frame(vfs, factory, pic)?;
+        sprites.push(Rc::clone(sprite));
+        Some(UiSprite {
+            texture_id: sprites.len() as i32,
+            uv: [frame.u0, frame.v0, frame.u1, frame.v1],
+        })
+    }
+
     pub fn load(vfs: &MiniFs) -> Self {
         Self {
             uvlist: vfs
@@ -1328,7 +1838,7 @@ impl UiAtlas {
         vfs: &MiniFs,
         factory: &dyn ComponentFactory,
         pic: u32,
-    ) -> Option<(&fileformats::pal5::uvlist::UvFrame, &Sprite)> {
+    ) -> Option<(&fileformats::pal5::uvlist::UvFrame, &Rc<Sprite>)> {
         let frame = pic
             .checked_sub(1)
             .and_then(|id| self.uvlist.entries.get(&id))
@@ -1342,7 +1852,7 @@ impl UiAtlas {
             let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Dds)
                 .ok()?
                 .to_rgba8();
-            Some(Sprite::load_from_image(image, factory))
+            Some(Rc::new(Sprite::load_from_image(image, factory)))
         });
         Some((frame, sprite.as_ref()?))
     }
@@ -1359,83 +1869,335 @@ impl UiAtlas {
         let height = (frame.v1 * h).round() - (frame.v0 * h).round();
         (width > 0.0 && height > 0.0).then_some([width, height])
     }
-
-    pub(super) fn draw(
-        &mut self,
-        vfs: &MiniFs,
-        factory: &dyn ComponentFactory,
-        ui: &ImmediateUi<'_>,
-        pic: u32,
-        rect: ([f32; 2], [f32; 2]),
-        mirror: bool,
-    ) -> bool {
-        self.draw_tinted(vfs, factory, ui, pic, rect, mirror, [1.0; 4])
-    }
-
-    fn draw_tinted(
-        &mut self,
-        vfs: &MiniFs,
-        factory: &dyn ComponentFactory,
-        ui: &ImmediateUi<'_>,
-        pic: u32,
-        (pos, size): ([f32; 2], [f32; 2]),
-        mirror: bool,
-        tint: [f32; 4],
-    ) -> bool {
-        let Some((frame, sprite)) = self.sprite_frame(vfs, factory, pic) else {
-            return false;
-        };
-        let (left, right) = if mirror {
-            (frame.u1, frame.u0)
-        } else {
-            (frame.u0, frame.u1)
-        };
-        ui.draw_sprite(
-            &sprite,
-            pos,
-            size,
-            [left, frame.v0],
-            [right, frame.v1],
-            tint,
-        );
-        true
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn draw_on_layer(
-        &mut self,
-        vfs: &MiniFs,
-        factory: &dyn ComponentFactory,
-        ui_manager: &radiance::radiance::UiManager,
-        layer: UiDrawLayer,
-        pic: u32,
-        (pos, size): ([f32; 2], [f32; 2]),
-        mirror: bool,
-        tint: [f32; 4],
-    ) -> bool {
-        let Some((frame, sprite)) = self.sprite_frame(vfs, factory, pic) else {
-            return false;
-        };
-        let (left, right) = if mirror {
-            (frame.u1, frame.u0)
-        } else {
-            (frame.u0, frame.u1)
-        };
-        ui_manager.draw_sprite_on_layer(
-            layer,
-            &sprite,
-            pos,
-            size,
-            [left, frame.v0],
-            [right, frame.v1],
-            tint,
-        );
-        true
-    }
 }
 
 #[cfg(test)]
 mod dialog_tests {
+    use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+    #[test]
+    fn retained_ui_acceptance_pal5_battle_buttons_use_release_and_cancel_on_block() {
+        use radiance::radiance::UiManager;
+
+        let _lock = crate::openpal5::IMGUI_TEST_LOCK.lock().unwrap();
+        let manager = UiManager::new_headless();
+        let context = manager.imgui_context();
+        let display = [640., 480.];
+        {
+            let mut raw = context.context_mut();
+            raw.set_ini_filename(None);
+            raw.io_mut().display_size = display;
+            raw.fonts().build_alpha8_texture();
+        }
+        let mut battle = ActiveBattle {
+            battle_map_id: 10,
+            team_id: 2,
+            team_name: "Test team".into(),
+            monsters: vec![1, 2],
+            end_script: None,
+            fail_script: None,
+            tree: battle_bridge_tree(),
+        };
+        let mut run = |mouse, down, accepts_input| {
+            {
+                let mut raw = context.context_mut();
+                raw.io_mut().add_mouse_pos_event(mouse);
+                raw.io_mut()
+                    .add_mouse_button_event(imgui::MouseButton::Left, down);
+            }
+            let mut result = None;
+            let frame = manager.update(1. / 60., |_| {
+                let input = manager.frame_input();
+                manager.with_immediate_window(
+                    "Retained battle bridge",
+                    ImmediateWindowOptions::centered_modal(display),
+                    |ui| {
+                        let origin = ui.cursor_screen_pos();
+                        let outcome = battle.present_window(ui, input.pointer, accepts_input);
+                        let buttons = [BATTLE_WIN_NODE, BATTLE_LOSE_NODE].map(|id| {
+                            let rect = battle.tree.screen_rect(id, origin, 1.).unwrap();
+                            [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5]
+                        });
+                        result = Some((outcome, buttons));
+                    },
+                );
+            });
+            drop(frame);
+            context.context_mut().render();
+            result.unwrap()
+        };
+        run([0.; 2], false, true);
+        run([0.; 2], false, true);
+        let (_, [win, lose]) = run([0.; 2], false, true);
+        assert!(win[0] < lose[0]);
+        assert_eq!(win[1], lose[1]);
+        assert_eq!(run(win, true, true).0, None);
+        assert_eq!(run(lose, false, true).0, None);
+        assert_eq!(run(lose, true, true).0, None);
+        assert_eq!(run(lose, true, false).0, None);
+        assert_eq!(run(lose, false, true).0, None);
+        for (pos, outcome) in [(win, true), (lose, false)] {
+            assert_eq!(run(pos, true, true).0, None);
+            assert_eq!(run(pos, false, true).0, Some(outcome));
+        }
+    }
+
+    fn paint_dialog_test(
+        ui: &ImmediateUi<'_>,
+        dialog: &Dialog,
+        origin: [f32; 2],
+        scale: f32,
+        body_width: f32,
+    ) {
+        let [mut layout, _] = load_dialog_layouts(&MiniFs::new(false));
+        layout.tree.node_mut(DIALOG_NAME).unwrap().rect = UiRect::new(0., 0., 100., 30.);
+        layout.tree.node_mut(DIALOG_BODY).unwrap().rect =
+            UiRect::new(0., 35., body_width / scale, 100.);
+        ui.with_window_surface(|surface| layout.paint(surface, dialog, origin, scale, None, None));
+    }
+
+    #[test]
+    fn retained_ui_acceptance_pal5_dialog_paints_art_and_moved_body_in_tree_order() {
+        use radiance::ui::UiTextureId;
+
+        let [mut layout, _] = load_dialog_layouts(&MiniFs::new(false));
+        let mut dialog = Dialog::new(None, "Speaker".into(), "A".into(), Some((2, 1)));
+        dialog.set_font_size(19.);
+        layout.prepare_portrait(dialog.portrait, Some([80., 100.]));
+        layout.tree.node_mut(DIALOG_BODY).unwrap().rect = UiRect::new(100., 60., 200., 40.);
+        let (recording, surface) = RecordingUiHost::create();
+        layout.paint(
+            &surface,
+            &dialog,
+            [10., -20.],
+            0.5,
+            Some(UiSprite::new(UiTextureId(1), [0., 0., 1., 1.])),
+            Some(UiSprite::new(UiTextureId(2), [1., 0., 0., 1.])),
+        );
+        let calls = recording.calls.borrow();
+        assert!(matches!(calls.as_slice(), [
+            UiCall::TintedImageRect { texture_com_id: 1, rect: [10., 417., 650., 492.], .. },
+            UiCall::TintedImageRect { texture_com_id: 2, rect: [451., 243., 491., 293.], uv: [1., 0., 0., 1.], .. },
+            UiCall::TextAt { s: name, .. },
+            UiCall::TextAt { x: 59., y: 11.75, size: Some(19.), .. },
+            UiCall::TextAt { .. },
+            UiCall::TextAt { .. },
+            UiCall::TextAt { .. },
+            UiCall::TextAt { x: 60., y: 11.75, size: Some(19.), s: face, .. },
+        ] if name == "Speaker" && face == "A"));
+    }
+
+    #[test]
+    fn retained_ui_acceptance_pal5_choice_captures_only_the_visible_option() {
+        use radiance::radiance::UiManager;
+
+        let _lock = crate::openpal5::IMGUI_TEST_LOCK.lock().unwrap();
+        let manager = UiManager::new_headless();
+        let context = manager.imgui_context();
+        let display = [320., 240.];
+        {
+            let mut raw = context.context_mut();
+            raw.set_ini_filename(None);
+            raw.io_mut().display_size = display;
+            raw.fonts().build_alpha8_texture();
+        }
+        let mut choice =
+            ActiveChoice::new("Choose".into(), 1, 2, vec!["First".into(), "Second".into()]);
+        let mut frame = |mouse, down, accepts_input| {
+            {
+                let mut raw = context.context_mut();
+                raw.io_mut().add_mouse_pos_event(mouse);
+                raw.io_mut()
+                    .add_mouse_button_event(imgui::MouseButton::Left, down);
+            }
+            let mut result = None;
+            let frame = manager.update(1. / 60., |_| {
+                let input = manager.frame_input();
+                manager.with_immediate_window(
+                    "Retained choice",
+                    ImmediateWindowOptions::centered_modal(display),
+                    |ui| {
+                        let origin = ui.cursor_screen_pos();
+                        let picked = choice.present_window(ui, input.pointer, accepts_input);
+                        let rect = choice
+                            .tree
+                            .screen_rect(CHOICE_FIRST_OPTION + 1, origin, 1.)
+                            .unwrap();
+                        result = Some((
+                            picked,
+                            [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5],
+                        ));
+                    },
+                );
+            });
+            drop(frame);
+            context.context_mut().render();
+            result.unwrap()
+        };
+        frame([0.; 2], false, true);
+        frame([0.; 2], false, true);
+        let (_, second) = frame([0.; 2], false, true);
+        assert_eq!(frame(second, true, true).0, None);
+        assert_eq!(frame(second, false, false).0, None);
+        assert_eq!(frame(second, false, true).0, None);
+        assert_eq!(frame(second, true, true).0, None);
+        assert_eq!(frame(second, false, true).0, Some(2));
+        assert_eq!(
+            choice.selected, 0,
+            "pointer choice does not move keyboard selection"
+        );
+    }
+
+    #[test]
+    fn choice_keyboard_wraps_and_escape_selects_the_last_option() {
+        let mut choice = ActiveChoice::new(
+            String::new(),
+            1,
+            2,
+            vec!["A".into(), "B".into(), "C".into()],
+        );
+        assert_eq!(choice.keyboard(true, false, false, true), Some(3));
+        assert_eq!(choice.keyboard(false, true, false, true), Some(1));
+        assert_eq!(choice.keyboard(false, false, true, true), Some(3));
+    }
+
+    #[test]
+    fn picture_window_resolves_local_sprites_and_delivers_a_mouse_release() {
+        use crate::openpal5::test_support::{FIRST_SPRITE_TEXTURE, TestFactory};
+        use radiance::radiance::UiManager;
+        use radiance::ui::UiTextureId;
+
+        let _lock = crate::openpal5::IMGUI_TEST_LOCK.lock().unwrap();
+        let manager = UiManager::new_headless();
+        let context = manager.imgui_context();
+        let display = [320., 240.];
+        {
+            let mut raw = context.context_mut();
+            raw.set_ini_filename(None);
+            raw.io_mut().display_size = display;
+            raw.fonts().build_alpha8_texture();
+        }
+        let factory = TestFactory::default();
+        let sprites = [0; 2].map(|_| {
+            Rc::new(Sprite::load_from_image(
+                image::RgbaImage::new(1, 1),
+                &factory,
+            ))
+        });
+        let layout = PictureDialogLayout {
+            art: PictureDialogArt::Centered {
+                canvas: UiRect::new(10., 10., 100., 60.),
+            },
+            close: UiRect::new(90., 10., 20., 20.),
+            close_pics: (2, 2, 2),
+            close_sound: None,
+        };
+        let mut dialog = PictureDialog {
+            tree: layout.make_tree(false),
+            layout,
+            pic: 1,
+            caption: String::new(),
+            opacity: 255,
+        };
+        let sprite = |id| Some(UiSprite::new(UiTextureId(id), [0., 0., 1., 1.]));
+        let art = [None, sprite(1), sprite(2), sprite(2), sprite(2)];
+        for (down, closes) in [(false, false), (true, false), (false, true)] {
+            {
+                let mut raw = context.context_mut();
+                raw.io_mut().add_mouse_pos_event([100., 20.]);
+                raw.io_mut()
+                    .add_mouse_button_event(imgui::MouseButton::Left, down);
+            }
+            let mut clicked = false;
+            let frame = manager.update(1. / 60., |_| {
+                let pointer = manager.frame_input().pointer;
+                manager.with_immediate_window(
+                    "Retained picture",
+                    ImmediateWindowOptions::fullscreen_overlay(display),
+                    |ui| {
+                        let pointer = script_window_pointer(ui, pointer, true);
+                        clicked = ui.with_window_sprite_table_surface(&sprites, |surface| {
+                            dialog.present(surface, [0.; 2], 1., pointer, art)
+                        });
+                    },
+                );
+            });
+            drop(frame);
+            assert_eq!(clicked, closes);
+            let mut raw = context.context_mut();
+            let ids: Vec<_> = raw
+                .render()
+                .draw_lists()
+                .flat_map(|list| list.commands())
+                .filter_map(|cmd| match cmd {
+                    imgui::DrawCmd::Elements {
+                        count: 6,
+                        cmd_params,
+                    } if cmd_params.texture_id.id() >= FIRST_SPRITE_TEXTURE => {
+                        Some(cmd_params.texture_id.id())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ids, [FIRST_SPRITE_TEXTURE, FIRST_SPRITE_TEXTURE + 1]);
+        }
+    }
+
+    #[test]
+    fn retained_ui_acceptance_pal5_picture_close_uses_moved_retained_geometry_and_paints_first() {
+        let layout = PictureDialogLayout {
+            art: PictureDialogArt::Framed {
+                background: (1, UiRect::new(0., 0., 100., 60.)),
+                picture: UiRect::new(5., 5., 50., 50.),
+                caption: PictureCaption {
+                    rect: UiRect::new(60., 30., 30., 20.),
+                    font_size: 10.,
+                    color: [1.; 4],
+                },
+            },
+            close: UiRect::new(80., 5., 10., 10.),
+            close_pics: (3, 4, 5),
+            close_sound: None,
+        };
+        let mut dialog = PictureDialog {
+            tree: layout.make_tree(true),
+            layout,
+            pic: 2,
+            caption: "Picture caption".into(),
+            opacity: 128,
+        };
+        dialog.tree.node_mut(PICTURE_CLOSE).unwrap().rect.x += 20.;
+        let (recording, surface) = RecordingUiHost::create();
+        let art = [1, 2, 3, 4, 5].map(|id| {
+            Some(UiSprite::new(
+                radiance::ui::UiTextureId(id),
+                [0., 0., 1., 1.],
+            ))
+        });
+        let mut frame = |pointer| {
+            recording.calls.borrow_mut().clear();
+            dialog.present(&surface, [10., 20.], 2., pointer, art)
+        };
+        let release = |x| UiPointer {
+            x,
+            y: 40.,
+            released: true,
+            ..Default::default()
+        };
+        assert!(!frame(UiPointer::new([180., 40.], true, true)));
+        assert!(!frame(release(180.)));
+        assert!(!frame(UiPointer::new([220., 40.], true, true)));
+        assert!(frame(release(220.)));
+        let calls = recording.calls.borrow();
+        let alpha = 128. / 255.;
+        assert!(matches!(calls.as_slice(), [
+            UiCall::TintedImageRect { texture_com_id: 1, .. },
+            UiCall::TintedImageRect { texture_com_id: 2, .. },
+            UiCall::TextAt { x: 130., y: 80., size: Some(20.), a, s, .. },
+            UiCall::TintedImageRect { texture_com_id: 4, rect: [210., 30., 230., 50.], color, .. },
+        ] if s == "Picture caption" && *a == alpha && *color == [1., 1., 1., alpha]));
+    }
+
     #[test]
     fn picture_dialog_selects_prequel_centered_mode_only_for_nonpositive_captions() {
         use super::PictureDialogMode::{Centered, Framed};
@@ -1522,6 +2284,50 @@ mod dialog_tests {
     }
 
     #[test]
+    fn count_dialog_rebinds_and_hides_only_the_missing_digit() {
+        let mut layout = parse_count_dialog_layout(
+            br#"<Head><Plane Left="431" Top="3" Width="71" Height="48">
+                <LabelNumHigh Left="3" Top="5" Width="26" Height="34"/>
+                <LabelNumLow Left="31" Top="5" Width="26" Height="34"/>
+            </Plane></Head>"#,
+        )
+        .unwrap();
+        let (recording, surface) = RecordingUiHost::create();
+        let sprite =
+            |texture_id| UiSprite::new(radiance::ui::UiTextureId(texture_id), [0., 0., 1., 1.]);
+        layout.prepare([1024., 768.], [2020, 2024], |id| Some(sprite(id)));
+        layout.paint(&surface);
+        layout.prepare([1600., 900.], [2019, 2016], |id| {
+            (id != 2019).then(|| sprite(id))
+        });
+        layout.paint(&surface);
+        let draws: Vec<_> = recording
+            .calls
+            .borrow()
+            .iter()
+            .filter_map(|call| match call {
+                UiCall::ImageRect {
+                    texture_com_id,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    ..
+                } => Some((*texture_com_id, [*x0, *y0, *x1, *y1])),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            draws,
+            [
+                (2020, [434., 8., 460., 42.]),
+                (2024, [462., 8., 488., 42.]),
+                (2016, [741., 8., 771., 47.]),
+            ]
+        );
+    }
+
+    #[test]
     fn timer_dialog_displays_truncated_time_and_stays_visible_at_zero() {
         let mut remaining = 120.0;
         assert_eq!(super::timer_dialog_caption(&mut remaining, 0.0), "02:00");
@@ -1543,12 +2349,23 @@ mod dialog_tests {
             </Plane></Head>"#,
         )
         .unwrap();
-        assert_eq!(layout.canvas, [1024.0, 768.0]);
-        assert_eq!(layout.time.rect, [18.0, 235.0, 230.0, 50.0]);
-        assert_eq!([layout.time.align_x, layout.time.align_y], [1.0, 0.5]);
-        let label = layout.label.unwrap();
-        assert_eq!(label.text, "Remaining");
-        assert_eq!(label.align_x, 0.0);
+        let (recording, surface) = RecordingUiHost::create();
+        layout.paint(&surface, "00:00", [10., 20.], 0.5);
+        let calls = recording.calls.borrow();
+        let draws: Vec<_> = calls
+            .iter()
+            .filter_map(|call| match call {
+                UiCall::TextAt { x, y, size, s, .. } => Some(([*x, *y], *size, s.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            draws,
+            [
+                ([99., 143.], Some(14.), "00:00"),
+                ([24.5, 137.5], Some(14.), "Remaining"),
+            ]
+        );
     }
 
     use super::*;
@@ -1622,7 +2439,7 @@ mod dialog_tests {
 
         let text = if native.is_some() { "永" } else { "A" };
         let mut height_per_px = None;
-        let mut dialog = Dialog::new(None, String::new(), text.into(), None);
+        let mut dialog = Dialog::new(None, "A".into(), text.into(), None);
         let scale = 8.0 / 9.0;
         for (next_line, request, expected_px) in [
             (false, None, 25.0 * scale),
@@ -1633,7 +2450,7 @@ mod dialog_tests {
             (true, None, 25.0 * scale),
         ] {
             if next_line {
-                dialog = Dialog::new(None, String::new(), text.into(), None);
+                dialog = Dialog::new(None, "A".into(), text.into(), None);
             }
             if let Some(request) = request {
                 dialog.set_font_size(request);
@@ -1646,12 +2463,7 @@ mod dialog_tests {
                 .build(|| {
                     let _font = font.map(|font| ui.push_font(font));
                     ImmediateUi::with_raw_ui_for_test(ui, |imm| {
-                        with_dialog_font(imm, |base| {
-                            imm.set_window_font_scale(scale * 28.0 / base);
-                            imm.text_colored([0.0, 1.0, 0.0, 1.0], "A");
-                            imm.set_window_font_scale(dialog.body_font_pixels(25.0, scale) / base);
-                            render_pal5_dialog_text(imm, &dialog.text, 100.0);
-                        });
+                        paint_dialog_test(imm, &dialog, imm.cursor_screen_pos(), scale, 100.);
                     });
                 });
             let data = context.render();
@@ -1695,10 +2507,18 @@ mod dialog_tests {
             .draw_background(false)
             .build(|| {
                 ui.set_cursor_pos([365.0, 20.0]);
-                row_height = ui.text_line_height_with_spacing();
-                let width = ui.calc_text_size("A")[0] * 2.0;
                 ImmediateUi::with_raw_ui_for_test(ui, |imm| {
-                    render_pal5_dialog_text(imm, &dialog.text, width);
+                    let font_px = imm.current_font_size();
+                    row_height = font_px + 6.;
+                    let mut dialog = dialog;
+                    dialog.set_font_size(f64::from(font_px));
+                    paint_dialog_test(
+                        imm,
+                        &dialog,
+                        imm.cursor_screen_pos(),
+                        1.,
+                        imm.calc_text_size("A")[0] * 2.,
+                    );
                 });
             });
 
@@ -1748,7 +2568,10 @@ mod dialog_tests {
                 |imm| {
                     imm.set_cursor_pos([80., 30.]);
                     let width = imm.calc_text_size("永")[0] * 2.;
-                    render_pal5_dialog_text(imm, "永\\1\\2c00ff00|永永\n永", width);
+                    let mut dialog =
+                        Dialog::new(None, String::new(), "永\\1\\2c00ff00|永永\n永".into(), None);
+                    dialog.set_font_size(f64::from(imm.current_font_size()));
+                    paint_dialog_test(imm, &dialog, imm.cursor_screen_pos(), 1., width);
                 },
             );
         });
@@ -1805,18 +2628,21 @@ mod dialog_tests {
     }
 }
 
-fn render_pal5_dialog_text(ui: &ImmediateUi<'_>, text: &str, width: f32) {
+fn layout_dialog_glyphs(
+    surface: &dyn UiSurface,
+    text: &str,
+    width_px: f32,
+    font_px: f32,
+    scale: f32,
+) -> Vec<(char, [f32; 2], [f32; 4])> {
     let mut color = [1.0, 1.0, 1.0, 1.0];
-    let mut run = String::new();
-    let mut runs = Vec::new();
+    let mut glyphs = Vec::new();
     let chars: Vec<char> = text.chars().collect();
     let mut index = 0;
+    let (mut x, mut y, mut row_height) = (0., 0., 0.);
     while index < chars.len() {
         if let Some((command_start, end)) = pal5_markup_command(&chars, index) {
             let command: String = chars[command_start..end].iter().collect();
-            if !run.is_empty() {
-                runs.push((std::mem::take(&mut run), color));
-            }
             if let Some(hex) = command.strip_prefix('c') {
                 if let (Some(r), Some(g), Some(b)) = (
                     parse_hex_pair(hex.get(0..2)),
@@ -1831,47 +2657,32 @@ fn render_pal5_dialog_text(ui: &ImmediateUi<'_>, text: &str, width: f32) {
             index = end + 1;
             continue;
         }
-        run.push(chars[index]);
+        let ch = chars[index];
         index += 1;
-    }
-    if !run.is_empty() {
-        runs.push((run, color));
-    }
-
-    let left = ui.cursor_pos()[0];
-    let mut x = 0.0;
-    for (run, color) in runs {
-        for line in run.split_inclusive('\n') {
-            let has_newline = line.ends_with('\n');
-            let visible = line.trim_end_matches('\n');
-            for ch in visible.chars() {
-                let mut glyph = [0; 4];
-                let glyph = ch.encode_utf8(&mut glyph);
-                let glyph_width = ui.calc_text_size(glyph)[0];
-                if x + glyph_width > width {
-                    x = 0.0;
-                }
-                if x == 0.0 {
-                    // ImGui advances Y but resets X to the window's left edge.
-                    ui.set_cursor_pos([left, ui.cursor_pos()[1]]);
-                } else {
-                    ui.same_line_with_spacing(0.0, 0.0);
-                }
-                let [gx, gy] = ui.cursor_screen_pos();
-                for [dx, dy] in [[-1.0, 0.0], [1.0, 0.0], [0.0, -1.0], [0.0, 1.0]] {
-                    ui.draw_text_at([gx + dx, gy + dy], [0.0, 0.0, 0.0, 1.0], glyph);
-                }
-                ui.text_colored(color, glyph);
-                x += glyph_width;
-            }
-            if has_newline {
-                if x == 0.0 {
-                    ui.new_line();
-                }
-                x = 0.0;
-            }
+        if ch == '\n' {
+            y += if x == 0. { font_px } else { row_height } + 6. * scale;
+            x = 0.;
+            row_height = 0.;
+            continue;
         }
+        let mut bytes = [0; 4];
+        let [w, h] = surface.measure_text_with_font(
+            UiFont::Current,
+            Some(font_px),
+            0.,
+            ch.encode_utf8(&mut bytes),
+        );
+        let w = w.ceil();
+        if x > 0. && x + w > width_px {
+            y += row_height + 6. * scale;
+            x = 0.;
+            row_height = 0.;
+        }
+        glyphs.push((ch, [x, y], color));
+        x += w;
+        row_height = h.max(row_height);
     }
+    glyphs
 }
 
 fn parse_hex_pair(value: Option<&str>) -> Option<u8> {

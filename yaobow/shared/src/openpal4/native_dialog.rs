@@ -6,9 +6,9 @@ use radiance::{
     input::{InputEngine, Key},
     radiance::UiManager,
     ui::{
-        ControlKind, ImmediateWindowOptions, SpriteFrame, SpriteSequence, StateVisuals,
-        UiDrawLayer, UiEvent, UiFont, UiNineSlice, UiNode, UiPointer, UiRect, UiSprite, UiTree,
-        UiVisual, surface::draw_visual_scaled,
+        ControlKind, ImmediateUi, ImmediateWindowOptions, SpriteFrame, SpriteSequence,
+        StateVisuals, UiDrawLayer, UiEvent, UiFont, UiNineSlice, UiNode, UiPointer, UiRect,
+        UiSprite, UiSurface, UiTree, UiTreeFrame, UiVisual,
     },
 };
 
@@ -385,33 +385,13 @@ impl DialogArtwork {
         self.widgets.get(name).map_or([0.; 4], |w| w.rect)
     }
 
-    fn draw_click(&self, manager: &UiManager, rect: Rect, canvas: Canvas, elapsed: f64) {
-        manager.with_sprite_table_surface(
-            UiDrawLayer::Foreground,
-            elapsed as f32,
-            &self.sprites,
-            |surface| {
-                let screen = UiRect::new(rect[0], rect[1], rect[2], rect[3])
-                    .scaled([canvas.x, canvas.y], canvas.scale);
-                draw_visual_scaled(surface, &self.click_visual, screen, canvas.scale);
-            },
-        );
-    }
-
-    fn draw(&self, manager: &UiManager, name: &str, rect: Rect, state: usize, canvas: Canvas) {
-        let Some(widget) = self.widgets.get(name) else {
-            return;
-        };
-        let visual = match state {
+    fn visual(&self, name: &str, state: usize) -> Option<&UiVisual> {
+        let widget = self.widgets.get(name)?;
+        Some(match state {
             2 => widget.visuals.pick(true, true, true, false),
             1 => widget.visuals.pick(true, false, true, false),
             _ => widget.visuals.pick(true, false, false, false),
-        };
-        manager.with_sprite_table_surface(UiDrawLayer::Foreground, 0.0, &self.sprites, |surface| {
-            let screen = UiRect::new(rect[0], rect[1], rect[2], rect[3])
-                .scaled([canvas.x, canvas.y], canvas.scale);
-            draw_visual_scaled(surface, visual, screen, canvas.scale);
-        });
+        })
     }
 }
 
@@ -434,6 +414,10 @@ impl Canvas {
     pub(super) fn point(self, x: f32, y: f32) -> [f32; 2] {
         [self.x + x * self.scale, self.y + y * self.scale]
     }
+
+    pub(super) fn scale(self) -> f32 {
+        self.scale
+    }
 }
 
 pub(super) fn image_uvs(rect: [u32; 4], [width, height]: [u32; 2], mirror: bool) -> [[f32; 2]; 2] {
@@ -442,27 +426,16 @@ pub(super) fn image_uvs(rect: [u32; 4], [width, height]: [u32; 2], mirror: bool)
     [[u0, v0], [u1, v1]]
 }
 
-fn blit(
-    manager: &UiManager,
-    image: &ImageSetImage,
-    [x, y, w, h]: Rect,
-    canvas: Canvas,
-    mirror: bool,
-) {
+fn portrait_visual(image: &ImageSetImage, mirror: bool, id: i32) -> UiVisual {
     let [uv0, uv1] = image_uvs(
         [image.x, image.y, image.width, image.height],
         [image.sprite.width(), image.sprite.height()],
         mirror,
     );
-    manager.draw_sprite_on_layer(
-        UiDrawLayer::Foreground,
-        &image.sprite,
-        canvas.point(x, y),
-        [w * canvas.scale, h * canvas.scale],
-        uv0,
-        uv1,
-        [1.0; 4],
-    );
+    UiVisual::Sprite(UiSprite {
+        texture_id: id,
+        uv: [uv0[0], uv0[1], uv1[0], uv1[1]],
+    })
 }
 
 #[derive(Debug)]
@@ -517,42 +490,189 @@ fn paginate(
     pages
 }
 
-struct ForegroundText<'a> {
-    manager: &'a UiManager,
-    canvas: Canvas,
+const PAGE_PORTRAIT: u32 = 100;
+const PAGE_CONTINUE: u32 = 101;
+const PAGE_TEXT: u32 = 102;
+
+fn page_node(id: u32, name: &str, [x, y, w, h]: Rect, visual: UiVisual) -> UiNode {
+    let mut node = UiNode::new(id, name, UiRect::new(x, y, w, h), ControlKind::Static);
+    node.visual = visual;
+    node.custom_paint = id == PAGE_TEXT;
+    node
 }
 
-impl ForegroundText<'_> {
-    fn advance(&self, ch: char, size: f32) -> f32 {
-        self.manager.measure_char_advance(ch, size)
-    }
-
-    fn draw(&self, text: &str, [x, y]: [f32; 2], size: f32, color: [f32; 4]) {
-        let position = self.canvas.point(x, y);
-        let size = size * self.canvas.scale;
-        self.manager
-            .draw_layer_text(UiDrawLayer::Foreground, position, size, 0., color, text);
-    }
-
-    fn paint_page(&self, [x, y]: [f32; 2], size: f32, glyphs: &[Glyph]) {
+fn paint_page(
+    tree: &UiTree,
+    surface: &dyn UiSurface,
+    origin: [f32; 2],
+    scale: f32,
+    size: f32,
+    glyphs: &[Glyph],
+) {
+    let frame = tree.artwork_frame(origin, scale, None, None);
+    tree.paint_frame_scoped(surface, &frame, &|scope, _| {
         for glyph in glyphs {
-            let mut buf = [0; 4];
-            self.draw(
-                glyph.ch.encode_utf8(&mut buf),
-                [x + glyph.x, y + glyph.y],
-                size,
+            let mut bytes = [0; 4];
+            scope.text(
+                UiFont::Current,
+                [glyph.x, glyph.y],
+                Some(size),
                 glyph.color,
+                glyph.ch.encode_utf8(&mut bytes),
             );
+        }
+    });
+}
+
+struct DialogPage {
+    tree: UiTree,
+    portrait_sprites: Vec<Rc<radiance::rendering::Sprite>>,
+}
+
+impl DialogPage {
+    fn new(kind: DialogKind, art: &DialogArtwork, rows: usize) -> Self {
+        let mut nodes = Vec::new();
+        let mut add = |name, rect| {
+            let visual = art.visual(name, 0).cloned().unwrap_or(UiVisual::None);
+            nodes.push(page_node(nodes.len() as u32, name, rect, visual));
+        };
+        match kind {
+            DialogKind::Talk => {
+                let name = "ScenarioDialog/ScenarioDialog";
+                add(name, art.rect(name));
+                nodes.push(page_node(
+                    PAGE_PORTRAIT,
+                    "Portrait",
+                    [0.; 4],
+                    UiVisual::None,
+                ));
+                nodes.push(page_node(
+                    PAGE_CONTINUE,
+                    "Continue",
+                    art.rect("ScenarioDialog/ImgClick"),
+                    art.click_visual.clone(),
+                ));
+            }
+            DialogKind::Selection | DialogKind::Inn { .. } => {
+                let head = "SelectDialog/Panelhead";
+                let body = "SelectDialog/Panelbody";
+                let foot = "SelectDialog/Panelfoot";
+                add(head, art.rect(head));
+                for row in 0..rows {
+                    add(body, translate_rect(art.rect(body), [0., row as f32 * 24.]));
+                }
+                add(
+                    foot,
+                    translate_rect(art.rect(foot), [0., (rows - 1) as f32 * 24.]),
+                );
+            }
+            DialogKind::Tutorial => {
+                for name in [
+                    "TutorialWindow/di",
+                    "TutorialWindow/kuangshang",
+                    "TutorialWindow/kuangzhong",
+                    "TutorialWindow/kuangxia",
+                ] {
+                    add(name, art.rect(name));
+                }
+            }
+            _ => {
+                for name in ["CommonDialog/FrameMessage", "CommonDialog/FrameButton"] {
+                    add(name, art.rect(name));
+                }
+            }
+        }
+        let name = kind.text_widget();
+        nodes.push(page_node(PAGE_TEXT, name, art.rect(name), UiVisual::None));
+        if kind != DialogKind::Talk {
+            nodes.push(page_node(
+                PAGE_CONTINUE,
+                "Continue",
+                [0.; 4],
+                art.click_visual.clone(),
+            ));
+        }
+        Self {
+            tree: UiTree::from_roots(nodes),
+            portrait_sprites: Vec::new(),
         }
     }
 
-    fn paint_choice(&self, text: &str, [x, y, width, height]: Rect) {
-        let clip = UiRect::new(x, y, width, height)
-            .scaled([self.canvas.x, self.canvas.y], self.canvas.scale);
-        self.manager
-            .with_layer_clip_rect(UiDrawLayer::Foreground, clip, || {
-                self.draw(text, [x + 4., y + 5.], 13., [0., 0., 0., 1.]);
-            });
+    fn set_text(&mut self, [x, y, w, h]: Rect) {
+        self.tree.node_mut(PAGE_TEXT).unwrap().rect = UiRect::new(x, y, w, h);
+    }
+
+    fn set_common_geometry(&mut self, height: f32, button_y: f32) {
+        self.tree
+            .node_by_name_mut("CommonDialog/FrameMessage")
+            .unwrap()
+            .rect
+            .height = height;
+        self.tree
+            .node_by_name_mut("CommonDialog/FrameButton")
+            .unwrap()
+            .rect
+            .y = button_y;
+    }
+
+    fn set_continue(&mut self, show: bool, [x, y, w, h]: Rect) {
+        let node = self.tree.node_mut(PAGE_CONTINUE).unwrap();
+        node.visible = show;
+        if show {
+            node.rect = UiRect::new(x, y, w, h);
+        }
+    }
+
+    fn set_portrait(
+        &mut self,
+        art: &DialogArtwork,
+        portrait: Option<(&ImageSetImage, Rect, bool)>,
+    ) {
+        let node = self.tree.node_mut(PAGE_PORTRAIT).unwrap();
+        node.visible = portrait.is_some();
+        if let Some((image, [x, y, w, h], mirror)) = portrait {
+            if self.portrait_sprites.is_empty() {
+                self.portrait_sprites.clone_from(&art.sprites);
+                self.portrait_sprites.push(Rc::clone(&image.sprite));
+            } else {
+                *self.portrait_sprites.last_mut().unwrap() = Rc::clone(&image.sprite);
+            }
+            node.rect = UiRect::new(x, y, w, h);
+            node.visual = portrait_visual(image, mirror, self.portrait_sprites.len() as i32);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint(
+        &self,
+        manager: &UiManager,
+        art: &DialogArtwork,
+        canvas: Canvas,
+        offset: [f32; 2],
+        elapsed: f64,
+        size: f32,
+        glyphs: &[Glyph],
+    ) {
+        let sprites = if self.portrait_sprites.is_empty() {
+            &art.sprites
+        } else {
+            &self.portrait_sprites
+        };
+        manager.with_sprite_table_surface(
+            UiDrawLayer::Foreground,
+            elapsed as f32,
+            sprites,
+            |surface| {
+                paint_page(
+                    &self.tree,
+                    surface,
+                    canvas.point(offset[0], offset[1]),
+                    canvas.scale,
+                    size,
+                    glyphs,
+                );
+            },
+        );
     }
 }
 
@@ -566,7 +686,6 @@ pub(crate) fn draw_hint_notice(
         return;
     };
     let canvas = Canvas::new(manager.frame_input().viewport.size);
-    let foreground = ForegroundText { manager, canvas };
     let default = art
         .widgets
         .get("hintWindow/EditMessage")
@@ -582,7 +701,7 @@ pub(crate) fn draw_hint_notice(
     let size = 13.;
     let draw_size = manager.native_game_font_size().unwrap_or(size);
     manager.with_native_game_font(0, || {
-        let measure = |ch| foreground.advance(ch, draw_size);
+        let measure = |ch| manager.measure_char_advance(ch, draw_size);
         let width = plain
             .lines()
             .map(|line| line.chars().map(measure).sum::<f32>())
@@ -599,8 +718,31 @@ pub(crate) fn draw_hint_notice(
             width + 39.,
             height + 29.,
         ];
-        art.draw(manager, "hintWindow/ImgFrame", rect, 0, canvas);
-        foreground.paint_page([rect[0] + 21., rect[1] + 15.], draw_size, &glyphs[0]);
+        let frame = "hintWindow/ImgFrame";
+        let tree = UiTree::from_roots(vec![
+            page_node(
+                0,
+                frame,
+                rect,
+                art.visual(frame, 0).cloned().unwrap_or(UiVisual::None),
+            ),
+            page_node(
+                PAGE_TEXT,
+                "Hint text",
+                [rect[0] + 21., rect[1] + 15., width, height],
+                UiVisual::None,
+            ),
+        ]);
+        manager.with_sprite_table_surface(UiDrawLayer::Foreground, 0., &art.sprites, |surface| {
+            paint_page(
+                &tree,
+                surface,
+                [canvas.x, canvas.y],
+                canvas.scale,
+                draw_size,
+                &glyphs[0],
+            );
+        });
     });
 }
 
@@ -669,6 +811,7 @@ pub(crate) struct NativeDialogPresenter {
     selected: usize,
     armed: bool,
     choice_controls: UiTree,
+    page_art: Option<DialogPage>,
     mouse_down: bool,
     pages: Option<Vec<Vec<Glyph>>>,
     scripted_common_layout: bool,
@@ -695,6 +838,7 @@ impl NativeDialogPresenter {
             selected: 0,
             armed: false,
             choice_controls,
+            page_art: None,
             mouse_down: false,
             pages: None,
             scripted_common_layout: false,
@@ -753,23 +897,23 @@ impl NativeDialogPresenter {
         let inp = self.poll_input(frame_input.pointer.down, input);
         let Some(art) = self.art.clone() else {
             if matches!(self.kind, DialogKind::Inn { .. }) {
-                let mut answer = None;
                 let [width, height] = frame_input.viewport.size;
                 let mut options = ImmediateWindowOptions::default();
                 options.position = Some([width * 0.5, height * 0.5]);
                 options.pivot = Some([0.5, 0.5]);
                 options.auto_resize = true;
                 options.collapsible = false;
-                manager.with_immediate_window("客栈", options, |imm| {
-                    for (index, label) in self.choices.iter().enumerate() {
-                        imm.with_id(index, || {
-                            if imm.button("inn_choice", label) && inp.armed {
-                                answer = Some(index as i32 + 1);
-                            }
-                        });
-                    }
-                });
-                return answer;
+                return manager
+                    .with_immediate_window("客栈", options, |imm| {
+                        present_inn_fallback(
+                            &mut self.choice_controls,
+                            &self.choices,
+                            imm,
+                            frame_input.pointer,
+                            inp.armed,
+                        )
+                    })
+                    .flatten();
             }
             DialogBoxPresenter::new().update(dialog, 0.);
             if inp.armed && (!inp.down && inp.release || inp.confirm) {
@@ -778,13 +922,16 @@ impl NativeDialogPresenter {
             return None;
         };
         let canvas = Canvas::new(frame_input.viewport.size);
-        let foreground = ForegroundText { manager, canvas };
         let [x, y] = [frame_input.pointer.x, frame_input.pointer.y];
         let pointer_moved = self.pointer_position.replace([x, y]) != Some([x, y]);
         let mouse = [(x - canvas.x) / canvas.scale, (y - canvas.y) / canvas.scale];
+        let rows = self.choices.len().clamp(1, 18);
         if self.scripted_common_layout {
             if let Some((draw_size, line_spacing)) = manager.native_game_font_metrics(0) {
                 return manager.with_native_game_font(0, || {
+                    let page_art = self
+                        .page_art
+                        .get_or_insert_with(|| DialogPage::new(self.kind, &art, rows));
                     let message = art.rect("CommonDialog/Message");
                     let (glyphs, height) = self.common_text.get_or_insert_with(|| {
                         let glyphs = paginate(
@@ -793,7 +940,7 @@ impl NativeDialogPresenter {
                             f32::INFINITY,
                             line_spacing,
                             art.common_line_spacing,
-                            |ch| foreground.advance(ch, draw_size),
+                            |ch| manager.measure_char_advance(ch, draw_size),
                         )
                         .pop()
                         .unwrap();
@@ -803,36 +950,22 @@ impl NativeDialogPresenter {
                         (glyphs, height)
                     });
                     let delta = *height + 8. - message[3];
-                    let mut frame = art.rect("CommonDialog/FrameMessage");
-                    let button_frame = art.rect("CommonDialog/FrameButton");
-                    frame[3] += delta;
+                    let [_, _, width, old_height] = art.rect("CommonDialog/FrameMessage");
+                    let [_, button_y, _, button_height] = art.rect("CommonDialog/FrameButton");
+                    let height = old_height + delta;
                     // The native anchor is at the center of the button strip.
                     let origin = [
-                        800. * self.position[0] - frame[2] / 2.,
-                        600. * self.position[1] - frame[3] - button_frame[3] / 2.,
+                        800. * self.position[0] - width / 2.,
+                        600. * self.position[1] - height - button_height / 2.,
                     ];
                     let button_offset = [origin[0], origin[1] + delta];
-                    art.draw(
-                        manager,
-                        "CommonDialog/FrameMessage",
-                        translate_rect(frame, origin),
-                        0,
-                        canvas,
-                    );
-                    art.draw(
-                        manager,
-                        "CommonDialog/FrameButton",
-                        translate_rect(button_frame, button_offset),
-                        0,
-                        canvas,
-                    );
-                    foreground.paint_page(
-                        [origin[0] + message[0], origin[1] + message[1]],
-                        draw_size,
-                        glyphs,
-                    );
+                    page_art.set_common_geometry(height, button_y + delta);
+                    page_art.set_text(message);
+                    page_art.set_continue(false, [0.; 4]);
+                    page_art.paint(manager, &art, canvas, origin, 0., draw_size, glyphs);
                     self.update_choice_buttons(
-                        &foreground,
+                        manager,
+                        canvas,
                         input,
                         button_offset,
                         1,
@@ -843,7 +976,17 @@ impl NativeDialogPresenter {
                 });
             }
         }
+        let offset = self.panel_offset(rows);
         manager.with_font(UiFont::GameLarge, || {
+            let page_art = self
+                .page_art
+                .get_or_insert_with(|| DialogPage::new(self.kind, &art, rows));
+            if self.scripted_common_layout {
+                page_art.set_common_geometry(
+                    art.rect("CommonDialog/FrameMessage")[3],
+                    art.rect("CommonDialog/FrameButton")[1],
+                );
+            }
             let talk = self.kind == DialogKind::Talk;
             let selection = self.kind.selection_layout();
             let tutorial = self.kind == DialogKind::Tutorial;
@@ -875,8 +1018,6 @@ impl NativeDialogPresenter {
             if text_rect[2] < size {
                 text_rect[2] = size;
             }
-            let rows = self.choices.len().clamp(1, 18);
-            let offset = self.panel_offset(rows);
             let pages = self.pages.get_or_insert_with(|| {
                 paginate(
                     dialog.segments(),
@@ -884,7 +1025,7 @@ impl NativeDialogPresenter {
                     text_rect[3],
                     size,
                     spacing,
-                    |ch| foreground.advance(ch, size),
+                    |ch| manager.measure_char_advance(ch, size),
                 )
             });
             self.page = self.page.min(pages.len() - 1);
@@ -892,24 +1033,31 @@ impl NativeDialogPresenter {
                 self.reveal.update(delta_sec, pages[self.page].len());
             }
             let last = self.page + 1 == pages.len();
-            draw_panel_chrome(
-                self.kind,
-                &art,
-                manager,
-                canvas,
-                offset,
-                rows,
-                portrait,
-                self.animation_elapsed,
-            );
-            text_rect = translate_rect(text_rect, offset);
+            page_art.set_text(text_rect);
+            if talk {
+                page_art.set_portrait(&art, portrait);
+            } else {
+                page_art.set_continue(
+                    !last,
+                    [
+                        text_rect[0] + text_rect[2] - 13.,
+                        text_rect[1] + text_rect[3] - 12.,
+                        13.,
+                        12.,
+                    ],
+                );
+            }
             let visible = if talk {
                 self.reveal.visible
             } else {
                 pages[self.page].len()
             };
-            foreground.paint_page(
-                [text_rect[0], text_rect[1]],
+            page_art.paint(
+                manager,
+                &art,
+                canvas,
+                offset,
+                self.animation_elapsed,
                 size,
                 &pages[self.page][..visible],
             );
@@ -922,22 +1070,18 @@ impl NativeDialogPresenter {
                         self.page += 1;
                     }
                 }
-                if !last && !talk {
-                    art.draw_click(
-                        manager,
-                        [
-                            text_rect[0] + text_rect[2] - 13.,
-                            text_rect[1] + text_rect[3] - 12.,
-                            13.,
-                            12.,
-                        ],
-                        canvas,
-                        self.animation_elapsed,
-                    );
-                }
                 return None;
             }
-            self.update_choice_buttons(&foreground, input, offset, rows, mouse, pointer_moved, inp)
+            self.update_choice_buttons(
+                manager,
+                canvas,
+                input,
+                offset,
+                rows,
+                mouse,
+                pointer_moved,
+                inp,
+            )
         })
     }
 
@@ -984,7 +1128,8 @@ impl NativeDialogPresenter {
     #[allow(clippy::too_many_arguments)]
     fn update_choice_buttons(
         &mut self,
-        foreground: &ForegroundText<'_>,
+        manager: &UiManager,
+        canvas: Canvas,
         input: &dyn InputEngine,
         offset: [f32; 2],
         rows: usize,
@@ -992,7 +1137,6 @@ impl NativeDialogPresenter {
         pointer_moved: bool,
         inp: DialogInput,
     ) -> Option<i32> {
-        let ForegroundText { manager, canvas } = *foreground;
         let art = self.art.as_ref()?;
         let selection = self.kind.selection_layout();
         let tutorial = self.kind == DialogKind::Tutorial;
@@ -1058,41 +1202,51 @@ impl NativeDialogPresenter {
             }
         }
         bind_choice_controls(&mut self.choice_controls, &buttons);
-        let (frame, events) = manager.with_sprite_table_surface(
+        let labels = if selection {
+            buttons
+                .iter()
+                .map(|&(index, _, _)| dialog_markup::strip(&self.choices[index]))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let pointer = manager.frame_input().pointer;
+        let events = manager.with_sprite_table_surface(
             UiDrawLayer::Foreground,
             0.0,
             &art.sprites,
             |surface| {
-                self.choice_controls.update_frame(
+                let (frame, events) = self.choice_controls.update_frame(
                     surface,
-                    [0.; 2],
-                    [1.; 2],
+                    [canvas.x, canvas.y],
+                    [canvas.scale; 2],
                     UiPointer {
-                        x: mouse[0],
-                        y: mouse[1],
+                        x: pointer.x,
+                        y: pointer.y,
                         down: inp.down,
                         clicked: inp.press,
                         released: inp.release,
                         ..UiPointer::default()
                     },
                     None,
-                )
+                );
+                for &(index, name, _) in &buttons {
+                    let node = &mut self.choice_controls.roots_mut()[index];
+                    let control = frame.root_control_state(node);
+                    let state = if inp.down && control.pressed {
+                        2
+                    } else if self.selected == index {
+                        1
+                    } else {
+                        0
+                    };
+                    node.visual = art.visual(name, state).cloned().unwrap_or(UiVisual::None);
+                    node.custom_paint = selection;
+                }
+                paint_choice_controls(&self.choice_controls, surface, &frame, first, &labels);
+                events
             },
         );
-        for (index, name, rect) in buttons {
-            let control = frame.root_control_state(&self.choice_controls.roots()[index]);
-            let state = if inp.down && control.pressed {
-                2
-            } else if self.selected == index {
-                1
-            } else {
-                0
-            };
-            art.draw(manager, name, rect, state, canvas);
-            if selection {
-                foreground.paint_choice(&dialog_markup::strip(&self.choices[index]), rect);
-            }
-        }
         if inp.confirm {
             Some(self.selected as i32 + 1)
         } else if inp.release {
@@ -1103,10 +1257,102 @@ impl NativeDialogPresenter {
     }
 }
 
+fn present_inn_fallback(
+    tree: &mut UiTree,
+    choices: &[String],
+    ui: &ImmediateUi<'_>,
+    pointer: UiPointer,
+    armed: bool,
+) -> Option<i32> {
+    let style = ui.frame_metrics();
+    let labels: Vec<_> = choices
+        .iter()
+        .map(|label| {
+            label
+                .split_once("##")
+                .map_or(label.as_str(), |(visible, _)| visible)
+        })
+        .collect();
+    let (mut width, mut y) = (0_f32, 0.);
+    for (index, node) in tree.roots_mut().iter_mut().enumerate() {
+        node.visible = index < labels.len();
+        if let Some(label) = labels.get(index) {
+            let [w, h] = ui.calc_text_size(label);
+            let w = w + 2. * style.frame_padding[0];
+            let h = h + 2. * style.frame_padding[1];
+            node.rect = UiRect::new(0., y, w, h);
+            node.custom_paint = true;
+            node.press_visual_requires_hover = true;
+            width = width.max(w);
+            y += h + style.item_spacing[1];
+        }
+    }
+    let origin = ui.cursor_screen_pos();
+    ui.dummy([width, (y - style.item_spacing[1]).max(0.)]);
+    let pointer = if armed && ui.is_window_hovered() {
+        pointer
+    } else {
+        UiPointer::disabled()
+    };
+    let font = ui.current_font_size();
+    ui.with_window_surface(|surface| {
+        let (frame, events) = tree.update_frame(surface, origin, [1.; 2], pointer, None);
+        tree.paint_frame_scoped(surface, &frame, &|scope, ctx| {
+            let rect = scope.local_bounds();
+            let fill = if ctx.pressed {
+                style.button_active_color
+            } else if ctx.hovered {
+                style.button_hovered_color
+            } else {
+                style.button_color
+            };
+            scope.fill_rect(rect, fill, style.frame_rounding);
+            if style.frame_border_size > 0. {
+                scope.stroke_rect(
+                    rect,
+                    style.border_color,
+                    style.frame_border_size,
+                    style.frame_rounding,
+                );
+            }
+            scope.text(
+                UiFont::Current,
+                style.frame_padding,
+                Some(font),
+                style.text_color,
+                labels[ctx.id as usize],
+            );
+        });
+        clicked_choice(events)
+    })
+}
+
+fn paint_choice_controls(
+    tree: &UiTree,
+    surface: &dyn UiSurface,
+    frame: &UiTreeFrame,
+    first: usize,
+    labels: &[String],
+) {
+    tree.paint_frame_scoped(surface, frame, &|scope, ctx| {
+        scope.text(
+            UiFont::Current,
+            [4., 5.],
+            Some(13.),
+            [0., 0., 0., 1.],
+            &labels[ctx.id as usize - first],
+        );
+    });
+}
+
 fn build_choice_controls(count: usize) -> UiTree {
     let mut tree = UiTree::from_roots(
         (0..count.max(1))
-            .map(|index| hit_button(index as u32, "Choice", NativeRect::default()))
+            .map(|index| {
+                let mut node = hit_button(index as u32, "Choice", NativeRect::default());
+                node.clip_custom_paint = true;
+                node
+            })
             .collect(),
     );
     tree.root_hit_first = true;
@@ -1146,89 +1392,114 @@ fn translate_rect(mut rect: Rect, offset: [f32; 2]) -> Rect {
     rect
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_panel_chrome(
-    kind: DialogKind,
-    art: &DialogArtwork,
-    manager: &UiManager,
-    canvas: Canvas,
-    offset: [f32; 2],
-    rows: usize,
-    portrait: Option<(&ImageSetImage, Rect, bool)>,
-    animation_elapsed: f64,
-) {
-    match kind {
-        DialogKind::Talk => {
-            art.draw(
-                manager,
-                "ScenarioDialog/ScenarioDialog",
-                art.rect("ScenarioDialog/ScenarioDialog"),
-                0,
-                canvas,
-            );
-            if let Some((avatar, rect, right)) = portrait {
-                blit(manager, avatar, rect, canvas, right);
-            }
-            art.draw_click(
-                manager,
-                art.rect("ScenarioDialog/ImgClick"),
-                canvas,
-                animation_elapsed,
-            );
-        }
-        DialogKind::Selection | DialogKind::Inn { .. } => {
-            art.draw(
-                manager,
-                "SelectDialog/Panelhead",
-                translate_rect(art.rect("SelectDialog/Panelhead"), offset),
-                0,
-                canvas,
-            );
-            for row in 0..rows {
-                let mut rect = art.rect("SelectDialog/Panelbody");
-                rect[1] += row as f32 * 24.;
-                art.draw(
-                    manager,
-                    "SelectDialog/Panelbody",
-                    translate_rect(rect, offset),
-                    0,
-                    canvas,
-                );
-            }
-            let mut foot = art.rect("SelectDialog/Panelfoot");
-            foot[1] += (rows - 1) as f32 * 24.;
-            art.draw(
-                manager,
-                "SelectDialog/Panelfoot",
-                translate_rect(foot, offset),
-                0,
-                canvas,
-            );
-        }
-        DialogKind::Tutorial => {
-            for name in ["di", "kuangshang", "kuangzhong", "kuangxia"] {
-                let name = format!("TutorialWindow/{name}");
-                art.draw(manager, &name, art.rect(&name), 0, canvas);
-            }
-        }
-        _ => {
-            for name in ["FrameMessage", "FrameButton"] {
-                let name = format!("CommonDialog/{name}");
-                art.draw(
-                    manager,
-                    &name,
-                    translate_rect(art.rect(&name), offset),
-                    0,
-                    canvas,
-                );
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_ui_acceptance_pal4_inn_fallback_requires_an_armed_press() {
+        let manager = crate::test_imgui::ui_manager();
+        let labels = ["Rest".into(), "Leave".into()];
+        let mut tree = build_choice_controls(labels.len());
+        let mut run = |pos, down, armed| {
+            manager.with_io(|io| {
+                io.add_mouse_pos_event(pos);
+                io.add_mouse_button_event(imgui::MouseButton::Left, down);
+            });
+            manager.frame(1. / 60., |ui| {
+                let frame = ui.frame_input();
+                let mut options = ImmediateWindowOptions::default();
+                options.auto_resize = true;
+                options.position = Some([400., 300.]);
+                options.pivot = Some([0.5, 0.5]);
+                ui.with_immediate_window("Inn fallback test", options, |window| {
+                    let origin = window.cursor_screen_pos();
+                    let result =
+                        present_inn_fallback(&mut tree, &labels, window, frame.pointer, armed);
+                    let rect = tree.screen_rect(1, origin, 1.).unwrap();
+                    (
+                        result,
+                        [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5],
+                    )
+                })
+                .unwrap()
+            })
+        };
+        run([0.; 2], false, false);
+        run([0.; 2], false, false);
+        let (_, leave) = run([0.; 2], false, false);
+        assert_eq!(run(leave, true, false).0, None);
+        assert_eq!(run(leave, false, true).0, None);
+        assert_eq!(run(leave, true, true).0, None);
+        assert_eq!(run(leave, false, true).0, Some(2));
+    }
+
+    #[test]
+    fn retained_ui_acceptance_pal4_talk_paints_portrait_and_indicator_before_the_revealed_text() {
+        use radiance::{rendering::Sprite, ui::UiTextureId};
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        use crate::openpal4::platforms::tests::UnrenderedFactory;
+
+        let sprite = Rc::new(Sprite::load_from_image(
+            image::RgbaImage::new(8, 8),
+            &UnrenderedFactory(false),
+        ));
+        let image = ImageSetImage {
+            name: "Portrait".into(),
+            x: 2,
+            y: 2,
+            width: 4,
+            height: 4,
+            sprite: Rc::clone(&sprite),
+        };
+        let visual = |id| UiVisual::Sprite(UiSprite::new(UiTextureId(id), [0., 0., 1., 1.]));
+        let widget = |rect| Widget {
+            rect,
+            visuals: StateVisuals {
+                normal: visual(1),
+                ..StateVisuals::from_symbols(0, 0, 0, 0)
+            },
+            text_color: [1.; 4],
+        };
+        let art = DialogArtwork {
+            sprites: vec![Rc::clone(&sprite), sprite],
+            widgets: HashMap::from([
+                (
+                    "ScenarioDialog/ScenarioDialog".into(),
+                    widget([0., 474., 800., 126.]),
+                ),
+                (
+                    "ScenarioDialog/ImgClick".into(),
+                    widget([740., 584., 13., 12.]),
+                ),
+            ]),
+            common_line_spacing: 0.,
+            click_visual: visual(2),
+            world_map_tree: RefCell::new(UiTree::default()),
+        };
+        let mut page = DialogPage::new(DialogKind::Talk, &art, 1);
+        page.set_portrait(&art, Some((&image, [700., 380., 100., 220.], true)));
+        page.set_text([36., 490., 600., 85.]);
+        let glyphs = [Glyph {
+            ch: 'A',
+            x: 4.,
+            y: 6.,
+            color: [1.; 4],
+        }];
+        let (recording, surface) = RecordingUiHost::create();
+        paint_page(&page.tree, &surface, [10., 20.], 0.5, 20., &glyphs);
+        let calls = recording.calls.borrow();
+        assert!(
+            matches!(calls.as_slice(), [
+            UiCall::ImageRect { texture_com_id: 1, x0: 10., y0: 257., .. },
+            UiCall::ImageRect { texture_com_id: 3, x0: 360., y0: 210., u0, u1, .. },
+            UiCall::ImageRect { texture_com_id: 2, x0: 380., y0: 312., .. },
+            UiCall::TextAt { x: 30., y: 268., size: Some(10.), s, .. },
+        ] if u0 > u1 && s == "A"),
+            "{calls:?}"
+        );
+    }
 
     #[test]
     fn native_dialog_paginates_with_cached_advances_for_baked_and_unbaked_glyphs() {
@@ -1244,15 +1515,11 @@ mod tests {
         }
         context.enable_cached_text(Rc::new(UnrenderedFactory(false)));
         let _frame = manager.update(1. / 60., |ui| {
-            let text = ForegroundText {
-                manager: &manager,
-                canvas: Canvas::new(ui.io().display_size),
-            };
             assert!(unsafe {
                 imgui::sys::ImFont_FindGlyphNoFallback(imgui::sys::igGetFont(), '永' as u32)
                     .is_null()
             });
-            let advance = |ch| text.advance(ch, 20.);
+            let advance = |ch| manager.measure_char_advance(ch, 20.);
             let legacy = |s| ui.calc_text_size(s)[0] * 20. / ui.current_font_size();
             let measured = context
                 .measure_cached_text(ui.current_font().id(), 20., 0., "永A")
@@ -1305,6 +1572,39 @@ mod tests {
             clicked_choice(update(&mut tree, inside, false, false).1),
             Some(19)
         );
+    }
+
+    #[test]
+    fn retained_ui_acceptance_pal4_dialog_choice_art_text_and_hit_follow_the_row() {
+        use radiance::ui::UiTextureId;
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let (recording, surface) = RecordingUiHost::create();
+        let mut tree = build_choice_controls(3);
+        bind_choice_controls(&mut tree, &[(2, "Answer", [80., 30., 120., 24.])]);
+        let node = &mut tree.roots_mut()[2];
+        node.visual = UiVisual::Sprite(UiSprite::new(UiTextureId(7), [0., 0., 1., 1.]));
+        node.custom_paint = true;
+        let mut update = |pointer| tree.update_frame(&surface, [10., 20.], [2.; 2], pointer, None);
+        let pos = [180., 90.];
+        assert_eq!(
+            clicked_choice(update(UiPointer::new(pos, true, true)).1),
+            None
+        );
+        let (frame, events) = update(UiPointer::new(pos, false, false));
+        paint_choice_controls(&tree, &surface, &frame, 2, &["Third answer".into()]);
+        let calls = recording.calls.borrow();
+        assert!(
+            matches!(calls.as_slice(), [
+            UiCall::ImageRect { texture_com_id: 7, x0: 170., y0: 80., x1: 410., y1: 128., .. },
+            UiCall::ClipRect { x0: 170., y0: 80., x1: 410., y1: 128. },
+            UiCall::BodyEnter("clip_rect"),
+            UiCall::TextAt { x: 178., y: 90., size: Some(26.), s, .. },
+            UiCall::BodyExit("clip_rect"),
+        ] if s == "Third answer"),
+            "{calls:?}"
+        );
+        assert_eq!(clicked_choice(events), Some(3));
     }
 
     #[test]

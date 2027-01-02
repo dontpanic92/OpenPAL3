@@ -54,6 +54,7 @@ pub struct ImmediateFrameMetrics {
     pub button_hovered_color: [f32; 4],
     pub button_active_color: [f32; 4],
     pub border_color: [f32; 4],
+    pub separator_color: [f32; 4],
     pub text_color: [f32; 4],
     pub text_disabled_color: [f32; 4],
 }
@@ -496,6 +497,7 @@ impl<'a> ImmediateUi<'a> {
             button_hovered_color: color(imgui::StyleColor::ButtonHovered),
             button_active_color: color(imgui::StyleColor::ButtonActive),
             border_color: color(imgui::StyleColor::Border),
+            separator_color: color(imgui::StyleColor::Separator),
             text_color: color(imgui::StyleColor::Text),
             text_disabled_color: self.ui.style_color(imgui::StyleColor::TextDisabled),
         }
@@ -756,12 +758,40 @@ impl<'a> ImmediateUi<'a> {
 
     pub fn with_window_surface<R>(&self, body: impl FnOnce(&dyn UiSurface) -> R) -> R {
         let mut textures = self.textures.clone();
-        let surface = ImguiUiSurface::new(
-            self.ui,
-            self.context,
+        self.with_window_surface_resolver(
             textures
                 .as_mut()
                 .map(|resolver| resolver as &mut dyn TextureResolver),
+            body,
+        )
+    }
+
+    /// Present a retained tree on this window's draw list using 1-based
+    /// texture IDs local to `sprites`.
+    pub fn with_window_sprite_table_surface<R>(
+        &self,
+        sprites: &[Rc<Sprite>],
+        body: impl FnOnce(&dyn UiSurface) -> R,
+    ) -> R {
+        struct SpriteTable<'a>(&'a [Rc<Sprite>]);
+        impl TextureResolver for SpriteTable<'_> {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                let index = usize::try_from(id.checked_sub(1)?).ok()?;
+                Some(self.0.get(index)?.imgui_texture_id())
+            }
+        }
+        self.with_window_surface_resolver(Some(&mut SpriteTable(sprites)), body)
+    }
+
+    fn with_window_surface_resolver<R>(
+        &self,
+        textures: Option<&mut dyn TextureResolver>,
+        body: impl FnOnce(&dyn UiSurface) -> R,
+    ) -> R {
+        let surface = ImguiUiSurface::new(
+            self.ui,
+            self.context,
+            textures,
             UiDrawLayer::Window,
             self.dpi_scale,
         );

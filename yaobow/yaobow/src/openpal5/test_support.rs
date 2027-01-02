@@ -9,9 +9,23 @@ use radiance::rendering::{
 #[derive(Default)]
 pub(super) struct TestFactory {
     next_glyph_texture: Cell<usize>,
+    next_sprite_texture: Cell<usize>,
 }
 
 pub(super) const FIRST_GLYPH_TEXTURE: usize = 100;
+pub(super) const FIRST_SPRITE_TEXTURE: usize = 1000;
+
+struct TestTexture(u32, u32);
+
+impl Texture for TestTexture {
+    fn width(&self) -> u32 {
+        self.0
+    }
+
+    fn height(&self) -> u32 {
+        self.1
+    }
+}
 
 struct GlyphPage(GlyphAtlasTextureId);
 
@@ -45,11 +59,16 @@ impl ComponentFactory for TestFactory {
         &self,
         _: &[u8],
         _: u32,
-        _: u32,
-        _: u32,
+        width: u32,
+        height: u32,
         _: Option<TextureId>,
     ) -> (Box<dyn Texture>, TextureId) {
-        unreachable!()
+        let index = self.next_sprite_texture.get();
+        self.next_sprite_texture.set(index + 1);
+        (
+            Box::new(TestTexture(width, height)),
+            TextureId::new(FIRST_SPRITE_TEXTURE + index),
+        )
     }
 
     fn remove_imgui_texture(&self, _: Option<TextureId>) {

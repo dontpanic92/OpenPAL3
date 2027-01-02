@@ -1,8 +1,11 @@
 use common::store_ext::StoreExt2;
-use radiance::ui::UiRect;
+use radiance::ui::{
+    ImmediateWindowOptions, UiEvent, UiFont, UiPointer, UiRect, UiSprite, UiSurface, UiTree,
+};
 use shared::GameType;
 
 use super::Pal5ScriptContext;
+use super::ui::{script_button_state, script_overlay_node, script_window_pointer};
 use crate::openpal5::ui::xml::{LayoutVariant, local_rect, required_f32, required_u32};
 
 struct HelpButton {
@@ -31,6 +34,128 @@ pub(super) struct HelpDialog {
     layout: HelpLayout,
     pictures: Vec<u32>,
     page: usize,
+    tree: UiTree,
+}
+
+const BACKGROUND: u32 = 0;
+const PAGE: u32 = 1;
+const PREVIOUS: u32 = 2;
+const NEXT: u32 = 3;
+const NUMBER: u32 = 4;
+const CLOSE: u32 = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HelpAction {
+    Previous,
+    Next,
+    Close,
+}
+
+struct HelpArt {
+    background: Option<UiSprite>,
+    page: Option<UiSprite>,
+    previous: [Option<UiSprite>; 4],
+    next: [Option<UiSprite>; 4],
+    close: [Option<UiSprite>; 4],
+}
+
+impl HelpDialog {
+    fn new(layout: HelpLayout, pictures: Vec<u32>) -> Self {
+        let mut nodes = Vec::with_capacity(6);
+        if layout.background.is_some() {
+            nodes.push(script_overlay_node(
+                BACKGROUND,
+                "Help frame",
+                layout.plane,
+                false,
+            ));
+        }
+        nodes.push(script_overlay_node(
+            PAGE,
+            "Help page",
+            layout.picture,
+            false,
+        ));
+        if let Some(nav) = &layout.navigation {
+            nodes.extend([
+                script_overlay_node(PREVIOUS, "Previous page", nav.previous.rect, true),
+                script_overlay_node(NEXT, "Next page", nav.next.rect, true),
+                script_overlay_node(NUMBER, "Page number", nav.number, false),
+            ]);
+        }
+        nodes.push(script_overlay_node(
+            CLOSE,
+            "Close help",
+            layout.close.rect,
+            true,
+        ));
+        Self {
+            layout,
+            pictures,
+            page: 0,
+            tree: UiTree::from_roots(nodes),
+        }
+    }
+
+    fn present(
+        &mut self,
+        surface: &dyn UiSurface,
+        origin: [f32; 2],
+        scale: f32,
+        pointer: UiPointer,
+        art: &HelpArt,
+    ) -> Option<HelpAction> {
+        for (id, enabled) in [
+            (PREVIOUS, self.page > 0),
+            (NEXT, self.page + 1 < self.pictures.len()),
+        ] {
+            if let Some(node) = self.tree.node_mut(id) {
+                node.set_enabled(enabled);
+            }
+        }
+        let number = self.layout.navigation.as_ref().map(|nav| {
+            let text = (self.page + 1).to_string();
+            let [w, h] = surface.measure_text_with_font(
+                UiFont::Current,
+                Some(nav.font_size * scale),
+                0.,
+                &text,
+            );
+            (text, nav.font_size, [w / scale, h / scale])
+        });
+        let (frame, events) = self
+            .tree
+            .update_frame(surface, origin, [scale; 2], pointer, None);
+        self.tree
+            .paint_frame_scoped(surface, &frame, &|scope, ctx| {
+                let state = script_button_state(ctx);
+                let sprite = match ctx.id {
+                    BACKGROUND => art.background,
+                    PAGE => art.page,
+                    PREVIOUS => art.previous[state],
+                    NEXT => art.next[state],
+                    CLOSE => art.close[state],
+                    NUMBER => {
+                        if let Some((text, size, [w, h])) = &number {
+                            let bounds = scope.local_bounds();
+                            let position = [(bounds.width - w) * 0.5, (bounds.height - h) * 0.5];
+                            scope.text(UiFont::Current, position, Some(*size), [1.; 4], text);
+                        }
+                        None
+                    }
+                    _ => unreachable!("unknown help dialog node"),
+                };
+                if let Some(sprite) = sprite {
+                    scope.sprite(sprite, scope.local_bounds());
+                }
+            });
+        events.iter().find_map(|event| match event {
+            UiEvent::Clicked { id: PREVIOUS, .. } => Some(HelpAction::Previous),
+            UiEvent::Clicked { id: NEXT, .. } => Some(HelpAction::Next),
+            UiEvent::Clicked { id: CLOSE, .. } => Some(HelpAction::Close),
+            _ => None,
+        })
+    }
 }
 
 impl Pal5ScriptContext {
@@ -88,98 +213,84 @@ impl Pal5ScriptContext {
         {
             log::warn!("PAL5: missing ShowHelpDlg picture {}", pictures[0]);
         }
-        self.help_dialog = Some(HelpDialog {
-            layout,
-            pictures,
-            page: 0,
-        });
+        self.help_dialog = Some(HelpDialog::new(layout, pictures));
     }
 
     pub(super) fn update_help_dialog(&mut self) {
         let Some(dialog) = &mut self.help_dialog else {
             return;
         };
-        let display = self.ui.frame_input().viewport.size;
+        let input = self.ui.frame_input();
+        let display = input.viewport.size;
         let layout = &dialog.layout;
         let scale = (display[0] / layout.reference[0]).min(display[1] / layout.reference[1]);
+        if !scale.is_finite() || scale <= 0. {
+            return;
+        }
         let origin = [
             ((display[0] - layout.plane.width * scale) * 0.5).trunc(),
             ((display[1] - layout.plane.height * scale) * 0.5).trunc(),
         ];
-        let screen = |rect: UiRect| {
-            (
-                [origin[0] + rect.x * scale, origin[1] + rect.y * scale],
-                [rect.width * scale, rect.height * scale],
-            )
-        };
         let vfs = self.asset_loader.vfs();
         let factory = self.component_factory.as_ref();
-        let page_before = dialog.page;
-        let mut close = false;
-        let mut sound = None;
-        let opts = radiance::ui::ImmediateWindowOptions::fullscreen_overlay(display);
+        let mut sprites = Vec::with_capacity(14);
+        let mut load = |pic| self.ui_atlas.bind_sprite(vfs, factory, pic, &mut sprites);
+        let background = layout.background.and_then(&mut load);
+        let page = load(dialog.pictures[dialog.page]);
+        let (previous, next) = layout
+            .navigation
+            .as_ref()
+            .map_or(([None; 4], [None; 4]), |nav| {
+                (
+                    nav.previous.pictures.map(&mut load),
+                    nav.next.pictures.map(&mut load),
+                )
+            });
+        let art = HelpArt {
+            background,
+            page,
+            previous,
+            next,
+            close: layout.close.pictures.map(load),
+        };
+        let mut action = None;
+        let opts = ImmediateWindowOptions::fullscreen_overlay(display);
         self.ui
             .with_immediate_window("pal5_script_help", opts, |ui| {
-                let mut sprite = |pic, rect| {
-                    self.ui_atlas
-                        .draw(vfs, factory, ui, pic, screen(rect), false)
-                };
-                if let Some(pic) = layout.background {
-                    sprite(pic, layout.plane);
-                }
-                sprite(dialog.pictures[dialog.page], layout.picture);
-                let mut button = |label, button: &HelpButton, enabled: bool| {
-                    let (pos, size) = screen(button.rect);
-                    ui.set_cursor_pos(pos);
-                    let btn = ui.with_disabled(!enabled, || ui.invisible_button(label, size));
-                    let state = if !enabled {
-                        3
-                    } else if btn.active {
-                        2
-                    } else if btn.hovered {
-                        1
-                    } else {
-                        0
-                    };
-                    sprite(button.pictures[state], button.rect);
-                    if btn.clicked {
-                        sound = button.sound;
-                    }
-                    btn.clicked
-                };
-                if let Some(navigation) = &layout.navigation {
-                    let page = dialog.page;
-                    if button("##help_previous", &navigation.previous, page > 0) {
-                        dialog.page -= 1;
-                    }
-                    if button(
-                        "##help_next",
-                        &navigation.next,
-                        page + 1 < dialog.pictures.len(),
-                    ) {
-                        dialog.page += 1;
-                    }
-                    let text = (page + 1).to_string();
-                    let ([x, y], [width, height]) = screen(navigation.number);
-                    ui.with_native_game_font(|| {
-                        super::ui::with_dialog_font(ui, |base| {
-                            ui.set_window_font_scale(scale * navigation.font_size / base);
-                            let [tw, th] = ui.calc_text_size(&text);
-                            ui.set_cursor_pos([x + (width - tw) * 0.5, y + (height - th) * 0.5]);
-                            ui.text(text);
-                        });
-                    });
-                }
-                close = button("##help_close", &layout.close, true);
+                let pointer = script_window_pointer(ui, input.pointer, true);
+                action = ui.with_native_game_font(|| {
+                    ui.with_window_sprite_table_surface(&sprites, |surface| {
+                        dialog.present(surface, origin, scale, pointer, &art)
+                    })
+                });
             });
-        if dialog.page != page_before {
+        let Some(action) = action else { return };
+        let sound = match action {
+            HelpAction::Previous => {
+                dialog.page -= 1;
+                dialog
+                    .layout
+                    .navigation
+                    .as_ref()
+                    .and_then(|nav| nav.previous.sound)
+            }
+            HelpAction::Next => {
+                dialog.page += 1;
+                dialog
+                    .layout
+                    .navigation
+                    .as_ref()
+                    .and_then(|nav| nav.next.sound)
+            }
+            HelpAction::Close => dialog.layout.close.sound,
+        };
+        if action == HelpAction::Close {
+            self.help_dialog = None;
+        } else {
             let picture = dialog.pictures[dialog.page];
             if self.ui_atlas.sprite_frame(vfs, factory, picture).is_none() {
                 log::warn!("PAL5: missing ShowHelpDlg picture {picture}");
             }
-        }
-        if close {
-            self.help_dialog = None;
         }
         if let Some(sound) = sound {
             self.global_play_sound(f64::from(sound), 100.0);
@@ -264,7 +375,92 @@ fn parse_topic(raw: &[u8], id: i32) -> Option<Vec<u32>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_layout, parse_topic};
+    use super::*;
+    use radiance::ui::UiTextureId;
+    use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+    #[test]
+    fn retained_ui_acceptance_pal5q_help_paints_outgoing_page_before_navigation() {
+        let button = |x| HelpButton {
+            rect: UiRect::new(x, 60., 15., 15.),
+            pictures: [0; 4],
+            sound: None,
+        };
+        let mut dialog = HelpDialog::new(
+            HelpLayout {
+                reference: [100., 80.],
+                plane: UiRect::new(0., 0., 100., 80.),
+                background: Some(1),
+                picture: UiRect::new(0., 0., 100., 60.),
+                close: button(80.),
+                navigation: Some(HelpNavigation {
+                    previous: button(0.),
+                    next: button(60.),
+                    number: UiRect::new(30., 60., 20., 15.),
+                    font_size: 12.,
+                }),
+            },
+            vec![2, 3],
+        );
+        let (recording, surface) = RecordingUiHost::create();
+        let sprite = |id| Some(UiSprite::new(UiTextureId(id), [0., 0., 1., 1.]));
+        let mut art = HelpArt {
+            background: sprite(1),
+            page: sprite(2),
+            previous: [10, 11, 12, 13].map(sprite),
+            next: [20, 21, 22, 23].map(sprite),
+            close: [30, 31, 32, 33].map(sprite),
+        };
+        let origin = [10., 20.];
+        let scale = 2.;
+        let frame = |dialog: &mut HelpDialog, art: &HelpArt, pointer| {
+            recording.calls.borrow_mut().clear();
+            let action = dialog.present(&surface, origin, scale, pointer, art);
+            let calls = recording.calls.borrow();
+            let draws = calls
+                .iter()
+                .filter_map(|call| match call {
+                    UiCall::TintedImageRect { texture_com_id, .. } => Some(*texture_com_id),
+                    UiCall::TextAt { s, .. } => s.parse::<i32>().ok().map(|page| -page),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            (action, draws)
+        };
+        fn release([x, y]: [f32; 2]) -> UiPointer {
+            UiPointer {
+                x,
+                y,
+                released: true,
+                ..Default::default()
+            }
+        }
+        let previous = [25., 150.];
+        assert_eq!(
+            frame(&mut dialog, &art, UiPointer::new(previous, true, true)).0,
+            None
+        );
+        assert_eq!(
+            frame(&mut dialog, &art, release(previous)),
+            (None, vec![1, 2, 13, 20, -1, 30])
+        );
+
+        let next = [145., 150.];
+        assert_eq!(
+            frame(&mut dialog, &art, UiPointer::new(next, true, true)),
+            (None, vec![1, 2, 13, 22, -1, 30])
+        );
+        assert_eq!(
+            frame(&mut dialog, &art, release(next)),
+            (Some(HelpAction::Next), vec![1, 2, 13, 21, -1, 30])
+        );
+        dialog.page += 1;
+        art.page = sprite(3);
+        assert_eq!(
+            frame(&mut dialog, &art, UiPointer::disabled()),
+            (None, vec![1, 3, 10, 23, -2, 30])
+        );
+    }
 
     #[test]
     fn help_topic_obeys_authored_count_and_picture_order() {

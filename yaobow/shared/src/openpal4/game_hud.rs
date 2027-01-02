@@ -6,7 +6,10 @@ use std::{
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{ControlKind, UiEvent, UiNode, UiPointer, UiRect, UiTree, UiTreeFrame},
+    ui::{
+        ControlKind, UiEvent, UiFont, UiNode, UiPaintContext, UiPaintScope, UiPointer, UiRect,
+        UiSprite, UiTextureId, UiTree, UiTreeFrame, UiVisual,
+    },
 };
 use radiance_scripting::comdef::services::{ISprite, IUiLayoutHandle};
 
@@ -149,71 +152,36 @@ struct MapProjection {
 }
 
 impl MapProjection {
-    fn paint(&self, ui: &ComRc<IUiHost>) {
+    fn paint(&self, scope: &UiPaintScope<'_>, ctx: UiPaintContext) {
         let crop = self.crop;
+        let local = |x, y, w, h| {
+            UiRect::new(
+                (x - ctx.bounds.x) / ctx.scale[0],
+                (y - ctx.bounds.y) / ctx.scale[1],
+                w / ctx.scale[0],
+                h / ctx.scale[1],
+            )
+        };
+        let sprite = |image: &ISprite| UiSprite::new(UiTextureId(image.com_id()), [0., 0., 1., 1.]);
         if let Some((image, draw)) = &self.image {
-            ui.image_rect(
-                image.com_id(),
-                draw.x,
-                draw.y,
-                draw.x + draw.w,
-                draw.y + draw.h,
-                0.,
-                0.,
-                1.,
-                1.,
+            scope.sprite(sprite(image), local(draw.x, draw.y, draw.w, draw.h));
+        }
+        for (icon, [l, t, r, b], alpha) in &self.icons {
+            scope.sprite_tinted(
+                sprite(icon),
+                local(crop.x + l, crop.y + t, r - l, b - t),
+                [1., 1., 1., f32::from(*alpha) / 255.],
             );
         }
-        for (sprite, [l, t, r, b], alpha) in &self.icons {
-            ui.image_rect_tinted(
-                sprite.com_id(),
-                crop.x + l,
-                crop.y + t,
-                crop.x + r,
-                crop.y + b,
-                0.,
-                0.,
-                1.,
-                1.,
-                1.,
-                1.,
-                1.,
-                f32::from(*alpha) / 255.,
-            );
-        }
-        for (sprite, rects) in self.reveals.iter().flatten() {
-            radiance::ui::UiSurface::clip_rect(
-                ui,
-                UiRect::new(crop.x, crop.y, crop.w, crop.h),
-                &mut || {
-                    for &[l, t, r, b] in rects {
-                        ui.image_rect(
-                            sprite.com_id(),
-                            crop.x + l,
-                            crop.y + t,
-                            crop.x + r,
-                            crop.y + b,
-                            0.,
-                            0.,
-                            1.,
-                            1.,
-                        );
-                    }
-                },
-            );
+        for (reveal, rects) in self.reveals.iter().flatten() {
+            scope.clip(local(crop.x, crop.y, crop.w, crop.h), |scope| {
+                for &[l, t, r, b] in rects {
+                    scope.sprite(sprite(reveal), local(crop.x + l, crop.y + t, r - l, b - t));
+                }
+            });
         }
         if let Some((arrow, draw)) = &self.arrow {
-            ui.image_rect(
-                arrow.com_id(),
-                draw.x,
-                draw.y,
-                draw.x + draw.w,
-                draw.y + draw.h,
-                0.,
-                0.,
-                1.,
-                1.,
-            );
+            scope.sprite(sprite(arrow), local(draw.x, draw.y, draw.w, draw.h));
         }
     }
 }
@@ -233,36 +201,32 @@ struct PreparedMinimap {
 
 impl PreparedMinimap {
     fn paint(&self, ui: &ComRc<IUiHost>) {
-        self.tree.paint_frame_with(ui, &self.frame, &|_, ctx| {
-            let scale = ctx.scale[0];
-            if ctx.id == self.art.image_id
-                && let Some(projection) = &self.projection
-            {
-                projection.paint(ui);
-                let bounds = ctx.logical_bounds;
-                paint_map_frame(
-                    ui,
-                    &self.art.frames,
-                    Rect {
-                        x: 0.,
-                        y: 0.,
-                        w: bounds.width,
-                        h: bounds.height,
-                    },
-                    ctx.bounds.x,
-                    ctx.bounds.y,
-                    scale,
-                );
-            } else if ctx.id == self.art.label_id
-                && let Some(caption) = &self.caption
-            {
-                let [x, y] = caption.position;
-                let [r, g, b, a] = self.art.scene_color;
-                radiance::ui::UiSurface::clip_rect(ui, ctx.bounds, &mut || {
-                    ui.text_at_native(0, x, y, 12. * scale, 0., 0., r, g, b, a, &caption.label);
-                });
-            }
-        });
+        self.tree
+            .paint_frame_scoped(ui, &self.frame, &|scope, ctx| {
+                if ctx.id == self.art.image_id
+                    && let Some(projection) = &self.projection
+                {
+                    projection.paint(scope, ctx);
+                    paint_map_frame(scope, &self.art.frames);
+                } else if ctx.id == self.art.label_id
+                    && let Some(caption) = &self.caption
+                {
+                    let [x, y] = caption.position;
+                    let position = [
+                        (x - ctx.bounds.x) / ctx.scale[0],
+                        (y - ctx.bounds.y) / ctx.scale[1],
+                    ];
+                    scope.clip(scope.local_bounds(), |scope| {
+                        scope.text(
+                            UiFont::Native(0),
+                            position,
+                            Some(12.),
+                            self.art.scene_color,
+                            &caption.label,
+                        );
+                    });
+                }
+            });
     }
 }
 
@@ -379,23 +343,17 @@ impl HudAction {
 
 impl PreparedMapHint {
     fn paint(&self, ui: &ComRc<IUiHost>) {
-        self.art.tree.paint_frame_with(ui, &self.frame, &|_, ctx| {
-            let scale = ctx.scale[0];
-            let [r, g, b, a] = self.art.color;
-            ui.text_at_native(
-                self.art.font,
-                ctx.bounds.x + self.art.offset[0] * scale,
-                ctx.bounds.y + self.art.offset[1] * scale,
-                13. * scale,
-                0.,
-                0.,
-                r,
-                g,
-                b,
-                a,
-                &self.label,
-            );
-        });
+        self.art
+            .tree
+            .paint_frame_scoped(ui, &self.frame, &|scope, _| {
+                scope.text(
+                    UiFont::Native(self.art.font),
+                    self.art.offset,
+                    Some(13.),
+                    self.art.color,
+                    &self.label,
+                );
+            });
     }
 }
 
@@ -409,7 +367,6 @@ struct PreparedPortrait {
     art: Rc<PortraitArt>,
     tree: Rc<UiTree>,
     frame: UiTreeFrame,
-    origin: [f32; 2],
     timer_caption: Option<Rc<str>>,
     #[cfg(feature = "agent")]
     details: HudPortraitDetails,
@@ -417,45 +374,24 @@ struct PreparedPortrait {
 
 impl PreparedPortrait {
     fn paint(&self, ui: &ComRc<IUiHost>) {
-        self.tree.paint_frame_with(ui, &self.frame, &|_, ctx| {
-            if self.art.timer_id == Some(ctx.id)
-                && let Some(caption) = &self.timer_caption
-            {
-                let [ox, oy] = self.origin;
-                let scale = ctx.scale[0];
-                let digits = &self.art.timer_digits;
-                if digits.len() != 10 || caption.starts_with('-') {
-                    ui.text_at_size(
-                        ctx.bounds.x,
-                        ctx.bounds.y,
-                        20. * scale,
-                        1.,
-                        1.,
-                        1.,
-                        1.,
-                        caption,
-                    );
-                } else {
-                    let mut x = ctx.logical_bounds.x;
-                    for byte in caption.bytes() {
-                        let (sprite, w, h) = &digits[(byte - b'0') as usize];
-                        sprite.draw(
-                            ui,
-                            Rect {
-                                x,
-                                y: ctx.logical_bounds.y,
-                                w: *w,
-                                h: *h,
-                            },
-                            ox,
-                            oy,
-                            scale,
-                        );
-                        x += w;
+        self.tree
+            .paint_frame_scoped(ui, &self.frame, &|scope, ctx| {
+                if self.art.timer_id == Some(ctx.id)
+                    && let Some(caption) = &self.timer_caption
+                {
+                    let digits = &self.art.timer_digits;
+                    if digits.len() != 10 || caption.starts_with('-') {
+                        scope.text(UiFont::Current, [0.; 2], Some(20.), [1.; 4], caption);
+                    } else {
+                        let mut x = 0.;
+                        for byte in caption.bytes() {
+                            let (sprite, w, h) = &digits[(byte - b'0') as usize];
+                            paint_sprite(scope, sprite, UiRect::new(x, 0., *w, *h));
+                            x += w;
+                        }
                     }
                 }
-            }
-        });
+            });
     }
 }
 
@@ -674,7 +610,6 @@ impl Pal4GameHud {
                 art,
                 tree: tree.clone(),
                 frame,
-                origin,
                 timer_caption: state.timer_caption.as_ref().map(|(_, text)| text.clone()),
                 #[cfg(feature = "agent")]
                 details: HudPortraitDetails {
@@ -964,67 +899,28 @@ impl Pal4GameHud {
     }
 }
 
-fn paint_map_frame(
-    ui: &ComRc<IUiHost>,
-    frames: &[Sprite; 8],
-    r: Rect,
-    ox: f32,
-    oy: f32,
-    scale: f32,
-) {
+fn paint_sprite(scope: &UiPaintScope<'_>, sprite: &Sprite, rect: UiRect) {
+    if let UiVisual::Sprite(sprite) = sprite.to_ui_visual() {
+        scope.sprite(sprite, rect);
+    }
+}
+
+fn paint_map_frame(scope: &UiPaintScope<'_>, frames: &[Sprite; 8]) {
+    let r = scope.local_bounds();
+    let (w, h) = (r.width, r.height);
     let (lw, rw, th, bh) = (13., 12., 11., 4.);
     let rects = [
-        Rect {
-            x: r.x,
-            y: r.y,
-            w: lw,
-            h: th,
-        },
-        Rect {
-            x: r.x + r.w - rw,
-            y: r.y,
-            w: rw,
-            h: th,
-        },
-        Rect {
-            x: r.x,
-            y: r.y + r.h - bh,
-            w: lw,
-            h: bh,
-        },
-        Rect {
-            x: r.x + r.w - rw,
-            y: r.y + r.h - bh,
-            w: rw,
-            h: bh,
-        },
-        Rect {
-            x: r.x + lw,
-            y: r.y,
-            w: (r.w - lw - rw).max(0.),
-            h: th,
-        },
-        Rect {
-            x: r.x + r.w - rw,
-            y: r.y + th,
-            w: rw,
-            h: (r.h - th - bh).max(0.),
-        },
-        Rect {
-            x: r.x + lw,
-            y: r.y + r.h - bh,
-            w: (r.w - lw - rw).max(0.),
-            h: bh,
-        },
-        Rect {
-            x: r.x,
-            y: r.y + th,
-            w: lw,
-            h: (r.h - th - bh).max(0.),
-        },
+        UiRect::new(0., 0., lw, th),
+        UiRect::new(w - rw, 0., rw, th),
+        UiRect::new(0., h - bh, lw, bh),
+        UiRect::new(w - rw, h - bh, rw, bh),
+        UiRect::new(lw, 0., (w - lw - rw).max(0.), th),
+        UiRect::new(w - rw, th, rw, (h - th - bh).max(0.)),
+        UiRect::new(lw, h - bh, (w - lw - rw).max(0.), bh),
+        UiRect::new(0., th, lw, (h - th - bh).max(0.)),
     ];
     for (frame, rect) in frames.iter().zip(rects) {
-        frame.draw(ui, rect, ox, oy, scale);
+        paint_sprite(scope, frame, rect);
     }
 }
 
@@ -1410,7 +1306,29 @@ mod tests {
         assert_eq!(glyph_calls.len(), 3);
         old_frame.portrait.as_ref().unwrap().paint(&ui);
         let portrait_calls = std::mem::take(&mut *recording.calls.borrow_mut());
-        assert!(portrait_calls.ends_with(&glyph_calls));
+        for (actual, expected) in portrait_calls[portrait_calls.len() - 3..]
+            .iter()
+            .zip(glyph_calls)
+        {
+            let UiCall::ImageRect {
+                texture_com_id,
+                x0,
+                y0,
+                x1,
+                y1,
+                u0,
+                v0,
+                u1,
+                v1,
+            } = expected
+            else {
+                panic!("expected a stock digit sprite");
+            };
+            assert!(matches!(actual, UiCall::TintedImageRect {
+                texture_com_id: id, rect, uv, color,
+            } if *id == texture_com_id && *uv == [u0, v0, u1, v1] && *color == [1.; 4]
+                && rect.iter().zip([x0, y0, x1, y1]).all(|(a, b)| (a - b).abs() < 0.001)));
+        }
         assert!(old_calls.starts_with(&portrait_calls));
         assert_eq!(record(&old_frame), old_calls);
         assert_eq!(game.field_locomotion_mode(), initial_mode);
@@ -1641,15 +1559,17 @@ mod tests {
                 assert!(matches!(
                     &calls[..6],
                     [
-                        UiCall::ImageRect { texture_com_id: image, .. },
+                        UiCall::TintedImageRect { texture_com_id: image, color: image_color, .. },
                         UiCall::TintedImageRect { texture_com_id: icon, rect, color, .. },
                         UiCall::ClipRect { x0, y0, x1, y1 },
                         UiCall::BodyEnter("clip_rect"),
-                        UiCall::ImageRect { texture_com_id: reveal, .. },
+                        UiCall::TintedImageRect { texture_com_id: reveal, color: reveal_color, .. },
                         UiCall::BodyExit("clip_rect"),
                     ] if *image == sprite.com_id()
                         && *icon == marker.com_id()
                         && *reveal == marker.com_id()
+                        && *image_color == [1.; 4]
+                        && *reveal_color == [1.; 4]
                         && rect[0] == -2.
                         && color[3] == 128. / 255.
                         && [*x0, *y0, *x1, *y1] == [2., 399., 175., 572.]
@@ -1733,16 +1653,13 @@ mod tests {
         moved.paint(&ui);
         let calls = recording.calls.borrow();
         assert!(
-            matches!(calls[0], UiCall::ImageRect { texture_com_id, x0: 242., y0: 399., .. }
+            matches!(calls[0], UiCall::TintedImageRect { texture_com_id, rect: [242., 399., _, _], .. }
             if texture_com_id == sprite.com_id())
         );
         assert!(matches!(
             calls[1],
-            UiCall::ImageRect {
-                x0: 240.,
-                y0: 397.,
-                x1: 253.,
-                y1: 408.,
+            UiCall::TintedImageRect {
+                rect: [240., 397., 253., 408.],
                 ..
             }
         ));
@@ -1801,9 +1718,8 @@ mod tests {
         );
         assert!(!calls.iter().any(|call| matches!(
             call,
-            UiCall::ImageRect {
-                x0: 240.,
-                y0: 397.,
+            UiCall::TintedImageRect {
+                rect: [240., 397., _, _],
                 ..
             }
         )));

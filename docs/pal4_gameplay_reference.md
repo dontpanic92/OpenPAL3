@@ -395,6 +395,14 @@ parent-relative `(38, 9, 695, 108)`, with line spacing 3 and text color
 rectangle `(0, 374, 199, 226)`. These are layout defaults, not proof that
 the portrait never changes side during play.
 
+Native dialogue paints its chrome, portrait, continue indicator, and
+prepared glyphs through retained nodes. The outgoing page paints before
+an advance changes the page or reveals more text. Answers share one
+retained row for their artwork, clipped label, and pointer bounds;
+rebinding a row does not transfer capture from the previous answer.
+If inn artwork is unavailable, the fallback window sizes itself around
+retained answer buttons and still requires a fresh press and release.
+
 Main menu/inventory imagery references sets including `gy0`, `kuang20`,
 `jingquedianji0`, `zi0`, and `duihuakuang0`. Resolve the imageset's
 declared name and image references; filenames such as `gy_0.imageset`
@@ -4733,7 +4741,8 @@ strict timer poll (`0x004bea20`, `0x005ec4f0`), so that poll counts the
 scheduling pulse and the first post-hold reveal or fade is on a later
 pulse. After the fourth hold all glyphs fade together at 0.3 alpha per
 second, then detach (`0x004b33a0`). OpenPAL4 loads the layout and its
-authored imagesets by ID, keeps playback transient, and uses a
+authored imagesets by ID, paints each glyph and its playback opacity
+through its retained node, keeps playback transient, and uses a
 next-slice waiter only when requested. Native wrapper and window replay
 substituted UI/asset endpoints; live visual composition is unverified.
 
@@ -15389,7 +15398,9 @@ portrait, all real saves and `yaobow.toml` hash-identical) passed.
 
 The Rust field HUD prepares the portrait controls, gauge sprites, and
 displayed timer caption together. The authored `StaticTimer` node paints
-last in the portrait tree, without clipping its bitmap digits. Repainting
+last in the portrait tree, without clipping its bitmap digits. The timer,
+minimap projection, scene caption, and hint paint through their owning
+nodes' scopes. Repainting
 the prepared portrait does not advance the timer, replay sounds, or apply
 button actions; those remain the responsibility of the live HUD frame.
 

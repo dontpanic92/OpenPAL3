@@ -4,7 +4,7 @@
 use anyhow::{anyhow, ensure};
 
 use crate::openpal5::ui::xml::{LayoutVariant, parse_subtree};
-use crate::openpal5::ui::{UiCanvas, UiEvent, UiPointer, UiTree};
+use radiance::ui::{ControlKind, UiEvent, UiNode, UiPointer, UiRect, UiSurface, UiTree};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Difficulty {
@@ -25,6 +25,7 @@ const MODES: [(Difficulty, &str); 3] = [
 #[derive(Clone)]
 pub struct DifficultyDialog {
     tree: UiTree,
+    backdrop: UiTree,
     mode_buttons: [(Difficulty, u32); 3],
     start_button: u32,
     selected: Difficulty,
@@ -70,8 +71,16 @@ impl DifficultyDialog {
             .map(|node| node.id)
             .ok_or_else(|| anyhow!("missing mode dialog button ButtonStart"))?;
 
+        let mut backdrop = UiNode::new(
+            0,
+            "Difficulty backdrop",
+            UiRect::default(),
+            ControlKind::Static,
+        );
+        backdrop.custom_paint = true;
         let mut dialog = Self {
             tree,
+            backdrop: UiTree::from_roots(vec![backdrop]),
             mode_buttons,
             start_button,
             selected: Difficulty::default(),
@@ -92,22 +101,36 @@ impl DifficultyDialog {
         }
     }
 
-    pub fn render(
+    pub(in crate::openpal5) fn picture_ids(&self) -> Vec<u32> {
+        self.tree.collect_symbol_ids()
+    }
+
+    pub(in crate::openpal5) fn present(
         &mut self,
-        canvas: &UiCanvas,
+        surface: &dyn UiSurface,
         display: [f32; 2],
         input: UiPointer,
-    ) -> Option<Difficulty> {
+    ) -> Vec<UiEvent> {
         let root_rect = self.tree.root().rect;
         let scale = (display[0] / root_rect.width).min(display[1] / root_rect.height);
         let origin = [
             (display[0] - root_rect.width * scale) * 0.5,
             (display[1] - root_rect.height * scale) * 0.5,
         ];
-        self.sync_selection();
+        let (frame, events) = self
+            .tree
+            .update_frame(surface, origin, [scale; 2], input, None);
+        self.backdrop.roots_mut()[0].rect = UiRect::new(0., 0., display[0], display[1]);
+        let backdrop = self.backdrop.artwork_frame([0.; 2], 1., None, None);
+        self.backdrop
+            .paint_frame_scoped(surface, &backdrop, &|scope, _| {
+                scope.fill_rect(scope.local_bounds(), [0., 0., 0., 1.], 0.);
+            });
+        self.tree.paint_frame(surface, &frame);
+        events
+    }
 
-        let events = self.tree.render(canvas, origin, scale, input);
-
+    pub(in crate::openpal5) fn settle(&mut self, events: Vec<UiEvent>) -> Option<Difficulty> {
         for event in events {
             let UiEvent::Clicked { id, .. } = event else {
                 continue;
@@ -129,7 +152,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_mode_dialog_and_disables_default_selected_button() {
+    fn retained_ui_acceptance_pal5_difficulty_rebinds_moved_controls_after_presentation() {
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
         let xml = r#"
             <Head>
                 <Plane Left="0" Top="0" Width="1280" Height="1024" NormalPic="0">
@@ -142,12 +167,50 @@ mod tests {
                 </Plane>
             </Head>
         "#;
-        let dialog = DifficultyDialog::parse(xml.as_bytes()).unwrap();
+        let mut dialog = DifficultyDialog::parse(xml.as_bytes()).unwrap();
         assert_eq!(dialog.selected(), Difficulty::Normal);
         assert!(dialog.tree.root().state_visuals.is_none());
         assert!(dialog.tree.find("Label/ButtonEasy").unwrap().enabled);
         assert!(!dialog.tree.find("Label/ButtonGeneral").unwrap().enabled);
         assert!(dialog.tree.find("Label/ButtonHard").unwrap().enabled);
         assert!(dialog.tree.find("Label/ButtonStart").unwrap().enabled);
+        dialog
+            .tree
+            .node_mut(dialog.mode_buttons[2].1)
+            .unwrap()
+            .rect
+            .y += 100.;
+        let (recording, surface) = RecordingUiHost::create();
+        let display = [1280., 1024.];
+        let click = |dialog: &mut DifficultyDialog, pos| {
+            let events = dialog.present(&surface, display, UiPointer::new(pos, true, true));
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, UiEvent::Clicked { .. }))
+            );
+            recording.calls.borrow_mut().clear();
+            dialog.present(&surface, display, UiPointer::new(pos, false, false))
+        };
+        let events = click(&mut dialog, [760., 310.]);
+        assert_eq!(dialog.settle(events), None);
+        assert_eq!(dialog.selected(), Difficulty::Normal);
+
+        let events = click(&mut dialog, [760., 410.]);
+        assert_eq!(dialog.selected(), Difficulty::Normal);
+        assert!(matches!(
+            recording.calls.borrow().first(),
+            Some(UiCall::FillRect { .. })
+        ));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, UiEvent::SoundRequested { sound_id: 1001 }))
+        );
+        assert_eq!(dialog.settle(events), None);
+        assert_eq!(dialog.selected(), Difficulty::Hard);
+        assert!(!dialog.tree.find("Label/ButtonHard").unwrap().enabled);
+        let events = click(&mut dialog, [560., 560.]);
+        assert_eq!(dialog.settle(events), Some(Difficulty::Hard));
     }
 }

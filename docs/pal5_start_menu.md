@@ -1507,6 +1507,10 @@ The visible scene queues model effects (`0x8573bd`/`0x8573d9` → `0x6625d0` →
 
 PAL5Q's `NewGame.lua` stops the title timers and latest sound, starts the screen and one-second music fades, then waits two seconds before closing the title and calling `ui.ShowModelDlg`. Yaobow now fades the live harbor and title music for one second, holds black for the rest of the two-second wait, and hands off without replaying that wait. Retail uses the centered `ModeDlg1280.xml` or `ModeDlg1440.xml` artwork on black, with Normal selected by default. Easy, Normal, and Hard have native IDs 1, 2, and 3 (`0x8ddc9c`–`0x8ddd3c`); selecting one highlights it, but only Start commits the mode (`0x8dde26`–`0x8dde80`) and resumes the script. Yaobow reads both shipped layouts, preserves the confirmed mode in saves, and exposes it through `global.GetGameMode`. Difficulty-specific combat tuning is outside this title flow.
 
+The difficulty picker binds atlas sprites before traversal and paints its
+black backdrop and authored controls as retained layers. Selection and
+Start settle after the outgoing frame paints.
+
 Prequel's in-scene `effect.SetFadeTarget` is separate from the title transition and is absent from PAL5's Lua effect table. The Prequel binding (`0x9cc1f0` → `0x8c33a0`) queues a truncated integer percentage and writes it as a normalized blend limit (`0x8c3360`). The active fade advances by elapsed time times the authored speed, capping an increasing blend or flooring a decreasing one at a positive target (`0x9182d6`–`0x91843b`). A nonnegative target suppresses the next enabled fade's initial blend reset and is then cleared (`0x91af90`–`0x91b189`); it does not become the next fade's endpoint. Thus the white cover, target 40, and white reveal at `m001_3.lua:361`–`363` execute in order without a wait or a forced full-white reset between them.
 
 `effect.SetFilterTexture(picture, mode)` sets or clears a nonblocking screen
@@ -1593,7 +1597,8 @@ schedules `global.AddTimer` separately.
 The installed assets in both titles use `UI/TimerDlg.xml`: PAL5 centers
 `LabelTime` near the top; PAL5Q right-aligns it on the left side beside
 the authored `LabelTime0` caption. Yaobow reads that layout rather than
-selecting coordinates by title. Retail saves store visibility and the
+selecting coordinates by title and paints the timer text through the
+authored retained label nodes. Retail saves store visibility and the
 remaining float, then truncate the value when reopening a visible timer
 (PAL5 `0x828748`–`0x8287ad`, `0x8290a9`–`0x8290c4`; PAL5Q
 `0x85e86b`–`0x85e8d0`, `0x85f2cc`–`0x85f2e7`). Yaobow saves a visible
@@ -1610,8 +1615,9 @@ does not clamp values to two decimal digits. Both shipped `UI/CountDlg.xml`
 files specify the same two picture rectangles relative to the plane;
 the native fit centers the scaled 1024×768 reference area horizontally
 and keeps its top edge at the top of the viewport
-(`0x8c9e0c`, `0x9162ac`). Yaobow draws the authored layout after field
-command dispatch and skips picture IDs missing from the atlas. Both
+(`0x8c9e0c`, `0x9162ac`). After field command dispatch, Yaobow binds the
+current atlas pictures to two retained digit nodes on the background layer.
+A missing atlas picture hides only its own digit. Both
 native map-change callbacks and save restore hide the counter through
 field cleanup (`0x81ff50`, `0x854a90`); Yaobow likewise clears it and
 does not serialize the overlay.
@@ -1627,8 +1633,9 @@ IDs (`0x90e62f` → `0x90e890`, close at `0x90eb60`). Both use the numeric
 picture ID in the UI atlas. Prequel skips dispatch entirely while
 cutscene skip is active (`0x8c0df3`); its `gz06_1.lua:242,244` places two
 captionless dialogs around a sound, so normal playback must dismiss
-each before continuing. Yaobow reads the authored controls, preserves
-the modal wait, and applies Prequel's skip rule. The PAL5 Shushan
+each before continuing. Yaobow maps the authored controls to retained
+nodes, presents the outgoing picture before closing, and preserves the
+modal wait and Prequel's skip rule. The PAL5 Shushan
 bestiary supplies `npc.GetMonsterPic(...)` to this binding.
 
 `ui.ShowHelpDlg(id)` queues a truncated integer in both titles
@@ -1640,7 +1647,9 @@ to picture `4502`. It starts at page one, reads `数量` and ordered
 `图片idN` entries from `Config/Data/help.xml`, and uses the authored
 `HelpWindow` layout. The page controls disable at their respective
 boundaries and the caption is the current one-based page number
-(`0x8de060`). Both set the modal latch until Return closes the panel.
+(`0x8de060`). In Yaobow the retained controls paint the old page and
+number on the release frame; navigation or Return commits after paint.
+Both set the modal latch until Return closes the panel.
 Unlike `ShowPicDlg`, the Prequel callback does not omit this command
 during cutscene skip. Yaobow implements the scripted viewer, not the
 separate help menu or its native seen-topic registry (`0x8313d0`).
@@ -1799,7 +1808,10 @@ no Lua arguments. Its exact release predicate remains unverified.
 In PAL5Q `mainline/m001_5.lua:624–629`, the script hides titles,
 opens three independent NPC bubbles followed by a blocking one,
 then restores titles. Retail ships a separate `Popo.xml` alongside
-`PopoChoose.xml`. The port's choice and modal-dialog paths cannot
+`PopoChoose.xml`. The port's script choice prompt uses a retained tree
+inside its existing centered window. Mouse release or keyboard
+confirmation resolves the script choice only after that frame paints.
+The port's choice and modal-dialog paths cannot
 represent this sequence: it needs actor-bound speech bubble slots
 that can be drawn concurrently and advance their own timers and
 wait state. The existing bubble stubs remain unchanged; accepting the
@@ -2976,6 +2988,11 @@ Reflection and shadow work remained active in every window. These runs
 covered the Lua cutscene and battle bridge on the exterior map, not a
 separate combat arena or a battle outcome script. No runtime changes
 were needed.
+
+The fallback battle bridge paints its summary and side-by-side Win/Lose
+buttons in a retained tree. It resolves the outcome after painting the
+outgoing window. A scripted choice, picture, or help modal blocks bridge
+input and cancels any held bridge button.
 
 The uncapped same-build benchmark (`scan-free-timing-20261231-200748`)
 measured the combined player, NPC, and placed-prop scan-free opt-ins on
@@ -8750,9 +8767,11 @@ blank row after every wrap. The retail multiline label checks against its
 full width (`0x5d1f7e`–`0x5d1f97`) and recognizes both LF and escaped `\n`
 (`0x5d27a4`–`0x5d27e3`). It positions rows relative to the label
 (`0x5d2986`–`0x5d299c`); the left-aligned dialogue body has `Left=365` in
-`DialogBox1280.xml` and `Left=445` in `DialogBox1440.xml`. Yaobow restores
-the body origin on each new row rather than using ImGui's window origin.
-This does not change the separate harbor History layout.
+`DialogBox1280.xml` and `Left=445` in `DialogBox1440.xml`. Yaobow paints
+the panel, portrait, speaker name, and prepared body rows in that order
+through retained nodes in the dialogue window. Wrapped and explicit rows
+start at the body node's left edge. The separate harbor History layout is
+unchanged.
 
 Prequel's bank entrance NPC (handle 490, model row 532) uses patrol type
 10 in both the opening cutscene and the ordinary bank interior. Retail

@@ -434,7 +434,7 @@ struct SavedCamera {
     free_recovery: camera::FreeCameraRecovery,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct ActiveBattle {
     battle_map_id: i32,
     team_id: u32,
@@ -442,6 +442,7 @@ struct ActiveBattle {
     monsters: Vec<u32>,
     end_script: Option<u32>,
     fail_script: Option<u32>,
+    tree: radiance::ui::UiTree,
 }
 
 #[derive(Clone, Copy)]
@@ -458,6 +459,7 @@ struct ActiveChoice {
     callback_script_id: u32,
     options: Vec<String>,
     selected: usize,
+    tree: radiance::ui::UiTree,
 }
 
 pub struct Pal5ScriptContext {

@@ -1,13 +1,54 @@
-use std::cell::{Cell, RefCell};
+use std::{cell::Cell, collections::HashMap};
 
 use common::store_ext::StoreExt2;
-use radiance::ui::{UiCursor, UiDrawLayer, UiRect};
-use radiance_scripting::services::ui_host::UiManagerImmediateExt;
+use radiance::ui::{UiCursor, UiDrawLayer, UiEvent, UiRect, UiSprite, UiSurface};
 
 use super::Pal5ScriptContext;
 pub(super) use crate::openpal5::dialogs::difficulty::{Difficulty, DifficultyDialog as Picker};
-use crate::openpal5::ui::xml::Rect;
-use crate::openpal5::ui::{UiCanvas, UiPointer};
+
+struct PickerSurface<'a> {
+    surface: &'a dyn UiSurface,
+    pictures: &'a HashMap<u32, UiSprite>,
+    missing: Cell<Option<u32>>,
+}
+
+impl UiSurface for PickerSurface<'_> {
+    fn draw_symbol(&self, id: u32, rect: UiRect) {
+        if let Some(&sprite) = self.pictures.get(&id) {
+            self.surface.draw_sprite(sprite, rect);
+        } else {
+            self.missing.set(Some(id.saturating_add(1)));
+        }
+    }
+
+    fn dpi_scale(&self) -> f32 {
+        self.surface.dpi_scale()
+    }
+    fn delta_time(&self) -> f32 {
+        self.surface.delta_time()
+    }
+    fn draw_sprite(&self, sprite: UiSprite, rect: UiRect) {
+        self.surface.draw_sprite(sprite, rect);
+    }
+    fn draw_rect_filled(&self, rect: UiRect, color: [f32; 4], rounding: f32) {
+        self.surface.draw_rect_filled(rect, color, rounding);
+    }
+    fn draw_texture(&self, texture: i32, rect: UiRect) {
+        self.surface.draw_texture(texture, rect);
+    }
+    fn clip_rect(&self, rect: UiRect, body: &mut dyn FnMut()) {
+        self.surface.clip_rect(rect, body);
+    }
+    fn text_width(&self, size: f32, text: &str) -> f32 {
+        self.surface.text_width(size, text)
+    }
+    fn text_height(&self, size: f32, width: f32, text: &str) -> f32 {
+        self.surface.text_height(size, width, text)
+    }
+    fn draw_text(&self, x: f32, y: f32, size: f32, width: f32, color: [f32; 4], text: &str) {
+        self.surface.draw_text(x, y, size, width, color, text);
+    }
+}
 
 impl Pal5ScriptContext {
     pub fn global_get_game_mode(&mut self) -> f64 {
@@ -41,67 +82,46 @@ impl Pal5ScriptContext {
             return;
         }
         self.ui.set_mouse_cursor(Some(UiCursor::Arrow));
-        let (mouse_pos, left_down, left_clicked) = (
-            [frame_input.pointer.x, frame_input.pointer.y],
-            frame_input.pointer.down,
-            frame_input.pointer.clicked,
-        );
-
-        let missing = Cell::new(None);
-        let sound = Cell::new(None);
-        let confirmed = self.ui.with_foreground_ui_host(|host| {
-            self.ui.with_surface(UiDrawLayer::Foreground, |surface| {
-                surface.draw_rect_filled(
-                    UiRect::new(0.0, 0.0, display[0], display[1]),
-                    [0.0, 0.0, 0.0, 1.0],
-                    0.0,
-                );
-            });
-            let vfs = self.asset_loader.vfs();
-            let factory = self.component_factory.as_ref();
-            let atlas = RefCell::new(&mut self.ui_atlas);
-            let draw_sprite = |id: u32, rect: Rect| {
-                let pic = id.saturating_add(1);
-                if !atlas.borrow_mut().draw_on_layer(
-                    vfs,
-                    factory,
-                    &self.ui,
-                    UiDrawLayer::Foreground,
-                    pic,
-                    ([rect.x, rect.y], [rect.width, rect.height]),
-                    false,
-                    [1.0; 4],
-                ) {
-                    missing.set(Some(pic));
-                }
-            };
-            let play_sound = |id: u32| sound.set(Some(id));
-            let canvas = UiCanvas::new(host, &draw_sprite, &play_sound);
-            picker.render(
-                &canvas,
-                display,
-                UiPointer::new(mouse_pos, left_down, left_clicked),
-            )
-        });
-        let Some(confirmed) = confirmed else {
-            log::error!("PAL5Q: difficulty picker UI host has no texture resolver");
-            self.difficulty_picker = Some(picker);
-            return;
-        };
-
-        if let Some(picture) = missing.get() {
+        let vfs = self.asset_loader.vfs();
+        let factory = self.component_factory.as_ref();
+        let mut sprites = Vec::new();
+        let pictures = picker
+            .picture_ids()
+            .into_iter()
+            .filter_map(|id| {
+                self.ui_atlas
+                    .bind_sprite(vfs, factory, id.saturating_add(1), &mut sprites)
+                    .map(|sprite| (id, sprite))
+            })
+            .collect();
+        let (events, missing) =
+            self.ui
+                .with_sprite_table_surface(UiDrawLayer::Foreground, 0., &sprites, |surface| {
+                    let surface = PickerSurface {
+                        surface,
+                        pictures: &pictures,
+                        missing: Cell::new(None),
+                    };
+                    let events = picker.present(&surface, display, frame_input.pointer);
+                    (events, surface.missing.get())
+                });
+        if let Some(picture) = missing {
             log::error!("PAL5Q: missing difficulty picker sprite {picture}");
             self.mark_finished();
             return;
         }
-        if let Some(selected) = confirmed {
+        let sound = events.iter().rev().find_map(|event| match event {
+            UiEvent::SoundRequested { sound_id } if *sound_id != 0 => Some(*sound_id),
+            _ => None,
+        });
+        if let Some(selected) = picker.settle(events) {
             self.difficulty = selected;
             self.ui.set_mouse_cursor(None);
             log::debug!("PAL5Q: starting with {:?} difficulty", self.difficulty);
         } else {
             self.difficulty_picker = Some(picker);
         }
-        if let Some(sound) = sound.get() {
+        if let Some(sound) = sound {
             self.global_play_sound(sound.into(), 100.0);
         }
     }
