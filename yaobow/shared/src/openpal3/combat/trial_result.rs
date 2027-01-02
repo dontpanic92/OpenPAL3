@@ -138,15 +138,22 @@ impl EndingUiOverlays {
             self.ending
                 .draw(ui, &mut *textures, origin, scale, inspection.as_mut())?;
             if let Some(group) = victory {
-                self.artwork
-                    .experience
-                    .draw(group.panel(), ui, &mut *textures, origin, scale)?;
-                self.gains.draw(ui, &mut *textures, origin, scale)?;
-                self.rewards.draw(ui, &mut *textures, origin, scale)?;
+                self.artwork.experience.draw(
+                    group.panel(),
+                    ui,
+                    &mut *textures,
+                    origin,
+                    scale,
+                    inspection.as_mut(),
+                )?;
+                self.gains
+                    .draw(ui, &mut *textures, origin, scale, inspection.as_mut())?;
+                self.rewards
+                    .draw(ui, &mut *textures, origin, scale, inspection.as_mut())?;
             }
             if let Some(inspection) = inspection {
                 let frame = inspection.finish();
-                if !frame.layers.is_empty() {
+                if frame.layers.iter().any(|layer| !layer.trees.is_empty()) {
                     UiInspector::draw_passive(ui, &frame);
                 }
             }

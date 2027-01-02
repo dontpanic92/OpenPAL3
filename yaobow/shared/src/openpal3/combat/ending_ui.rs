@@ -17,6 +17,9 @@ use crate::openpal3::{asset_manager::AssetManager, states::global_state::GlobalS
 
 use super::{audio_playback::AudioCue, camera::Ending};
 
+pub(super) const ENDING_BACKGROUND_LAYER: UiLayerId = UiLayerId(0);
+pub(super) const ENDING_BACKGROUND_NAME: &str = "Ending background";
+
 pub(super) fn defeat_input_pressed(ui: &imgui::Ui) -> bool {
     // Both originals scan the physical input records, not just menu bindings.
     imgui::Key::VARIANTS
@@ -296,6 +299,9 @@ impl EndingOverlay {
         if !scale.is_finite() || scale <= 0. || origin.iter().any(|v| !v.is_finite()) {
             bail!("Invalid ending overlay canvas");
         }
+        let background = inspection.as_deref_mut().map(|inspection| {
+            inspection.ensure_layer(ENDING_BACKGROUND_LAYER, ENDING_BACKGROUND_NAME, false)
+        });
         if let Some(ending) = self.banner {
             let sprite = &self.sprites[usize::from(ending == Ending::Defeat)];
             let texture = textures
@@ -322,16 +328,14 @@ impl EndingOverlay {
                     .uv_max([uv[2], uv[3]])
                     .build();
             };
-            if let Some(inspection) = inspection.as_deref_mut() {
-                inspection.layer(UiLayerId(0), "Ending background", false, |layer| {
-                    layer.present_tree(
-                        UiTreeId(0),
-                        &self.surface,
-                        &self.banner_tree,
-                        &frame,
-                        Some(&painter),
-                    );
-                });
+            if let (Some(inspection), Some(layer)) = (inspection.as_deref_mut(), background) {
+                inspection.layer_mut(layer).present_tree(
+                    UiTreeId(0),
+                    &self.surface,
+                    &self.banner_tree,
+                    &frame,
+                    Some(&painter),
+                );
             } else {
                 self.banner_tree
                     .paint_frame_with(&self.surface, &frame, &painter);
@@ -397,6 +401,7 @@ mod tests {
             uploader.upload(vec![255; 256 * 512 * 4], 256, 512).unwrap()
         }));
         let mut ctx = crate::test_imgui::context();
+        ctx.set_ini_filename(None);
         ctx.io_mut().display_size = [1200., 600.];
         ctx.fonts().build_rgba32_texture();
         let mut render = |overlay: &mut EndingOverlay, inspect: bool| {

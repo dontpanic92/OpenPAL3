@@ -1,14 +1,24 @@
 use anyhow::{Context, Result, bail};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
+use radiance::{
+    comdef::IUiHost,
+    ui::{
+        ControlKind, UiInspectionCollector, UiNode, UiPaintContext, UiRect, UiSurface, UiTree,
+        UiTreeId,
+    },
+};
 use radiance_scripting::{
     comdef::services::ISprite,
-    services::{sprite::SpriteUploader, texture_resolver::TextureResolver},
+    services::{sprite::SpriteUploader, texture_resolver::TextureResolver, ui_host::ImguiUiHost},
 };
 
 use crate::openpal3::{asset_manager::AssetManager, loaders::stats::StatsData};
 
-use super::ending_ui::{EndingUiInput, EndingUiKind, EndingUiStep, EndingUiTask, bitmap_uv};
+use super::ending_ui::{
+    ENDING_BACKGROUND_LAYER, ENDING_BACKGROUND_NAME, EndingUiInput, EndingUiKind, EndingUiStep,
+    EndingUiTask, bitmap_uv,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub enum Reward {
@@ -123,7 +133,7 @@ impl RewardNotice {
 #[derive(Clone)]
 pub struct RewardNoticeOverlay {
     sprite: ComRc<ISprite>,
-    text: Option<String>,
+    view: EndingNoticeView,
 }
 
 impl RewardNoticeOverlay {
@@ -141,14 +151,17 @@ impl RewardNoticeOverlay {
         let sprite = uploader
             .upload(rgba.to_vec(), rgba.width(), rgba.height())
             .context("Cannot upload reward notice")?;
-        Ok(Self { sprite, text: None })
+        Ok(Self {
+            sprite,
+            view: EndingNoticeView::new("Reward notice", UiTreeId(7)),
+        })
     }
 
     pub fn apply(&mut self, notice: &RewardNotice, step: &EndingUiStep) {
         match step.reward_notice {
-            Some(true) => self.text = Some(notice.text.clone()),
-            Some(false) if self.text.as_deref() == Some(notice.text()) => self.text = None,
-            _ => {}
+            Some(true) => self.view.show(notice.text(), [221, 255, 579, 345]),
+            Some(false) => self.view.dismiss(notice.text()),
+            None => {}
         }
     }
 
@@ -158,38 +171,114 @@ impl RewardNoticeOverlay {
         textures: &mut dyn TextureResolver,
         origin: [f32; 2],
         scale: f32,
+        inspection: Option<&mut UiInspectionCollector>,
+    ) -> Result<()> {
+        self.view
+            .draw(ui, textures, &self.sprite, origin, scale, inspection)
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct EndingNoticeView {
+    name: &'static str,
+    id: UiTreeId,
+    tree: UiTree,
+    surface: ComRc<IUiHost>,
+    text: Option<String>,
+    rect: [i32; 4],
+    binding: u64,
+}
+
+impl EndingNoticeView {
+    pub(super) fn new(name: &'static str, id: UiTreeId) -> Self {
+        let mut node = UiNode::new(0, name, UiRect::default(), ControlKind::Static);
+        node.custom_paint = true;
+        Self {
+            name,
+            id,
+            tree: UiTree::from_roots(vec![node]),
+            surface: ImguiUiHost::create(),
+            text: None,
+            rect: [0; 4],
+            binding: 0,
+        }
+    }
+
+    pub(super) fn show(&mut self, text: &str, rect: [i32; 4]) {
+        self.text = Some(text.to_owned());
+        self.rect = rect;
+        self.binding += 1;
+        let node = self.tree.root_mut();
+        node.set_binding_key(Some(self.binding));
+        node.name = format!("{}: {text}", self.name);
+        let [left, top, right, bottom] = rect;
+        node.rect = UiRect::new(
+            left as f32,
+            top as f32,
+            (right - left) as f32,
+            (bottom - top) as f32,
+        );
+    }
+
+    pub(super) fn dismiss(&mut self, text: &str) {
+        if self.text.as_deref() == Some(text) {
+            self.text = None;
+        }
+    }
+
+    pub(super) fn draw(
+        &self,
+        ui: &imgui::Ui,
+        textures: &mut dyn TextureResolver,
+        sprite: &ISprite,
+        origin: [f32; 2],
+        scale: f32,
+        inspection: Option<&mut UiInspectionCollector>,
     ) -> Result<()> {
         if !scale.is_finite() || scale <= 0. || origin.iter().any(|v| !v.is_finite()) {
-            bail!("Invalid reward notice canvas");
+            bail!("Invalid {} canvas", self.name);
         }
         let Some(text) = &self.text else {
             return Ok(());
         };
         let texture = textures
-            .resolve(i64::from(self.sprite.com_id()))
-            .context("Reward notice texture is unavailable")?;
-        let uv = bitmap_uv([self.sprite.width(), self.sprite.height()], [358., 90.]);
-        ui.get_background_draw_list()
-            .add_image(
-                texture,
-                [origin[0] + 221. * scale, origin[1] + 255. * scale],
-                [origin[0] + 579. * scale, origin[1] + 345. * scale],
-            )
-            .uv_min([uv[0], uv[1]])
-            .uv_max([uv[2], uv[3]])
-            .build();
-        draw_notice_text(ui, text, [221, 255, 579, 345], origin, scale);
+            .resolve(i64::from(sprite.com_id()))
+            .with_context(|| format!("{} texture is unavailable", self.name))?;
+        let frame = self.tree.artwork_frame(origin, scale, None, None);
+        let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+            let uv = bitmap_uv([sprite.width(), sprite.height()], ctx.logical_size);
+            ui.get_background_draw_list()
+                .add_image(
+                    texture,
+                    [ctx.bounds.x, ctx.bounds.y],
+                    [
+                        origin[0] + self.rect[2] as f32 * scale,
+                        origin[1] + self.rect[3] as f32 * scale,
+                    ],
+                )
+                .uv_min([uv[0], uv[1]])
+                .uv_max([uv[2], uv[3]])
+                .build();
+            draw_notice_text(ui, text, self.rect, origin, scale);
+        };
+        if let Some(inspection) = inspection {
+            let layer =
+                inspection.ensure_layer(ENDING_BACKGROUND_LAYER, ENDING_BACKGROUND_NAME, false);
+            inspection.layer_mut(layer).present_tree(
+                self.id,
+                &self.surface,
+                &self.tree,
+                &frame,
+                Some(&painter),
+            );
+        } else {
+            self.tree.paint_frame_with(&self.surface, &frame, &painter);
+        }
         Ok(())
     }
 }
 
-pub(super) fn draw_notice_text(
-    ui: &imgui::Ui,
-    text: &str,
-    rect: [i32; 4],
-    origin: [f32; 2],
-    scale: f32,
-) {
+fn draw_notice_text(ui: &imgui::Ui, text: &str, rect: [i32; 4], origin: [f32; 2], scale: f32) {
     let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::LARGE)
         .map(|font| ui.push_font(font));
     for glyph in notice_glyphs(text, rect) {
@@ -284,6 +373,115 @@ mod tests {
     use super::*;
     use crate::openpal3::loaders::stats::test_data_with_items;
     use fileformats::pal3::gdb::ItemDefinition;
+
+    #[test]
+    fn retained_ending_notices_keep_native_crops_order_and_message_identity() {
+        use std::rc::Rc;
+
+        use crate::openpal3::scene::mechanism_tests::UnusedFactory;
+        use radiance::ui::{UiInspectionHighlight, UiInspectionSpace, UiScreenId};
+        use radiance_scripting::services::texture_cache::ImguiTextureCache;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let uploader = SpriteUploader::new(&cache);
+        let sprite = uploader.upload(vec![255; 512 * 128 * 4], 512, 128).unwrap();
+        let mut gain = EndingNoticeView::new("Gain notice", UiTreeId(6));
+        gain.show("Rank 2", [249, 263, 551, 337]);
+        let mut reward = RewardNoticeOverlay {
+            sprite: sprite.clone(),
+            view: EndingNoticeView::new("Reward notice", UiTreeId(7)),
+        };
+        let labels = RewardLabels::parse("GetItem $Received&\nMoney $coins&").unwrap();
+        let mut notice =
+            RewardNotice::new(Reward::Money(10), &labels, &test_data_with_items(&[]), 0.).unwrap();
+        let show = notice
+            .advance_to(0., EndingUiInput::default(), true)
+            .unwrap();
+        reward.apply(&notice, &show);
+        let mut ctx = crate::test_imgui::context();
+        ctx.set_ini_filename(None);
+        ctx.io_mut().display_size = [1200., 900.];
+        ctx.fonts().build_rgba32_texture();
+        let mut render = |reward: &RewardNoticeOverlay, inspect: bool| {
+            let ui = ctx.frame();
+            let mut capture = UiInspectionCollector::new(
+                UiScreenId(12),
+                1,
+                UiRect::new(0., 0., 1200., 900.),
+                [1.; 2],
+            );
+            gain.draw(
+                ui,
+                &mut Textures,
+                &sprite,
+                [7., 11.],
+                1.5,
+                inspect.then_some(&mut capture),
+            )
+            .unwrap();
+            reward
+                .draw(
+                    ui,
+                    &mut Textures,
+                    [7., 11.],
+                    1.5,
+                    inspect.then_some(&mut capture),
+                )
+                .unwrap();
+            let draw = ctx.render();
+            let mut quads = Vec::new();
+            for list in draw.draw_lists() {
+                for cmd in list.commands() {
+                    if let imgui::DrawCmd::Elements { cmd_params, .. } = cmd
+                        && cmd_params.texture_id.id() == sprite.com_id() as usize
+                    {
+                        let first = cmd_params.vtx_offset
+                            + usize::from(list.idx_buffer()[cmd_params.idx_offset]);
+                        quads.push(std::array::from_fn::<_, 4, _>(|index| {
+                            let v = &list.vtx_buffer()[first + index];
+                            (v.pos, v.uv)
+                        }));
+                    }
+                }
+            }
+            (capture.finish(), quads)
+        };
+        let (initial, quads) = render(&reward, true);
+        assert_eq!(quads, render(&reward, false).1);
+        assert_eq!(quads.len(), 2);
+        assert_eq!(quads[0][0].0, [380.5, 405.5]);
+        assert_eq!(quads[1][0], ([338.5, 393.5], [0., 0.30078125]));
+        assert_eq!(quads[1][2], ([875.5, 528.5], [0.6982421875, 1.]));
+        let target = initial
+            .pick([600., 450.], UiInspectionSpace::Screen)
+            .unwrap();
+        assert_eq!(
+            initial.node(target).unwrap().name,
+            "Reward notice: Received 10 coins"
+        );
+        let mut highlight = UiInspectionHighlight::default();
+        assert!(highlight.select(&initial, target));
+
+        let hide = notice
+            .advance_to(6., EndingUiInput::default(), true)
+            .unwrap();
+        reward.apply(&notice, &hide);
+        let (dismissed, quads) = render(&reward, true);
+        assert_eq!(quads.len(), 1);
+        let front = dismissed
+            .pick([600., 450.], UiInspectionSpace::Screen)
+            .unwrap();
+        assert_eq!(dismissed.node(front).unwrap().name, "Gain notice: Rank 2");
+        reward.apply(&notice, &show);
+        assert!(highlight.update(&render(&reward, true).0).is_none());
+    }
 
     #[test]
     fn reward_notices_preflight_names_and_reject_stale_groups_without_visibility_changes() {

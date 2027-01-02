@@ -1,16 +1,26 @@
 use anyhow::{Context, Result, bail};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
+use radiance::{
+    comdef::IUiHost,
+    ui::{
+        ControlKind, UiInspectionCollector, UiNode, UiPaintContext, UiRect, UiSurface, UiTree,
+        UiTreeId,
+    },
+};
 use radiance_scripting::{
     comdef::services::ISprite,
-    services::{sprite::SpriteUploader, texture_resolver::TextureResolver},
+    services::{sprite::SpriteUploader, texture_resolver::TextureResolver, ui_host::ImguiUiHost},
 };
 
 use crate::openpal3::{asset_manager::AssetManager, states::stats::Resources};
 
 use super::{
     ending_gains::GainLabels,
-    ending_ui::{EndingUiInput, EndingUiKind, EndingUiStep, EndingUiTask, bitmap_uv},
+    ending_ui::{
+        ENDING_BACKGROUND_LAYER, ENDING_BACKGROUND_NAME, EndingUiInput, EndingUiKind, EndingUiStep,
+        EndingUiTask, bitmap_uv,
+    },
     native_integer,
 };
 
@@ -234,6 +244,8 @@ impl ExpPanel {
 #[derive(Clone)]
 pub struct ExpPanelOverlay {
     sprites: [ComRc<ISprite>; 12],
+    cards: [UiTree; 5],
+    surface: ComRc<IUiHost>,
 }
 
 impl ExpPanelOverlay {
@@ -270,9 +282,24 @@ impl ExpPanelOverlay {
                     .context("Cannot upload experience-card artwork")?,
             );
         }
-        Ok(Self {
-            sprites: sprites.try_into().ok().unwrap(),
-        })
+        Ok(Self::new(sprites.try_into().ok().unwrap()))
+    }
+
+    fn new(sprites: [ComRc<ISprite>; 12]) -> Self {
+        Self {
+            sprites,
+            cards: std::array::from_fn(|role| {
+                let mut node = UiNode::new(
+                    0,
+                    &format!("Experience card: role {}", role + 1),
+                    UiRect::new(0., 0., 256., 256.),
+                    ControlKind::Static,
+                );
+                node.custom_paint = true;
+                UiTree::from_node(node)
+            }),
+            surface: ImguiUiHost::create(),
+        }
     }
 
     pub fn draw(
@@ -282,6 +309,7 @@ impl ExpPanelOverlay {
         textures: &mut dyn TextureResolver,
         origin: [f32; 2],
         scale: f32,
+        mut inspection: Option<&mut UiInspectionCollector>,
     ) -> Result<()> {
         if !scale.is_finite() || scale <= 0. || origin.iter().any(|v| !v.is_finite()) {
             bail!("Invalid experience-card canvas");
@@ -298,106 +326,134 @@ impl ExpPanelOverlay {
                     .context("Experience-card texture is unavailable")
             })
             .collect::<Result<_>>()?;
-        let draw = ui.get_background_draw_list();
         for row in panel.rows() {
             let origin = [
                 origin[0] + row.position[0] as f32 * scale,
                 origin[1] + row.position[1] as f32 * scale,
             ];
-            let image = |index: usize, rect: [f32; 4], uv: [f32; 4], color| {
-                draw.add_image(
-                    textures[index],
-                    [origin[0] + rect[0] * scale, origin[1] + rect[1] * scale],
-                    [origin[0] + rect[2] * scale, origin[1] + rect[3] * scale],
-                )
-                .uv_min([uv[0], uv[1]])
-                .uv_max([uv[2], uv[3]])
-                .col(color)
-                .build();
+            let tree = &self.cards[row.role];
+            let frame = tree.artwork_frame(origin, scale, None, None);
+            let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+                self.paint_card(ui, &textures, row, [ctx.bounds.x, ctx.bounds.y], scale);
             };
-            let bitmap = |index: usize, rect: [f32; 4], color| {
-                let sprite = &self.sprites[index];
-                image(
-                    index,
-                    rect,
-                    bitmap_uv(
-                        [sprite.width(), sprite.height()],
-                        [rect[2] - rect[0], rect[3] - rect[1]],
-                    ),
-                    color,
+            if let Some(inspection) = inspection.as_deref_mut() {
+                let layer =
+                    inspection.ensure_layer(ENDING_BACKGROUND_LAYER, ENDING_BACKGROUND_NAME, false);
+                inspection.layer_mut(layer).present_tree(
+                    UiTreeId(row.role as u64 + 1),
+                    &self.surface,
+                    tree,
+                    &frame,
+                    Some(&painter),
                 );
-            };
-            bitmap(0, [0., 0., 256., 256.], u32::MAX);
-            bitmap(
-                row.role + 1,
-                [15., -15., 79., 113.],
-                rgba_color(row.portrait_tint),
-            );
-            for (index, gauge) in row.gauges.iter().enumerate() {
-                for (sprite, rect, height) in [
-                    (6, GAUGE_RECTS[index], 16.),
-                    (7 + index, gauge.fill_rect(index), 8.),
-                ] {
-                    if rect[0] == rect[2] {
-                        continue;
-                    }
-                    // Original 0x540440 crops the texture, rather than stretching
-                    // its full UVs; decoded bottom-origin TGA needs inverted V.
-                    image(
-                        sprite,
-                        [
-                            rect[0] as f32 + 0.5,
-                            rect[1] as f32,
-                            rect[2] as f32 + 0.5,
-                            rect[3] as f32,
-                        ],
-                        [
-                            0.,
-                            1. - (rect[3] - rect[1]) as f32 / height + 0.5 / height,
-                            ((rect[2] - rect[0]) as f32 - 0.5) / 128.,
-                            1.,
-                        ],
-                        u32::MAX,
-                    );
-                }
-            }
-            bitmap(10, [66., 42., 130., 109.], u32::MAX);
-            for (text, rect) in row.spell_use_text.iter().zip(USE_RECTS) {
-                draw_centered_text(ui, text, rect, origin, scale);
-            }
-            if let Some(experience) = row.experience {
-                draw_centered_text(
-                    ui,
-                    &experience.to_string(),
-                    [0, 211, 187, 243],
-                    origin,
-                    scale,
-                );
-            }
-            draw_centered_text(ui, &row.title, [0, 0, 187, 32], origin, scale);
-            for ((gauge, position), color) in row
-                .gauges
-                .iter()
-                .zip([[105., 51.], [117., 76.], [107., 102.]])
-                .zip([0xffa0bcfa, 0xfffbe0a2, 0xfffaa8d5])
-            {
-                for (index, digit) in gauge.displayed_value().to_string().bytes().enumerate() {
-                    let digit = i32::from(digit) - i32::from(b'0');
-                    let column = (digit % 4) as f32;
-                    let row = (digit / 4) as f32;
-                    let x = position[0] + index as f32 * 12.;
-                    // Native numeric font is the shipped atlas, with width12
-                    // and height15.6 (0x4df710 / DLL 0x10023270).
-                    image(
-                        11,
-                        [x, position[1] - 15.6, x + 12., position[1]],
-                        [column / 4., row / 3., (column + 1.) / 4., (row + 1.) / 3.],
-                        rgba_color(color),
-                    );
-                }
+            } else {
+                tree.paint_frame_with(&self.surface, &frame, &painter);
             }
         }
         Ok(())
+    }
+
+    fn paint_card(
+        &self,
+        ui: &imgui::Ui,
+        textures: &[imgui::TextureId],
+        row: &ExpRow,
+        origin: [f32; 2],
+        scale: f32,
+    ) {
+        let draw = ui.get_background_draw_list();
+        let image = |index: usize, rect: [f32; 4], uv: [f32; 4], color| {
+            draw.add_image(
+                textures[index],
+                [origin[0] + rect[0] * scale, origin[1] + rect[1] * scale],
+                [origin[0] + rect[2] * scale, origin[1] + rect[3] * scale],
+            )
+            .uv_min([uv[0], uv[1]])
+            .uv_max([uv[2], uv[3]])
+            .col(color)
+            .build();
+        };
+        let bitmap = |index: usize, rect: [f32; 4], color| {
+            let sprite = &self.sprites[index];
+            image(
+                index,
+                rect,
+                bitmap_uv(
+                    [sprite.width(), sprite.height()],
+                    [rect[2] - rect[0], rect[3] - rect[1]],
+                ),
+                color,
+            );
+        };
+        bitmap(0, [0., 0., 256., 256.], u32::MAX);
+        bitmap(
+            row.role + 1,
+            [15., -15., 79., 113.],
+            rgba_color(row.portrait_tint),
+        );
+        for (index, gauge) in row.gauges.iter().enumerate() {
+            for (sprite, rect, height) in [
+                (6, GAUGE_RECTS[index], 16.),
+                (7 + index, gauge.fill_rect(index), 8.),
+            ] {
+                if rect[0] == rect[2] {
+                    continue;
+                }
+                // Original 0x540440 crops the texture, rather than stretching
+                // its full UVs; decoded bottom-origin TGA needs inverted V.
+                image(
+                    sprite,
+                    [
+                        rect[0] as f32 + 0.5,
+                        rect[1] as f32,
+                        rect[2] as f32 + 0.5,
+                        rect[3] as f32,
+                    ],
+                    [
+                        0.,
+                        1. - (rect[3] - rect[1]) as f32 / height + 0.5 / height,
+                        ((rect[2] - rect[0]) as f32 - 0.5) / 128.,
+                        1.,
+                    ],
+                    u32::MAX,
+                );
+            }
+        }
+        bitmap(10, [66., 42., 130., 109.], u32::MAX);
+        for (text, rect) in row.spell_use_text.iter().zip(USE_RECTS) {
+            draw_centered_text(ui, text, rect, origin, scale);
+        }
+        if let Some(experience) = row.experience {
+            draw_centered_text(
+                ui,
+                &experience.to_string(),
+                [0, 211, 187, 243],
+                origin,
+                scale,
+            );
+        }
+        draw_centered_text(ui, &row.title, [0, 0, 187, 32], origin, scale);
+        for ((gauge, position), color) in row
+            .gauges
+            .iter()
+            .zip([[105., 51.], [117., 76.], [107., 102.]])
+            .zip([0xffa0bcfa, 0xfffbe0a2, 0xfffaa8d5])
+        {
+            for (index, digit) in gauge.displayed_value().to_string().bytes().enumerate() {
+                let digit = i32::from(digit) - i32::from(b'0');
+                let column = (digit % 4) as f32;
+                let row = (digit / 4) as f32;
+                let x = position[0] + index as f32 * 12.;
+                // Native numeric font is the shipped atlas, with width12
+                // and height15.6 (0x4df710 / DLL 0x10023270).
+                image(
+                    11,
+                    [x, position[1] - 15.6, x + 12., position[1]],
+                    [column / 4., row / 3., (column + 1.) / 4., (row + 1.) / 3.],
+                    rgba_color(color),
+                );
+            }
+        }
     }
 }
 
@@ -559,6 +615,99 @@ mod tests {
             spell_uses: [0; 6],
             conditions: [false; 5],
         }
+    }
+
+    #[test]
+    fn retained_experience_cards_follow_packed_roles_without_advancing_on_replay() {
+        use std::rc::Rc;
+
+        use crate::openpal3::scene::mechanism_tests::UnusedFactory;
+        use radiance::ui::{UiInspectionHighlight, UiInspectionSpace, UiScreenId};
+        use radiance_scripting::services::texture_cache::ImguiTextureCache;
+
+        struct Textures;
+        impl TextureResolver for Textures {
+            fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
+                Some(imgui::TextureId::from(id as usize))
+            }
+        }
+
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let uploader = SpriteUploader::new(&cache);
+        let sprite = uploader.upload(vec![255; 256 * 256 * 4], 256, 256).unwrap();
+        let overlay = ExpPanelOverlay::new(std::array::from_fn(|_| sprite.clone()));
+        let mut ctx = crate::test_imgui::context();
+        ctx.set_ini_filename(None);
+        ctx.io_mut().display_size = [1200., 900.];
+        ctx.fonts().build_rgba32_texture();
+        let mut render = |panel: &ExpPanel, inspect| {
+            let mut capture = UiInspectionCollector::new(
+                UiScreenId(12),
+                1,
+                UiRect::new(0., 0., 1200., 900.),
+                [1.; 2],
+            );
+            overlay
+                .draw(
+                    panel,
+                    ctx.frame(),
+                    &mut Textures,
+                    [7., 11.],
+                    1.5,
+                    if inspect { Some(&mut capture) } else { None },
+                )
+                .unwrap();
+            let draw = ctx.render();
+            let vertices: Vec<_> = (draw.total_vtx_count > 0)
+                .then(|| {
+                    draw.draw_lists()
+                        .flat_map(|list| list.vtx_buffer().iter().map(|v| (v.pos, v.uv, v.col)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (capture.finish(), vertices)
+        };
+        let mut first = character(123);
+        first.current.hp = 50;
+        first.conditions[2] = true;
+        let mut panel = ExpPanel::new(
+            [None, Some(first), None, None, Some(character(42))],
+            &labels(),
+            0.,
+        )
+        .unwrap();
+        let (hidden, vertices) = render(&panel, true);
+        assert!(hidden.layers.is_empty() && vertices.is_empty());
+        panel
+            .advance_admission_to(0., EndingUiInput::default(), true)
+            .unwrap();
+        panel.advance_rows_to(0., true).unwrap();
+        panel.advance_rows_to(0.3, true).unwrap();
+        let (moving, _) = render(&panel, true);
+        let target = moving.pick([10., 20.], UiInspectionSpace::Screen).unwrap();
+        let mut highlight = UiInspectionHighlight::default();
+        assert!(highlight.select(&moving, target));
+        assert!(moving.node(target).unwrap().bounds.y < 0.);
+
+        panel.advance_rows_to(0.75, true).unwrap();
+        panel.advance_gauges(0.5, true).unwrap();
+        let (settled, vertices) = render(&panel, true);
+        assert_eq!(
+            highlight.update(&settled).unwrap().bounds,
+            UiRect::new(7., 11., 384., 384.)
+        );
+        let front = settled
+            .pick([310., 20.], UiInspectionSpace::Screen)
+            .unwrap();
+        assert_eq!(settled.node(front).unwrap().name, "Experience card: role 5");
+        assert_eq!(vertices, render(&panel, false).1);
+        assert_eq!(vertices[4].0, [29.5, -11.5]);
+        assert_eq!(vertices[4].2, [0x39, 0x9a, 0xad, 0xff]);
+        assert_eq!(vertices[12].0, [133.75, 83.]);
+        assert_eq!(vertices[14].0, [160.75, 93.5]);
+        assert_eq!(vertices[14].1, [0.13671875, 1.]);
+        assert_eq!(panel.rows()[0].experience, Some(46));
+        assert_eq!(panel.rows()[0].gauges[0].displayed_value(), 22);
     }
 
     #[test]

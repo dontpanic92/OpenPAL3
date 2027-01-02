@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
+use radiance::ui::{UiInspectionCollector, UiTreeId};
 use radiance_scripting::{
     comdef::services::ISprite,
     services::{sprite::SpriteUploader, texture_resolver::TextureResolver},
@@ -12,8 +13,8 @@ use crate::openpal3::{
 
 use super::{
     audio_playback::AudioCue,
-    ending_rewards::{draw_notice_text, notice_label},
-    ending_ui::{EndingUiInput, EndingUiKind, EndingUiTask, bitmap_uv},
+    ending_rewards::{EndingNoticeView, notice_label},
+    ending_ui::{EndingUiInput, EndingUiKind, EndingUiTask},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,7 +257,8 @@ impl GainNotice {
 #[derive(Clone)]
 pub struct GainNoticeOverlay {
     sprites: [ComRc<ISprite>; 7],
-    notice: Option<(GainPanel, String)>,
+    panel: GainPanel,
+    view: EndingNoticeView,
 }
 
 impl GainNoticeOverlay {
@@ -283,7 +285,8 @@ impl GainNoticeOverlay {
         }
         Ok(Self {
             sprites: sprites.try_into().ok().unwrap(),
-            notice: None,
+            panel: GainPanel::Plain,
+            view: EndingNoticeView::new("Gain notice", UiTreeId(6)),
         })
     }
 
@@ -291,14 +294,11 @@ impl GainNoticeOverlay {
         for event in &step.events {
             match event {
                 GainEvent::Visible(true) => {
-                    self.notice = Some((notice.panel, notice.text.clone()));
+                    self.panel = notice.panel;
+                    self.view.show(notice.text(), notice.panel.rect());
                 }
-                GainEvent::Visible(false)
-                    if self.notice.as_ref().is_some_and(|(panel, text)| {
-                        *panel == notice.panel && text == notice.text()
-                    }) =>
-                {
-                    self.notice = None;
+                GainEvent::Visible(false) if self.panel == notice.panel => {
+                    self.view.dismiss(notice.text());
                 }
                 _ => {}
             }
@@ -311,39 +311,16 @@ impl GainNoticeOverlay {
         textures: &mut dyn TextureResolver,
         origin: [f32; 2],
         scale: f32,
+        inspection: Option<&mut UiInspectionCollector>,
     ) -> Result<()> {
-        if !scale.is_finite() || scale <= 0. || origin.iter().any(|v| !v.is_finite()) {
-            bail!("Invalid gain notice canvas");
-        }
-        let Some((panel, text)) = &self.notice else {
-            return Ok(());
-        };
-        let sprite = &self.sprites[*panel as usize];
-        let texture = textures
-            .resolve(i64::from(sprite.com_id()))
-            .context("Gain notice texture is unavailable")?;
-        let rect = panel.rect();
-        let uv = bitmap_uv(
-            [sprite.width(), sprite.height()],
-            [(rect[2] - rect[0]) as f32, (rect[3] - rect[1]) as f32],
-        );
-        ui.get_background_draw_list()
-            .add_image(
-                texture,
-                [
-                    origin[0] + rect[0] as f32 * scale,
-                    origin[1] + rect[1] as f32 * scale,
-                ],
-                [
-                    origin[0] + rect[2] as f32 * scale,
-                    origin[1] + rect[3] as f32 * scale,
-                ],
-            )
-            .uv_min([uv[0], uv[1]])
-            .uv_max([uv[2], uv[3]])
-            .build();
-        draw_notice_text(ui, text, rect, origin, scale);
-        Ok(())
+        self.view.draw(
+            ui,
+            textures,
+            &self.sprites[self.panel as usize],
+            origin,
+            scale,
+            inspection,
+        )
     }
 }
 

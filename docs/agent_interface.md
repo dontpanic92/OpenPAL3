@@ -3138,8 +3138,11 @@ HUD layer. Bubbles retain native projection, jitter, wrapping, and fade, and
 repeating the same line starts a new inspectable bubble. Feedback follows native
 group scan order and keeps its identity while it moves and fades; repainting
 does not advance it. The ending screen exposes victory and defeat banners in
-the background and the full-viewport fade in the foreground. Experience cards,
-gain notices, and reward notices are not included in inspection yet.
+the background and the full-viewport fade in the foreground. Victory experience
+cards are inspectable by party role as they slide into view. Their gauge fills
+and counters still advance only on the native ending updates. Gain and reward
+notices appear above the cards and below the fade. Repeating the same caption
+starts a new inspectable notice; dismissal, sound, and settlement remain native.
 
 Accepted native command-wheel clicks now queue `wa001` once. The live trial
 drains those cues through `GlobalState`'s shared sound bank immediately after

@@ -454,7 +454,13 @@ fn run_trials(native_ui: bool, defeat_only: bool) {
         ),
         (
             706,
-            BattleOutcome::Victory,
+            // The native driver also services the auto-opened command wheel.
+            // Its turn sequence against the two B06s differs from the fallback.
+            if native_ui {
+                BattleOutcome::Defeat
+            } else {
+                BattleOutcome::Victory
+            },
             true,
             false,
             i32::MAX,
@@ -777,6 +783,22 @@ fn run_trials(native_ui: bool, defeat_only: bool) {
                 "B06 never applied its actual AI-selected spell; source {source}"
             );
         }
+        if xue_trial {
+            assert!(attacks > 0);
+            assert!(
+                active
+                    .host
+                    .commands()
+                    .battle()
+                    .actor(enemy_slot)
+                    .unwrap()
+                    .vitals
+                    .current
+                    .hp
+                    < initial_enemy_hp,
+                "Xue Jian's authored attack markers never damaged the enemy"
+            );
+        }
         if max_rounds != i32::MAX {
             assert_eq!(attacks, 0);
             assert_eq!(active.host.commands().rounds(), max_rounds);
@@ -845,22 +867,7 @@ fn run_trials(native_ui: bool, defeat_only: bool) {
                     .enabled
             );
         } else {
-            if xue_trial {
-                assert!(attacks > 0);
-                assert!(
-                    active
-                        .host
-                        .commands()
-                        .battle()
-                        .actor(enemy_slot)
-                        .unwrap()
-                        .vitals
-                        .current
-                        .hp
-                        < initial_enemy_hp,
-                    "Xue Jian's authored attack markers never damaged the enemy"
-                );
-            } else {
+            if !xue_trial {
                 assert_eq!(attacks, 0);
             }
             assert!(
