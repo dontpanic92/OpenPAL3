@@ -12,7 +12,7 @@ use mini_fs::{MiniFs, StoreExt};
 use radiance::{
     comdef::{IEntity, IScene, ISkinnedMeshComponent},
     math::{Vec3, transform_aabb},
-    rendering::{HostSceneRenderer, MipmapMode, SamplerDef},
+    rendering::{HostSceneRenderer, MipmapMode, SamplerDef, TextureStore},
     scene::{CoreScene, IEntityExt},
 };
 use shared::loaders::{
@@ -24,6 +24,7 @@ pub struct ModelData {
     path: PathBuf,
     chunks: Vec<Clump>,
     textures: PreviewTextures,
+    texture_namespace: String,
 }
 
 #[derive(Default)]
@@ -73,7 +74,10 @@ impl ModelData {
         }
         let path = PathBuf::from(path);
         static NEXT_PREVIEW: AtomicU64 = AtomicU64::new(0);
-        let namespace = NEXT_PREVIEW.fetch_add(1, Ordering::Relaxed);
+        let texture_namespace = format!(
+            "editor-next:model:{}:",
+            NEXT_PREVIEW.fetch_add(1, Ordering::Relaxed)
+        );
         let mut textures = PreviewTextures::default();
         for material in chunks
             .iter_mut()
@@ -92,7 +96,7 @@ impl ModelData {
                     if !name.is_empty() {
                         // The loader's texture cache is process-wide and retail
                         // models can use the same name for unrelated textures.
-                        let key = format!("editor-next:{namespace}:{name}");
+                        let key = format!("{texture_namespace}{name}");
                         textures.0.entry(key.clone()).or_insert_with(|| {
                             Pal4TextureResolver.resolve_texture(vfs, &path, name)
                         });
@@ -105,6 +109,7 @@ impl ModelData {
             path,
             chunks,
             textures,
+            texture_namespace,
         })
     }
 
@@ -119,6 +124,9 @@ impl ModelData {
             &DffLoaderConfig::new(&self.textures),
             &self.chunks,
         );
+        // Vulkan consumes the decoded pixels. Keep the definitions for this
+        // scene, not in the global cache where the next renderer would find them.
+        TextureStore::evict_named_prefix(&self.texture_namespace);
         scene.add_entity(model.clone());
         scene.load();
         let mut pending = vec![model.clone()];

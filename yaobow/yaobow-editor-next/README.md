@@ -51,9 +51,10 @@ sampling transition makes the raw write visible.
 The prototype uses one Radiance frame slot. If the preceding submission is
 still in flight, GPUI samples the previous image rather than waiting. Once
 retired, the slot can be reused or rebuilt at the new backing-pixel size.
-Teardown can wait for outstanding work. The bridge currently supports basic
-offscreen rendering with uploads during initialization, not arbitrary gameplay
-effects or streaming assets.
+On resize, model textures are re-uploaded from the preview's cached asset
+bytes without rereading the archives. Teardown can wait for outstanding work.
+The bridge currently supports basic offscreen rendering with uploads during
+initialization, not arbitrary gameplay effects or streaming assets.
 
 Set `YAOBOW_VIEWPORT_DIAGNOSTIC=1` when running the launcher to compare against
 the original alternating red/blue `ash` clear, without using Radiance.

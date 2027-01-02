@@ -269,6 +269,21 @@ pub enum ResolvedTexture {
 }
 
 impl TextureStore {
+    /// Evict definitions in a caller-owned texture namespace. Existing materials
+    /// keep their definitions, but future lookups load fresh pixels for upload.
+    pub fn evict_named_prefix(prefix: &str) {
+        assert!(!prefix.is_empty(), "texture namespace must not be empty");
+        let mut store = TEXTURE_STORE.write().unwrap();
+        let keys: Vec<_> = store
+            .iter()
+            .filter(|(_, texture)| texture.name().starts_with(prefix))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in keys {
+            store.pop(&key);
+        }
+    }
+
     pub fn contains(name: &str) -> bool {
         Self::contains_inner(name, AlphaHandling::Classify)
     }

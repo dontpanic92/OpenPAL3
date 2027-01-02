@@ -18,7 +18,7 @@ use radiance::{
     math::Vec3,
     rendering::{
         BlendMode, CullMode, HostSceneRenderer, MipmapMode, SamplerDef, SimpleMaterialDef,
-        TEXTURED_NO_LIGHT_PROGRAM, VertexBuffer, VertexComponents,
+        TEXTURED_NO_LIGHT_PROGRAM, TextureStore, VertexBuffer, VertexComponents,
     },
     scene::{CoreEntity, CoreScene, IEntityExt, ISceneExt},
 };
@@ -33,6 +33,7 @@ use crate::{
 const PENDING: u8 = 0;
 const COMPLETE: u8 = 1;
 const DISCARDED: u8 = 2;
+const CUBE_TEXTURE_NAMESPACE: &str = "editor-next:cube:";
 
 struct Completion(Arc<AtomicU8>);
 
@@ -317,7 +318,12 @@ unsafe fn create_frame(
     commands: vk::CommandBuffer,
     model: Option<&ModelData>,
 ) -> Result<Frame> {
-    let texture = create_target(device, width, height, wgpu::TextureUsages::empty());
+    let usage = if cfg!(test) {
+        wgpu::TextureUsages::COPY_SRC
+    } else {
+        wgpu::TextureUsages::empty()
+    };
+    let texture = create_target(device, width, height, usage);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let (instance, physical, raw_device, image) = unsafe {
         let host = device
@@ -355,7 +361,9 @@ unsafe fn create_frame(
         }
         (scene, Some(framing))
     } else {
-        (cube(&renderer, aspect)?, None)
+        let scene = cube(&renderer, aspect);
+        TextureStore::evict_named_prefix(CUBE_TEXTURE_NAMESPACE);
+        (scene?, None)
     };
     renderer.finish_initialization();
     Ok(Frame {
@@ -419,7 +427,7 @@ fn cube(renderer: &HostSceneRenderer, aspect: f32) -> Result<ComRc<IScene>> {
             image::Rgba(pixel)
         });
         let material = SimpleMaterialDef::create_with_image_and_sampler(
-            &format!("Viewport face {face}"),
+            &format!("{CUBE_TEXTURE_NAMESPACE}{face}"),
             Some(texture),
             SamplerDef {
                 anisotropy: false,
@@ -439,4 +447,104 @@ fn cube(renderer: &HostSceneRenderer, aspect: f32) -> Result<ComRc<IScene>> {
     scene.add_entity(entity);
     scene.update(0.);
     Ok(scene)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{path::Path, time::Duration};
+
+    #[test]
+    #[ignore = "requires a local PAL4 installation and Vulkan"]
+    fn actor_textures_survive_viewport_resize() -> Result<()> {
+        let root = std::env::var_os("YAOBOW_TEST_PAL4").context("set YAOBOW_TEST_PAL4")?;
+        let (_, vfs) = crate::game_library::GameSession::open(Path::new(&root))?;
+        let model = ModelData::load(&vfs, "/gamedata/PALActor/101/101.dff")?;
+        let (device, queue) = gpui::block_on(async {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends: wgpu::Backends::VULKAN,
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
+            });
+            let adapter = instance
+                .request_adapter(&wgpu::RequestAdapterOptions::default())
+                .await?;
+            adapter
+                .request_device(&wgpu::DeviceDescriptor::default())
+                .await
+                .context("create Vulkan test device")
+        })?;
+
+        let mut slot = None;
+        let mut draw = |width: i32, height: i32| -> Result<Vec<u8>> {
+            let prepared = prepare(
+                &device,
+                gpui::size(DevicePixels(width), DevicePixels(height)),
+                &mut slot,
+                0.,
+                Some(&model),
+                Orbit::default(),
+            )?;
+            let frame = slot.as_ref().context("missing test frame")?;
+            assert_eq!(frame.texture.size().width, width as u32);
+            assert_eq!(frame.texture.size().height, height as u32);
+            let bytes_per_row = width as u32 * 4;
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("actor viewport regression readback"),
+                size: u64::from(bytes_per_row) * height as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut copy = encoder(&device, "read actor viewport");
+            copy.copy_texture_to_buffer(
+                frame.texture.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(bytes_per_row),
+                        rows_per_image: None,
+                    },
+                },
+                frame.texture.size(),
+            );
+            let submission = queue
+                .submit(prepared.commands.into_iter().chain([copy.finish()]))
+                .context("submit actor viewport readback")?;
+            if let Some(complete) = prepared.on_complete {
+                queue.on_submitted_work_done(complete);
+            }
+            let (send, receive) = std::sync::mpsc::channel();
+            readback
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    let _ = send.send(result);
+                });
+            device.poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(Duration::from_secs(10)),
+            })?;
+            receive.recv_timeout(Duration::from_secs(10))??;
+            Ok(readback.slice(..).get_mapped_range()?.to_vec())
+        };
+
+        let before = draw(320, 320)?;
+        let background = &before[..4];
+        let colors: std::collections::HashSet<_> = before
+            .chunks_exact(4)
+            .filter(|pixel| *pixel != background)
+            .collect();
+        assert!(
+            colors.len() > 100,
+            "expected a textured actor, not a blank viewport"
+        );
+        draw(384, 256)?;
+        let after = draw(320, 320)?;
+        let changed = before
+            .chunks_exact(4)
+            .zip(after.chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert_eq!(changed, 0, "actor pixels changed after resizing back");
+        Ok(())
+    }
 }
