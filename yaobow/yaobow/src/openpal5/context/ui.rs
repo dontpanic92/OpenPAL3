@@ -9,9 +9,9 @@ use radiance::input::Key;
 use radiance::math::Rect;
 use radiance::rendering::{ComponentFactory, Sprite};
 use radiance::scene::Viewport;
-use radiance_scripting::services::ui_host::UiManagerImmediateExt;
+use radiance::ui::UiDrawLayer;
 
-use super::pause_slots::SlotCommand;
+use super::pause_slots::{PauseSlotStyle, SlotCommand};
 use super::{ActiveBattle, ActiveChoice, Dialog, Pal5SaveData, Pal5ScriptContext};
 
 impl Pal5ScriptContext {
@@ -568,13 +568,12 @@ impl Pal5ScriptContext {
                 .collect::<Vec<_>>()
                 .join(" / ")
         };
+        let frame_input = self.ui.frame_input();
+        let blocked = self.pause_slots.route_inspector(frame_input.pointer.down);
         let ui = self.ui.ui();
-        let blocked = self
-            .pause_slots
-            .route_inspector(ui.is_mouse_down(imgui::MouseButton::Left));
         let context = self.ui.imgui_context();
         let widgets = CachedWidgets::new(&context, ui);
-        let [w, h] = ui.io().display_size;
+        let [w, h] = frame_input.viewport.size;
         let result = ui
             .window("pal5_pause_menu")
             .position([w * 0.5, h * 0.5], imgui::Condition::Always)
@@ -592,19 +591,44 @@ impl Pal5ScriptContext {
                 widgets.text(format!("场景: {map_name}   主线进度: {progress}"));
                 widgets.text(format!("队伍: {party_label}   金钱: {money} 文"));
                 ui.separator();
-                let slots = self.ui.with_ui_host(|host| {
-                    self.pause_slots.render(
-                        ui,
-                        host,
-                        Some(&widgets),
-                        &self.pause_slot_summaries,
-                        blocked,
-                    )
-                });
-                let slots = slots.unwrap_or_else(|| {
-                    log::error!("PAL5: pause save slots have no UI texture resolver");
-                    (None, None, false)
-                });
+                let style = ui.clone_style();
+                let color = |kind| {
+                    let mut rgba = ui.style_color(kind);
+                    rgba[3] *= style.alpha;
+                    rgba
+                };
+                let slot_style = PauseSlotStyle {
+                    padding: style.frame_padding,
+                    gap: style.item_spacing[0],
+                    line_height: ui.frame_height(),
+                    pitch: ui.frame_height_with_spacing(),
+                    rounding: style.frame_rounding,
+                    border_size: style.frame_border_size,
+                    button_color: color(imgui::StyleColor::Button),
+                    button_hovered_color: color(imgui::StyleColor::ButtonHovered),
+                    button_active_color: color(imgui::StyleColor::ButtonActive),
+                    border_color: color(imgui::StyleColor::Border),
+                    text_color: color(imgui::StyleColor::Text),
+                };
+                let origin = ui.cursor_screen_pos();
+                let window_hovered = ui.is_window_hovered();
+                let surface = radiance::imgui::ImguiUiSurface::new(
+                    ui,
+                    Some(&context),
+                    None,
+                    UiDrawLayer::Window,
+                    self.ui.dpi_scale(),
+                );
+                let slots = self.pause_slots.render(
+                    &surface,
+                    origin,
+                    window_hovered,
+                    frame_input,
+                    slot_style,
+                    &self.pause_slot_summaries,
+                    blocked,
+                );
+                ui.dummy(slots.size);
                 let title_selection = self.draw_title_selection(ui, &widgets, blocked);
                 if let Some(msg) = &self.pause_status_msg {
                     ui.separator();
@@ -615,12 +639,12 @@ impl Pal5ScriptContext {
                 let close_menu = widgets.button("resume", "继续游戏 (Esc)");
                 (title_selection, slots, close_menu)
             });
-        let Some((title_selection, (slot_command, inspection, over_slots), close_menu)) = result
-        else {
+        let Some((title_selection, slots, close_menu)) = result else {
             return;
         };
+        let slot_command = slots.command;
         self.pause_slots
-            .draw_inspector(ui, inspection.as_ref(), over_slots);
+            .draw_inspector(&*self.ui, slots.inspection.as_ref(), slots.hovered);
 
         if let Some((role, title)) = title_selection {
             if !self.equipped_titles.select(

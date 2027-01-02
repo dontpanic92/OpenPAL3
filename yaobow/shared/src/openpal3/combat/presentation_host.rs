@@ -1695,7 +1695,10 @@ impl BattlePresentationHost {
             self.ui.draw_feedbacks(ui, &self.feedback_draws, None);
             self.ui.draw_imbibe_orbs(ui, None);
             if let (Some(ending), Some(overlays)) = (&self.ending, &mut self.ending_ui) {
-                let result = overlays.draw(ui, ending.victory_presentation());
+                let textures = overlays.textures().clone();
+                let mut textures = textures.borrow_mut();
+                let host = radiance::imgui::ImguiFrameHost::new(ui, None, Some(&mut *textures), 1.);
+                let result = overlays.draw(&host, ending.victory_presentation());
                 let _ = self.guard_result(result);
             }
             return;

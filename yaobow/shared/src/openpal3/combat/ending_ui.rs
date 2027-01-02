@@ -1,17 +1,11 @@
 use anyhow::{Result, bail};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use radiance::{
-    comdef::IUiHost,
-    ui::{
-        ControlKind, UiInspectionCollector, UiLayerId, UiNode, UiPaintContext, UiRect, UiSurface,
-        UiTree, UiTreeId,
-    },
+use radiance::ui::{
+    ControlKind, UiFrameInput, UiInspectionCollector, UiLayerId, UiNode, UiPaintContext, UiRect,
+    UiSprite, UiSurface, UiTextureId, UiTree, UiTreeId,
 };
-use radiance_scripting::{
-    comdef::services::ISprite,
-    services::{sprite::SpriteUploader, texture_resolver::TextureResolver, ui_host::ImguiUiHost},
-};
+use radiance_scripting::{comdef::services::ISprite, services::sprite::SpriteUploader};
 
 use crate::openpal3::{asset_manager::AssetManager, states::global_state::GlobalState};
 
@@ -20,21 +14,9 @@ use super::{audio_playback::AudioCue, camera::Ending};
 pub(super) const ENDING_BACKGROUND_LAYER: UiLayerId = UiLayerId(0);
 pub(super) const ENDING_BACKGROUND_NAME: &str = "Ending background";
 
-pub(super) fn defeat_input_pressed(ui: &imgui::Ui) -> bool {
+pub(super) fn defeat_input_pressed(input: &UiFrameInput) -> bool {
     // Both originals scan the physical input records, not just menu bindings.
-    imgui::Key::VARIANTS
-        .into_iter()
-        .take_while(|&key| key != imgui::Key::GamepadStart)
-        .any(|key| ui.is_key_pressed_no_repeat(key))
-        || [
-            imgui::MouseButton::Left,
-            imgui::MouseButton::Right,
-            imgui::MouseButton::Middle,
-            imgui::MouseButton::Extra1,
-            imgui::MouseButton::Extra2,
-        ]
-        .into_iter()
-        .any(|button| ui.is_mouse_clicked(button))
+    input.any_physical_input_pressed
 }
 
 /// Native 0x540210 crops standalone bitmaps with a half-texel bias.
@@ -220,7 +202,6 @@ pub struct EndingOverlay {
     fade: [u8; 4],
     banner_tree: UiTree,
     fade_tree: UiTree,
-    surface: ComRc<IUiHost>,
     banner_binding: u64,
 }
 
@@ -257,7 +238,6 @@ impl EndingOverlay {
             fade: [0; 4],
             banner_tree: tree("Ending banner", UiRect::new(0., 0., 256., 512.)),
             fade_tree: tree("Ending fade", UiRect::default()),
-            surface: ImguiUiHost::create(),
             banner_binding: 0,
         }
     }
@@ -288,10 +268,9 @@ impl EndingOverlay {
 
     /// The caller provides the existing 800x600 canvas transform. Paint has
     /// no timing, input or settlement side effects and never loads textures.
-    pub fn draw(
-        &mut self,
-        ui: &imgui::Ui,
-        textures: &mut dyn TextureResolver,
+    pub fn draw_background(
+        &self,
+        surface: &dyn UiSurface,
         origin: [f32; 2],
         scale: f32,
         mut inspection: Option<&mut UiInspectionCollector>,
@@ -304,9 +283,10 @@ impl EndingOverlay {
         });
         if let Some(ending) = self.banner {
             let sprite = &self.sprites[usize::from(ending == Ending::Defeat)];
-            let texture = textures
-                .resolve(i64::from(sprite.com_id()))
-                .ok_or_else(|| anyhow::anyhow!("Ending banner texture is unavailable"))?;
+            let texture = UiTextureId(sprite.com_id());
+            if !surface.has_texture(texture) {
+                bail!("Ending banner texture is unavailable");
+            }
             // Native 0x516940: the control's rectangle is not centered by
             // the texture width and deliberately overhangs the canvas top.
             let frame = self.banner_tree.artwork_frame(
@@ -315,64 +295,73 @@ impl EndingOverlay {
                 None,
                 None,
             );
-            let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
-                let rect = ctx.bounds;
+            let painter = |surface: &dyn UiSurface, ctx: UiPaintContext| {
                 let uv = bitmap_uv([sprite.width(), sprite.height()], ctx.logical_size);
-                ui.get_background_draw_list()
-                    .add_image(
-                        texture,
-                        [rect.x, rect.y],
-                        [rect.x + rect.width, rect.y + rect.height],
-                    )
-                    .uv_min([uv[0], uv[1]])
-                    .uv_max([uv[2], uv[3]])
-                    .build();
+                ctx.painter(surface)
+                    .sprite(UiSprite::new(texture, uv), ctx.local_bounds());
             };
             if let (Some(inspection), Some(layer)) = (inspection.as_deref_mut(), background) {
                 inspection.layer_mut(layer).present_tree(
                     UiTreeId(0),
-                    &self.surface,
+                    surface,
                     &self.banner_tree,
                     &frame,
                     Some(&painter),
                 );
             } else {
-                self.banner_tree
-                    .paint_frame_with(&self.surface, &frame, &painter);
+                self.banner_tree.paint_frame_with(surface, &frame, &painter);
             }
         }
+        Ok(())
+    }
+
+    pub fn draw_foreground(
+        &mut self,
+        surface: &dyn UiSurface,
+        inspection: Option<&mut UiInspectionCollector>,
+    ) -> Result<()> {
         if self.fade[3] != 0 {
-            let [width, height] = ui.io().display_size;
+            let [width, height] = surface.viewport().size;
             self.fade_tree.root_mut().rect = UiRect::new(0., 0., width, height);
             let frame = self.fade_tree.artwork_frame([0.; 2], 1., None, None);
             let [r, g, b, a] = self.fade;
-            let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
-                let rect = ctx.bounds;
-                ui.get_foreground_draw_list()
-                    .add_rect(
-                        [rect.x, rect.y],
-                        [rect.width, rect.height],
-                        imgui::ImColor32::from_rgba(r, g, b, a),
-                    )
-                    .filled(true)
-                    .build();
+            let color = [
+                f32::from(r) / 255.,
+                f32::from(g) / 255.,
+                f32::from(b) / 255.,
+                f32::from(a) / 255.,
+            ];
+            let painter = |surface: &dyn UiSurface, ctx: UiPaintContext| {
+                ctx.painter(surface)
+                    .fill_rect(ctx.local_bounds(), color, 0.);
             };
             if let Some(inspection) = inspection {
                 inspection.layer(UiLayerId(2), "Ending foreground", false, |layer| {
                     layer.present_tree(
                         UiTreeId(0),
-                        &self.surface,
+                        surface,
                         &self.fade_tree,
                         &frame,
                         Some(&painter),
                     );
                 });
             } else {
-                self.fade_tree
-                    .paint_frame_with(&self.surface, &frame, &painter);
+                self.fade_tree.paint_frame_with(surface, &frame, &painter);
             }
         }
         Ok(())
+    }
+
+    pub fn draw(
+        &mut self,
+        background: &dyn UiSurface,
+        foreground: &dyn UiSurface,
+        origin: [f32; 2],
+        scale: f32,
+        mut inspection: Option<&mut UiInspectionCollector>,
+    ) -> Result<()> {
+        self.draw_background(background, origin, scale, inspection.as_deref_mut())?;
+        self.draw_foreground(foreground, inspection)
     }
 }
 
@@ -385,7 +374,10 @@ mod tests {
         use std::rc::Rc;
 
         use crate::openpal3::scene::mechanism_tests::UnusedFactory;
-        use radiance::ui::{UiInspectionHighlight, UiInspectionSpace, UiScreenId};
+        use radiance::{
+            imgui::{ImguiUiSurface, TextureResolver},
+            ui::{UiDrawLayer, UiInspectionHighlight, UiInspectionSpace, UiScreenId},
+        };
         use radiance_scripting::services::texture_cache::ImguiTextureCache;
 
         struct Textures;
@@ -412,10 +404,26 @@ mod tests {
                 UiRect::new(0., 0., 1200., 600.),
                 [1.; 2],
             );
+            let mut bg_textures = Textures;
+            let mut fg_textures = Textures;
+            let background = ImguiUiSurface::new(
+                ui,
+                None,
+                Some(&mut bg_textures),
+                UiDrawLayer::Background,
+                1.,
+            );
+            let foreground = ImguiUiSurface::new(
+                ui,
+                None,
+                Some(&mut fg_textures),
+                UiDrawLayer::Foreground,
+                1.,
+            );
             overlay
                 .draw(
-                    ui,
-                    &mut Textures,
+                    &background,
+                    &foreground,
                     [200., 0.],
                     1.,
                     inspect.then_some(&mut capture),
@@ -485,15 +493,21 @@ mod tests {
         context.fonts().build_rgba32_texture();
 
         context.io_mut().add_key_event(imgui::Key::A, true);
-        assert!(defeat_input_pressed(context.frame()));
+        assert!(defeat_input_pressed(&radiance::imgui::frame_input(
+            context.frame()
+        )));
         context.render();
-        assert!(!defeat_input_pressed(context.frame()));
+        assert!(!defeat_input_pressed(&radiance::imgui::frame_input(
+            context.frame()
+        )));
         context.render();
 
         context
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Right, true);
-        assert!(defeat_input_pressed(context.frame()));
+        assert!(defeat_input_pressed(&radiance::imgui::frame_input(
+            context.frame()
+        )));
         context.render();
     }
 
@@ -713,5 +727,103 @@ mod tests {
             }
         }
         assert!(frames > 0);
+    }
+
+    #[test]
+    fn ending_overlay_paints_and_inspects_on_backend_independent_surfaces() {
+        use std::{cell::RefCell, rc::Rc};
+
+        use crate::openpal3::scene::mechanism_tests::UnusedFactory;
+        use radiance::ui::{UiScreenId, UiViewport};
+        use radiance_scripting::services::texture_cache::ImguiTextureCache;
+
+        #[derive(Default)]
+        struct RecordingSurface {
+            viewport: UiViewport,
+            sprites: RefCell<Vec<(UiSprite, UiRect)>>,
+            fills: RefCell<Vec<(UiRect, [f32; 4])>>,
+        }
+
+        impl UiSurface for RecordingSurface {
+            fn dpi_scale(&self) -> f32 {
+                1.
+            }
+            fn delta_time(&self) -> f32 {
+                1. / 60.
+            }
+            fn elapsed_time(&self) -> f32 {
+                0.
+            }
+            fn viewport(&self) -> UiViewport {
+                self.viewport
+            }
+            fn has_texture(&self, _: UiTextureId) -> bool {
+                true
+            }
+            fn draw_sprite(&self, sprite: UiSprite, rect: UiRect) {
+                self.sprites.borrow_mut().push((sprite, rect));
+            }
+            fn draw_symbol(&self, _: u32, _: UiRect) {}
+            fn draw_texture(&self, _: i32, _: UiRect) {}
+            fn draw_rect_filled(&self, rect: UiRect, color: [f32; 4], _: f32) {
+                self.fills.borrow_mut().push((rect, color));
+            }
+            fn clip_rect(&self, _: UiRect, body: &mut dyn FnMut()) {
+                body();
+            }
+            fn text_width(&self, size: f32, text: &str) -> f32 {
+                text.len() as f32 * size * 0.5
+            }
+            fn text_height(&self, size: f32, _: f32, _: &str) -> f32 {
+                size
+            }
+            fn draw_text(&self, _: f32, _: f32, _: f32, _: f32, _: [f32; 4], _: &str) {}
+        }
+
+        let viewport = UiViewport {
+            size: [800., 600.],
+            framebuffer_scale: [1., 1.],
+        };
+        let background = RecordingSurface {
+            viewport,
+            ..Default::default()
+        };
+        let foreground = RecordingSurface {
+            viewport,
+            ..Default::default()
+        };
+        let cache = ImguiTextureCache::new(Rc::new(UnusedFactory));
+        let uploader = SpriteUploader::new(&cache);
+        let mut overlay = EndingOverlay::new(std::array::from_fn(|_| {
+            uploader.upload(vec![255; 256 * 512 * 4], 256, 512).unwrap()
+        }));
+        overlay.apply(&EndingUiStep {
+            banner: Some((Ending::Victory, true)),
+            fade: Some([16, 32, 48, 128]),
+            ..Default::default()
+        });
+        let mut collector = UiInspectionCollector::new(
+            UiScreenId(1),
+            1,
+            UiRect::new(0., 0., viewport.size[0], viewport.size[1]),
+            viewport.framebuffer_scale,
+        );
+
+        overlay
+            .draw(&background, &foreground, [0., 0.], 1., Some(&mut collector))
+            .unwrap();
+
+        assert_eq!(background.sprites.borrow().len(), 1);
+        assert!(background.fills.borrow().is_empty());
+        assert!(foreground.sprites.borrow().is_empty());
+        assert_eq!(foreground.fills.borrow().len(), 1);
+        assert_eq!(
+            foreground.fills.borrow()[0].0,
+            UiRect::new(0., 0., 800., 600.)
+        );
+        let frame = collector.finish();
+        assert_eq!(frame.layers.len(), 2);
+        assert_eq!(frame.layers[0].name, ENDING_BACKGROUND_NAME);
+        assert_eq!(frame.layers[1].name, "Ending foreground");
     }
 }

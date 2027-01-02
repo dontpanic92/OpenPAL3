@@ -96,9 +96,19 @@ fn shipped_exp_cards_draw_native_gauge_crops_and_bitmap_resource_numbers() {
         let mut roster = [None; 5];
         roster[index % 5] = Some(snapshot);
         let mut panel = ExpPanel::new(roster, &labels, 0.).unwrap();
-        overlay
-            .draw(&panel, context.frame(), &mut Textures, [7., 11.], 1.5, None)
-            .unwrap();
+        {
+            let mut textures = Textures;
+            let surface = radiance::imgui::ImguiUiSurface::new(
+                context.frame(),
+                None,
+                Some(&mut textures),
+                radiance::ui::UiDrawLayer::Background,
+                1.,
+            );
+            overlay
+                .draw(&panel, &surface, [7., 11.], 1.5, None)
+                .unwrap();
+        }
         assert_eq!(context.render().total_vtx_count, 0);
         panel
             .advance_admission_to(0., EndingUiInput::default(), true)
@@ -106,9 +116,19 @@ fn shipped_exp_cards_draw_native_gauge_crops_and_bitmap_resource_numbers() {
         panel.advance_rows_to(0., true).unwrap();
         panel.advance_rows_to(0.75, true).unwrap();
         panel.advance_gauges(0.5, true).unwrap();
-        overlay
-            .draw(&panel, context.frame(), &mut Textures, [7., 11.], 1.5, None)
-            .unwrap();
+        {
+            let mut textures = Textures;
+            let surface = radiance::imgui::ImguiUiSurface::new(
+                context.frame(),
+                None,
+                Some(&mut textures),
+                radiance::ui::UiDrawLayer::Background,
+                1.,
+            );
+            overlay
+                .draw(&panel, &surface, [7., 11.], 1.5, None)
+                .unwrap();
+        }
         let draw = context.render();
         let list = draw.draw_lists().next().unwrap();
         let vertices = list.vtx_buffer();
@@ -129,9 +149,19 @@ fn shipped_exp_cards_draw_native_gauge_crops_and_bitmap_resource_numbers() {
             panel.rows()[0].gauges[0].displayed_value(),
         );
         assert_eq!(before.2, value);
-        overlay
-            .draw(&panel, context.frame(), &mut Textures, [7., 11.], 1.5, None)
-            .unwrap();
+        {
+            let mut textures = Textures;
+            let surface = radiance::imgui::ImguiUiSurface::new(
+                context.frame(),
+                None,
+                Some(&mut textures),
+                radiance::ui::UiDrawLayer::Background,
+                1.,
+            );
+            overlay
+                .draw(&panel, &surface, [7., 11.], 1.5, None)
+                .unwrap();
+        }
         let draw = context.render();
         let list = draw.draw_lists().next().unwrap();
         let vertices = list.vtx_buffer();
@@ -244,9 +274,15 @@ fn shipped_gain_notices_draw_all_native_panels_and_dismiss_immediate_spell_ranks
             .unwrap();
         overlay.apply(&notice, &step);
         let ui = context.frame();
-        overlay
-            .draw(ui, &mut Textures, [7., 11.], 1.5, None)
-            .unwrap();
+        let mut textures = Textures;
+        let surface = radiance::imgui::ImguiUiSurface::new(
+            ui,
+            None,
+            Some(&mut textures),
+            radiance::ui::UiDrawLayer::Background,
+            1.,
+        );
+        overlay.draw(&surface, [7., 11.], 1.5, None).unwrap();
         let draw = context.render();
         let list = draw.draw_lists().next().unwrap();
         let vertices = list.vtx_buffer();
@@ -277,9 +313,15 @@ fn shipped_gain_notices_draw_all_native_panels_and_dismiss_immediate_spell_ranks
             .unwrap();
         overlay.apply(&notice, &step);
         let ui = context.frame();
-        overlay
-            .draw(ui, &mut Textures, [7., 11.], 1.5, None)
-            .unwrap();
+        let mut textures = Textures;
+        let surface = radiance::imgui::ImguiUiSurface::new(
+            ui,
+            None,
+            Some(&mut textures),
+            radiance::ui::UiDrawLayer::Background,
+            1.,
+        );
+        overlay.draw(&surface, [7., 11.], 1.5, None).unwrap();
         assert_eq!(context.render().total_vtx_count, 0);
     }
     assert!(seen.into_iter().all(|seen| seen));
@@ -307,9 +349,15 @@ fn shipped_gain_notices_draw_all_native_panels_and_dismiss_immediate_spell_ranks
     assert!(step.finished);
     overlay.apply(&notice, &step);
     let ui = context.frame();
-    overlay
-        .draw(ui, &mut Textures, [7., 11.], 1.5, None)
-        .unwrap();
+    let mut textures = Textures;
+    let surface = radiance::imgui::ImguiUiSurface::new(
+        ui,
+        None,
+        Some(&mut textures),
+        radiance::ui::UiDrawLayer::Background,
+        1.,
+    );
+    overlay.draw(&surface, [7., 11.], 1.5, None).unwrap();
     assert_eq!(context.render().total_vtx_count, 0);
 }
 
@@ -357,9 +405,15 @@ fn shipped_reward_notices_draw_real_art_and_item_names() {
     context.io_mut().display_size = [1200., 900.];
     context.fonts().build_rgba32_texture();
     let ui = context.frame();
-    overlay
-        .draw(ui, &mut Textures, [0., 0.], 1.5, None)
-        .unwrap();
+    let mut textures = Textures;
+    let surface = radiance::imgui::ImguiUiSurface::new(
+        ui,
+        None,
+        Some(&mut textures),
+        radiance::ui::UiDrawLayer::Background,
+        1.,
+    );
+    overlay.draw(&surface, [0., 0.], 1.5, None).unwrap();
     let data = context.render();
     let list = data.draw_lists().next().unwrap();
     let vertices = list.vtx_buffer();
@@ -382,9 +436,15 @@ fn shipped_reward_notices_draw_real_art_and_item_names() {
         .unwrap();
     overlay.apply(&notice, &step);
     let ui = context.frame();
-    overlay
-        .draw(ui, &mut Textures, [0., 0.], 1.5, None)
-        .unwrap();
+    let mut textures = Textures;
+    let surface = radiance::imgui::ImguiUiSurface::new(
+        ui,
+        None,
+        Some(&mut textures),
+        radiance::ui::UiDrawLayer::Background,
+        1.,
+    );
+    overlay.draw(&surface, [0., 0.], 1.5, None).unwrap();
     assert_eq!(context.render().total_vtx_count, 0);
 }
 
@@ -429,8 +489,24 @@ fn shipped_ending_banners_draw_native_rectangles_and_fade_above_ui() {
                 .unwrap(),
         );
         let ui = context.frame();
+        let mut bg_textures = Textures;
+        let mut fg_textures = Textures;
+        let background = radiance::imgui::ImguiUiSurface::new(
+            ui,
+            None,
+            Some(&mut bg_textures),
+            radiance::ui::UiDrawLayer::Background,
+            1.,
+        );
+        let foreground = radiance::imgui::ImguiUiSurface::new(
+            ui,
+            None,
+            Some(&mut fg_textures),
+            radiance::ui::UiDrawLayer::Foreground,
+            1.,
+        );
         overlay
-            .draw(ui, &mut Textures, [0., 0.], 1.5, None)
+            .draw(&background, &foreground, [0., 0.], 1.5, None)
             .unwrap();
         let data = context.render();
         let vertices: Vec<_> = data
@@ -481,8 +557,24 @@ fn shipped_ending_banners_draw_native_rectangles_and_fade_above_ui() {
         .add_rect([100., 100.], [200., 200.], [1., 1., 1., 1.])
         .filled(true)
         .build();
+    let mut bg_textures = Textures;
+    let mut fg_textures = Textures;
+    let background = radiance::imgui::ImguiUiSurface::new(
+        ui,
+        None,
+        Some(&mut bg_textures),
+        radiance::ui::UiDrawLayer::Background,
+        1.,
+    );
+    let foreground = radiance::imgui::ImguiUiSurface::new(
+        ui,
+        None,
+        Some(&mut fg_textures),
+        radiance::ui::UiDrawLayer::Foreground,
+        1.,
+    );
     overlay
-        .draw(ui, &mut Textures, [0., 0.], 1.5, None)
+        .draw(&background, &foreground, [0., 0.], 1.5, None)
         .unwrap();
     let data = context.render();
     let last = data.draw_lists().last().unwrap();

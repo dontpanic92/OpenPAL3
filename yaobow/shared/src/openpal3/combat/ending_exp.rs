@@ -1,17 +1,11 @@
 use anyhow::{Context, Result, bail};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use radiance::{
-    comdef::IUiHost,
-    ui::{
-        ControlKind, UiInspectionCollector, UiNode, UiPaintContext, UiRect, UiSurface, UiTree,
-        UiTreeId,
-    },
+use radiance::ui::{
+    ControlKind, UiFont, UiInspectionCollector, UiNode, UiPaintContext, UiPaintScope, UiRect,
+    UiSprite, UiSurface, UiTextureId, UiTree, UiTreeId,
 };
-use radiance_scripting::{
-    comdef::services::ISprite,
-    services::{sprite::SpriteUploader, texture_resolver::TextureResolver, ui_host::ImguiUiHost},
-};
+use radiance_scripting::{comdef::services::ISprite, services::sprite::SpriteUploader};
 
 use crate::openpal3::{asset_manager::AssetManager, states::stats::Resources};
 
@@ -245,7 +239,6 @@ impl ExpPanel {
 pub struct ExpPanelOverlay {
     sprites: [ComRc<ISprite>; 12],
     cards: [UiTree; 5],
-    surface: ComRc<IUiHost>,
 }
 
 impl ExpPanelOverlay {
@@ -298,15 +291,13 @@ impl ExpPanelOverlay {
                 node.custom_paint = true;
                 UiTree::from_node(node)
             }),
-            surface: ImguiUiHost::create(),
         }
     }
 
     pub fn draw(
         &self,
         panel: &ExpPanel,
-        ui: &imgui::Ui,
-        textures: &mut dyn TextureResolver,
+        surface: &dyn UiSurface,
         origin: [f32; 2],
         scale: f32,
         mut inspection: Option<&mut UiInspectionCollector>,
@@ -317,15 +308,13 @@ impl ExpPanelOverlay {
         if !panel.visible() {
             return Ok(());
         }
-        let textures: Vec<_> = self
-            .sprites
-            .iter()
-            .map(|sprite| {
-                textures
-                    .resolve(i64::from(sprite.com_id()))
-                    .context("Experience-card texture is unavailable")
-            })
-            .collect::<Result<_>>()?;
+        let textures: [UiTextureId; 12] =
+            std::array::from_fn(|index| UiTextureId(self.sprites[index].com_id()));
+        for texture in textures {
+            if !surface.has_texture(texture) {
+                bail!("Experience-card texture is unavailable");
+            }
+        }
         for row in panel.rows() {
             let origin = [
                 origin[0] + row.position[0] as f32 * scale,
@@ -333,47 +322,35 @@ impl ExpPanelOverlay {
             ];
             let tree = &self.cards[row.role];
             let frame = tree.artwork_frame(origin, scale, None, None);
-            let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
-                self.paint_card(ui, &textures, row, [ctx.bounds.x, ctx.bounds.y], scale);
+            let painter = |surface: &dyn UiSurface, ctx: UiPaintContext| {
+                self.paint_card(&ctx.painter(surface), &textures, row);
             };
             if let Some(inspection) = inspection.as_deref_mut() {
                 let layer =
                     inspection.ensure_layer(ENDING_BACKGROUND_LAYER, ENDING_BACKGROUND_NAME, false);
                 inspection.layer_mut(layer).present_tree(
                     UiTreeId(row.role as u64 + 1),
-                    &self.surface,
+                    surface,
                     tree,
                     &frame,
                     Some(&painter),
                 );
             } else {
-                tree.paint_frame_with(&self.surface, &frame, &painter);
+                tree.paint_frame_with(surface, &frame, &painter);
             }
         }
         Ok(())
     }
 
-    fn paint_card(
-        &self,
-        ui: &imgui::Ui,
-        textures: &[imgui::TextureId],
-        row: &ExpRow,
-        origin: [f32; 2],
-        scale: f32,
-    ) {
-        let draw = ui.get_background_draw_list();
-        let image = |index: usize, rect: [f32; 4], uv: [f32; 4], color| {
-            draw.add_image(
-                textures[index],
-                [origin[0] + rect[0] * scale, origin[1] + rect[1] * scale],
-                [origin[0] + rect[2] * scale, origin[1] + rect[3] * scale],
-            )
-            .uv_min([uv[0], uv[1]])
-            .uv_max([uv[2], uv[3]])
-            .col(color)
-            .build();
+    fn paint_card(&self, painter: &UiPaintScope<'_>, textures: &[UiTextureId; 12], row: &ExpRow) {
+        let image = |index: usize, rect: [f32; 4], uv: [f32; 4], color: [f32; 4]| {
+            painter.sprite_tinted(
+                UiSprite::new(textures[index], uv),
+                UiRect::new(rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]),
+                color,
+            );
         };
-        let bitmap = |index: usize, rect: [f32; 4], color| {
+        let bitmap = |index: usize, rect: [f32; 4], color: [f32; 4]| {
             let sprite = &self.sprites[index];
             image(
                 index,
@@ -385,11 +362,12 @@ impl ExpPanelOverlay {
                 color,
             );
         };
-        bitmap(0, [0., 0., 256., 256.], u32::MAX);
+        let white = [1., 1., 1., 1.];
+        bitmap(0, [0., 0., 256., 256.], white);
         bitmap(
             row.role + 1,
             [15., -15., 79., 113.],
-            rgba_color(row.portrait_tint),
+            argb_to_rgba_f32(row.portrait_tint),
         );
         for (index, gauge) in row.gauges.iter().enumerate() {
             for (sprite, rect, height) in [
@@ -415,24 +393,18 @@ impl ExpPanelOverlay {
                         ((rect[2] - rect[0]) as f32 - 0.5) / 128.,
                         1.,
                     ],
-                    u32::MAX,
+                    white,
                 );
             }
         }
-        bitmap(10, [66., 42., 130., 109.], u32::MAX);
+        bitmap(10, [66., 42., 130., 109.], white);
         for (text, rect) in row.spell_use_text.iter().zip(USE_RECTS) {
-            draw_centered_text(ui, text, rect, origin, scale);
+            draw_centered_text(painter, text, rect);
         }
         if let Some(experience) = row.experience {
-            draw_centered_text(
-                ui,
-                &experience.to_string(),
-                [0, 211, 187, 243],
-                origin,
-                scale,
-            );
+            draw_centered_text(painter, &experience.to_string(), [0, 211, 187, 243]);
         }
-        draw_centered_text(ui, &row.title, [0, 0, 187, 32], origin, scale);
+        draw_centered_text(painter, &row.title, [0, 0, 187, 32]);
         for ((gauge, position), color) in row
             .gauges
             .iter()
@@ -450,15 +422,20 @@ impl ExpPanelOverlay {
                     11,
                     [x, position[1] - 15.6, x + 12., position[1]],
                     [column / 4., row / 3., (column + 1.) / 4., (row + 1.) / 3.],
-                    rgba_color(color),
+                    argb_to_rgba_f32(color),
                 );
             }
         }
     }
 }
 
-fn rgba_color(color: u32) -> u32 {
-    (color & 0xff00ff00) | ((color & 0xff) << 16) | ((color >> 16) & 0xff)
+fn argb_to_rgba_f32(color: u32) -> [f32; 4] {
+    [
+        ((color >> 16) & 0xff) as f32 / 255.,
+        ((color >> 8) & 0xff) as f32 / 255.,
+        (color & 0xff) as f32 / 255.,
+        ((color >> 24) & 0xff) as f32 / 255.,
+    ]
 }
 
 fn centered_glyphs(text: &str, rect: [i32; 4]) -> Vec<super::ending_rewards::Glyph> {
@@ -504,28 +481,17 @@ fn centered_glyphs(text: &str, rect: [i32; 4]) -> Vec<super::ending_rewards::Gly
     glyphs
 }
 
-fn draw_centered_text(ui: &imgui::Ui, text: &str, rect: [i32; 4], origin: [f32; 2], scale: f32) {
-    let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::SMALL)
-        .map(|font| ui.push_font(font));
+fn draw_centered_text(painter: &UiPaintScope<'_>, text: &str, rect: [i32; 4]) {
     for glyph in centered_glyphs(text, rect) {
         let mut buffer = [0; 4];
         let text = glyph.ch.encode_utf8(&mut buffer);
-        unsafe {
-            imgui::sys::ImDrawList_AddText_FontPtr(
-                imgui::sys::igGetBackgroundDrawList_Nil(),
-                imgui::sys::igGetFont(),
-                12. * scale,
-                imgui::sys::ImVec2 {
-                    x: origin[0] + glyph.position[0] * scale,
-                    y: origin[1] + (glyph.position[1] - 12.) * scale,
-                },
-                u32::MAX,
-                text.as_ptr().cast(),
-                text.as_ptr().add(text.len()).cast(),
-                0.,
-                std::ptr::null(),
-            );
-        }
+        painter.text(
+            UiFont::GameSmall,
+            [glyph.position[0], glyph.position[1] - 12.],
+            Some(12.),
+            [1., 1., 1., 1.],
+            text,
+        );
     }
 }
 
@@ -622,7 +588,10 @@ mod tests {
         use std::rc::Rc;
 
         use crate::openpal3::scene::mechanism_tests::UnusedFactory;
-        use radiance::ui::{UiInspectionHighlight, UiInspectionSpace, UiScreenId};
+        use radiance::{
+            imgui::{ImguiUiSurface, TextureResolver},
+            ui::{UiDrawLayer, UiInspectionHighlight, UiInspectionSpace, UiScreenId},
+        };
         use radiance_scripting::services::texture_cache::ImguiTextureCache;
 
         struct Textures;
@@ -647,11 +616,18 @@ mod tests {
                 UiRect::new(0., 0., 1200., 900.),
                 [1.; 2],
             );
+            let mut textures = Textures;
+            let surface = ImguiUiSurface::new(
+                ctx.frame(),
+                None,
+                Some(&mut textures),
+                UiDrawLayer::Background,
+                1.,
+            );
             overlay
                 .draw(
                     panel,
-                    ctx.frame(),
-                    &mut Textures,
+                    &surface,
                     [7., 11.],
                     1.5,
                     if inspect { Some(&mut capture) } else { None },

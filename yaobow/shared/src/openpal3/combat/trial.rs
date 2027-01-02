@@ -454,7 +454,10 @@ impl ActiveTrial {
         } else if self.host.ending().is_some() {
             self.advance_live_ending(state, &scene, ui, delta)?
         } else if let Some(result_ui) = &mut self.result_ui {
-            result_ui.advance_and_draw(state, ui, delta)?
+            let textures = result_ui.textures().clone();
+            let mut textures = textures.borrow_mut();
+            let host = radiance::imgui::ImguiFrameHost::new(ui, None, Some(&mut *textures), 1.);
+            result_ui.advance_and_draw(state, &host, delta)?
         } else {
             let (outcome, plan) = self.result.as_ref().unwrap();
             self.draw_fallback_result_window(ui, *outcome, plan)
@@ -829,13 +832,14 @@ impl ActiveTrial {
         delta: f32,
     ) -> Result<bool> {
         scene.set_active(true);
+        let frame_input = radiance::imgui::frame_input(ui);
         let input = EndingUiInput {
             pressed: if self.terminal.phase() == TerminalPhase::Defeat {
-                super::ending_ui::defeat_input_pressed(ui)
+                super::ending_ui::defeat_input_pressed(&frame_input)
             } else {
-                ui.is_mouse_clicked(imgui::MouseButton::Left)
-                    || ui.is_key_pressed_no_repeat(imgui::Key::Enter)
-                    || ui.is_key_pressed_no_repeat(imgui::Key::Space)
+                frame_input.pointer.clicked
+                    || frame_input.enter_pressed
+                    || frame_input.space_pressed
             },
             ..Default::default()
         };

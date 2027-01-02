@@ -10,12 +10,14 @@ mod mouse;
 #[cfg(windows)]
 pub(crate) mod native_cursor;
 mod platform;
+mod surface;
 mod texture_resolver;
 mod theme;
 
 pub use self::mouse::{MouseInput, SyntheticMouseInput};
 #[cfg(windows)]
 pub use self::native_cursor::NativeCursor;
+pub use self::surface::{ImguiFrameHost, ImguiUiSurface, frame_input};
 pub use self::texture_resolver::TextureResolver;
 pub use self::theme::{DEFAULT_THEME, available_themes, menu_item_padding, register_theme};
 

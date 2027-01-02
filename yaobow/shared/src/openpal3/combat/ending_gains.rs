@@ -1,11 +1,8 @@
 use anyhow::{Context, Result, bail};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use radiance::ui::{UiInspectionCollector, UiTreeId};
-use radiance_scripting::{
-    comdef::services::ISprite,
-    services::{sprite::SpriteUploader, texture_resolver::TextureResolver},
-};
+use radiance::ui::{UiInspectionCollector, UiSurface, UiTreeId};
+use radiance_scripting::{comdef::services::ISprite, services::sprite::SpriteUploader};
 
 use crate::openpal3::{
     asset_manager::AssetManager, loaders::stats::StatsData, states::global_state::GlobalState,
@@ -307,15 +304,13 @@ impl GainNoticeOverlay {
 
     pub fn draw(
         &self,
-        ui: &imgui::Ui,
-        textures: &mut dyn TextureResolver,
+        surface: &dyn UiSurface,
         origin: [f32; 2],
         scale: f32,
         inspection: Option<&mut UiInspectionCollector>,
     ) -> Result<()> {
         self.view.draw(
-            ui,
-            textures,
+            surface,
             &self.sprites[self.panel as usize],
             origin,
             scale,

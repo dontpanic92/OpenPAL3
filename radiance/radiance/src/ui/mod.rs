@@ -37,7 +37,10 @@ pub use navigation::{
     UiNavigationKeys, UiOrderedNavigation, UiPadInput,
 };
 pub use scrollbar::ScrollBarPolicy;
-pub use surface::UiSurface;
+pub use surface::{
+    UiBlendMode, UiDrawLayer, UiFont, UiFrameHost, UiFrameInput, UiPaintScope, UiSurface,
+    UiTextureId, UiViewport,
+};
 pub use tree::{
     CaptionStyle, ControlKind, ScrollBarPart, UiControlState, UiEvent, UiNode, UiNodeInspection,
     UiPaintContext, UiPainter, UiParticipation, UiPointer, UiTree, UiTreeFrame, UiTreeObject,
@@ -92,6 +95,15 @@ pub struct UiSprite {
     pub texture_id: i32,
     /// `[u0, v0, u1, v1]` normalized UV coordinates.
     pub uv: [f32; 4],
+}
+
+impl UiSprite {
+    pub const fn new(texture: UiTextureId, uv: [f32; 4]) -> Self {
+        Self {
+            texture_id: texture.0,
+            uv,
+        }
+    }
 }
 
 /// Single frame in an animated [`SpriteSequence`].

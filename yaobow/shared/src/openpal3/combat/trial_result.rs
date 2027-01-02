@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use anyhow::{Context, Result, bail};
-use radiance::ui::{UiInspectionCollector, UiInspector, UiRect, UiScreenId};
+use radiance::ui::{UiDrawLayer, UiFrameHost, UiInspectionCollector, UiRect, UiScreenId};
 use radiance_scripting::{TextureResolver, services::sprite::SpriteUploader};
 
 use crate::openpal3::{
@@ -111,12 +111,17 @@ impl EndingUiOverlays {
         }
     }
 
+    pub(super) fn textures(&self) -> &Rc<RefCell<dyn TextureResolver>> {
+        &self.artwork.textures
+    }
+
     pub(super) fn draw(
         &mut self,
-        ui: &imgui::Ui,
+        host: &dyn UiFrameHost,
         victory: Option<&VictoryPresentation>,
     ) -> Result<()> {
-        let [width, height] = ui.io().display_size;
+        let viewport = host.viewport();
+        let [width, height] = viewport.size;
         if !width.is_finite() || !height.is_finite() {
             bail!("Invalid result UI viewport");
         }
@@ -131,30 +136,40 @@ impl EndingUiOverlays {
                     UiScreenId(12),
                     self.inspection_frame,
                     UiRect::new(0., 0., width, height),
-                    ui.io().display_framebuffer_scale,
+                    viewport.framebuffer_scale,
                 )
             });
-            let mut textures = self.artwork.textures.borrow_mut();
-            self.ending
-                .draw(ui, &mut *textures, origin, scale, inspection.as_mut())?;
-            if let Some(group) = victory {
-                self.artwork.experience.draw(
-                    group.panel(),
-                    ui,
-                    &mut *textures,
-                    origin,
-                    scale,
-                    inspection.as_mut(),
-                )?;
-                self.gains
-                    .draw(ui, &mut *textures, origin, scale, inspection.as_mut())?;
-                self.rewards
-                    .draw(ui, &mut *textures, origin, scale, inspection.as_mut())?;
-            }
+            let mut bg_result = Ok(());
+            host.with_surface(UiDrawLayer::Background, &mut |surface| {
+                bg_result = (|| -> Result<()> {
+                    self.ending
+                        .draw_background(surface, origin, scale, inspection.as_mut())?;
+                    if let Some(group) = victory {
+                        self.artwork.experience.draw(
+                            group.panel(),
+                            surface,
+                            origin,
+                            scale,
+                            inspection.as_mut(),
+                        )?;
+                        self.gains
+                            .draw(surface, origin, scale, inspection.as_mut())?;
+                        self.rewards
+                            .draw(surface, origin, scale, inspection.as_mut())?;
+                    }
+                    Ok(())
+                })();
+            });
+            bg_result?;
+            let mut fg_result = Ok(());
+            host.with_surface(UiDrawLayer::Foreground, &mut |surface| {
+                fg_result = self.ending.draw_foreground(surface, inspection.as_mut());
+            });
+            fg_result?;
             if let Some(inspection) = inspection {
                 let frame = inspection.finish();
                 if frame.layers.iter().any(|layer| !layer.trees.is_empty()) {
-                    UiInspector::draw_passive(ui, &frame);
+                    host.draw_passive_inspector(&frame);
                 }
             }
         }
@@ -205,10 +220,14 @@ impl TrialResultUi {
         Ok(())
     }
 
+    pub(super) fn textures(&self) -> &Rc<RefCell<dyn TextureResolver>> {
+        self.overlays.textures()
+    }
+
     pub(super) fn advance_and_draw(
         &mut self,
         state: &mut GlobalState,
-        ui: &imgui::Ui,
+        host: &dyn UiFrameHost,
         delta: f32,
     ) -> Result<bool> {
         if !delta.is_finite() || delta < 0. {
@@ -218,13 +237,14 @@ impl TrialResultUi {
         if !now.is_finite() {
             bail!("Invalid result UI clock");
         }
+        let frame_input = host.input();
         let input = EndingUiInput {
             pressed: if matches!(self.group, Some(ResultGroup::Defeat(_))) {
-                super::ending_ui::defeat_input_pressed(ui)
+                super::ending_ui::defeat_input_pressed(&frame_input)
             } else {
-                ui.is_mouse_clicked(imgui::MouseButton::Left)
-                    || ui.is_key_pressed_no_repeat(imgui::Key::Enter)
-                    || ui.is_key_pressed_no_repeat(imgui::Key::Space)
+                frame_input.pointer.clicked
+                    || frame_input.enter_pressed
+                    || frame_input.space_pressed
             },
             ..Default::default()
         };
@@ -267,7 +287,7 @@ impl TrialResultUi {
             ResultGroup::Victory(group) => Some(&*group),
             ResultGroup::Defeat(_) => None,
         };
-        self.overlays.draw(ui, victory)?;
+        self.overlays.draw(host, victory)?;
         Ok(finished)
     }
 }

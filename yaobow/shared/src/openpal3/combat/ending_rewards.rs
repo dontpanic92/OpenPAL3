@@ -1,17 +1,11 @@
 use anyhow::{Context, Result, bail};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use radiance::{
-    comdef::IUiHost,
-    ui::{
-        ControlKind, UiInspectionCollector, UiNode, UiPaintContext, UiRect, UiSurface, UiTree,
-        UiTreeId,
-    },
+use radiance::ui::{
+    ControlKind, UiFont, UiInspectionCollector, UiNode, UiPaintContext, UiPaintScope, UiRect,
+    UiSprite, UiSurface, UiTextureId, UiTree, UiTreeId,
 };
-use radiance_scripting::{
-    comdef::services::ISprite,
-    services::{sprite::SpriteUploader, texture_resolver::TextureResolver, ui_host::ImguiUiHost},
-};
+use radiance_scripting::{comdef::services::ISprite, services::sprite::SpriteUploader};
 
 use crate::openpal3::{asset_manager::AssetManager, loaders::stats::StatsData};
 
@@ -167,14 +161,13 @@ impl RewardNoticeOverlay {
 
     pub fn draw(
         &self,
-        ui: &imgui::Ui,
-        textures: &mut dyn TextureResolver,
+        surface: &dyn UiSurface,
         origin: [f32; 2],
         scale: f32,
         inspection: Option<&mut UiInspectionCollector>,
     ) -> Result<()> {
         self.view
-            .draw(ui, textures, &self.sprite, origin, scale, inspection)
+            .draw(surface, &self.sprite, origin, scale, inspection)
     }
 }
 
@@ -183,7 +176,6 @@ pub(super) struct EndingNoticeView {
     name: &'static str,
     id: UiTreeId,
     tree: UiTree,
-    surface: ComRc<IUiHost>,
     text: Option<String>,
     rect: [i32; 4],
     binding: u64,
@@ -197,7 +189,6 @@ impl EndingNoticeView {
             name,
             id,
             tree: UiTree::from_roots(vec![node]),
-            surface: ImguiUiHost::create(),
             text: None,
             rect: [0; 4],
             binding: 0,
@@ -228,8 +219,7 @@ impl EndingNoticeView {
 
     pub(super) fn draw(
         &self,
-        ui: &imgui::Ui,
-        textures: &mut dyn TextureResolver,
+        surface: &dyn UiSurface,
         sprite: &ISprite,
         origin: [f32; 2],
         scale: f32,
@@ -241,65 +231,58 @@ impl EndingNoticeView {
         let Some(text) = &self.text else {
             return Ok(());
         };
-        let texture = textures
-            .resolve(i64::from(sprite.com_id()))
-            .with_context(|| format!("{} texture is unavailable", self.name))?;
+        let texture = UiTextureId(sprite.com_id());
+        if !surface.has_texture(texture) {
+            bail!("{} texture is unavailable", self.name);
+        }
         let frame = self.tree.artwork_frame(origin, scale, None, None);
-        let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+        let painter = |surface: &dyn UiSurface, ctx: UiPaintContext| {
+            let scope = ctx.painter(surface);
             let uv = bitmap_uv([sprite.width(), sprite.height()], ctx.logical_size);
-            ui.get_background_draw_list()
-                .add_image(
-                    texture,
-                    [ctx.bounds.x, ctx.bounds.y],
-                    [
-                        origin[0] + self.rect[2] as f32 * scale,
-                        origin[1] + self.rect[3] as f32 * scale,
-                    ],
-                )
-                .uv_min([uv[0], uv[1]])
-                .uv_max([uv[2], uv[3]])
-                .build();
-            draw_notice_text(ui, text, self.rect, origin, scale);
+            scope.sprite(UiSprite::new(texture, uv), ctx.local_bounds());
+            draw_notice_text(
+                &scope,
+                text,
+                self.rect,
+                [ctx.logical_bounds.x, ctx.logical_bounds.y],
+            );
         };
         if let Some(inspection) = inspection {
             let layer =
                 inspection.ensure_layer(ENDING_BACKGROUND_LAYER, ENDING_BACKGROUND_NAME, false);
             inspection.layer_mut(layer).present_tree(
                 self.id,
-                &self.surface,
+                surface,
                 &self.tree,
                 &frame,
                 Some(&painter),
             );
         } else {
-            self.tree.paint_frame_with(&self.surface, &frame, &painter);
+            self.tree.paint_frame_with(surface, &frame, &painter);
         }
         Ok(())
     }
 }
 
-fn draw_notice_text(ui: &imgui::Ui, text: &str, rect: [i32; 4], origin: [f32; 2], scale: f32) {
-    let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::LARGE)
-        .map(|font| ui.push_font(font));
+fn draw_notice_text(
+    painter: &UiPaintScope<'_>,
+    text: &str,
+    rect: [i32; 4],
+    logical_origin: [f32; 2],
+) {
     for glyph in notice_glyphs(text, rect) {
         let mut buffer = [0; 4];
         let text = glyph.ch.encode_utf8(&mut buffer);
-        unsafe {
-            imgui::sys::ImDrawList_AddText_FontPtr(
-                imgui::sys::igGetBackgroundDrawList_Nil(),
-                imgui::sys::igGetFont(),
-                20. * scale,
-                imgui::sys::ImVec2 {
-                    x: origin[0] + glyph.position[0] * scale,
-                    y: origin[1] + (glyph.position[1] - 20.) * scale,
-                },
-                u32::MAX,
-                text.as_ptr().cast(),
-                text.as_ptr().add(text.len()).cast(),
-                0.,
-                std::ptr::null(),
-            );
-        }
+        painter.text(
+            UiFont::GameLarge,
+            [
+                glyph.position[0] - logical_origin[0],
+                glyph.position[1] - 20. - logical_origin[1],
+            ],
+            Some(20.),
+            [1., 1., 1., 1.],
+            text,
+        );
     }
 }
 
@@ -379,7 +362,10 @@ mod tests {
         use std::rc::Rc;
 
         use crate::openpal3::scene::mechanism_tests::UnusedFactory;
-        use radiance::ui::{UiInspectionHighlight, UiInspectionSpace, UiScreenId};
+        use radiance::{
+            imgui::{ImguiUiSurface, TextureResolver},
+            ui::{UiDrawLayer, UiInspectionHighlight, UiInspectionSpace, UiScreenId},
+        };
         use radiance_scripting::services::texture_cache::ImguiTextureCache;
 
         struct Textures;
@@ -417,9 +403,11 @@ mod tests {
                 UiRect::new(0., 0., 1200., 900.),
                 [1.; 2],
             );
+            let mut textures = Textures;
+            let surface =
+                ImguiUiSurface::new(ui, None, Some(&mut textures), UiDrawLayer::Background, 1.);
             gain.draw(
-                ui,
-                &mut Textures,
+                &surface,
                 &sprite,
                 [7., 11.],
                 1.5,
@@ -427,13 +415,7 @@ mod tests {
             )
             .unwrap();
             reward
-                .draw(
-                    ui,
-                    &mut Textures,
-                    [7., 11.],
-                    1.5,
-                    inspect.then_some(&mut capture),
-                )
+                .draw(&surface, [7., 11.], 1.5, inspect.then_some(&mut capture))
                 .unwrap();
             let draw = ctx.render();
             let mut quads = Vec::new();

@@ -6,8 +6,12 @@ use imgui::Ui;
 use crate::{
     application::Platform,
     comdef::IUiLayer,
-    imgui::{ImguiContext, ImguiFrame, TextureResolver},
+    imgui::{ImguiContext, ImguiFrame, ImguiUiSurface, TextureResolver, frame_input},
     radiance::ui_layer::{self, UiLayerBand, UiLayerHandle, UiLayerStack},
+    ui::{
+        UiDrawLayer, UiFrameHost, UiFrameInput, UiInspectionFrame, UiInspectionSpace, UiInspector,
+        UiSurface,
+    },
 };
 
 pub struct UiManager {
@@ -116,5 +120,78 @@ impl UiManager {
     /// composition (`radiance_scripting`'s `with_ui_host` on `UiManager`).
     pub fn texture_resolver(&self) -> Option<Rc<RefCell<dyn TextureResolver>>> {
         self.texture_resolver.borrow().clone()
+    }
+
+    /// Acquire backend-independent input and viewport state for the active frame.
+    pub fn frame_input(&self) -> UiFrameInput {
+        frame_input(self.ui())
+    }
+
+    /// Execute `body` with a backend-independent [`UiSurface`] pinned to `layer`.
+    pub fn with_surface<R>(&self, layer: UiDrawLayer, body: impl FnOnce(&dyn UiSurface) -> R) -> R {
+        let ui = self.ui();
+        let resolver = self.texture_resolver();
+        if let Some(resolver) = resolver {
+            let mut guard = resolver.borrow_mut();
+            let surface = ImguiUiSurface::new(
+                ui,
+                Some(self.imgui_context.as_ref()),
+                Some(&mut *guard),
+                layer,
+                self.dpi_scale,
+            );
+            body(&surface)
+        } else {
+            let surface = ImguiUiSurface::new(
+                ui,
+                Some(self.imgui_context.as_ref()),
+                None,
+                layer,
+                self.dpi_scale,
+            );
+            body(&surface)
+        }
+    }
+
+    /// Render an interactive retained UI inspector for the active frame.
+    pub fn draw_inspector(
+        &self,
+        inspector: &mut UiInspector,
+        frame: Option<&UiInspectionFrame>,
+        space: UiInspectionSpace,
+        pointer_over_presentation: Option<bool>,
+    ) {
+        let ui = self.ui();
+        let over = pointer_over_presentation.unwrap_or(!ui.io().want_capture_mouse);
+        inspector.draw_with_pick_region(ui, frame, space, over);
+    }
+
+    /// Render a read-only retained UI inspector for the active frame.
+    pub fn draw_passive_inspector(&self, frame: &UiInspectionFrame) {
+        UiInspector::draw_passive(self.ui(), frame);
+    }
+}
+
+impl UiFrameHost for UiManager {
+    fn input(&self) -> UiFrameInput {
+        self.frame_input()
+    }
+
+    fn with_surface(&self, layer: UiDrawLayer, body: &mut dyn FnMut(&dyn UiSurface)) {
+        UiManager::with_surface(self, layer, |surface| body(surface));
+    }
+
+    fn draw_inspector(
+        &self,
+        inspector: &mut UiInspector,
+        frame: Option<&UiInspectionFrame>,
+        space: UiInspectionSpace,
+        pointer_over_presentation: Option<bool>,
+    ) {
+        UiManager::draw_inspector(self, inspector, frame, space, pointer_over_presentation);
+    }
+
+    fn draw_passive_inspector(&self, frame: &UiInspectionFrame) {
+        UiManager::draw_passive_inspector(self, frame);
     }
 }

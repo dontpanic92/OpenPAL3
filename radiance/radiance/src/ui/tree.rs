@@ -17,7 +17,7 @@ use super::widgets::{
 use super::{StateVisuals, ThumbVisual, UiRect, UiVisual};
 
 /// Pointer snapshot passed into [`UiTree::render`].
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UiPointer {
     pub x: f32,
     pub y: f32,
@@ -893,6 +893,16 @@ pub struct UiPaintContext {
     pub hovered: bool,
     pub pressed: bool,
     pub focused: bool,
+}
+
+impl UiPaintContext {
+    pub fn local_bounds(&self) -> UiRect {
+        UiRect::new(0.0, 0.0, self.logical_size[0], self.logical_size[1])
+    }
+
+    pub fn painter<'a>(&self, surface: &'a dyn UiSurface) -> super::UiPaintScope<'a> {
+        super::UiPaintScope::new(surface, *self)
+    }
 }
 
 pub type UiPainter<'a> = dyn Fn(&dyn UiSurface, UiPaintContext) + 'a;
