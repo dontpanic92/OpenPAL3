@@ -12,7 +12,7 @@ use std::{
 };
 
 use crate::{
-    rendering::{ComponentFactory, GlyphAtlasPage},
+    rendering::{ComponentFactory, GlyphAtlasPage, UploadBatchGuard},
     ui::{
         glyph_atlas::{GlyphKey, InsertError, RenderGlyphError, RenderedGlyph, RenderedGlyphAtlas},
         glyph_rasterizer::{GlyphFace, RasterSize},
@@ -33,6 +33,7 @@ pub struct PositionedGlyph {
     pub glyph_id: u16,
     pub x: f32,
     pub has_ink: bool,
+    pub uses_replacement: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -116,6 +117,16 @@ pub struct UiTextService {
     replacement: Option<Box<dyn GlyphAtlasPage>>,
     factory: Rc<dyn ComponentFactory>,
     serial: u64,
+    frame_uploads: FrameUploads,
+}
+
+#[derive(Default)]
+enum FrameUploads {
+    #[default]
+    Immediate,
+    Pending,
+    Open(UploadBatchGuard),
+    Unavailable,
 }
 
 impl UiTextService {
@@ -135,6 +146,7 @@ impl UiTextService {
             replacement: None,
             factory,
             serial: 0,
+            frame_uploads: FrameUploads::Immediate,
         })
     }
 
@@ -170,37 +182,61 @@ impl UiTextService {
         self.serial += 1;
     }
 
+    pub(crate) fn begin_deferred_frame(&mut self) {
+        self.begin_frame();
+        self.frame_uploads = FrameUploads::Pending;
+    }
+
+    pub(crate) fn finish_deferred_frame(&mut self) {
+        if let FrameUploads::Open(batch) = std::mem::take(&mut self.frame_uploads)
+            && let Err(error) = batch.finish()
+        {
+            log::error!("finish frame glyph uploads: {error}");
+        }
+        if crate::perf::enabled() {
+            let replacement_bytes = if self.replacement.is_some() {
+                REPLACEMENT_EXTENT.map(u64::from).into_iter().product()
+            } else {
+                0
+            };
+            crate::perf::gauge(
+                "ui.glyph_atlas_texel_bytes",
+                self.atlas.allocated_texel_bytes() + replacement_bytes,
+            );
+        }
+    }
+
     fn face(&self, id: UiTextFaceId) -> Option<&GlyphFace> {
         self.faces.get(id.0 as usize)
     }
 
     /// Resolve a character through `primary`, then the explicit fallback chain,
     /// then a guaranteed replacement glyph (`U+FFFD`, `'?'`, or `.notdef` 0).
-    fn resolve_char(&self, primary: UiTextFaceId, ch: char) -> (UiTextFaceId, u16) {
+    fn resolve_char(&self, primary: UiTextFaceId, ch: char) -> (UiTextFaceId, u16, bool) {
         let lookup = if ch == '\t' { ' ' } else { ch };
         if let Some(id) = self.face(primary).and_then(|f| f.glyph_id(lookup)) {
-            return (primary, id);
+            return (primary, id, false);
         }
         for &fallback in &self.fallback_chain {
             if fallback != primary
                 && let Some(id) = self.face(fallback).and_then(|f| f.glyph_id(lookup))
             {
-                return (fallback, id);
+                return (fallback, id, false);
             }
         }
         for replacement in ['\u{FFFD}', '?'] {
             if let Some(id) = self.face(primary).and_then(|f| f.glyph_id(replacement)) {
-                return (primary, id);
+                return (primary, id, true);
             }
             for &fallback in &self.fallback_chain {
                 if fallback != primary
                     && let Some(id) = self.face(fallback).and_then(|f| f.glyph_id(replacement))
                 {
-                    return (fallback, id);
+                    return (fallback, id, true);
                 }
             }
         }
-        (primary, 0)
+        (primary, 0, true)
     }
 
     fn glyph_step(
@@ -208,11 +244,11 @@ impl UiTextService {
         primary: UiTextFaceId,
         size: RasterSize,
         ch: char,
-    ) -> (UiTextFaceId, u16, f32) {
-        let (face_id, glyph_id) = self.resolve_char(primary, ch);
+    ) -> (UiTextFaceId, u16, f32, bool) {
+        let (face_id, glyph_id, uses_replacement) = self.resolve_char(primary, ch);
         let advance = self.face(face_id).map_or(0., |f| f.advance(glyph_id, size))
             * if ch == '\t' { 4. } else { 1. };
-        (face_id, glyph_id, advance)
+        (face_id, glyph_id, advance, uses_replacement)
     }
 
     /// Compute a backend-independent [`TextLayout`] used by both measurement
@@ -237,7 +273,8 @@ impl UiTextService {
             let mut line = TextLine::default();
             let mut wrap_at = None;
             for ch in paragraph.chars().filter(|&ch| ch != '\r') {
-                let (face_id, glyph_id, advance) = self.glyph_step(primary, size_key, ch);
+                let (face_id, glyph_id, advance, uses_replacement) =
+                    self.glyph_step(primary, size_key, ch);
                 let blank = ch == ' ' || ch == '\t';
                 if wrap > 0. && !line.glyphs.is_empty() && line.width + advance > wrap {
                     if let Some((split, before, after)) = wrap_at.take() {
@@ -270,6 +307,7 @@ impl UiTextService {
                     glyph_id,
                     x: line.width,
                     has_ink: !ch.is_whitespace(),
+                    uses_replacement,
                 });
                 line.width += advance;
             }
@@ -370,7 +408,7 @@ impl UiTextService {
                     entry.insert(None);
                     misses.push(key);
                 }
-                visible.push((key, pen));
+                visible.push((key, pen, glyph.uses_replacement));
             }
         }
         if visible.is_empty() {
@@ -378,12 +416,21 @@ impl UiTextService {
         }
 
         if !misses.is_empty() {
-            let batch_opened = match self.factory.try_begin_upload_batch() {
-                Ok(()) => true,
+            let begin_batch = || match UploadBatchGuard::try_new_glyphs(&self.factory) {
+                Ok(batch) => Some(batch),
                 Err(error) => {
                     log::warn!("begin glyph upload batch: {error}");
-                    false
+                    None
                 }
+            };
+            let run_batch = match self.frame_uploads {
+                FrameUploads::Immediate => begin_batch(),
+                FrameUploads::Pending => {
+                    self.frame_uploads =
+                        begin_batch().map_or(FrameUploads::Unavailable, FrameUploads::Open);
+                    None
+                }
+                _ => None,
             };
             let mut upload_err: Option<Box<dyn Error>> = None;
             for key in misses {
@@ -421,7 +468,9 @@ impl UiTextService {
                     .unwrap_or(replacement_bounds);
                 pending.insert(key, Some((bounds, pressure)));
             }
-            if batch_opened && let Err(error) = self.factory.try_end_upload_batch() {
+            if let Some(batch) = run_batch
+                && let Err(error) = batch.finish()
+            {
                 if upload_err.is_none() {
                     upload_err = Some(Box::new(error));
                 }
@@ -433,15 +482,24 @@ impl UiTextService {
 
         let mut quads = Vec::with_capacity(visible.len());
         let mut pressure_replacements = 0;
-        for (key, pen) in visible {
-            let (texture, uv, bounds, pressure) = if let Some(glyph) = frame.peek(key) {
-                (glyph.texture, glyph.uv, ink_bounds(glyph), false)
+        let mut unavailable_replacements = 0;
+        for (key, pen, uses_replacement) in visible {
+            let (texture, uv, bounds, pressure, unavailable) = if let Some(glyph) = frame.peek(key)
+            {
+                (
+                    glyph.texture,
+                    glyph.uv,
+                    ink_bounds(glyph),
+                    false,
+                    uses_replacement,
+                )
             } else if let Some(Some((bounds, pressure))) = pending.get(&key) {
                 (
                     self.replacement.as_ref().unwrap().texture_id(),
                     REPLACEMENT_UV,
                     *bounds,
                     *pressure,
+                    uses_replacement || !*pressure,
                 )
             } else {
                 continue;
@@ -451,6 +509,7 @@ impl UiTextService {
                 continue;
             }
             pressure_replacements += u64::from(pressure);
+            unavailable_replacements += u64::from(unavailable);
             quads.push(UiGlyphQuad {
                 texture,
                 uv,
@@ -462,6 +521,12 @@ impl UiTextService {
             crate::perf::count(
                 "ui.glyph_atlas_pressure_replacements",
                 pressure_replacements,
+            );
+        }
+        if unavailable_replacements > 0 {
+            crate::perf::count(
+                "ui.glyph_unavailable_replacements",
+                unavailable_replacements,
             );
         }
         Ok(quads)

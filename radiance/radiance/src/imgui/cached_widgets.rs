@@ -1,4 +1,4 @@
-use imgui::{StyleColor, Ui, sys};
+use imgui::{ProgressBar, StyleColor, Ui, sys};
 
 use super::{ImguiContext, PositionedDrawLayer};
 
@@ -70,12 +70,14 @@ impl<'a> CachedWidgets<'a> {
         self.text_colored(self.ui.style_color(StyleColor::Text), text);
     }
 
+    pub fn text_wrapped(&self, text: impl AsRef<str>) {
+        let unwrapped = unsafe { (*sys::igGetCurrentWindowRead()).DC.TextWrapPos < 0. };
+        let _wrap = unwrapped.then(|| self.ui.push_text_wrap_pos());
+        self.text(text);
+    }
+
     pub fn text_colored(&self, color: [f32; 4], text: impl AsRef<str>) {
         let text = text.as_ref();
-        if text.is_ascii() {
-            self.ui.text_colored(color, text);
-            return;
-        }
         let (pos, wrap_width) = unsafe {
             let window = &*sys::igGetCurrentWindowRead();
             if window.SkipItems {
@@ -120,9 +122,6 @@ impl<'a> CachedWidgets<'a> {
     /// Preserve the native label's `##` / `###` identity and ImGui size semantics.
     pub fn button_with_size(&self, label: &str, mut size: [f32; 2]) -> bool {
         let text = visible_label(label);
-        if text.is_ascii() {
-            return self.ui.button_with_size(label, size);
-        }
         let Some(text_size) = self.measure(text, 0.) else {
             return self.ui.button_with_size(label, size);
         };
@@ -159,29 +158,125 @@ impl<'a> CachedWidgets<'a> {
     }
 
     pub fn selectable(&self, id: &str, label: &str, selected: bool) -> bool {
-        let label = visible_label(label);
-        let Some([width, height]) = self.measure(label, 0.) else {
+        self.selectable_with_size(
+            &format!("{}###{id}", visible_label(label)),
+            selected,
+            [0.; 2],
+        )
+    }
+
+    pub fn checkbox(&self, label: &str, value: &mut bool) -> bool {
+        let text = visible_label(label);
+        let Some([width, height]) = self.measure(text, 0.).filter(|_| !text.is_empty()) else {
+            return self.ui.checkbox(label, value);
+        };
+        let style = self.ui.clone_style();
+        let side = self.ui.frame_height();
+        let gap = style.item_inner_spacing[0];
+        let pressed = {
+            // Use a single native hit target and preserve the original label ID.
+            let _transparent = [
+                StyleColor::Text,
+                StyleColor::Button,
+                StyleColor::ButtonHovered,
+                StyleColor::ButtonActive,
+                StyleColor::Border,
+                StyleColor::BorderShadow,
+            ]
+            .map(|color| self.ui.push_style_color(color, [0.; 4]));
+            self.ui.button_with_size(
+                label,
+                [
+                    side + gap + width,
+                    (height + 2. * style.frame_padding[1]).max(side),
+                ],
+            )
+        };
+        if pressed {
+            *value = !*value;
+        }
+        if self.ui.is_item_visible() {
+            let [x, y] = self.ui.item_rect_min();
+            let color = |kind| {
+                let mut color = self.ui.style_color(kind);
+                color[3] *= style.alpha;
+                color
+            };
+            let frame = match (self.ui.is_item_hovered(), self.ui.is_item_active()) {
+                (true, true) => StyleColor::FrameBgActive,
+                (true, false) => StyleColor::FrameBgHovered,
+                _ => StyleColor::FrameBg,
+            };
+            {
+                let list = self.ui.get_window_draw_list();
+                let max = [x + side, y + side];
+                list.add_rect([x, y], max, color(frame))
+                    .rounding(style.frame_rounding)
+                    .filled(true)
+                    .build();
+                if style.frame_border_size > 0. {
+                    list.add_rect([x, y], max, color(StyleColor::Border))
+                        .rounding(style.frame_rounding)
+                        .thickness(style.frame_border_size)
+                        .build();
+                }
+                if *value {
+                    let point = |dx, dy| [x + side * dx, y + side * dy];
+                    let color = color(StyleColor::CheckMark);
+                    let mid = point(0.42, 0.68);
+                    for (from, to) in [(point(0.26, 0.51), mid), (mid, point(0.75, 0.34))] {
+                        list.add_line(from, to, color)
+                            .thickness((side / 10.).max(1.))
+                            .build();
+                    }
+                }
+            }
+            self.paint(
+                [x + side + gap, y + style.frame_padding[1]],
+                self.ui.style_color(StyleColor::Text),
+                text,
+                0.,
+                None,
+            );
+        }
+        pressed
+    }
+
+    pub fn selectable_with_size(&self, label: &str, selected: bool, mut size: [f32; 2]) -> bool {
+        let text = visible_label(label);
+        let Some(text_size) = self.measure(text, 0.) else {
             return self
                 .ui
-                .selectable_config(format!("{label}###{id}"))
+                .selectable_config(label)
                 .selected(selected)
+                .size(size)
                 .build();
         };
-        let pos = self.ui.cursor_screen_pos();
-        let width = width.max(self.ui.content_region_avail()[0]);
-        let pressed = self
-            .ui
-            .selectable_config(format!("###{id}"))
-            .selected(selected)
-            .size([width, height])
-            .build();
+        if size[0] == 0. {
+            size[0] = text_size[0].max(self.ui.content_region_avail()[0]);
+        }
+        if size[1] == 0. {
+            size[1] = text_size[1];
+        }
+        let pos = unsafe {
+            let dc = &(*sys::igGetCurrentWindowRead()).DC;
+            [dc.CursorPos.x, dc.CursorPos.y + dc.CurrLineTextBaseOffset]
+        };
+        let pressed = {
+            let _hidden = self.ui.push_style_color(StyleColor::Text, [0.; 4]);
+            self.ui
+                .selectable_config(label)
+                .selected(selected)
+                .size(size)
+                .build()
+        };
         if self.ui.is_item_visible() {
             self.paint(
                 pos,
                 self.ui.style_color(StyleColor::Text),
-                label,
+                text,
                 0.,
-                Some((pos, [pos[0] + width, pos[1] + height])),
+                Some((pos, self.ui.item_rect_max())),
             );
         }
         pressed
@@ -211,6 +306,41 @@ impl<'a> CachedWidgets<'a> {
             }
         }
         result
+    }
+
+    pub fn progress_bar(&self, fraction: f32, size: [f32; 2], overlay: Option<&str>) {
+        let Some((text, [width, height])) =
+            overlay.and_then(|text| self.measure(text, 0.).map(|bounds| (text, bounds)))
+        else {
+            let bar = ProgressBar::new(fraction).size(size);
+            match overlay {
+                Some(text) => bar.overlay_text(text).build(self.ui),
+                None => bar.build(self.ui),
+            }
+            return;
+        };
+        ProgressBar::new(fraction)
+            .size(size)
+            .overlay_text("")
+            .build(self.ui);
+        if width <= 0. || !self.ui.is_item_visible() {
+            return;
+        }
+        let style = self.ui.clone_style();
+        let min = self.ui.item_rect_min().map(|v| v + style.frame_border_size);
+        let max = self.ui.item_rect_max().map(|v| v - style.frame_border_size);
+        let fill_right = min[0] + (max[0] - min[0]) * fraction.clamp(0., 1.);
+        let x = (fill_right + style.item_spacing[0])
+            .min(max[0] - width - style.item_inner_spacing[0])
+            .max(min[0]);
+        let y = min[1] + ((max[1] - min[1] - height) * 0.5).max(0.);
+        self.paint(
+            [x, y],
+            self.ui.style_color(StyleColor::Text),
+            text,
+            0.,
+            Some((min, max)),
+        );
     }
 
     /// Measure text for custom drawing in the current window, in display coordinates.

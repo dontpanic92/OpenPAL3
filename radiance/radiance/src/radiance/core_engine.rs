@@ -337,5 +337,6 @@ impl CoreRadianceEngine {
             "engine.update_total_ns",
             frame_start.elapsed().as_nanos() as u64,
         );
+        crate::perf::flush_frame();
     }
 }

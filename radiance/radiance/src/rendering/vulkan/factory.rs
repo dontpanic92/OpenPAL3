@@ -189,12 +189,13 @@ impl ComponentFactory for VulkanComponentFactory {
             .imgui
             .clone()
             .ok_or("Vulkan ImGui renderer unavailable")?;
+        let glyph_uploads = imgui.borrow().glyph_uploads().clone();
         Ok(Box::new(super::glyph_atlas::VulkanGlyphAtlasPage::new(
             extent,
             imgui,
             &self.descriptor_manager,
             self.allocator.clone(),
-            self.command_runner.clone(),
+            glyph_uploads,
         )?))
     }
 
@@ -206,6 +207,26 @@ impl ComponentFactory for VulkanComponentFactory {
 
     fn try_end_upload_batch(&self) -> Result<(), UploadBatchError> {
         self.command_runner
+            .end_batch()
+            .map_err(|error| UploadBatchError::Finish(error.to_string()))
+    }
+
+    fn try_begin_glyph_upload_batch(&self) -> Result<(), UploadBatchError> {
+        self.imgui
+            .as_ref()
+            .ok_or_else(|| UploadBatchError::Begin("Vulkan ImGui renderer unavailable".into()))?
+            .borrow()
+            .glyph_uploads()
+            .begin_batch()
+            .map_err(|error| UploadBatchError::Begin(error.to_string()))
+    }
+
+    fn try_end_glyph_upload_batch(&self) -> Result<(), UploadBatchError> {
+        self.imgui
+            .as_ref()
+            .ok_or_else(|| UploadBatchError::Finish("Vulkan ImGui renderer unavailable".into()))?
+            .borrow()
+            .glyph_uploads()
             .end_batch()
             .map_err(|error| UploadBatchError::Finish(error.to_string()))
     }

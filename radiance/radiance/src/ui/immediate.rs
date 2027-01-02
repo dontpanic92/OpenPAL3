@@ -11,7 +11,7 @@ use imgui::Ui;
 
 use crate::imgui::{CachedWidgets, ImguiContext, ImguiUiSurface, TextureResolver};
 use crate::rendering::{RenderTarget, Sprite};
-use crate::ui::{UiDrawLayer, UiSurface};
+use crate::ui::{UiDrawLayer, UiFont, UiSurface};
 
 /// Style color slots matching `IUiHost::push_style_color`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -321,14 +321,6 @@ impl<'a> ImmediateUi<'a> {
         }
     }
 
-    pub fn text_raw(&self, text: impl AsRef<str>) {
-        self.ui.text(text.as_ref());
-    }
-
-    pub fn text_raw_colored(&self, color: [f32; 4], text: impl AsRef<str>) {
-        self.ui.text_colored(color, text.as_ref());
-    }
-
     pub fn button(&self, id: &str, label: &str) -> bool {
         if let Some(widgets) = &self.widgets {
             widgets.button(id, label)
@@ -338,7 +330,11 @@ impl<'a> ImmediateUi<'a> {
     }
 
     pub fn checkbox(&self, label: &str, value: &mut bool) -> bool {
-        self.ui.checkbox(label, value)
+        if let Some(widgets) = &self.widgets {
+            widgets.checkbox(label, value)
+        } else {
+            self.ui.checkbox(label, value)
+        }
     }
 
     pub fn combo<R>(&self, id: &str, preview: &str, body: impl FnOnce() -> R) -> Option<R> {
@@ -358,11 +354,15 @@ impl<'a> ImmediateUi<'a> {
     }
 
     pub fn selectable_with_size(&self, label: &str, selected: bool, size: [f32; 2]) -> bool {
-        self.ui
-            .selectable_config(label)
-            .selected(selected)
-            .size(size)
-            .build()
+        if let Some(widgets) = &self.widgets {
+            widgets.selectable_with_size(label, selected, size)
+        } else {
+            self.ui
+                .selectable_config(label)
+                .selected(selected)
+                .size(size)
+                .build()
+        }
     }
 
     pub fn separator(&self) {
@@ -414,7 +414,10 @@ impl<'a> ImmediateUi<'a> {
     }
 
     pub fn calc_text_size(&self, text: &str) -> [f32; 2] {
-        self.ui.calc_text_size(text)
+        self.widgets.as_ref().map_or_else(
+            || self.ui.calc_text_size(text),
+            |widgets| widgets.text_size(text),
+        )
     }
 
     pub fn set_window_font_scale(&self, scale: f32) {
@@ -459,8 +462,9 @@ impl<'a> ImmediateUi<'a> {
     }
 
     pub fn draw_text_at(&self, pos: [f32; 2], color: [f32; 4], text: &str) {
-        let draw = self.ui.get_window_draw_list();
-        draw.add_text(pos, color, text);
+        self.with_window_surface(|surface| {
+            surface.draw_text_with_font(UiFont::Current, pos, None, 0., color, text);
+        });
     }
 
     pub fn invisible_button(&self, id: &str, size: [f32; 2]) -> ImmediateButtonState {
@@ -533,7 +537,11 @@ impl<'a> ImmediateUi<'a> {
     }
 
     pub fn text_wrapped(&self, text: impl AsRef<str>) {
-        self.ui.text_wrapped(text);
+        if let Some(widgets) = &self.widgets {
+            widgets.text_wrapped(text);
+        } else {
+            self.ui.text_wrapped(text);
+        }
     }
 
     pub fn image(
@@ -621,6 +629,10 @@ impl<'a> ImmediateUi<'a> {
     }
 
     pub fn progress_bar(&self, fraction: f32, size: [f32; 2], overlay: Option<&str>) {
+        if let Some(widgets) = &self.widgets {
+            widgets.progress_bar(fraction, size, overlay);
+            return;
+        }
         let mut bar = imgui::ProgressBar::new(fraction).size(size);
         if let Some(overlay) = overlay {
             bar = bar.overlay_text(overlay);
@@ -629,25 +641,9 @@ impl<'a> ImmediateUi<'a> {
     }
 
     pub fn draw_text_sized(&self, pos: [f32; 2], size: f32, color: [f32; 4], text: &str) {
-        if text.is_empty() {
-            return;
-        }
-        unsafe {
-            imgui::sys::ImDrawList_AddText_FontPtr(
-                imgui::sys::igGetWindowDrawList(),
-                imgui::sys::igGetFont(),
-                size,
-                imgui::sys::ImVec2 {
-                    x: pos[0],
-                    y: pos[1],
-                },
-                imgui::ImColor32::from_rgba_f32s(color[0], color[1], color[2], color[3]).to_bits(),
-                text.as_ptr().cast(),
-                text.as_ptr().add(text.len()).cast(),
-                0.0,
-                std::ptr::null(),
-            );
-        }
+        self.with_window_surface(|surface| {
+            surface.draw_text_with_font(UiFont::Current, pos, Some(size), 0., color, text);
+        });
     }
 
     pub fn window_pos(&self) -> [f32; 2] {
@@ -683,6 +679,17 @@ impl<'a> ImmediateUi<'a> {
     }
 
     pub fn measure_char_advance(&self, ch: char, size: f32) -> f32 {
+        let mut utf8 = [0; 4];
+        if let Some([width, _]) = self.context.and_then(|context| {
+            context.measure_cached_text(
+                self.ui.current_font().id(),
+                size,
+                0.,
+                ch.encode_utf8(&mut utf8),
+            )
+        }) {
+            return width;
+        }
         unsafe {
             let font = imgui::sys::igGetFont();
             imgui::sys::ImFont_GetCharAdvance(font, ch as u32) * size / (*font).FontSize
@@ -743,10 +750,6 @@ impl<'a> ImmediateUi<'a> {
     pub fn draw_circle_filled(&self, center: [f32; 2], radius: f32, color: [f32; 4]) {
         let draw = self.ui.get_window_draw_list();
         draw.add_circle(center, radius, color).filled(true).build();
-    }
-
-    pub fn draw_raw_text(&self, pos: [f32; 2], color: [f32; 4], text: &str) {
-        self.ui.get_window_draw_list().add_text(pos, color, text);
     }
 
     pub fn with_window_surface<R>(&self, body: impl FnOnce(&dyn UiSurface) -> R) -> R {

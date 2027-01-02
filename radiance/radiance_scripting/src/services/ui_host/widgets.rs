@@ -94,19 +94,17 @@ fn draw_game_font_text(
     };
     let position = [x * scale, y * scale];
     // ImGui's current font size already includes the active scaling.
-    if !text.is_ascii()
-        && frame.imgui_context.as_ref().is_some_and(|context| {
-            context.draw_cached_text(
-                frame.ui,
-                frame.positioned_layer,
-                position,
-                frame.ui.current_font_size(),
-                0.,
-                color,
-                text,
-            )
-        })
-    {
+    if frame.imgui_context.as_ref().is_some_and(|context| {
+        context.draw_cached_text(
+            frame.ui,
+            frame.positioned_layer,
+            position,
+            frame.ui.current_font_size(),
+            0.,
+            color,
+            text,
+        )
+    }) {
         return;
     }
     frame.positioned_layer.draw_list(frame.ui).add_text(
@@ -502,7 +500,11 @@ impl IUiHostImpl for ImguiUiHost {
     fn checkbox(&self, label: &str, value: bool) -> bool {
         with_frame("checkbox", |f| {
             let mut v = value;
-            f.ui.checkbox(label, &mut v);
+            if let Some(context) = &f.imgui_context {
+                CachedWidgets::new(context, f.ui).checkbox(label, &mut v);
+            } else {
+                f.ui.checkbox(label, &mut v);
+            }
             v
         })
         .unwrap_or(value)

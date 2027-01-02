@@ -20,6 +20,8 @@ mod profile;
 mod script_timers;
 pub mod service;
 mod start_menu;
+#[cfg(test)]
+mod test_support;
 mod transition;
 pub mod ui;
 mod world;

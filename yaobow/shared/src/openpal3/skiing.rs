@@ -507,7 +507,7 @@ impl SkiingPresentation {
                         scale * ((right - x) / w).min((bottom - y) / h).min(1.),
                     );
                 }
-                imm.draw_raw_text([x, y], [31. / 255., 251. / 255., 1., 1.], text);
+                imm.draw_text_at([x, y], [31. / 255., 251. / 255., 1., 1.], text);
                 imm.set_window_font_scale(1.);
             });
         }

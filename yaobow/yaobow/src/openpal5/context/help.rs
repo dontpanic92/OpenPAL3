@@ -166,7 +166,7 @@ impl Pal5ScriptContext {
                             ui.set_window_font_scale(scale * navigation.font_size / base);
                             let [tw, th] = ui.calc_text_size(&text);
                             ui.set_cursor_pos([x + (width - tw) * 0.5, y + (height - th) * 0.5]);
-                            ui.text_raw(text);
+                            ui.text(text);
                         });
                     });
                 }

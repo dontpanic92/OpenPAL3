@@ -23,7 +23,10 @@ pub fn create_radiance_engine(
 ) -> Result<CoreRadianceEngine, Box<dyn Error>> {
     #[cfg(wgpu_web)]
     log::info!("Web boot: creating ImGui context");
-    let ui_manager = Rc::new(UiManager::new(platform));
+    let ui_manager = Rc::new(UiManager::with_atlas_preference(
+        platform,
+        options.minimal_ui_atlas,
+    ));
     #[cfg(wgpu_web)]
     log::info!("Web boot: ImGui context ready; initializing renderer and font atlas");
 

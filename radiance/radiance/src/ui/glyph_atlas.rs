@@ -76,6 +76,11 @@ impl RenderedGlyphAtlas {
         })
     }
 
+    pub(super) fn allocated_texel_bytes(&self) -> u64 {
+        let [width, height] = self.atlas.extent.map(u64::from);
+        width * height * self.pages.iter().flatten().count() as u64
+    }
+
     pub fn begin_frame<'a>(
         &'a mut self,
         submission: NonZeroU64,
@@ -328,6 +333,7 @@ impl GlyphAtlasFrame<'_> {
         let (index, [x, y], shelf, recycle) = placement;
         let page = &mut self.atlas.pages[index];
         if recycle {
+            crate::perf::count("ui.glyph_atlas_evicted_glyphs", page.keys.len() as u64);
             // An upload error may leave the old pixels partially overwritten.
             for key in page.keys.drain(..) {
                 self.atlas.entries.remove(&key);

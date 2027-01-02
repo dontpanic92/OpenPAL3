@@ -1231,7 +1231,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_dialog_measures_unbaked_cjk_without_moving_baked_glyphs() {
+    fn native_dialog_paginates_with_cached_advances_for_baked_and_unbaked_glyphs() {
         use crate::openpal4::platforms::tests::UnrenderedFactory;
 
         let manager = UiManager::new_headless();
@@ -1254,7 +1254,10 @@ mod tests {
             });
             let advance = |ch| text.advance(ch, 20.);
             let legacy = |s| ui.calc_text_size(s)[0] * 20. / ui.current_font_size();
-            assert_eq!(advance('A'), legacy("A"));
+            let measured = context
+                .measure_cached_text(ui.current_font().id(), 20., 0., "永A")
+                .unwrap();
+            assert!((advance('永') + advance('A') - measured[0]).abs() < 0.01);
             assert!(advance('永') > legacy("永"));
             let content = dialog_markup::parse("永A", [1.; 4]);
             let width = legacy("永") + advance('A');

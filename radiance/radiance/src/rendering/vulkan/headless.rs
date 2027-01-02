@@ -879,6 +879,49 @@ mod tests {
     use super::*;
     use crate::rendering::vulkan::{pal4_shadow_filter::Pal4ShadowFilter, texture::VulkanTexture};
 
+    fn render_ui_frame(
+        host: &HeadlessSceneRenderer,
+        imgui: &mut super::super::imgui::ImguiRenderer,
+        frame: crate::imgui::ImguiFrame,
+    ) -> crate::rendering::CapturedFrame {
+        host.runner
+            .run_commands_one_shot(|device, &cb| {
+                let clear = [
+                    vk::ClearValue {
+                        color: vk::ClearColorValue {
+                            float32: [0., 0., 0., 1.],
+                        },
+                    },
+                    vk::ClearValue {
+                        depth_stencil: vk::ClearDepthStencilValue {
+                            depth: 1.,
+                            stencil: 0,
+                        },
+                    },
+                ];
+                let begin = vk::RenderPassBeginInfo::default()
+                    .render_pass(host.render_pass.vk_render_pass())
+                    .framebuffer(host.framebuffer)
+                    .render_area(vk::Rect2D::default().extent(host.extent))
+                    .clear_values(&clear);
+                device.cmd_begin_render_pass(cb, &begin, vk::SubpassContents::INLINE);
+                imgui.record_command_buffer(frame, cb).unwrap();
+                device.cmd_end_render_pass(cb);
+            })
+            .unwrap();
+        let color = &host.readback_target().color;
+        super::super::readback::capture_color_image(
+            &host.device,
+            &host._allocator,
+            &host.runner,
+            color.vk_image(),
+            host.extent,
+            color.vk_format(),
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+        )
+        .unwrap()
+    }
+
     #[test]
     #[ignore = "requires a Vulkan device"]
     fn vulkan_ui_renders_special_blends_in_draw_list_order() {
@@ -986,42 +1029,7 @@ mod tests {
                     );
                 });
         });
-        host.runner
-            .run_commands_one_shot(|device, &cb| {
-                let clear = [
-                    vk::ClearValue {
-                        color: vk::ClearColorValue {
-                            float32: [0., 0., 0., 1.],
-                        },
-                    },
-                    vk::ClearValue {
-                        depth_stencil: vk::ClearDepthStencilValue {
-                            depth: 1.,
-                            stencil: 0,
-                        },
-                    },
-                ];
-                let begin = vk::RenderPassBeginInfo::default()
-                    .render_pass(host.render_pass.vk_render_pass())
-                    .framebuffer(host.framebuffer)
-                    .render_area(vk::Rect2D::default().extent(host.extent))
-                    .clear_values(&clear);
-                device.cmd_begin_render_pass(cb, &begin, vk::SubpassContents::INLINE);
-                imgui.record_command_buffer(frame, cb).unwrap();
-                device.cmd_end_render_pass(cb);
-            })
-            .unwrap();
-        let color = &host.readback_target().color;
-        let frame = super::super::readback::capture_color_image(
-            &host.device,
-            &host._allocator,
-            &host.runner,
-            color.vk_image(),
-            host.extent,
-            color.vk_format(),
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-        )
-        .unwrap();
+        let frame = render_ui_frame(&host, &mut imgui, frame);
         for (x, y, rgba) in [
             (5, 5, [0, 0, 255, 255]),
             (7, 7, [255, 0, 255, 255]),
@@ -1383,15 +1391,8 @@ mod tests {
         use imgui::{Condition, DrawCmd, MouseButton};
 
         let renderer = HeadlessSceneRenderer::try_new(64, 64).expect("Vulkan device required");
-        let context = crate::imgui::ImguiContext::new_headless();
-        {
-            let mut context = context.context_mut();
-            context.io_mut().display_size = [64., 64.];
-            context.fonts().clear();
-            context
-                .fonts()
-                .add_font(&[imgui::FontSource::DefaultFontData { config: None }]);
-        }
+        let context = crate::imgui::ImguiContext::new_headless_minimal_atlas();
+        context.context_mut().io_mut().display_size = [64., 64.];
         let imgui = super::super::imgui::ImguiRenderer::new(
             renderer._allocator.clone(),
             renderer.runner.clone(),
@@ -1400,6 +1401,17 @@ mod tests {
             &context,
         )
         .unwrap();
+        {
+            let mut context = context.context_mut();
+            let pixels = context.fonts().build_rgba32_texture();
+            assert!(
+                pixels.width <= 2048,
+                "minimal atlas width: {}",
+                pixels.width
+            );
+        }
+        let glyph_uploads = imgui.glyph_uploads().clone();
+        let imgui = Rc::new(RefCell::new(imgui));
         let factory = VulkanComponentFactory::new(
             renderer.instance.clone(),
             renderer.physical_device,
@@ -1414,10 +1426,21 @@ mod tests {
                     .min_uniform_buffer_offset_alignment,
             )),
             &renderer.runner,
-            Rc::new(RefCell::new(imgui)),
+            imgui.clone(),
         );
         context.enable_cached_text(Rc::new(factory));
-        context.draw_ui(1. / 60., |ui| {
+        let counter = |name| {
+            crate::perf::snapshot()
+                .into_iter()
+                .find_map(|(key, metric)| match metric {
+                    crate::perf::MetricSnapshot::Counter { total, .. } if key == name => {
+                        Some(total)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(0)
+        };
+        let frame = context.draw_ui(1. / 60., |ui| {
             assert!(unsafe {
                 imgui::sys::ImFont_FindGlyphNoFallback(imgui::sys::igGetFont(), '永' as u32)
                     .is_null()
@@ -1448,8 +1471,39 @@ mod tests {
                 });
             // Unmapped codepoints resolve to the replacement glyph rather than
             // rejecting the run back to the legacy path.
-            assert!(context.draw_cached_text(ui, layer, [0., 0.], 18., 0., [1.; 4], "\u{10ffff}"));
+            assert!(context.draw_cached_text(ui, layer, [32., 0.], 18., 0., [1.; 4], "\u{10ffff}"));
+            assert!(matches!(
+                glyph_uploads.prepare_uploads_for_render(),
+                Err(crate::rendering::UploadBatchError::StillOpen)
+            ));
+            renderer.runner.prepare_uploads_for_render().unwrap();
         });
+        glyph_uploads.prepare_uploads_for_render().unwrap();
+        let pixels = render_ui_frame(&renderer, &mut imgui.borrow_mut(), frame);
+        for (x, y, label) in [
+            (0, 0, "first CJK glyph"),
+            (0, 18, "wrapped CJK glyph"),
+            (32, 0, "replacement glyph"),
+        ] {
+            let has_ink = (y..y + 18).any(|row| {
+                (x..x + 24).any(|col| {
+                    let i = (row * pixels.width as usize + col) * 4;
+                    pixels.rgba[i] > 32
+                })
+            });
+            assert!(has_ink, "expected visible {label} in the Vulkan readback");
+        }
+        if crate::perf::enabled() {
+            assert_eq!(counter("ui.glyph_upload_submissions"), 1);
+            assert_eq!(counter("ui.glyph_unavailable_replacements"), 1);
+            assert!(crate::perf::snapshot().iter().any(|(key, metric)| {
+                *key == "ui.glyph_atlas_texel_bytes"
+                    && matches!(
+                        metric,
+                        crate::perf::MetricSnapshot::Gauge { last: 262_144, .. }
+                    )
+            }));
+        }
         let glyph_texture = {
             let mut imgui = context.context_mut();
             let draw = imgui.render();
@@ -1480,7 +1534,8 @@ mod tests {
                 })
                 .sum()
         };
-        let show = |mouse, click, second_label| {
+        let mut checked = false;
+        let mut show = |mouse, click, second_label| {
             {
                 let mut ctx = context.context_mut();
                 let io = ctx.io_mut();
@@ -1490,11 +1545,12 @@ mod tests {
                 }
             }
             let (mut button, mut combo) = ([0.; 2], [0.; 2]);
+            let mut checkbox_label = [0.; 2];
             let (mut pressed, mut opened) = (false, false);
             let _frame = context.draw_ui(1. / 60., |ui| {
                 ui.window("cached_widgets")
                     .position([10., 10.], Condition::Always)
-                    .size([200., 160.], Condition::Always)
+                    .size([200., 220.], Condition::Always)
                     .title_bar(false)
                     .build(|| {
                         let widgets = crate::imgui::CachedWidgets::new(&context, ui);
@@ -1503,6 +1559,9 @@ mod tests {
                         pressed = widgets.button("second", second_label);
                         let [x, y] = ui.item_rect_min();
                         button = [x + 6., y + 6.];
+                        widgets.checkbox("永国##toggle", &mut checked);
+                        let [right, bottom] = ui.item_rect_max();
+                        checkbox_label = [right - 3., bottom - 3.];
                         ui.set_next_item_width(120.);
                         opened = widgets
                             .combo("pick", "永国", || {
@@ -1516,19 +1575,31 @@ mod tests {
             let mut ctx = context.context_mut();
             let counts: Vec<_> = ctx.render().draw_lists().map(glyph_count).collect();
             assert_eq!(
-                counts[0], 5,
-                "cached labels must paint on the parent window"
+                counts[0], 7,
+                "cached labels must paint on the parent window: {mouse:?}, {click:?}, {checkbox_label:?}"
             );
-            (button, combo, pressed, opened, counts)
+            (
+                button,
+                combo,
+                pressed,
+                opened,
+                counts,
+                checkbox_label,
+                checked,
+            )
         };
-        let (button, combo, ..) = show([0., 0.], None, "国");
+        let (button, combo, _, _, _, checkbox_label, _) = show([0., 0.], None, "国");
+        let after_cold_widgets = counter("ui.glyph_upload_submissions");
         assert!(!show(button, Some(true), "国").2);
+        assert_eq!(counter("ui.glyph_upload_submissions"), after_cold_widgets);
         assert!(show(button, Some(false), "永").2);
+        assert!(!show(checkbox_label, Some(true), "永").6);
+        assert!(show(checkbox_label, Some(false), "永").6);
         show(combo, Some(true), "永");
         show(combo, Some(false), "永");
-        let (_, _, _, opened, counts) = show(combo, None, "永");
+        let (_, _, _, opened, counts, _, _) = show(combo, None, "永");
         assert!(opened);
-        assert_eq!(counts, [5, 1], "popup labels must stay on the popup list");
+        assert_eq!(counts, [7, 1], "popup labels must stay on the popup list");
     }
 
     #[test]

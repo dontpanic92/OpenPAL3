@@ -107,6 +107,15 @@ pub trait ComponentFactory {
         Ok(())
     }
 
+    /// Glyph uploads may span UI callbacks that perform unrelated GPU work.
+    fn try_begin_glyph_upload_batch(&self) -> Result<(), UploadBatchError> {
+        self.try_begin_upload_batch()
+    }
+
+    fn try_end_glyph_upload_batch(&self) -> Result<(), UploadBatchError> {
+        self.try_end_upload_batch()
+    }
+
     /// Reports the declared implementation, not whether native compilation succeeded.
     fn program_support(&self, _desc: &ProgramDesc) -> ProgramSupport {
         ProgramSupport::Unsupported
@@ -201,6 +210,7 @@ pub trait ComponentFactory {
 #[must_use = "finish the batch to observe upload errors"]
 pub struct UploadBatchGuard {
     factory: Option<Rc<dyn ComponentFactory>>,
+    glyphs: bool,
 }
 
 impl UploadBatchGuard {
@@ -208,19 +218,36 @@ impl UploadBatchGuard {
         factory.try_begin_upload_batch()?;
         Ok(Self {
             factory: Some(factory.clone()),
+            glyphs: false,
+        })
+    }
+
+    pub(crate) fn try_new_glyphs(
+        factory: &Rc<dyn ComponentFactory>,
+    ) -> Result<Self, UploadBatchError> {
+        factory.try_begin_glyph_upload_batch()?;
+        Ok(Self {
+            factory: Some(factory.clone()),
+            glyphs: true,
         })
     }
 
     pub fn finish(mut self) -> Result<(), UploadBatchError> {
-        self.factory.take().unwrap().try_end_upload_batch()
+        self.close()
+    }
+
+    fn close(&mut self) -> Result<(), UploadBatchError> {
+        match self.factory.take() {
+            Some(factory) if self.glyphs => factory.try_end_glyph_upload_batch(),
+            Some(factory) => factory.try_end_upload_batch(),
+            None => Ok(()),
+        }
     }
 }
 
 impl Drop for UploadBatchGuard {
     fn drop(&mut self) {
-        if let Some(factory) = self.factory.take()
-            && let Err(error) = factory.try_end_upload_batch()
-        {
+        if let Err(error) = self.close() {
             log::warn!("{error}");
         }
     }

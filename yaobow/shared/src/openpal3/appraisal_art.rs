@@ -395,13 +395,13 @@ impl AppraisalLayout {
     }
 
     pub fn draw_verdict_text(self, imm: &ImmediateUi<'_>, text: &str) {
-        imm.draw_raw_text(self.verdict_text_position(), NOTE_TEXT_COLOR, text);
+        imm.draw_text_at(self.verdict_text_position(), NOTE_TEXT_COLOR, text);
     }
 
     pub fn draw_result_text(self, imm: &ImmediateUi<'_>, rect: [f32; 4], text: &str) {
         let mut utf8 = [0; 4];
         for (glyph, position) in result_glyphs(rect, text) {
-            imm.draw_raw_text(
+            imm.draw_text_at(
                 self.position(position),
                 NOTE_TEXT_COLOR,
                 &*glyph.encode_utf8(&mut utf8),

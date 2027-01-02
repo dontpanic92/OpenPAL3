@@ -60,6 +60,7 @@ fn main() {
         },
         logical_extent: None,
         pipeline_cache_namespace: Some(shared::PIPELINE_CACHE_NAMESPACE),
+        ..Default::default()
     };
     let app = ComRc::<IApplication>::from_object(Application::with_options(engine_options));
 

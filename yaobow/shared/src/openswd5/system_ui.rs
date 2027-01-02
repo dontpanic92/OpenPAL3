@@ -474,7 +474,7 @@ impl Swd5SystemUi {
                         [text_size[0] + 24.0, text_size[1] + 16.0],
                         [0.08, 0.06, 0.04, 0.88],
                     );
-                    imm.draw_raw_text(pos, [0.98, 0.92, 0.72, 1.0], message);
+                    imm.draw_text_at(pos, [0.98, 0.92, 0.72, 1.0], message);
                 },
             );
         }

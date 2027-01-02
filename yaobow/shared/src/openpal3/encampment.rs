@@ -681,7 +681,7 @@ impl Encampment {
                         || (!line.is_empty()
                             && imm.calc_text_size(&format!("{line}{ch}"))[0] > max[0] - min[0])
                     {
-                        imm.draw_raw_text([min[0], y], WheelLayout::PROMPT_COLOR, &line);
+                        imm.draw_text_at([min[0], y], WheelLayout::PROMPT_COLOR, &line);
                         y += imm.text_line_height();
                         line.clear();
                     }
@@ -690,7 +690,7 @@ impl Encampment {
                     }
                 }
                 if !line.is_empty() {
-                    imm.draw_raw_text([min[0], y], WheelLayout::PROMPT_COLOR, &line);
+                    imm.draw_text_at([min[0], y], WheelLayout::PROMPT_COLOR, &line);
                 }
             });
             return Ok(());
@@ -866,8 +866,8 @@ fn with_encampment_text_window(
 fn draw_result_text(imm: &ImmediateUi<'_>, [x, y]: [f32; 2], text: &str) {
     let [w, h] = imm.calc_text_size(text);
     let [x, y] = [x - w * 0.5, y - h * 0.5];
-    imm.draw_raw_text([x + 1., y + 1.], [0., 0., 0., 1.], text);
-    imm.draw_raw_text([x, y], WheelLayout::PROMPT_COLOR, text);
+    imm.draw_text_at([x + 1., y + 1.], [0., 0., 0., 1.], text);
+    imm.draw_text_at([x, y], WheelLayout::PROMPT_COLOR, text);
 }
 
 #[cfg(test)]

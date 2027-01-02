@@ -81,6 +81,7 @@ pub struct AdhocCommandRunner {
     _owned_pool: Option<Rc<OwnedCommandPool>>,
     device: Rc<Device>,
     host_uploads: Option<RefCell<HostUploads>>,
+    glyph_uploads: bool,
 }
 
 struct HostUploads {
@@ -90,12 +91,25 @@ struct HostUploads {
 }
 
 impl AdhocCommandRunner {
+    pub(super) fn for_glyph_uploads(self: &Rc<Self>) -> Rc<Self> {
+        if self.host_uploads.is_some() {
+            return self.clone();
+        }
+        let mut runner = match &self._owned_pool {
+            Some(pool) => Self::new_with_owned_pool(self.device.clone(), pool.clone(), self.queue),
+            None => Self::new(self.device.clone(), self.command_pool, self.queue),
+        };
+        runner.glyph_uploads = true;
+        Rc::new(runner)
+    }
+
     pub fn new(device: Rc<Device>, command_pool: vk::CommandPool, queue: vk::Queue) -> Self {
         Self {
             device,
             command_pool,
             _owned_pool: None,
             host_uploads: None,
+            glyph_uploads: false,
             queue,
             batch: RefCell::new(None),
             retryable_batch: RefCell::new(None),
@@ -118,6 +132,7 @@ impl AdhocCommandRunner {
             command_pool,
             _owned_pool: Some(owned_pool),
             host_uploads: None,
+            glyph_uploads: false,
             queue,
             batch: RefCell::new(None),
             retryable_batch: RefCell::new(None),
@@ -193,13 +208,20 @@ impl AdhocCommandRunner {
             let result = self
                 .device
                 .queue_submit(self.queue, &[submit_info], fence)
-                .and_then(|()| self.wait_for_submission(fence));
+                .and_then(|()| self.wait_for_upload_submission(fence));
             self.device.destroy_fence(fence);
             result
         })();
         self.device
             .free_command_buffers(self.command_pool, &command_buffers);
         result
+    }
+
+    fn wait_for_upload_submission(&self, fence: vk::Fence) -> VkResult<()> {
+        if self.glyph_uploads {
+            crate::perf::count("ui.glyph_upload_submissions", 1);
+        }
+        self.wait_for_submission(fence)
     }
 
     fn wait_for_submission(&self, fence: vk::Fence) -> VkResult<()> {
@@ -357,7 +379,7 @@ impl AdhocCommandRunner {
                 )
                 .and_then(|()| {
                     rejected = false;
-                    self.wait_for_submission(fence)
+                    self.wait_for_upload_submission(fence)
                 });
             self.device.destroy_fence(fence);
             result

@@ -212,10 +212,10 @@ pub(super) fn draw_label(
             }
             if run.style.border[3] > 0.0 {
                 for [dx, dy] in [[-scale, 0.0], [scale, 0.0], [0.0, -scale], [0.0, scale]] {
-                    imm.draw_raw_text([pos[0] + dx, pos[1] + dy], run.style.border, &run.text);
+                    imm.draw_text_at([pos[0] + dx, pos[1] + dy], run.style.border, &run.text);
                 }
             }
-            imm.draw_raw_text(pos, run.style.fill, &run.text);
+            imm.draw_text_at(pos, run.style.fill, &run.text);
         }
     });
     imm.set_window_font_scale(1.0);

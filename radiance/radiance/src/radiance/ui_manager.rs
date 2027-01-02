@@ -30,8 +30,15 @@ pub struct UiManager {
 
 impl UiManager {
     pub fn new(platform: &mut Platform) -> Self {
+        Self::with_atlas_preference(platform, false)
+    }
+
+    pub(crate) fn with_atlas_preference(platform: &mut Platform, minimal_default: bool) -> Self {
         let dpi_scale = platform.dpi_scale();
-        Self::from_context(ImguiContext::new(platform), dpi_scale)
+        Self::from_context(
+            ImguiContext::with_atlas_preference(platform, minimal_default),
+            dpi_scale,
+        )
     }
 
     /// Construct UI services without a window or native input callbacks.
@@ -443,19 +450,17 @@ impl UiManager {
     }
 
     /// Measure a single character's horizontal advance at `size` in the active font,
-    /// using cached outline metrics when the baked atlas omits the glyph.
+    /// using the same outline metrics as positioned text when the cache is enabled.
     pub fn measure_char_advance(&self, ch: char, size: f32) -> f32 {
         let ui = self.ui();
         let mut buf = [0u8; 4];
         let text = ch.encode_utf8(&mut buf);
         let base = ui.current_font_size().max(f32::EPSILON);
-        if unsafe {
-            imgui::sys::ImFont_FindGlyphNoFallback(imgui::sys::igGetFont(), ch as u32).is_null()
-        } && let Some([width, _]) =
+        if let Some([width, _]) =
             self.imgui_context
-                .measure_cached_text(ui.current_font().id(), base, 0.0, text)
+                .measure_cached_text(ui.current_font().id(), size, 0.0, text)
         {
-            return width.ceil() * size / base;
+            return width;
         }
         ui.calc_text_size(text)[0] * size / base
     }
@@ -553,6 +558,12 @@ impl UiManager {
 
     /// Measure `text` at `size` pixels using the currently active UI font.
     pub fn calc_text_size_at(&self, text: &str, size: f32) -> [f32; 2] {
+        if let Some(bounds) =
+            self.imgui_context
+                .measure_cached_text(self.ui().current_font().id(), size, 0., text)
+        {
+            return bounds;
+        }
         let mut out = imgui::sys::ImVec2 { x: 0.0, y: 0.0 };
         unsafe {
             let font = imgui::sys::igGetFont();

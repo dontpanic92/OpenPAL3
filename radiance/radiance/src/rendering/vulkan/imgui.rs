@@ -19,6 +19,7 @@ pub struct ImguiRenderer {
     font: Option<VulkanTexture>,
     descriptor_manager: Rc<DescriptorManager>,
     allocator: Rc<DeviceAllocator>,
+    glyph_uploads: Rc<AdhocCommandRunner>,
     runner: Rc<AdhocCommandRunner>,
 }
 
@@ -31,17 +32,22 @@ impl ImguiRenderer {
         context: &ImguiContext,
     ) -> Result<Self, Box<dyn Error>> {
         let device = runner.device();
+        let minimal_atlas = context.minimal_atlas();
         {
             let mut context = context.context_mut();
             context
                 .io_mut()
                 .backend_flags
                 .insert(BackendFlags::RENDERER_HAS_VTX_OFFSET);
-            context.fonts().tex_desired_width = device
-                .instance()
-                .get_physical_device_properties(device.physical_device())
-                .limits
-                .max_image_dimension2_d as i32;
+            context.fonts().tex_desired_width = if minimal_atlas {
+                0
+            } else {
+                device
+                    .instance()
+                    .get_physical_device_properties(device.physical_device())
+                    .limits
+                    .max_image_dimension2_d as i32
+            };
         }
         let mut renderer = Self {
             draw: ui_draw::UiDrawRenderer::new(device.clone(), allocator.clone(), render_pass)?,
@@ -50,6 +56,7 @@ impl ImguiRenderer {
             font: None,
             descriptor_manager,
             allocator,
+            glyph_uploads: runner.for_glyph_uploads(),
             runner,
         };
         renderer.upload_font_atlas(context)?;
@@ -81,6 +88,10 @@ impl ImguiRenderer {
             self.descriptor_manager.free_texture_descriptor_set(set);
             self.texture_ids.remove(&id);
         }
+    }
+
+    pub(super) fn glyph_uploads(&self) -> &Rc<AdhocCommandRunner> {
+        &self.glyph_uploads
     }
 
     pub fn set_render_pass(&mut self, render_pass: vk::RenderPass) -> Result<(), Box<dyn Error>> {
@@ -118,6 +129,10 @@ impl ImguiRenderer {
         self.texture_ids.insert(FONT_TEXTURE);
         atlas.tex_id = FONT_TEXTURE;
         self.font = Some(texture);
+        crate::perf::gauge(
+            "ui.baked_font_atlas_texel_bytes",
+            u64::from(extent[0]) * u64::from(extent[1]) * 4,
+        );
         log::info!("Uploaded ImGui font atlas: {}x{}", extent[0], extent[1]);
         Ok(())
     }
@@ -141,6 +156,7 @@ impl ImguiRenderer {
         if !frame.frame_begun {
             return Ok(());
         }
+        self.glyph_uploads.prepare_uploads_for_render()?;
 
         let mut raw = unsafe {
             sys::igRender();

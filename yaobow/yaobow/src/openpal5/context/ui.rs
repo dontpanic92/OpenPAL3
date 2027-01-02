@@ -134,7 +134,7 @@ impl Pal5ScriptContext {
                             ui.set_cursor_pos([x, y]);
                             ui.with_text_wrap_pos(x + width, || {
                                 let [r, g, b, a] = caption.color;
-                                ui.text_raw_colored([r, g, b, a * alpha], &dialog.caption);
+                                ui.text_colored([r, g, b, a * alpha], &dialog.caption);
                             });
                         });
                     });
@@ -790,7 +790,7 @@ impl Pal5ScriptContext {
                         if !dialog.name.is_empty() {
                             ui.set_window_font_scale(scale * layout.name_size / base);
                             ui.set_cursor_pos(label_position(layout.name));
-                            ui.text_raw_colored(layout.name_color, &dialog.name);
+                            ui.text_colored(layout.name_color, &dialog.name);
                         }
                         let body_size = dialog.body_font_pixels(layout.body_size, scale);
                         ui.set_window_font_scale(body_size / base);
@@ -1247,7 +1247,7 @@ impl TimerLabel {
             ox + x * scale + (w * scale - tw) * self.align_x,
             oy + y * scale + (h * scale - th) * self.align_y,
         ]);
-        ui.text_raw_colored(self.color, text);
+        ui.text_colored(self.color, text);
     }
 }
 
@@ -1717,7 +1717,7 @@ mod dialog_tests {
                     ImmediateUi::with_raw_ui_for_test(ui, |imm| {
                         with_dialog_font(imm, |base| {
                             imm.set_window_font_scale(scale * 28.0 / base);
-                            imm.text_raw_colored([0.0, 1.0, 0.0, 1.0], "A");
+                            imm.text_colored([0.0, 1.0, 0.0, 1.0], "A");
                             imm.set_window_font_scale(dialog.body_font_pixels(25.0, scale) / base);
                             render_pal5_dialog_text(imm, &dialog.text, 100.0);
                         });
@@ -1788,6 +1788,82 @@ mod dialog_tests {
     }
 
     #[test]
+    fn pal5_dialog_paints_cached_cjk_outlines_and_wraps_without_baked_glyphs() {
+        use std::rc::Rc;
+
+        use crate::openpal5::test_support::{FIRST_GLYPH_TEXTURE, TestFactory};
+        use radiance::{radiance::UiManager, ui::ImmediateWindowOptions};
+
+        let _lock = crate::openpal5::IMGUI_TEST_LOCK.lock().unwrap();
+        let manager = UiManager::new_headless();
+        let context = manager.imgui_context();
+        let display = [320., 240.];
+        {
+            let mut imgui = context.context_mut();
+            imgui.io_mut().display_size = display;
+            imgui.fonts().clear();
+            imgui.fonts().build_alpha8_texture();
+        }
+        context.enable_cached_text(Rc::new(TestFactory::default()));
+
+        let _frame = manager.update(1. / 60., |_| {
+            assert!(unsafe {
+                imgui::sys::ImFont_FindGlyphNoFallback(imgui::sys::igGetFont(), '永' as u32)
+                    .is_null()
+            });
+            manager.with_immediate_window(
+                "pal5_dialog",
+                ImmediateWindowOptions::fullscreen_overlay(display),
+                |imm| {
+                    imm.set_cursor_pos([80., 30.]);
+                    let width = imm.calc_text_size("永")[0] * 2.;
+                    render_pal5_dialog_text(imm, "永\\1\\2c00ff00|永永\n永", width);
+                },
+            );
+        });
+
+        let mut imgui = context.context_mut();
+        let mut glyphs = Vec::new();
+        for list in imgui.render().draw_lists() {
+            for command in list.commands() {
+                if let imgui::DrawCmd::Elements { count, cmd_params } = command
+                    && cmd_params.texture_id.id() >= FIRST_GLYPH_TEXTURE
+                {
+                    let indices = &list.idx_buffer()[cmd_params.idx_offset..][..count];
+                    glyphs.extend(indices.chunks_exact(6).map(|quad| {
+                        list.vtx_buffer()[cmd_params.vtx_offset + usize::from(quad[0])]
+                    }));
+                }
+            }
+        }
+        assert_eq!(glyphs.len(), 20);
+        let faces: Vec<_> = glyphs.chunks_exact(5).map(|copies| copies[4]).collect();
+        assert_eq!(faces[0].col, [255; 4]);
+        assert!(faces[1..].iter().all(|face| face.col == [0, 255, 0, 255]));
+        for copies in glyphs.chunks_exact(5) {
+            let [x, y] = copies[4].pos;
+            assert_eq!(
+                copies[..4]
+                    .iter()
+                    .map(|outline| outline.pos)
+                    .collect::<Vec<_>>(),
+                [[x - 1., y], [x + 1., y], [x, y - 1.], [x, y + 1.]],
+            );
+            assert!(
+                copies[..4]
+                    .iter()
+                    .all(|outline| outline.col == [0, 0, 0, 255])
+            );
+        }
+        let [x, y] = faces[0].pos;
+        assert!(faces[1].pos[0] > x);
+        assert_eq!(faces[1].pos[1], y);
+        assert_eq!(faces[2].pos[0], x);
+        assert_eq!(faces[3].pos[0], x);
+        assert!(faces[2].pos[1] > y && faces[3].pos[1] > faces[2].pos[1]);
+    }
+
+    #[test]
     fn dialog_placement_keeps_the_authored_picture_and_selects_the_correct_control() {
         assert_eq!(dialog_portrait(4054, 0), Some((4054, 0)));
         assert_eq!(dialog_portrait(117, 1), Some((117, 0)));
@@ -1854,7 +1930,7 @@ fn render_pal5_dialog_text(ui: &ImmediateUi<'_>, text: &str, width: f32) {
                 for [dx, dy] in [[-1.0, 0.0], [1.0, 0.0], [0.0, -1.0], [0.0, 1.0]] {
                     ui.draw_text_at([gx + dx, gy + dy], [0.0, 0.0, 0.0, 1.0], glyph);
                 }
-                ui.text_raw_colored(color, glyph);
+                ui.text_colored(color, glyph);
                 x += glyph_width;
             }
             if has_newline {

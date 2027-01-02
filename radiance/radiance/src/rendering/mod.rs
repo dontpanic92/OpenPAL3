@@ -119,6 +119,9 @@ pub struct RenderingEngineOptions {
     /// (such as Vulkan's on-disk `vk::PipelineCache`). Defaults to
     /// `"radiance"` when `None`.
     pub pipeline_cache_namespace: Option<&'static str>,
+    /// Prefer the bounded UI glyph cache over eager CJK and icon baking.
+    /// `YAOBOW_MINIMAL_IMGUI_ATLAS=0` or `=1` overrides this preference.
+    pub minimal_ui_atlas: bool,
 }
 
 

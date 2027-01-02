@@ -45,7 +45,11 @@ impl CachedText {
     }
 
     pub(super) fn begin_frame(&mut self) {
-        self.service.begin_frame();
+        self.service.begin_deferred_frame();
+    }
+
+    pub(super) fn finish_frame(&mut self) {
+        self.service.finish_deferred_frame();
     }
 
     fn face_id(&self, font: FontId) -> Option<UiTextFaceId> {
@@ -272,38 +276,64 @@ mod tests {
         assert!(context.minimal_atlas());
         {
             let mut ctx = context.context_mut();
-            ctx.io_mut().display_size = [320., 240.];
+            ctx.io_mut().display_size = [320., 400.];
             let _ = ctx.fonts().build_rgba32_texture();
         }
         let factory = Rc::new(UnusedTestFactory::default());
         context.enable_cached_text(factory.clone());
 
         let text = "HP 100 永国\u{10FFFF}";
-        context.draw_ui(1. / 60., |ui| {
-            // Minimal ImGui atlas has basic Latin only — no eagerly baked CJK.
+        let paint = |ui: &Ui| {
             assert!(unsafe {
                 sys::ImFont_FindGlyphNoFallback(sys::igGetFont(), '永' as u32).is_null()
             });
-            let measured = context
-                .measure_cached_text(ui.current_font().id(), 18., 0., text)
-                .expect("cached text must measure mixed-language runs");
-            assert!(measured[0] > 0.);
-            assert_eq!(measured[1], 18.);
-
-            let drawn = context.draw_cached_text(
+            assert!(context.draw_cached_text(
                 ui,
                 PositionedDrawLayer::Foreground,
                 [8., 8.],
                 18.,
                 0.,
-                [1., 1., 1., 1.],
+                [1.; 4],
                 text,
-            );
-            assert!(drawn);
-        });
+            ));
+            ui.window("widgets")
+                .position([0., 40.], imgui::Condition::Always)
+                .size([200., 320.], imgui::Condition::Always)
+                .build(|| {
+                    let widgets = crate::imgui::CachedWidgets::new(&context, ui);
+                    let _wrap = ui.push_text_wrap_pos_with_pos(ui.cursor_pos()[0] + 34.);
+                    let start = ui.cursor_screen_pos();
+                    widgets.text_wrapped("天地玄黄");
+                    assert!(ui.item_rect_max()[1] - start[1] >= 2. * ui.current_font_size());
+                    widgets.selectable_with_size("選擇", false, [90., 20.]);
+                    widgets.progress_bar(0.5, [95., 25.], Some("進度"));
+                });
+        };
+        context.draw_ui(1. / 60., paint);
+        let count_cached_draws = || {
+            context
+                .context_mut()
+                .render()
+                .draw_lists()
+                .flat_map(|list| list.commands())
+                .filter(|command| {
+                    matches!(command, imgui::DrawCmd::Elements { cmd_params, .. }
+                        if cmd_params.texture_id.id() > 0)
+                })
+                .count()
+        };
+        let cold_draws = count_cached_draws();
+        assert!(cold_draws >= 4, "{cold_draws} cached draw commands");
 
         assert_eq!(factory.batch_begins.get(), 1);
         assert_eq!(factory.batch_ends.get(), 1);
-        assert!(factory.uploads.get() >= 6);
+        let uploads = factory.uploads.get();
+        assert!(uploads >= 14);
+
+        context.draw_ui(1. / 60., paint);
+        assert_eq!(count_cached_draws(), cold_draws);
+        assert_eq!(factory.uploads.get(), uploads);
+        assert_eq!(factory.batch_begins.get(), 1);
+        assert_eq!(factory.batch_ends.get(), 1);
     }
 }

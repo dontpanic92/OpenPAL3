@@ -111,11 +111,17 @@ pub struct ImguiContext {
     mouse_input: Rc<RefCell<SyntheticMouseInput>>,
 }
 
-/// Development toggle (`YAOBOW_MINIMAL_IMGUI_ATLAS=1`) that builds ImGui's
-/// font atlas with basic Latin ranges only — omitting all eager CJK glyphs —
-/// to expose any remaining hidden dependency on ImGui's baked CJK atlas.
+/// Whether the compact baked atlas is explicitly requested.
 pub fn minimal_imgui_atlas() -> bool {
-    std::env::var_os("YAOBOW_MINIMAL_IMGUI_ATLAS").is_some_and(|value| value == "1")
+    minimal_imgui_atlas_with_default(false)
+}
+
+fn minimal_imgui_atlas_with_default(default: bool) -> bool {
+    match std::env::var("YAOBOW_MINIMAL_IMGUI_ATLAS").as_deref() {
+        Ok("1") => true,
+        Ok("0") => false,
+        _ => default,
+    }
 }
 
 thread_local! {
@@ -152,11 +158,19 @@ pub fn native_game_font_at(slot: usize) -> Option<(imgui::FontId, f32, f32, f32)
 
 impl ImguiContext {
     pub fn new(platform: &mut Platform) -> Self {
+        Self::with_atlas_preference(platform, false)
+    }
+
+    pub(crate) fn with_atlas_preference(platform: &mut Platform, minimal_default: bool) -> Self {
         #[cfg(target_os = "ios")]
         let dpi_scale = 1.;
         #[cfg(not(target_os = "ios"))]
         let dpi_scale = platform.dpi_scale();
-        Self::with_platform(Some(platform), dpi_scale, minimal_imgui_atlas())
+        Self::with_platform(
+            Some(platform),
+            dpi_scale,
+            minimal_imgui_atlas_with_default(minimal_default),
+        )
     }
 
     pub(crate) fn new_headless() -> Self {
@@ -455,6 +469,15 @@ impl ImguiContext {
     }
 
     pub fn draw_ui<F: FnOnce(&Ui)>(&self, delta_sec: f32, draw: F) -> ImguiFrame {
+        struct FinishTextFrame<'a>(&'a RefCell<Option<cached_text::CachedText>>);
+        impl Drop for FinishTextFrame<'_> {
+            fn drop(&mut self) {
+                if let Some(cache) = self.0.borrow_mut().as_mut() {
+                    cache.finish_frame();
+                }
+            }
+        }
+
         additive::take_images();
         additive::take_inline_images();
         self.update_delta_time(delta_sec);
@@ -474,7 +497,10 @@ impl ImguiContext {
         #[cfg(windows)]
         native_cursor::begin_frame();
 
-        draw(&ui);
+        {
+            let _finish_text = FinishTextFrame(&self.cached_text);
+            draw(ui);
+        }
 
         if let Some(platform) = &self.platform {
             platform.borrow_mut().prepare_render(ui);
@@ -613,32 +639,32 @@ fn cjk_base_font_config() -> FontConfig {
 
 #[cfg(not(vita))]
 fn add_font_with_lucide(context: &mut Context, size_pixels: f32, minimal_atlas: bool) {
+    let text = FontSource::TtfData {
+        data: radiance_assets::FONT_SOURCE_HAN_SERIF,
+        size_pixels,
+        config: Some(FontConfig {
+            rasterizer_multiply: 1.75,
+            glyph_ranges: if minimal_atlas {
+                FontGlyphRanges::default()
+            } else {
+                cjk_glyph_ranges()
+            },
+            glyph_offset: [0.0, -size_pixels * 0.06],
+            ..cjk_base_font_config()
+        }),
+    };
+    if minimal_atlas {
+        context.fonts().add_font(&[text]);
+        return;
+    }
     // imgui-rs flips `MergeMode` for every FontSource after the first
     // in a single `add_font` call. Listing Source Han Serif first and
     // Lucide second merges Lucide PUA glyphs into the same font slot,
     // so editor scripts can interpolate icons directly into widget
     // labels. `glyph_min_advance_x` keeps each icon a fixed square
     // next to the surrounding CJK text.
-    let glyph_ranges = if minimal_atlas {
-        FontGlyphRanges::default()
-    } else {
-        cjk_glyph_ranges()
-    };
     context.fonts().add_font(&[
-        FontSource::TtfData {
-            data: radiance_assets::FONT_SOURCE_HAN_SERIF,
-            size_pixels,
-            config: Some(FontConfig {
-                rasterizer_multiply: 1.75,
-                glyph_ranges,
-                // Source Han Serif renders slightly low within the line box,
-                // so nudge it up a touch (negative y = up) for vertical
-                // centering. Scales with the font size, which the caller has
-                // already DPI-scaled.
-                glyph_offset: [0.0, -size_pixels * 0.06],
-                ..cjk_base_font_config()
-            }),
-        },
+        text,
         FontSource::TtfData {
             data: radiance_assets::FONT_LUCIDE,
             size_pixels,
@@ -829,10 +855,29 @@ fn add_native_game_font_face(
 mod native_font_tests {
     use super::*;
 
-    #[cfg(all(
-        not(any(target_os = "ios", wgpu_web)),
-        not(target_env = "ohos")
-    ))]
+    #[cfg(not(wgpu_web))]
+    #[test]
+    fn minimal_atlas_stays_small_with_game_fonts_at_retina_scale() {
+        let context = ImguiContext::with_platform(None, 2., true);
+        let mut imgui = context.context_mut();
+        for size in [84., 54.] {
+            add_game_font_face(
+                &mut imgui,
+                radiance_assets::FONT_SOURCE_HAN_SERIF,
+                size,
+                true,
+            );
+        }
+        let atlas = imgui.fonts().build_rgba32_texture();
+        assert!(
+            atlas.data.len() <= 8 * 1024 * 1024,
+            "minimal atlas: {}x{}",
+            atlas.width,
+            atlas.height
+        );
+    }
+
+    #[cfg(all(not(any(target_os = "ios", wgpu_web)), not(target_env = "ohos")))]
     #[test]
     fn bundled_ui_font_bakes_box_drawing_and_geometric_symbols() {
         let mut context = Context::create();

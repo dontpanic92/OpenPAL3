@@ -1657,6 +1657,7 @@ impl IUiLayerImpl for Pal5StartMenuDirector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::openpal5::test_support::TestFactory;
 
     struct TitleTestApplication;
     radiance::ComObject_Application!(super::TitleTestApplication);
@@ -1685,48 +1686,6 @@ mod tests {
         }
         fn dpi_scale(&self) -> f32 {
             1.
-        }
-    }
-
-    struct TitleTestFactory;
-
-    impl ComponentFactory for TitleTestFactory {
-        fn create_texture(
-            &self,
-            _: &radiance::rendering::TextureDef,
-        ) -> Box<dyn radiance::rendering::Texture> {
-            unreachable!()
-        }
-        fn create_imgui_texture(
-            &self,
-            _: &[u8],
-            _: u32,
-            _: u32,
-            _: u32,
-            _: Option<imgui::TextureId>,
-        ) -> (Box<dyn radiance::rendering::Texture>, imgui::TextureId) {
-            unreachable!()
-        }
-        fn remove_imgui_texture(&self, _: Option<imgui::TextureId>) {
-            unreachable!()
-        }
-        fn create_render_object(
-            &self,
-            _: radiance::rendering::VertexBuffer,
-            _: Vec<u32>,
-            _: &radiance::rendering::MaterialDef,
-            _: bool,
-        ) -> radiance::rendering::RenderObjectHandle {
-            unreachable!()
-        }
-        fn create_rendering_component(
-            &self,
-            _: Vec<radiance::rendering::RenderObjectHandle>,
-        ) -> radiance::rendering::RenderingComponent {
-            unreachable!()
-        }
-        fn create_video_player(&self) -> Box<VideoPlayer> {
-            unreachable!()
         }
     }
 
@@ -1794,7 +1753,7 @@ mod tests {
             ),
             ui: Rc::new(UiManager::new_headless()),
             vfs: vfs.clone(),
-            component_factory: Rc::new(TitleTestFactory),
+            component_factory: Rc::new(TestFactory::default()),
             video_player: RefCell::new(Box::new(VideoPlayer::new())),
             movie_texture: RefCell::default(),
             movie_bgm_paused: Cell::default(),

@@ -208,10 +208,11 @@ fn host_text_and_buttons_draw_cjk_without_baking_it() {
             _ => None,
         })
         .collect();
-    assert_eq!(positioned, [(100, 12), (1, 6)]);
+    assert_eq!(positioned, [(100, 18)]);
     let vertices = background.vtx_buffer();
     assert_eq!(vertices[0].col, [255, 0, 0, 255]);
     assert_eq!(vertices[4].col, [0, 255, 0, 255]);
+    assert_eq!(vertices[8].col, [0, 0, 255, 255]);
     assert_eq!(
         std::array::from_fn::<_, 2, _>(|axis| vertices[4].pos[axis] - vertices[0].pos[axis]),
         [50., 50.],
@@ -232,14 +233,15 @@ fn host_text_and_buttons_draw_cjk_without_baking_it() {
     }
     assert_eq!(
         alphas.len(),
-        5,
-        "only the five CJK glyphs should use the cache"
+        10,
+        "CJK and ASCII labels should use the same glyph cache"
     );
     assert_eq!(&alphas[..4], &[255; 4]);
     assert!(
         alphas[4] > 0 && alphas[4] < 255,
         "disabled label must be dimmed"
     );
+    assert_eq!(&alphas[5..], &[255; 5]);
 }
 
 #[test]

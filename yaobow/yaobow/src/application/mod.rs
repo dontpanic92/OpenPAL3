@@ -521,6 +521,7 @@ pub fn create_application(opts: BootOptions) -> ComRc<IApplication> {
         },
         logical_extent: None,
         pipeline_cache_namespace: Some(shared::PIPELINE_CACHE_NAMESPACE),
+        minimal_ui_atlas: true,
     };
     let app = ComRc::<IApplication>::from_object(Application::with_options(engine_options));
     let mut loader = match opts.initial_game {

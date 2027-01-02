@@ -31,36 +31,63 @@ quantify highlight cost reliably. PAL3 preparation had the widest batch range
 (3.82 to 6.00 microseconds). Compare like fixtures and measurement boundaries;
 the baseline is not a cross-game ranking or evidence of a speedup.
 
-## Experimental positioned text atlas
+## Minimal text atlas
 
-Set `YAOBOW_CACHED_UI_TEXT=1` before engine startup to exercise the bounded
-atlas for positioned `IUiHost` text. On hosts without a configurable
-process environment, a development harness can call
-`ImguiContext::enable_cached_text` before the first frame and before registering
-game fonts. The Vulkan and VitaGL paths allocate up to four 512×512 Alpha8
-pages (1 MiB of texel data, excluding driver overhead and staging).
+The game runtime defaults to the minimal atlas: no eager CJK or Lucide icon
+baking, with text served by the bounded glyph cache. Set
+`YAOBOW_MINIMAL_IMGUI_ATLAS=0` before launch to restore the full baked atlas.
+The editor still defaults to the full atlas; `YAOBOW_MINIMAL_IMGUI_ATLAS=1`
+opts it into the minimal path. `YAOBOW_CACHED_UI_TEXT=1` enables the cache
+even with the full atlas. The Vulkan and VitaGL paths allocate up to four
+512×512 Alpha8 pages (1 MiB of texel data, excluding driver overhead and staging).
 
-Positioned text uses font-outline metrics without baking glyphs for layout.
-`IUiHost::text`, `text_with_font`, `button`, and `button_enabled` also use
-the cache for non-ASCII text in the current ImGui window. ASCII text
-and button labels still take the native ImGui path.
-`IUiHost::text_at` and `text_at_small` likewise cache non-ASCII text using
-their existing large and small game font selections.
-This includes captions in PAL5/PAL5Q retained canvases, including the
-foreground PAL5Q gameplay difficulty picker, and text in PAL5/PAL5Q's
-system menu and choice prompts. Those menus still use native ImGui controls
-for layout and input; their cached labels paint on the owning window's draw list.
-PAL4 native dialog pages, choice labels, and hint notices also use the cache
-on their foreground layer, retaining the baked font's advances when available
-to preserve native pagination.
-Direct ImGui widgets still need the legacy atlas. The dynamic cache rejects
-clipped glyphs before admission and protects visible resident glyphs for the
+With caching enabled, retained surfaces and the immediate UI facade use
+font-outline metrics for text measurement and drawing. This includes wrapped
+text, positioned outlines, buttons, checkboxes, sized selectables, combo previews, and
+explicit progress labels. The controls still use native ImGui input and
+paint their labels in the owning window. PAL4 dialog pagination uses the same
+advances as its positioned text, regardless of what ImGui baked. Direct
+ImGui widgets outside these paths still draw from the baked atlas.
+
+The dynamic cache rejects clipped glyphs before admission and protects visible resident glyphs for the
 current run. When no page can be recycled, it draws a question mark in the
 affected ink bounds without changing the layout. This uses one lazily
 allocated 8×9 Alpha8 texture in addition to the page budget; the
 `ui.glyph_atlas_pressure_replacements` counter tracks drawn substitutions due
-to full pages. Cold glyph uploads are synchronous; measure first-use frame
-stalls separately from warm frames.
+to full pages. Vulkan lets ImGui choose a compact width for the minimal baked
+atlas. Cold runs across one ImGui frame share a lazy upload batch, separate
+from scene uploads. It submits before UI recording (with an
+early flush if the staging limit is reached). Warm frames do not open a
+glyph upload batch. Backends without upload batching still upload directly.
+
+For single-frame samples, launch with `RADIANCE_PERF=1 RADIANCE_PERF_INTERVAL=1`
+and inspect the `perf frame=…` log lines. `ui.glyph_upload_submissions` counts
+actual Vulkan glyph queue submissions, not glyphs or staging copies.
+`ui.glyph_atlas_evicted_glyphs` counts discarded entries, while
+`ui.glyph_unavailable_replacements` and `ui.glyph_atlas_pressure_replacements`
+count visible substitutes. `ui.baked_font_atlas_texel_bytes` and
+`ui.glyph_atlas_texel_bytes` report baked RGBA8 and dynamic Alpha8 texture bytes,
+respectively; neither includes staging or allocator overhead.
+
+In bounded macOS/MoltenVK retail probes, PAL3 and PAL4 each uploaded a
+32,768 × 8,192 full startup atlas (1 GiB) versus a 1,024 × 1,024
+minimal startup atlas (4 MiB). Separate minimal runs recorded a
+1,024 × 2,048 atlas (8 MiB) after registering game fonts in both titles.
+These are RGBA8 texel sizes, not resident VRAM or peak allocator usage.
+The full runs did not reach a second upload within the probe window, and
+the retail screenshot requests timed out. These probes do not establish
+comparable startup latency or visual parity.
+
+The headless Vulkan regression reads back visible pixels for wrapped CJK
+and a replacement glyph with eager CJK disabled. It also checks one cold
+glyph upload submission and no additional submission on warm replay.
+
+For follow-up retail measurements, compare full and minimal runs using the
+same display size, DPI and game font. Record startup and peak font
+texture bytes, startup time, cold first-dialog time, cold/warm inventory
+scrolling, and glyph upload submissions, evictions and pressure per frame.
+Check visible glyphs, wrapping and pagination on retail PAL3, PAL4, PAL5 and
+PAL5Q screens; headless draw-command checks do not replace retail captures.
 
 On Vulkan, retained additive, cutout, and dissolve sprites inherit the
 submitting surface's clip and draw in order with ordinary sprites and text
