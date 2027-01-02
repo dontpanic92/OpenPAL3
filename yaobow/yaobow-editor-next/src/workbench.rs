@@ -2,7 +2,7 @@ use std::{ops::Range, path::PathBuf};
 
 use anyhow::Context as _;
 use gpui::{
-    Context, Entity, ObjectFit, PathPromptOptions, ScrollStrategy, Stateful, Subscription,
+    Anchor, Context, Entity, ObjectFit, PathPromptOptions, ScrollStrategy, Stateful, Subscription,
     UniformListScrollHandle, Window, div, img, prelude::*, px, uniform_list,
 };
 use gpui_kit::component::{
@@ -12,8 +12,9 @@ use gpui_kit::component::{
     description_list::DescriptionList,
     dialog::{DialogEntrance, DialogId},
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
-    input::{Input, InputEvent, InputState},
+    input::{Editor, EditorState, Input, InputEvent, InputState},
     list::ListItem,
+    menu::{DropdownMenu as _, PopupMenuItem},
     progress::Progress,
     resizable::{h_resizable, resizable_panel},
     spinner::Spinner,
@@ -252,7 +253,14 @@ impl Workbench {
         .detach();
     }
 
-    fn open_document(&mut self, id: usize, pinned: bool, reveal: bool, cx: &mut Context<Self>) {
+    fn open_document(
+        &mut self,
+        id: usize,
+        pinned: bool,
+        reveal: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(work) = &mut self.workspace else {
             return;
         };
@@ -263,18 +271,32 @@ impl Workbench {
             let mut document = Document::new(id, pinned);
             let path = work.game.assets[id].path.clone();
             let texture = asset_documents::texture_format(&path);
+            let text = asset_documents::is_text(&path);
             let dff = std::path::Path::new(&path)
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("dff"));
-            if texture.is_some() || dff {
+            if texture.is_some() || text || dff {
                 document.preview = Preview::Loading;
                 let reader = work.reader.clone();
-                document.task = Some(cx.spawn(async move |this, cx| {
+                document.task = Some(cx.spawn_in(window, async move |this, cx| {
                     let result = if let Some(format) = texture {
                         reader
                             .run(move |vfs| asset_documents::preview_texture(vfs, &path, format))
                             .await
                             .map(Preview::Texture)
+                    } else if text {
+                        reader
+                            .run(move |vfs| asset_documents::read_text(vfs, &path))
+                            .await
+                            .and_then(|text| {
+                                cx.update(|window, cx| {
+                                    Preview::Text(cx.new(|cx| {
+                                        EditorState::new(window, cx)
+                                            .line_number(true)
+                                            .default_value(text)
+                                    }))
+                                })
+                            })
                     } else {
                         reader
                             .run(move |vfs| ModelData::load(vfs, &path))
@@ -333,12 +355,23 @@ impl Workbench {
         }
     }
 
-    fn export_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn export_selected(
+        &mut self,
+        id: usize,
+        format: asset_documents::ExportFormat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy {
             return;
         }
         let Some(work) = &self.workspace else { return };
-        let Some(asset) = work.selected.and_then(|id| work.game.assets.get(id)) else {
+        let Some(asset) = work
+            .game
+            .assets
+            .get(id)
+            .filter(|_| work.selected == Some(id))
+        else {
             return;
         };
         let Some(directory) = dirs::download_dir()
@@ -349,7 +382,8 @@ impl Workbench {
             cx.notify();
             return;
         };
-        let prompt = cx.prompt_for_new_path(&directory, Some(&asset.name));
+        let suggested_name = format.suggested_name(&asset.name);
+        let prompt = cx.prompt_for_new_path(&directory, Some(&suggested_name));
         let path = asset.path.clone();
         let reader = work.reader.clone();
         let mut roots = self.games.clone();
@@ -368,13 +402,20 @@ impl Workbench {
                     progress_dialog(
                         window,
                         cx,
-                        "Exporting original",
-                        "Copying the asset to the selected location…",
+                        "Exporting asset",
+                        match format {
+                            asset_documents::ExportFormat::Original => {
+                                "Copying the original asset…"
+                            }
+                            _ => "Converting the asset to the selected format…",
+                        },
                     )
                 })?);
                 let label = output.display().to_string();
                 reader
-                    .run(move |vfs| asset_documents::export_original(vfs, &path, &output, &roots))
+                    .run(move |vfs| {
+                        asset_documents::export_asset(vfs, &path, &output, &roots, format)
+                    })
                     .await?;
                 Ok::<_, anyhow::Error>(Some(label))
             }
@@ -387,7 +428,7 @@ impl Workbench {
                 match result {
                     Ok(Some(path)) => {
                         this.error = None;
-                        this.notice = Some(format!("Exported original to {path}"));
+                        this.notice = Some(format!("Exported to {path}"));
                     }
                     Ok(None) => {}
                     Err(error) => this.error = Some(format!("{error:#}")),
@@ -426,8 +467,14 @@ impl Workbench {
                                 .when(!doc.pinned, |tab| tab.italic())
                                 .label(name.clone())
                                 .on_click(cx.listener(
-                                    move |this, event: &gpui::ClickEvent, _, cx| {
-                                        this.open_document(id, event.click_count() >= 2, true, cx);
+                                    move |this, event: &gpui::ClickEvent, window, cx| {
+                                        this.open_document(
+                                            id,
+                                            event.click_count() >= 2,
+                                            true,
+                                            window,
+                                            cx,
+                                        );
                                     },
                                 ))
                                 .suffix(
@@ -502,13 +549,23 @@ impl Workbench {
                                     ),
                             )
                     }
+                    Preview::Text(editor) => panel.child(
+                        Editor::new(editor)
+                            .readonly(true)
+                            .bordered(false)
+                            .aria_label("Text preview")
+                            .size_full(),
+                    ),
                     Preview::Metadata => panel.child(empty_state(
                         "No preview available",
                         "Use the inspector to export the original file.",
                     )),
                     Preview::Model { surface, view } => {
                         if let Some(error) = &view.borrow().error {
-                            panel.child(Alert::error("model-error", error.clone()))
+                            panel.child(
+                                Alert::error("model-error", error.clone())
+                                    .title("Could not display model preview"),
+                            )
                         } else {
                             let surface = surface.clone();
                             let controls: [(&str, &str, fn(&mut Orbit)); 7] = [
@@ -689,9 +746,9 @@ impl Workbench {
                         .parse()
                         .expect("file tree leaves have asset indices");
                     let view = view.clone();
-                    row.on_click(move |event, _, cx| {
+                    row.on_click(move |event, window, cx| {
                         let _ = view.update(cx, |this, cx| {
-                            this.open_document(id, event.click_count() >= 2, false, cx);
+                            this.open_document(id, event.click_count() >= 2, false, window, cx);
                         });
                     })
                 }
@@ -922,18 +979,32 @@ impl Workbench {
                                                                 ),
                                                         )
                                                         .child(
-                                                            Button::new("export-original")
+                                                            Button::new("export-asset")
                                                                 .small()
                                                                 .outline()
-                                                                .label("Export Original…")
+                                                                .label("Export")
+                                                                .dropdown_caret(true)
                                                                 .disabled(self.busy)
-                                                                .on_click(cx.listener(
-                                                                    |this, _, window, cx| {
-                                                                        this.export_selected(
-                                                                            window, cx,
-                                                                        )
+                                                                .dropdown_menu_with_anchor(
+                                                                    Anchor::TopRight,
+                                                                    {
+                                                                        let this = cx.weak_entity();
+                                                                        let id = work.selected;
+                                                                        let converted = asset_documents::ExportFormat::converted(&asset.path);
+                                                                        move |menu, _, _| std::iter::once(asset_documents::ExportFormat::Original)
+                                                                            .chain(converted)
+                                                                            .fold(menu, |menu, format| {
+                                                                                let this = this.clone();
+                                                                                menu.item(PopupMenuItem::new(format.label()).on_click(
+                                                                                    move |_, window, cx| {
+                                                                                        if let Some(id) = id {
+                                                                                            let _ = this.update(cx, |this, cx| this.export_selected(id, format, window, cx));
+                                                                                        }
+                                                                                    },
+                                                                                ))
+                                                                            })
                                                                     },
-                                                                )),
+                                                                ),
                                                         ),
                                                     None => panel.child(empty_state(
                                                         "No selection",
@@ -1094,8 +1165,8 @@ fn search_result_row(
     cx: &mut Context<Workbench>,
 ) -> Stateful<gpui::Div> {
     row_button(row, label, selected == Some(id), cx).on_click(cx.listener(
-        move |this, event: &gpui::ClickEvent, _, cx| {
-            this.open_document(id, event.click_count() >= 2, true, cx);
+        move |this, event: &gpui::ClickEvent, window, cx| {
+            this.open_document(id, event.click_count() >= 2, true, window, cx);
         },
     ))
 }

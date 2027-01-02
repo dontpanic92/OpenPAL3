@@ -86,6 +86,7 @@ pub struct AdhocCommandRunner {
 struct HostUploads {
     command_buffer: Option<vk::CommandBuffer>,
     staging: Vec<(Buffer, UploadDestination)>,
+    batch_depth: usize,
 }
 
 impl AdhocCommandRunner {
@@ -133,6 +134,7 @@ impl AdhocCommandRunner {
         runner.host_uploads = Some(RefCell::new(HostUploads {
             command_buffer: Some(initialization),
             staging: Vec::new(),
+            batch_depth: 0,
         }));
         runner
     }
@@ -219,8 +221,17 @@ impl AdhocCommandRunner {
 
     /// Begin a batched upload scope. Calls may nest; the command buffer is
     /// submitted and upload resources released when the matching outermost
-    /// [`end_batch`](Self::end_batch) runs.
+    /// [`end_batch`](Self::end_batch) runs. Hosted uploads stay in the host's
+    /// initialization recording until the host submits it.
     pub fn begin_batch(&self) -> VkResult<()> {
+        if let Some(uploads) = &self.host_uploads {
+            let mut uploads = uploads.borrow_mut();
+            if uploads.command_buffer.is_none() {
+                return Err(vk::Result::ERROR_FEATURE_NOT_PRESENT);
+            }
+            uploads.batch_depth += 1;
+            return Ok(());
+        }
         self.recover_upload_batches()?;
         let mut slot = self.batch.borrow_mut();
         if let Some(batch) = slot.as_mut() {
@@ -239,6 +250,11 @@ impl AdhocCommandRunner {
 
     /// End a batched upload scope, submitting and waiting when depth reaches 0.
     pub fn end_batch(&self) -> VkResult<()> {
+        if let Some(uploads) = &self.host_uploads {
+            let mut uploads = uploads.borrow_mut();
+            uploads.batch_depth = uploads.batch_depth.saturating_sub(1);
+            return Ok(());
+        }
         let finished = {
             let mut slot = self.batch.borrow_mut();
             let Some(batch) = slot.as_mut() else {
@@ -266,7 +282,12 @@ impl AdhocCommandRunner {
     }
 
     pub(super) fn prepare_uploads_for_render(&self) -> Result<(), UploadBatchError> {
-        if self.batch.borrow().is_some() {
+        if self.batch.borrow().is_some()
+            || self
+                .host_uploads
+                .as_ref()
+                .is_some_and(|uploads| uploads.borrow().batch_depth != 0)
+        {
             return Err(UploadBatchError::StillOpen);
         }
         self.recover_upload_batches()

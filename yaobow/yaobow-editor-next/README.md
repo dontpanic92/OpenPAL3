@@ -35,7 +35,13 @@ reusable preview tab, or double-click to pin it. Texture previews support PNG, T
 and supported DDS encodings, with independent zoom per tab. Open a PAL4 DFF to
 see its model and textures in the Radiance viewport. Use the orbit and zoom
 buttons to inspect the bind pose; pinned tabs remember their camera. Animation
-playback is not yet supported. Other assets show metadata.
+playback is not yet supported. Common text files such as INI, TXT, Lua, and
+XML open in a read-only editor with line numbers, search, and copy. The
+preview supports UTF-8, BOM-marked Unicode, and GBK files up to 512 KiB.
+Other assets show metadata.
+
+If a model cannot be displayed, the preview distinguishes a GPU upload
+failure from a mesh with no drawable geometry or valid bounds.
 
 Use the theme menu at the top right of the library or workbench to switch
 between GPUI Kit's Default Light, Default Dark, and its additional palettes,
@@ -49,8 +55,10 @@ expandable folders, and a visible scrollbar when the tree overflows.
 **Search** remains a flat virtualized list. Model
 previews render through Radiance's shared Vulkan viewport.
 
-Use **Export Original…** in the inspector to copy the selected asset as-is,
-including files inside CPK archives. Export does not overwrite existing files
+Use the inspector's **Export** menu to copy the selected asset as-is with
+**Export Original…**, including files inside CPK archives. Supported non-PNG
+textures can be converted to PNG, and previewable text can be exported as a
+UTF-8 `.txt` file. Export does not overwrite existing files
 or write into registered game installations. Browsing, previewing, and
 exporting do not require a project.
 Opening an installation and exporting a file show a modal progress dialog

@@ -456,10 +456,9 @@ mod tests {
 
     #[test]
     #[ignore = "requires a local PAL4 installation and Vulkan"]
-    fn actor_textures_survive_viewport_resize() -> Result<()> {
+    fn static_and_skinned_models_render_before_and_after_resize() -> Result<()> {
         let root = std::env::var_os("YAOBOW_TEST_PAL4").context("set YAOBOW_TEST_PAL4")?;
         let (_, vfs) = crate::game_library::GameSession::open(Path::new(&root))?;
-        let model = ModelData::load(&vfs, "/gamedata/PALActor/101/101.dff")?;
         let (device, queue) = gpui::block_on(async {
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends: wgpu::Backends::VULKAN,
@@ -474,14 +473,17 @@ mod tests {
                 .context("create Vulkan test device")
         })?;
 
-        let mut slot = None;
-        let mut draw = |width: i32, height: i32| -> Result<Vec<u8>> {
+        let draw = |model: &ModelData,
+                    slot: &mut Option<Frame>,
+                    width: i32,
+                    height: i32|
+         -> Result<Vec<u8>> {
             let prepared = prepare(
                 &device,
                 gpui::size(DevicePixels(width), DevicePixels(height)),
-                &mut slot,
+                slot,
                 0.,
-                Some(&model),
+                Some(model),
                 Orbit::default(),
             )?;
             let frame = slot.as_ref().context("missing test frame")?;
@@ -489,12 +491,12 @@ mod tests {
             assert_eq!(frame.texture.size().height, height as u32);
             let bytes_per_row = width as u32 * 4;
             let readback = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("actor viewport regression readback"),
+                label: Some("model viewport regression readback"),
                 size: u64::from(bytes_per_row) * height as u64,
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
-            let mut copy = encoder(&device, "read actor viewport");
+            let mut copy = encoder(&device, "read model viewport");
             copy.copy_texture_to_buffer(
                 frame.texture.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
@@ -509,7 +511,7 @@ mod tests {
             );
             let submission = queue
                 .submit(prepared.commands.into_iter().chain([copy.finish()]))
-                .context("submit actor viewport readback")?;
+                .context("submit model viewport readback")?;
             if let Some(complete) = prepared.on_complete {
                 queue.on_submitted_work_done(complete);
             }
@@ -527,24 +529,29 @@ mod tests {
             Ok(readback.slice(..).get_mapped_range()?.to_vec())
         };
 
-        let before = draw(320, 320)?;
-        let background = &before[..4];
-        let colors: std::collections::HashSet<_> = before
-            .chunks_exact(4)
-            .filter(|pixel| *pixel != background)
-            .collect();
-        assert!(
-            colors.len() > 100,
-            "expected a textured actor, not a blank viewport"
-        );
-        draw(384, 256)?;
-        let after = draw(320, 320)?;
-        let changed = before
-            .chunks_exact(4)
-            .zip(after.chunks_exact(4))
-            .filter(|(a, b)| a != b)
-            .count();
-        assert_eq!(changed, 0, "actor pixels changed after resizing back");
+        for path in [
+            "/gamedata/PALActor/101/101.dff",
+            "/gamedata/palweapon/WTC/WTC.dff",
+        ] {
+            let model = ModelData::load(&vfs, path)?;
+            let mut slot = None;
+            let before =
+                draw(&model, &mut slot, 320, 320).with_context(|| format!("render {path}"))?;
+            let background = &before[..4];
+            let colors: std::collections::HashSet<_> = before
+                .chunks_exact(4)
+                .filter(|pixel| *pixel != background)
+                .collect();
+            assert!(colors.len() > 100, "expected a textured model for {path}");
+            draw(&model, &mut slot, 384, 256)?;
+            let after = draw(&model, &mut slot, 320, 320)?;
+            let changed = before
+                .chunks_exact(4)
+                .zip(after.chunks_exact(4))
+                .filter(|(a, b)| a != b)
+                .count();
+            assert_eq!(changed, 0, "{path} pixels changed after resizing back");
+        }
         Ok(())
     }
 }

@@ -10295,6 +10295,7 @@ dependencies = [
  "ash",
  "crosscom",
  "dirs 6.0.0",
+ "encoding_rs",
  "env_logger",
  "fileformats",
  "futures-channel",

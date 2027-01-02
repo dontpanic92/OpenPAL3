@@ -10,7 +10,8 @@ use crosscom::ComRc;
 use fileformats::rwbs::{clump::Clump, read_dff};
 use mini_fs::{MiniFs, StoreExt};
 use radiance::{
-    comdef::{IEntity, IScene, ISkinnedMeshComponent},
+    comdef::{IEntity, IScene, ISkinnedMeshComponent, IStaticMeshComponent},
+    components::mesh::StaticMeshComponent,
     math::{Vec3, transform_aabb},
     rendering::{HostSceneRenderer, MipmapMode, SamplerDef, TextureStore},
     scene::{CoreScene, IEntityExt},
@@ -54,7 +55,7 @@ impl ModelData {
         let mut chunks = read_dff(&bytes).with_context(|| format!("parse {path}"))?;
         ensure!(
             chunks.iter().any(|chunk| !chunk.atomics.is_empty()),
-            "{path} has no meshes"
+            "This DFF does not contain any meshes."
         );
         for chunk in &chunks {
             ensure!(
@@ -131,20 +132,29 @@ impl ModelData {
         scene.load();
         let mut pending = vec![model.clone()];
         while let Some(entity) = pending.pop() {
-            if entity
+            let has_drawable_mesh = entity
                 .get_component(ISkinnedMeshComponent::uuid())
                 .is_some()
-                && entity.get_rendering_component().is_none()
-            {
+                || entity
+                    .get_component(IStaticMeshComponent::uuid())
+                    .is_some_and(|mesh| {
+                        mesh.inner::<StaticMeshComponent>()
+                            .get_geometries()
+                            .iter()
+                            .any(|geometry| !geometry.indices.is_empty())
+                    });
+            if has_drawable_mesh && entity.get_rendering_component().is_none() {
                 scene.unload();
-                anyhow::bail!("could not upload skinned mesh {}", entity.name());
+                anyhow::bail!(
+                    "The model contains mesh data, but the preview could not upload it to the GPU."
+                );
             }
             pending.extend(entity.children());
         }
         scene.update(0.);
         let Some(framing) = Framing::of(&model) else {
             scene.unload();
-            anyhow::bail!("model has no renderable geometry");
+            anyhow::bail!("The preview could not find a drawable mesh with valid bounds.");
         };
         Ok((scene, framing))
     }

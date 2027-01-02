@@ -1,5 +1,5 @@
 use std::{
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
     thread,
@@ -8,6 +8,7 @@ use std::{
 use anyhow::{Context as _, Result, ensure};
 use futures_channel::oneshot;
 use gpui::RenderImage;
+use gpui_kit::component::input::EditorState;
 use mini_fs::{MiniFs, StoreExt};
 use texture_image as image;
 
@@ -66,6 +67,7 @@ impl AssetReader {
 pub enum Preview {
     Metadata,
     Loading,
+    Text(gpui::Entity<EditorState>),
     Texture(TexturePreview),
     Model {
         surface: Arc<gpui_renderer_wgpu::WgpuGpuSurface>,
@@ -97,26 +99,7 @@ pub fn preview_texture(
     path: &str,
     format: image::ImageFormat,
 ) -> Result<TexturePreview> {
-    const MAX_TEXTURE_BYTES: u64 = 128 * 1024 * 1024;
-    let mut bytes = Vec::new();
-    vfs.open(path)
-        .with_context(|| format!("open {path}"))?
-        .take(MAX_TEXTURE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .with_context(|| format!("read {path}"))?;
-    ensure!(
-        bytes.len() as u64 <= MAX_TEXTURE_BYTES,
-        "{path} is too large to preview"
-    );
-    let mut reader = image::ImageReader::with_format(io::Cursor::new(bytes), format);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    reader.limits(limits);
-    let rgba = reader
-        .decode()
-        .with_context(|| format!("decode {path}"))?
-        .into_rgba8();
+    let rgba = decode_texture(vfs, path, format)?;
     let (width, height) = rgba.dimensions();
     Ok(TexturePreview {
         image: Arc::new(RenderImage::from_rgba(rgba)?),
@@ -125,7 +108,108 @@ pub fn preview_texture(
     })
 }
 
-pub fn export_original(vfs: &MiniFs, asset: &str, output: &Path, roots: &[PathBuf]) -> Result<()> {
+fn read_bounded(vfs: &MiniFs, path: &str, limit: u64) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    vfs.open(path)
+        .with_context(|| format!("open {path}"))?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("read {path}"))?;
+    ensure!(
+        bytes.len() as u64 <= limit,
+        "{path} exceeds the {limit}-byte limit"
+    );
+    Ok(bytes)
+}
+
+fn decode_texture(
+    vfs: &MiniFs,
+    path: &str,
+    format: image::ImageFormat,
+) -> Result<image::RgbaImage> {
+    let bytes = read_bounded(vfs, path, 128 * 1024 * 1024)?;
+    let mut reader = image::ImageReader::with_format(io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    reader.limits(limits);
+    Ok(reader
+        .decode()
+        .with_context(|| format!("decode {path}"))?
+        .into_rgba8())
+}
+
+pub fn is_text(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "asm" | "csv" | "h" | "ini" | "json" | "log" | "lua" | "txt" | "xml"
+        )
+    })
+}
+
+pub fn read_text(vfs: &MiniFs, path: &str) -> Result<String> {
+    let bytes = read_bounded(vfs, path, 512 * 1024)?;
+    let text = if let Some((encoding, bom_len)) = encoding_rs::Encoding::for_bom(&bytes) {
+        encoding.decode_without_bom_handling_and_without_replacement(&bytes[bom_len..])
+    } else if let Ok(text) = std::str::from_utf8(&bytes) {
+        Some(text.into())
+    } else {
+        encoding_rs::GBK.decode_without_bom_handling_and_without_replacement(&bytes)
+    }
+    .with_context(|| format!("{path} is not valid UTF-8, BOM-marked Unicode, or GBK text"))?;
+    ensure!(!text.contains('\0'), "{path} contains binary data");
+    Ok(text.into_owned())
+}
+
+#[derive(Clone, Copy)]
+pub enum ExportFormat {
+    Original,
+    Png,
+    Utf8,
+}
+
+impl ExportFormat {
+    pub fn converted(path: &str) -> Option<Self> {
+        if texture_format(path).is_some_and(|format| format != image::ImageFormat::Png) {
+            Some(Self::Png)
+        } else if is_text(path) {
+            Some(Self::Utf8)
+        } else {
+            None
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Original => "Export Original…",
+            Self::Png => "Export as PNG…",
+            Self::Utf8 => "Export as UTF-8 Text…",
+        }
+    }
+
+    pub fn suggested_name(self, name: &str) -> String {
+        match self {
+            Self::Original => name.to_owned(),
+            Self::Png => Path::new(name)
+                .with_extension("png")
+                .to_string_lossy()
+                .into_owned(),
+            Self::Utf8 => Path::new(name)
+                .with_extension("utf8.txt")
+                .to_string_lossy()
+                .into_owned(),
+        }
+    }
+}
+
+pub fn export_asset(
+    vfs: &MiniFs,
+    asset: &str,
+    output: &Path,
+    roots: &[PathBuf],
+    format: ExportFormat,
+) -> Result<()> {
     let parent = output
         .parent()
         .context("export path has no parent")?
@@ -138,9 +222,24 @@ pub fn export_original(vfs: &MiniFs, asset: &str, output: &Path, roots: &[PathBu
         "Choose an export folder outside the game installation."
     );
     let name = output.file_name().context("export path has no filename")?;
-    let mut original = vfs.open(asset).with_context(|| format!("open {asset}"))?;
     let mut temp = tempfile::NamedTempFile::new_in(&parent)?;
-    io::copy(&mut original, &mut temp).with_context(|| format!("export {asset}"))?;
+    match format {
+        ExportFormat::Original => {
+            let mut original = vfs.open(asset).with_context(|| format!("open {asset}"))?;
+            io::copy(&mut original, &mut temp).with_context(|| format!("export {asset}"))?;
+        }
+        ExportFormat::Png => {
+            let source = texture_format(asset).context("unsupported source texture format")?;
+            decode_texture(vfs, asset, source)?
+                .write_to(temp.as_file_mut(), image::ImageFormat::Png)
+                .with_context(|| format!("encode {asset} as PNG"))?;
+        }
+        ExportFormat::Utf8 => {
+            ensure!(is_text(asset), "unsupported source text format");
+            temp.write_all(read_text(vfs, asset)?.as_bytes())
+                .with_context(|| format!("encode {asset} as UTF-8"))?;
+        }
+    }
     temp.persist_noclobber(parent.join(name)).with_context(|| {
         format!(
             "save {} (existing files are not overwritten)",
@@ -184,6 +283,10 @@ mod tests {
     use mini_fs::LocalFs;
     use std::fs;
 
+    fn export_original(vfs: &MiniFs, asset: &str, output: &Path, roots: &[PathBuf]) -> Result<()> {
+        export_asset(vfs, asset, output, roots, ExportFormat::Original)
+    }
+
     #[test]
     fn export_preserves_bytes_and_never_overwrites() -> Result<()> {
         let game = tempfile::tempdir()?;
@@ -212,6 +315,39 @@ mod tests {
         let preview = preview_texture(&vfs, "/source.TGA", texture_format("source.TGA").unwrap())?;
         assert_eq!((preview.width, preview.height), (2, 1));
         assert_eq!(&preview.image.as_bytes(0).unwrap()[..4], &[2, 1, 255, 255]);
+        Ok(())
+    }
+
+    #[test]
+    fn png_conversion_preserves_rgba_and_does_not_replace_a_file() -> Result<()> {
+        let files = tempfile::tempdir()?;
+        let source = image::RgbaImage::from_pixel(2, 1, image::Rgba([255, 1, 2, 117]));
+        source.save(files.path().join("source.tga"))?;
+        let vfs = MiniFs::new(false).mount("/", LocalFs::new(files.path()));
+        let output = files.path().join("copy.png");
+        export_asset(&vfs, "/source.tga", &output, &[], ExportFormat::Png)?;
+        assert_eq!(image::open(&output)?.into_rgba8(), source);
+        assert!(export_asset(&vfs, "/source.tga", &output, &[], ExportFormat::Png).is_err());
+        assert_eq!(image::open(&output)?.into_rgba8(), source);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_text_is_previewed_and_exported_without_losing_characters() -> Result<()> {
+        let files = tempfile::tempdir()?;
+        let text = "\u{4ed9}\u{5251}\r\n";
+        let (gbk, _, errors) = encoding_rs::GBK.encode(text);
+        assert!(!errors);
+        fs::write(files.path().join("source.ini"), &gbk)?;
+        fs::write(files.path().join("broken.ini"), [0xff, 0x00])?;
+        let vfs = MiniFs::new(false).mount("/", LocalFs::new(files.path()));
+        assert_eq!(read_text(&vfs, "/source.ini")?, text);
+        let output = files.path().join("source.utf8.txt");
+        export_asset(&vfs, "/source.ini", &output, &[], ExportFormat::Utf8)?;
+        assert_eq!(fs::read(&output)?, text.as_bytes());
+        let broken = files.path().join("broken.utf8.txt");
+        assert!(export_asset(&vfs, "/broken.ini", &broken, &[], ExportFormat::Utf8).is_err());
+        assert!(!broken.exists());
         Ok(())
     }
 
