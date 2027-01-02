@@ -1,5 +1,6 @@
 use std::{cell::RefCell, ffi::CString, os::raw::c_char};
 
+use fileformats::swd5::mapsdat::MapMusic;
 use radiance::{audio::Codec, math::Vec3};
 
 use super::super::prompt_text::{StoryPosition, plain_text};
@@ -77,6 +78,7 @@ impl SWD5Context {
 
                 self.scene = Some(scene);
                 self.current_map_id = map_id;
+                self.enter_map_music(map_id);
             }
             Err(e) => log::error!("chang_map {}: {:?}", map_id, e),
         }
@@ -92,34 +94,47 @@ impl SWD5Context {
         self.camera_mode = mode as i32;
     }
 
-    pub(super) fn story_music_off(&mut self, _f1: f64, _f2: f64) {
-        self.bgm_source.stop();
-        self.current_music_id = None;
+    pub(super) fn stop_bgm(&mut self) {
+        self.music.reset();
+    }
+
+    pub(super) fn story_music_off(&mut self, story_only: f64, fade: f64) {
+        self.music.story_off(story_only != 0., fade != 0.);
     }
 
     pub(super) fn scene_music_off(&mut self, fade: f64) {
-        self.story_music_off(fade, 0.);
+        self.music.scene_off(fade != 0.);
     }
 
     pub(super) fn story_music(
         &mut self,
         music_id: f64,
-        _f2: f64,
+        plays: f64,
         _f3: f64,
         _f4: f64,
         _f5: f64,
-        _f6: f64,
+        fade_on_map_change: f64,
     ) {
         let id = music_id as i32;
-        let data = self.asset_loader.load_music(id);
-        match data {
-            Ok(data) => {
-                self.bgm_source.set_data(data, Codec::Mp3);
-                self.bgm_source.play(true);
-                self.current_music_id = Some(id);
-            }
-            Err(_) => return,
+        if id > 0 {
+            self.music.play_story(
+                &self.asset_loader,
+                id,
+                plays as u32,
+                fade_on_map_change != 0.,
+                self.system_ui.music_volume(),
+            );
         }
+    }
+
+    pub(super) fn play_bgm(&mut self, id: i32, plays: u32) {
+        self.music.play_story(
+            &self.asset_loader,
+            id,
+            plays,
+            false,
+            self.system_ui.music_volume(),
+        );
     }
 
     pub(super) fn chang_role_map(&mut self, role_id: f64, map_id: f64, x: f64, y: f64, z: f64) {
@@ -358,8 +373,28 @@ impl SWD5Context {
         CString::new(name).unwrap_or_default()
     }
 
-    pub(super) fn scene_music(&mut self, music_id: f64, f2: f64, f3: f64, f4: f64) {
-        self.story_music(music_id, f2, f3, f4, 0., 0.);
+    pub(super) fn scene_music(&mut self, map_id: f64, first: f64, second: f64, mode: f64) {
+        let map_id = map_id as u16;
+        if self.asset_loader.map_name(i32::from(map_id)).is_some() {
+            self.map_music_overrides.insert(
+                map_id,
+                MapMusic {
+                    first: first as u16,
+                    second: second as u16,
+                    mode: mode as u16,
+                },
+            );
+        }
+    }
+
+    pub(super) fn enter_map_music(&mut self, map_id: i32) {
+        let music = u16::try_from(map_id).ok().and_then(|map_id| {
+            self.map_music_overrides
+                .get(&map_id)
+                .copied()
+                .or_else(|| self.asset_loader.map_music(map_id))
+        });
+        self.music.enter_map(music);
     }
 
     pub(super) fn story_fadetime(&mut self, time: f64) {

@@ -288,7 +288,7 @@ impl SWD5Context {
         }
     }
 
-    pub(super) fn update_audio(&mut self) {
+    pub(super) fn update_audio(&mut self, delta_sec: f32) {
         let sfx_vol = self.system_ui.sound_volume();
         for sound in self.sound_sources.values() {
             let mut sound = sound.borrow_mut();
@@ -301,8 +301,11 @@ impl SWD5Context {
             sound.state() != AudioSourceState::Stopped
         });
 
-        self.bgm_source.set_gain(self.system_ui.music_volume());
-        self.bgm_source.update();
+        self.music.update(
+            |id| self.asset_loader.load_music(id),
+            delta_sec,
+            self.system_ui.music_volume(),
+        );
     }
 
     pub(super) fn update_bigmap(&mut self) {

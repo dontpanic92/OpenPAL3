@@ -1,4 +1,4 @@
-use std::io::SeekFrom;
+use std::{collections::HashMap, io::SeekFrom};
 
 use byteorder::{LittleEndian, ReadBytesExt};
 use common::read_ext::ReadExt;
@@ -8,31 +8,52 @@ use crate::utils::{SeekRead, to_big5_string};
 #[derive(Debug)]
 pub struct MapsData {
     pub maps: Vec<MapData>,
+    pub music: HashMap<u16, MapMusic>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MapMusic {
+    pub first: u16,
+    pub second: u16,
+    pub mode: u16,
 }
 
 impl MapsData {
     pub fn read(reader: &mut dyn SeekRead) -> anyhow::Result<Self> {
-        let mut maps = Vec::new();
-
-        reader.seek(SeekFrom::Start(8)).unwrap();
+        reader.seek(SeekFrom::Start(8))?;
         let start = reader.read_u16_le()?;
         let start = start as u64 * 16;
 
         reader.seek(SeekFrom::Start(start))?;
         let _length = reader.read_u32_le()?;
         let map_start = reader.read_u32_le()?;
-        let _movie_start = reader.read_u32_le()?;
+        reader.seek(SeekFrom::Start(start + 0x18))?;
+        let music_start = reader.read_u32_le()?;
 
         reader.seek(SeekFrom::Start(start + map_start as u64))?;
-        loop {
-            if let Some(map) = MapData::read(reader)? {
-                maps.push(map);
-            } else {
-                break;
+        let mut maps = Vec::new();
+        while let Some(map) = MapData::read(reader)? {
+            maps.push(map);
+        }
+
+        let mut music = HashMap::new();
+        if music_start != 0 {
+            reader.seek(SeekFrom::Start(start + u64::from(music_start)))?;
+            loop {
+                let id = reader.read_u16_le()?;
+                if id == u16::MAX {
+                    break;
+                }
+                let record = MapMusic {
+                    first: reader.read_u16_le()?,
+                    second: reader.read_u16_le()?,
+                    mode: reader.read_u16_le()?,
+                };
+                music.entry(id).or_insert(record);
             }
         }
 
-        Ok(Self { maps })
+        Ok(Self { maps, music })
     }
 }
 

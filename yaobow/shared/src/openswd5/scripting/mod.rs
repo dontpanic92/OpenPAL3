@@ -1,5 +1,6 @@
 mod commands;
 mod lua_vm;
+mod music;
 mod story;
 mod ui;
 
@@ -29,6 +30,7 @@ use super::{
     scene::Swd5Scene,
     system_ui::{Swd5SystemUi, SystemUiAction, SystemUiMode},
 };
+use music::Music;
 use story::StoryPresentation;
 use ui::{
     BIG_MAP_AREA_COUNT, BIG_MAP_DEST_CANCEL, BIG_MAP_DEST_PENDING, BigMapState, IntroPic,
@@ -121,7 +123,8 @@ pub struct SWD5Context {
     story_fade_time: f32,
     rng_state: u64,
 
-    bgm_source: Box<dyn AudioMemorySource>,
+    music: Music,
+    map_music_overrides: HashMap<u16, fileformats::swd5::mapsdat::MapMusic>,
     sound_sources: HashMap<i32, RefCell<Box<dyn AudioMemorySource>>>,
     story_msg: Option<StoryMsg>,
     story_pic: Option<Sprite>,
@@ -149,7 +152,6 @@ pub struct SWD5Context {
     interact_prompt: Option<(i32, String)>,
     system_ui: Swd5SystemUi,
     start_menu_bgm_started: bool,
-    current_music_id: Option<i32>,
     play_time_sec: f32,
     gold: i32,
 }
@@ -163,7 +165,7 @@ impl SWD5Context {
         scene_manager: ComRc<ISceneManager>,
         ui: Rc<UiManager>,
     ) -> Self {
-        let bgm_source = audio_engine.create_source();
+        let music = Music::new(audio_engine.as_ref(), asset_loader.game());
         let video_player = component_factory.create_video_player();
         let system_ui = Swd5SystemUi::new(&asset_loader);
         Self {
@@ -190,7 +192,8 @@ impl SWD5Context {
             role_weapons: HashMap::new(),
             story_fade_time: 0.,
             rng_state: 0x5EED_CAFE_1234_5678,
-            bgm_source,
+            music,
+            map_music_overrides: HashMap::new(),
             sound_sources: HashMap::new(),
             story_msg: None,
             story_pic: None,
@@ -212,7 +215,6 @@ impl SWD5Context {
             interact_prompt: None,
             system_ui,
             start_menu_bgm_started: false,
-            current_music_id: None,
             play_time_sec: 0.0,
             gold: 0,
         }
@@ -236,15 +238,14 @@ impl SWD5Context {
     }
 
     pub fn enter_new_game(&mut self) {
-        self.bgm_source.stop();
+        self.stop_bgm();
         self.start_menu_bgm_started = false;
-        self.current_music_id = None;
         self.play_time_sec = 0.0;
         self.system_ui.set_mode(SystemUiMode::InGame);
     }
 
     pub fn play_start_menu_movie(&mut self, movie_id: u32) {
-        self.bgm_source.stop();
+        self.stop_bgm();
         self.start_menu_bgm_started = false;
         self.play_movie(movie_id as f64);
     }
@@ -312,7 +313,7 @@ impl SWD5Context {
             follow_cam_dist: self.follow_cam_dist,
             camera_mode: self.camera_mode,
             player_locked: self.player_locked,
-            current_music_id: self.current_music_id,
+            current_music_id: self.music.story_id(),
             gold: self.gold,
             fight_team: self.fight_team.clone(),
             flags,
@@ -371,10 +372,11 @@ impl SWD5Context {
             self.scene_manager.push_scene(scene.scene.clone());
             self.scene = Some(scene);
             self.current_map_id = data.map_id;
+            self.enter_map_music(data.map_id);
         }
 
         if let Some(music_id) = data.current_music_id {
-            self.story_music(music_id as f64, 0.0, 0.0, 0.0, 0.0, 0.0);
+            self.play_bgm(music_id, 0);
         }
 
         self.system_ui.set_mode(SystemUiMode::InGame);
@@ -406,9 +408,9 @@ impl SWD5Context {
         self.active_trigger = None;
         self.interact_prompt = None;
         self.sleep_sec = 0.;
-        self.bgm_source.stop();
+        self.stop_bgm();
+        self.map_music_overrides.clear();
         self.start_menu_bgm_started = false;
-        self.current_music_id = None;
         self.play_time_sec = 0.0;
         self.gold = 0;
         if self.video_player.get_state() == radiance::video::VideoStreamState::Playing {
@@ -795,6 +797,9 @@ impl SWD5Context {
         self.scene_manager.pop_scene();
         self.scene_manager.push_scene(scene.scene.clone());
         self.scene = Some(scene);
+        if self.current_map_id != map_id {
+            self.enter_map_music(map_id);
+        }
         self.current_map_id = map_id;
         Ok(())
     }
@@ -902,7 +907,7 @@ impl SWD5Context {
     pub fn update(&mut self, delta_sec: f32) -> SystemUiAction {
         self.system_ui.tick(delta_sec);
         self.system_ui.draw_status(&self.ui);
-        self.update_audio();
+        self.update_audio(delta_sec);
 
         match self.system_ui.mode() {
             SystemUiMode::StartMenu => {
@@ -912,7 +917,7 @@ impl SWD5Context {
                 }
                 if !self.start_menu_bgm_started {
                     self.start_menu_bgm_started = true;
-                    self.story_music(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+                    self.play_bgm(0, 0);
                 }
                 let input = self.input_engine.borrow();
                 return self

@@ -9373,8 +9373,31 @@ For automation, call `POST /v1/menu/new_game`, advance while `dialog.open`
 is true, and watch `movie_playing` go true and then false without using
 fast-forward. The illustrated backdrop transitions currently use a crossfade
 instead of the different retail transition styles. The post-movie trap `7201`
-is not rendered, and the opening's BGM cues `178` and `157` are not served
-by the current single-bank music loader.
+is not rendered.
+
+SWDCF numbers music cues across `Music.sfb` and the numbered `MusicNNN.sfb`
+banks in suffix order (retail discovery `0x55a0c0`, lookup `0x55a4f0`).
+The loader uses each mounted bank's entry count to translate global cue IDs
+to local entries. For example, the opening's cues `178` and `157` resolve
+to entries `38` and `17` in `Music001.sfb`. SWD5 and SWDHC use the base
+bank only.
+
+`Story_Music` uses its second Lua argument as the Miles total play count
+(`0` repeats indefinitely, `1` plays once). `Story_Music_Off` uses its second
+argument as a fade flag, not a duration. A fresh story cue's native fade
+duration is zero in SWD5 and one second in SWDHC/SWDCF. A request made during
+a story fade replaces the pending cue, not the fading cue. The sixth
+argument to `Story_Music` marks it to fade on map change.
+
+Scene music uses a separate slot and yields to story music with a fade.
+The scene slot reads authored `(map, first cue, second cue, mode)` records
+from `Maps.dat` (section offset at header `+0x18`). Mode 1, used by all three
+stock tables, alternates the two cues or loops if they match.
+`Scene_Music` overrides a map's record for subsequent entries; it does
+not play its first argument as a cue ID. Entering a map with the same
+cue pair does not restart scene music. The native map-music entry routines
+are SWD5 `0x4047e0`, SWDHC `0x405760`, and SWDCF `0x414360`.
+Other scene modes and alternate story cues are not implemented.
 
 The dream map's DFF is authored around the origin; its `.map` model
 translation places it at `(400, 0, 400)`, where the script stages the actors.

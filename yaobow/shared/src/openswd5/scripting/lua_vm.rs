@@ -92,7 +92,8 @@ pub fn create_lua_vm(
     def_func!(vm, deleteitem, item_id: number, count: number);
     def_func!(vm, checkitem, item_id: number -> number);
     vm.register("get_item_name", Some(get_item_name_lua));
-    def_func!(vm, scene_music, music_id: number, f2: number, f3: number, f4: number);
+    def_func!(vm, scene_music, map_id: number, first: number, second: number, mode: number);
+    def_func!(vm, scene_music_off, fade: number);
     def_func!(vm, story_fadetime, time: number);
     def_func!(vm, random, bound: number -> number);
     def_func!(vm, restore_team);
@@ -136,7 +137,6 @@ pub fn create_lua_vm(
 
     if asset_loader.game() == crate::GameType::SWDCF {
         def_func!(vm, storymsganypos, text: string, x: number, y: number);
-        def_func!(vm, scene_music_off, fade: number);
         def_func!(vm, isopenmainmenu, allowed: number);
         def_func!(vm, resetkeypress);
         def_func!(vm, setpicbg, id: number);

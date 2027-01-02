@@ -21,11 +21,11 @@ use fileformats::{
         gll::GllFile,
         gui::GuiLayout,
         map::{Map, MapModel},
-        mapsdat::{MapData, MapsData},
+        mapsdat::{MapData, MapMusic, MapsData},
         msk::MskFile,
     },
 };
-use mini_fs::{MiniFs, StoreExt};
+use mini_fs::{EntryKind, MiniFs, StoreExt};
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene},
     components::mesh::skinned_mesh::AnimKeyFrame,
@@ -63,7 +63,9 @@ pub struct AssetLoader {
     hair_index: Vec<Option<AtpEntry>>,
     face_index: Vec<Option<AtpEntry>>,
     maps: Vec<MapData>,
+    map_music: HashMap<u16, MapMusic>,
     missions: Option<GllFile>,
+    music_banks: Option<anyhow::Result<Vec<(PathBuf, usize)>>>,
     texture_resolver: Swd5TextureResolver,
     motion_cache: RefCell<HashMap<String, Vec<Vec<AnimKeyFrame>>>>,
 }
@@ -77,8 +79,12 @@ impl AssetLoader {
         let index = Self::load_index(&vfs).unwrap();
         let hair_index = Self::load_atp_file(&vfs, 18);
         let face_index = Self::load_atp_file(&vfs, 19);
-        let maps = Self::load_map_data(&vfs, game).unwrap();
+        let MapsData {
+            maps,
+            music: map_music,
+        } = Self::load_map_data(&vfs, game).unwrap();
         let missions = Self::load_missions(&vfs);
+        let music_banks = (game == GameType::SWDCF).then(|| numbered_music_banks(&vfs));
 
         Rc::new(Self {
             game,
@@ -88,7 +94,9 @@ impl AssetLoader {
             hair_index,
             face_index,
             maps,
+            map_music,
             missions,
+            music_banks,
             texture_resolver: Swd5TextureResolver {},
             motion_cache: RefCell::new(HashMap::new()),
         })
@@ -104,6 +112,10 @@ impl AssetLoader {
 
     pub fn vfs_rc(&self) -> Rc<MiniFs> {
         self.vfs.clone()
+    }
+
+    pub fn map_music(&self, map: u16) -> Option<MapMusic> {
+        self.map_music.get(&map).copied()
     }
 
     pub fn load_main_script(&self) -> anyhow::Result<Vec<u8>> {
@@ -129,10 +141,18 @@ impl AssetLoader {
     }
 
     pub fn load_music(&self, music_id: i32) -> anyhow::Result<Vec<u8>> {
-        let path = format!("/Music/Music/{}.mp3", music_id);
-        let content = self.vfs.read_to_end(path)?;
-
-        Ok(content)
+        let index = usize::try_from(music_id).context("negative SWD music cue")?;
+        let path = match &self.music_banks {
+            None => Path::new("/Music/Music").join(format!("{index}.mp3")),
+            Some(Ok(banks)) => music_bank_member(banks, index)
+                .with_context(|| format!("SWD music cue {music_id} is outside the bank indexes"))?,
+            Some(Err(error)) => {
+                anyhow::bail!("Cannot index SWDCF music banks: {error:#}");
+            }
+        };
+        self.vfs
+            .read_to_end(&path)
+            .with_context(|| format!("reading SWD music cue {music_id} from {}", path.display()))
     }
 
     fn read_unfiltered_dff(&self, path: &str) -> anyhow::Result<Vec<Clump>> {
@@ -793,7 +813,7 @@ impl AssetLoader {
         }
     }
 
-    pub fn load_map_data(vfs: &MiniFs, game: GameType) -> anyhow::Result<Vec<MapData>> {
+    fn load_map_data(vfs: &MiniFs, game: GameType) -> anyhow::Result<MapsData> {
         let path = match game {
             GameType::SWD5 => "/Script/MAPS.DAT",
             GameType::SWDHC => "/Script/Maps.dat",
@@ -803,9 +823,65 @@ impl AssetLoader {
 
         let content = vfs.read_to_end(path)?;
         let mut reader = Cursor::new(content);
-        let data = MapsData::read(&mut reader)?;
-        Ok(data.maps)
+        MapsData::read(&mut reader)
     }
+}
+
+fn numbered_music_banks(vfs: &MiniFs) -> anyhow::Result<Vec<(PathBuf, usize)>> {
+    let root = Path::new("/Music");
+    let mut names = Vec::new();
+    for entry in vfs.entries(root)? {
+        let entry = entry?;
+        if entry.kind != EntryKind::Dir {
+            continue;
+        }
+        let Some(name) = Path::new(&entry.name)
+            .file_name()
+            .and_then(|name| name.to_str())
+        else {
+            continue;
+        };
+        let name = name.to_ascii_lowercase();
+        if let Some(suffix) = name.strip_prefix("music")
+            && (suffix.is_empty()
+                || (suffix.len() == 3 && suffix.bytes().all(|byte| byte.is_ascii_digit())))
+        {
+            names.push(name);
+        }
+    }
+    names.sort_unstable();
+    let mut banks = Vec::with_capacity(names.len());
+    for name in names {
+        let mount = root.join(name);
+        let mut count = 0;
+        for entry in vfs.entries(&mount)? {
+            let entry = entry?;
+            let path = Path::new(&entry.name);
+            if entry.kind == EntryKind::File
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("mp3"))
+                && path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .is_some_and(|stem| stem.parse::<usize>().is_ok())
+            {
+                count += 1;
+            }
+        }
+        banks.push((mount, count));
+    }
+    Ok(banks)
+}
+
+fn music_bank_member(banks: &[(PathBuf, usize)], mut index: usize) -> Option<PathBuf> {
+    for (mount, count) in banks {
+        if index < *count {
+            return Some(mount.join(format!("{index}.mp3")));
+        }
+        index -= count;
+    }
+    None
 }
 
 fn swd5_face_slot(clump: &Clump, stem: &str) -> Option<(usize, u16)> {
@@ -1023,6 +1099,68 @@ fn decode_gll_string(raw: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swd_music_banks_use_cumulative_members_across_suffix_gaps() {
+        let mut base = mini_fs::RamFs::new();
+        base.touch("0.mp3", &b"base"[..]);
+        base.touch("cover.png", &b"art"[..]);
+        let mut first = mini_fs::RamFs::new();
+        first.touch("0.mp3", &b"first"[..]);
+        first.touch("1.mp3", &b"second"[..]);
+        let mut last = mini_fs::RamFs::new();
+        last.touch("0.mp3", &b"last"[..]);
+        let vfs = MiniFs::new(false)
+            .mount("/Music/Music010", last)
+            .mount("/Music/Music002", first)
+            .mount("/Music/Music", base);
+        let banks = numbered_music_banks(&vfs).unwrap();
+        for (index, expected) in [b"base".as_slice(), b"first", b"second", b"last"]
+            .into_iter()
+            .enumerate()
+        {
+            let member = music_bank_member(&banks, index).unwrap();
+            assert_eq!(vfs.read_to_end(&member).unwrap(), expected);
+        }
+        assert!(music_bank_member(&banks, 4).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires retail SWDCF assets; set SWDCF_ASSET_ROOT"]
+    fn swd_music_banks_resolve_stock_swdcf_opening_payloads() {
+        let root = std::env::var("SWDCF_ASSET_ROOT").unwrap();
+        let vfs = packfs::init_virtual_fs(root, None);
+        let banks = numbered_music_banks(&vfs).unwrap();
+        for (cue, member) in [(157, "17.mp3"), (178, "38.mp3")] {
+            let path = music_bank_member(&banks, cue).unwrap();
+            let expected = Path::new("/Music/music001").join(member);
+            assert_eq!(path, expected);
+            let data = vfs.read_to_end(&path).unwrap();
+            let duration = radiance::audio::mp3_decoded_duration(data).unwrap();
+            assert!(!duration.is_zero());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires retail assets; set SWD5_ASSET_ROOT, SWDHC_ASSET_ROOT and SWDCF_ASSET_ROOT"]
+    fn swd_music_reads_stock_map_records() {
+        for (key, game, map, expected) in [
+            ("SWD5_ASSET_ROOT", GameType::SWD5, 14036, 46),
+            ("SWDHC_ASSET_ROOT", GameType::SWDHC, 10, 53),
+            ("SWDCF_ASSET_ROOT", GameType::SWDCF, 309, 118),
+        ] {
+            let vfs = packfs::init_virtual_fs(std::env::var(key).unwrap(), None);
+            let data = AssetLoader::load_map_data(&vfs, game).unwrap();
+            assert_eq!(
+                data.music.get(&map),
+                Some(&MapMusic {
+                    first: expected,
+                    second: expected,
+                    mode: 1
+                })
+            );
+        }
+    }
 
     #[test]
     fn static_field_model_uses_local_percent_scale_and_pitch_before_yaw() {
