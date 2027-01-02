@@ -1001,6 +1001,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "common"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "byteorder",
+ "encoding_rs",
+ "mini-fs",
+ "thiserror 2.0.30",
+]
+
+[[package]]
 name = "concurrent-queue"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3485,6 +3496,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
+name = "memmap"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6585fd95e7bb50d6cc31e20d4cf9afb4e2ba16c5846fc76793f11218da9c475b"
+dependencies = [
+ "libc",
+ "winapi",
+]
+
+[[package]]
 name = "memmap2"
 version = "0.9.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3507,6 +3528,14 @@ name = "mini-fs"
 version = "0.2.2"
 dependencies = [
  "zip",
+]
+
+[[package]]
+name = "minilzo-rs"
+version = "0.5.0"
+source = "git+https://github.com/dontpanic92/minilzo-rs/#ea9ec91dd163026dc6263952e514f43524261b51"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -4363,6 +4392,24 @@ name = "owo-colors"
 version = "4.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87951d615e539b79093477ecd12fd25e8870d41a7f842dfb76bbda747f971117"
+
+[[package]]
+name = "packfs"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "byteorder",
+ "cfg_aliases",
+ "common",
+ "encoding_rs",
+ "log",
+ "memmap",
+ "mini-fs",
+ "minilzo-rs",
+ "thiserror 2.0.30",
+ "xxtea",
+ "ypk",
+]
 
 [[package]]
 name = "parking"
@@ -7427,6 +7474,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
+name = "xxtea"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e52655abf007cc0520d91ac9e89d4fd34d5eb7462269d24b6c29edea6e47c29c"
+
+[[package]]
 name = "y4m"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7439,13 +7492,22 @@ dependencies = [
  "anyhow",
  "ash",
  "crosscom",
+ "dirs",
  "env_logger",
+ "futures-channel",
  "gpui",
  "gpui_platform",
  "gpui_renderer_wgpu",
  "image 0.23.14",
+ "image 0.25.10",
+ "log",
+ "mini-fs",
+ "packfs",
  "radiance",
  "send_wrapper",
+ "serde_json",
+ "tempfile",
+ "unicode-segmentation",
  "wgpu",
 ]
 

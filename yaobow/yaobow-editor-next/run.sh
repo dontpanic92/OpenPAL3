@@ -31,7 +31,7 @@ if ! git -C "$gpui" apply --reverse --check "$patch" 2>/dev/null; then
 fi
 
 # The staged manifest is four directories deeper than the original.
-sed 's|path = "../../|path = "../../../../../../|' "$root/Cargo.toml" > "$app/Cargo.toml"
+sed 's|path = "../|path = "../../../../../|' "$root/Cargo.toml" > "$app/Cargo.toml"
 if [[ ! -f $app/Cargo.lock ]] || ! cmp -s "$root/Cargo.lock" "$app/base.lock"; then
     cp "$root/Cargo.lock" "$app/Cargo.lock"
     cp "$root/Cargo.lock" "$app/base.lock"

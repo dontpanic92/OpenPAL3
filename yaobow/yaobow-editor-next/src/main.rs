@@ -1,18 +1,36 @@
+mod asset_documents;
+mod game_library;
 mod radiance_viewport;
+mod search_field;
 mod vulkan_probe;
 mod vulkan_viewport;
+mod workbench;
 
 use std::{env, ffi::OsStr, time::Duration};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{
-    AnyElement, App, AsyncApp, Bounds, Context, Render, TitlebarOptions, Window, WindowBounds,
-    WindowHandle, WindowOptions, div, prelude::*, px, rgb, size,
+    AnyElement, App, AsyncApp, Bounds, Context, Entity, Render, TitlebarOptions, Window,
+    WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, rgb, size,
 };
 
 struct EditorShell {
     viewport_label: &'static str,
     surface: std::sync::Arc<gpui_renderer_wgpu::WgpuGpuSurface>,
+}
+
+enum EditorWindow {
+    Workbench(Entity<workbench::Workbench>),
+    Diagnostic(Entity<EditorShell>),
+}
+
+impl Render for EditorWindow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        match self {
+            Self::Workbench(view) => view.clone().into_any_element(),
+            Self::Diagnostic(view) => view.clone().into_any_element(),
+        }
+    }
 }
 
 impl EditorShell {
@@ -106,6 +124,8 @@ fn main() -> Result<()> {
     };
 
     gpui_platform::application().run(move |cx: &mut App| {
+        let diagnostic = smoke_window
+            || env::var_os("YAOBOW_VIEWPORT_DIAGNOSTIC").as_deref() == Some(OsStr::new("1"));
         let bounds = Bounds::centered(None, size(px(1080.0), px(720.0)), cx);
         let opening = cx.open_window(
             WindowOptions {
@@ -116,7 +136,15 @@ fn main() -> Result<()> {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            |_, cx| cx.new(|_| EditorShell::new()),
+            move |_, cx| {
+                cx.new(|cx| {
+                    if diagnostic {
+                        EditorWindow::Diagnostic(cx.new(|_| EditorShell::new()))
+                    } else {
+                        EditorWindow::Workbench(cx.new(workbench::Workbench::new))
+                    }
+                })
+            },
         );
         cx.spawn(async move |cx| {
             let result = async {
@@ -138,7 +166,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-async fn smoke_resize(handle: WindowHandle<EditorShell>, cx: &AsyncApp) -> Result<()> {
+async fn smoke_resize(handle: WindowHandle<EditorWindow>, cx: &AsyncApp) -> Result<()> {
     let settle = Duration::from_millis(400);
     cx.background_executor().timer(settle).await;
 

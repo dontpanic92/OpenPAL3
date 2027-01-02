@@ -2,8 +2,8 @@
 
 This standalone desktop prototype is separate from the main Cargo workspace so
 GPUI and wgpu do not enter the game or existing editor's dependency graph.
-The pinned GPUI revision requires Rust 1.100. Editor Next uses the Radiance
-viewport and GPUI's Vulkan renderer by default on macOS, Linux, and Windows.
+The pinned GPUI revision requires Rust 1.100. Editor Next uses GPUI's Vulkan
+renderer by default on macOS, Linux, and Windows.
 No Cargo feature flags or backend environment variables are required.
 
 ```sh
@@ -22,7 +22,23 @@ applies `gpui-vulkan.patch` to the pinned GPUI revision under `target/vulkan/`.
 It does not modify the source lockfile or the existing editor. The viewport
 requires Vulkan and does not fall back to Metal, OpenGL, or D3D11.
 
-The Vulkan viewport shows a textured cube from an orbiting Radiance camera.
+The editor opens to the Game Library. Choose **Add PAL4 installation** and
+select the game directory containing `gamedata`. Editor Next remembers the
+validated installation in its own application settings. Reopen it from the
+library to browse the mounted files in **Files**, or use the adjacent
+**Search** tab to search by filename or path and filter by asset type. Both
+tabs share the selection and inspector. Click an asset to open it in the
+reusable preview tab, or double-click to pin it. Texture previews support PNG, TGA, BMP, JPEG,
+and supported DDS encodings, with independent zoom per tab. Other assets show
+metadata until a viewer is available.
+
+Use **Export Original…** in the inspector to copy the selected asset as-is,
+including files inside CPK archives. Export does not overwrite existing files
+or write into registered game installations. Browsing, previewing, and
+exporting do not require a project.
+
+The `--smoke-window` Vulkan viewport shows a textured cube from an orbiting
+Radiance camera.
 Radiance borrows the host Vulkan device and records the scene into the exact
 wgpu-owned RGBA image that GPUI samples in its retained surface batch. Its
 initial uploads and draws use GPUI's queue; there is no second device, texture

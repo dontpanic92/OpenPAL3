@@ -12,11 +12,20 @@ resolver = "3"
 anyhow = "1"
 ash = { version = "0.38", default-features = false }
 crosscom = { path = "../../crosscom/runtime/rust" }
+dirs = "6"
 env_logger = "0.11"
+futures-channel = "0.3"
 gpui = { git = "https://github.com/zed-industries/gpui", rev = "e7aeb804605e8b220d0213e47617e23a5c258b3b" }
 gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "e7aeb804605e8b220d0213e47617e23a5c258b3b", default-features = false, features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 gpui_renderer_wgpu = { git = "https://github.com/zed-industries/gpui", rev = "e7aeb804605e8b220d0213e47617e23a5c258b3b" }
 image = { version = "0.23", default-features = false }
+log = "0.4"
+mini-fs = { path = "../../radiance/3rdparty/mini-fs" }
+packfs = { path = "../packfs", features = ["cpk"] }
 radiance = { path = "../../radiance/radiance" }
 send_wrapper = "0.6"
+serde_json = "1"
+tempfile = "3"
+texture-image = { package = "image", version = "0.25.10", default-features = false, features = ["bmp", "dds", "jpeg", "png", "tga"] }
+unicode-segmentation = "1"
 wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "vulkan-portability", "wgsl"] }
