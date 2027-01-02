@@ -303,6 +303,10 @@ impl Image {
                     vk::AccessFlags::TRANSFER_READ,
                     vk::PipelineStageFlags::TRANSFER,
                 ),
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => (
+                    vk::AccessFlags::SHADER_READ,
+                    vk::PipelineStageFlags::FRAGMENT_SHADER,
+                ),
                 _ => panic!("unsupported transfer source layout: {:?}", old_layout),
             }
         };

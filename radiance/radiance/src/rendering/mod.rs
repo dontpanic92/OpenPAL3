@@ -33,7 +33,8 @@ mod vitagl_preview_viewport;
 pub use clip_quad::ClipSpaceQuadDraw;
 pub use engine::{CapturedFrame, FrameOutcome, RenderingEngine};
 pub use factory::{
-    ComponentFactory, ProgramError, ProgramSupport, UploadBatchError, UploadBatchGuard,
+    ComponentFactory, GlyphAtlasPage, ProgramError, ProgramSupport, UploadBatchError,
+    UploadBatchGuard,
 };
 pub use frame_plan::{
     BackendCapabilities, DepthPolicy, DrawListKind, FramePass, FramePlan, FramePlanError,

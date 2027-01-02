@@ -12,6 +12,8 @@
 use std::sync::Arc;
 
 mod bound_list;
+pub mod glyph_atlas;
+pub mod glyph_rasterizer;
 mod inspection;
 mod inspector;
 mod list_box;

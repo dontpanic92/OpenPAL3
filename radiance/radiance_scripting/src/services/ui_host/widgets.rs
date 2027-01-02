@@ -29,11 +29,35 @@ impl ImguiUiHost {
             .rich_text_formatter
             .layout_runs(text, width, color, &|ch| {
                 let mut buffer = [0; 4];
-                frame.ui.calc_text_size(ch.encode_utf8(&mut buffer))[0] * draw_size
-                    / frame.ui.current_font_size()
+                positioned_text_advance(frame, draw_size, ch.encode_utf8(&mut buffer))
             });
         (line_height, lines)
     }
+}
+
+fn measure_positioned_text(
+    frame: &ImguiFrameState<'_>,
+    size: f32,
+    wrap: f32,
+    text: &str,
+) -> Option<[f32; 2]> {
+    let dpi = if frame.dpi_scale.is_finite() && frame.dpi_scale > 0. {
+        frame.dpi_scale
+    } else {
+        1.
+    };
+    frame
+        .imgui_context
+        .as_ref()?
+        .measure_cached_text(frame.ui.current_font().id(), size * dpi, wrap * dpi, text)
+        .map(|bounds| bounds.map(|n| n / dpi))
+}
+
+fn positioned_text_advance(frame: &ImguiFrameState<'_>, size: f32, text: &str) -> f32 {
+    measure_positioned_text(frame, size, 0., text).map_or_else(
+        || frame.ui.calc_text_size(text)[0] * size / frame.ui.current_font_size(),
+        |bounds| bounds[0],
+    )
 }
 
 fn draw_sized_text(
@@ -55,6 +79,18 @@ fn draw_sized_text(
         } else {
             1.
         };
+        if f.imgui_context.as_ref().is_some_and(|context| {
+            context.draw_cached_text(
+                f.ui,
+                [x * dpi, y * dpi],
+                size * dpi,
+                wrap_width * dpi,
+                color,
+                text,
+            )
+        }) {
+            return;
+        }
         let [r, g, b, a] = color;
         let color = imgui::ImColor32::from_rgba_f32s(r, g, b, a).to_bits();
         unsafe {
@@ -1174,19 +1210,34 @@ impl IUiHostImpl for ImguiUiHost {
             let _font = f.ui.push_font(font);
             let advance = |ch: char| {
                 let mut buffer = [0; 4];
-                f.ui.calc_text_size(ch.encode_utf8(&mut buffer))[0] * draw_size
-                    / f.ui.current_font_size()
+                positioned_text_advance(f, draw_size, ch.encode_utf8(&mut buffer))
             };
             let scale = if f.dpi_scale > 0. { f.dpi_scale } else { 1. };
             for (line, text) in native_text_lines(s, width, advance).iter().enumerate() {
+                let position = [
+                    x * scale,
+                    (y + line as f32 * (line_height + line_space)) * scale,
+                ];
+                if f.imgui_context.as_ref().is_some_and(|context| {
+                    context.draw_cached_text(
+                        f.ui,
+                        position,
+                        draw_size * scale,
+                        0.,
+                        [r, g, b, a],
+                        text,
+                    )
+                }) {
+                    continue;
+                }
                 unsafe {
                     imgui::sys::ImDrawList_AddText_FontPtr(
                         imgui::sys::igGetBackgroundDrawList_Nil(),
                         imgui::sys::igGetFont(),
                         draw_size * scale,
                         imgui::sys::ImVec2 {
-                            x: x * scale,
-                            y: (y + line as f32 * (line_height + line_space)) * scale,
+                            x: position[0],
+                            y: position[1],
                         },
                         imgui::ImColor32::from_rgba_f32s(r, g, b, a).to_bits(),
                         text.as_ptr().cast(),
@@ -1291,8 +1342,7 @@ impl IUiHostImpl for ImguiUiHost {
                     line.chars()
                         .map(|ch| {
                             let mut buffer = [0; 4];
-                            f.ui.calc_text_size(ch.encode_utf8(&mut buffer))[0] * draw_size
-                                / f.ui.current_font_size()
+                            positioned_text_advance(f, draw_size, ch.encode_utf8(&mut buffer))
                         })
                         .sum::<f32>()
                 })
@@ -1322,6 +1372,9 @@ impl IUiHostImpl for ImguiUiHost {
         }
         with_frame("text_width_size", |f| {
             let _font = radiance::imgui::native_game_font().map(|(id, _)| f.ui.push_font(id));
+            if let Some(bounds) = measure_positioned_text(f, size, 0., s) {
+                return bounds[0];
+            }
             let mut bounds = imgui::sys::ImVec2::default();
             unsafe {
                 imgui::sys::ImFont_CalcTextSizeA(
@@ -1352,6 +1405,9 @@ impl IUiHostImpl for ImguiUiHost {
             } else {
                 0.0
             };
+            if let Some(bounds) = measure_positioned_text(f, size, wrap, s) {
+                return bounds[1];
+            }
             unsafe {
                 imgui::sys::ImFont_CalcTextSizeA(
                     &mut bounds,

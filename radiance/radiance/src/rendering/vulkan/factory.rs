@@ -181,6 +181,23 @@ pub struct VulkanComponentFactory {
 }
 
 impl ComponentFactory for VulkanComponentFactory {
+    fn create_glyph_atlas_page(
+        &self,
+        extent: [u16; 2],
+    ) -> Result<Box<dyn crate::rendering::GlyphAtlasPage>, Box<dyn std::error::Error>> {
+        let imgui = self
+            .imgui
+            .clone()
+            .ok_or("Vulkan ImGui renderer unavailable")?;
+        Ok(Box::new(super::glyph_atlas::VulkanGlyphAtlasPage::new(
+            extent,
+            imgui,
+            &self.descriptor_manager,
+            self.allocator.clone(),
+            self.command_runner.clone(),
+        )?))
+    }
+
     fn try_begin_upload_batch(&self) -> Result<(), UploadBatchError> {
         self.command_runner
             .begin_batch()

@@ -30,3 +30,18 @@ Timing differences between inspected and highlighted replay were too small to
 quantify highlight cost reliably. PAL3 preparation had the widest batch range
 (3.82 to 6.00 microseconds). Compare like fixtures and measurement boundaries;
 the baseline is not a cross-game ranking or evidence of a speedup.
+
+## Experimental positioned text atlas
+
+Set `YAOBOW_CACHED_UI_TEXT=1` before engine startup to exercise the bounded
+atlas for positioned `IUiHost` text. On hosts without a configurable
+process environment, a development harness can call
+`ImguiContext::enable_cached_text` before the first frame and before registering
+game fonts. The Vulkan and VitaGL paths allocate up to four 512×512 Alpha8
+pages (1 MiB of texel data, excluding driver overhead and staging).
+
+Positioned text uses font-outline metrics without baking glyphs for layout.
+This is not a memory-saving mode yet: unsupported runs and cache misses that
+cannot be admitted still fall back to the legacy atlas, and direct ImGui
+widgets still need it. Cold glyph uploads are synchronous; measure first-use
+frame stalls separately from warm frames.

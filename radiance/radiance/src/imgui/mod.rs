@@ -1,3 +1,4 @@
+mod cached_text;
 #[cfg_attr(any(android, ios, vita, ohos), path = "clipboard_nop.rs")]
 mod clipboard;
 
@@ -48,6 +49,7 @@ impl GameFontSize {
 
 pub struct ImguiContext {
     context: Rc<RefCell<Context>>,
+    cached_text: RefCell<Option<cached_text::CachedText>>,
     platform: Option<Rc<RefCell<ImguiPlatform>>>,
     dpi_scale: f32,
     current_theme: RefCell<String>,
@@ -150,6 +152,7 @@ impl ImguiContext {
         let platform = platform.map(|platform| ImguiPlatform::new(context.clone(), platform));
         Self {
             context,
+            cached_text: RefCell::new(None),
             platform,
             dpi_scale,
             current_theme: RefCell::new(applied.to_string()),
@@ -161,6 +164,53 @@ impl ImguiContext {
         }
     }
 
+    /// Enable the experimental positioned-text atlas. Must be called before drawing
+    /// and before registering game fonts.
+    pub fn enable_cached_text(&self, factory: Rc<dyn crate::rendering::ComponentFactory>) {
+        let mut cache = self.cached_text.borrow_mut();
+        if cache.is_some() {
+            return;
+        }
+        let mut text = cached_text::CachedText::new(factory);
+        #[cfg(not(vita))]
+        let bundled = radiance_assets::FONT_SOURCE_HAN_SERIF;
+        #[cfg(vita)]
+        let bundled = radiance_assets::FONT_LXGW_NEOXIHEI_SCREEN;
+        text.register(self.context.borrow_mut().fonts().fonts(), bundled);
+        *cache = Some(text);
+    }
+
+    /// Draw positioned text with the currently pushed ImGui font. Returns false
+    /// without emitting geometry when the caller must use the legacy draw path.
+    pub fn draw_cached_text(
+        &self,
+        ui: &Ui,
+        position: [f32; 2],
+        size: f32,
+        wrap_width: f32,
+        color: [f32; 4],
+        text: &str,
+    ) -> bool {
+        self.cached_text
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|cache| cache.draw(ui, position, size, wrap_width, color, text))
+    }
+
+    /// Measure positioned text from its font outlines, without touching the GPU atlas.
+    /// `None` leaves unregistered faces and unsupported glyphs on the legacy path.
+    pub fn measure_cached_text(
+        &self,
+        font: FontId,
+        size: f32,
+        wrap_width: f32,
+        text: &str,
+    ) -> Option<[f32; 2]> {
+        self.cached_text
+            .borrow()
+            .as_ref()?
+            .measure(font, size, wrap_width, text)
+    }
     /// Append a game-shipped font (raw TTF/TTC bytes) to the atlas as a
     /// large + small face pair, mirroring the bundled font sizes, and mark
     /// the atlas dirty so the renderer rebuilds the GPU texture. Replaces
@@ -245,6 +295,9 @@ impl ImguiContext {
             let mut context = self.context.borrow_mut();
             let large = add_game_font_face(&mut context, &data, 28. * dpi * scale);
             let small = add_game_font_face(&mut context, &data, 18. * dpi * scale);
+            if let Some(cache) = self.cached_text.borrow_mut().as_mut() {
+                cache.register(vec![large, small], &data);
+            }
             GAME_FONTS.with(|f| *f.borrow_mut() = vec![large, small]);
             NATIVE_GAME_FONTS.with(|f| f.borrow_mut().clear());
             self.atlas_dirty.set(true);
@@ -253,6 +306,9 @@ impl ImguiContext {
             let mut context = self.context.borrow_mut();
             match add_native_game_font_face(&mut context, &data, pixel_size, ranges) {
                 Some(font) => {
+                    if let Some(cache) = self.cached_text.borrow_mut().as_mut() {
+                        cache.register(vec![font.0], &data);
+                    }
                     log::info!("Registering native game UI font ({pixel_size}px em)");
                     NATIVE_GAME_FONTS.with(|f| {
                         let mut fonts = f.borrow_mut();
@@ -331,6 +387,9 @@ impl ImguiContext {
         self.drain_pending_theme(&mut context);
         self.mouse_input.borrow_mut().apply_frame(context.io_mut());
         let ui = context.frame();
+        if let Some(cache) = self.cached_text.borrow_mut().as_mut() {
+            cache.begin_frame();
+        }
         #[cfg(windows)]
         native_cursor::begin_frame();
 

@@ -16,6 +16,7 @@ mod factory;
 mod frame_history;
 mod frame_plan_compiler;
 mod frame_timestamps;
+mod glyph_atlas;
 mod headless;
 mod helpers;
 mod image;

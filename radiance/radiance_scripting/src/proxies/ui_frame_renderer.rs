@@ -70,7 +70,8 @@ impl UiFrameRenderer for ImguiUiFrameRenderer {
         let ui = self.ui_manager.ui();
         let fonts: Vec<imgui::FontId> = ui.fonts().fonts().to_vec();
         let mut tex = self.textures.borrow_mut();
-        let mut frame = ImguiFrameState::new(ui, &mut *tex, &fonts, self.ui_manager.dpi_scale());
+        let mut frame = ImguiFrameState::new(ui, &mut *tex, &fonts, self.ui_manager.dpi_scale())
+            .with_context(self.ui_manager.imgui_context());
         with_imgui_frame(&mut frame, || {
             for layer in &layers {
                 let render_start = std::time::Instant::now();

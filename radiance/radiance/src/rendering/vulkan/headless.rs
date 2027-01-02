@@ -1184,6 +1184,112 @@ mod tests {
 
     #[test]
     #[ignore = "requires a Vulkan device"]
+    fn glyph_atlas_page_keeps_its_texture_id_across_subregion_uploads() {
+        use std::cell::RefCell;
+
+        use super::super::{glyph_atlas::VulkanGlyphAtlasPage, imgui::ImguiRenderer};
+        use crate::rendering::GlyphAtlasPage;
+
+        let renderer = HeadlessSceneRenderer::try_new(4, 4).expect("Vulkan device required");
+        let context = crate::imgui::ImguiContext::new_headless();
+        let imgui = ImguiRenderer::new(
+            renderer.instance.clone(),
+            renderer.physical_device,
+            renderer.device.clone(),
+            renderer.runner.queue(),
+            renderer.runner.command_pool(),
+            renderer.render_pass.vk_render_pass(),
+            renderer.descriptors.clone(),
+            1,
+            &context,
+        )
+        .unwrap();
+        let mut page = VulkanGlyphAtlasPage::new(
+            [16, 16],
+            Rc::new(RefCell::new(imgui)),
+            &renderer.descriptors,
+            renderer._allocator.clone(),
+            renderer.runner.clone(),
+        )
+        .unwrap();
+        let id = page.texture_id();
+
+        page.upload([0, 0], [3, 2], &[0, 64, 0, 0, 255, 0]).unwrap();
+        page.upload([13, 14], [3, 2], &[0, 255, 0, 0, 64, 0])
+            .unwrap();
+        assert!(page.upload([14, 14], [3, 2], &[0; 6]).is_err());
+        assert_eq!(page.texture_id(), id);
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn glyph_atlas_positioned_text_works_without_a_baked_cjk_font() {
+        use std::cell::RefCell;
+
+        let renderer = HeadlessSceneRenderer::try_new(64, 64).expect("Vulkan device required");
+        let context = crate::imgui::ImguiContext::new_headless();
+        {
+            let mut context = context.context_mut();
+            context.io_mut().display_size = [64., 64.];
+            context.fonts().clear();
+            context
+                .fonts()
+                .add_font(&[imgui::FontSource::DefaultFontData { config: None }]);
+        }
+        let imgui = super::super::imgui::ImguiRenderer::new(
+            renderer.instance.clone(),
+            renderer.physical_device,
+            renderer.device.clone(),
+            renderer.runner.queue(),
+            renderer.runner.command_pool(),
+            renderer.render_pass.vk_render_pass(),
+            renderer.descriptors.clone(),
+            1,
+            &context,
+        )
+        .unwrap();
+        let factory = VulkanComponentFactory::new(
+            renderer.instance.clone(),
+            renderer.physical_device,
+            renderer.device.clone(),
+            &renderer._allocator,
+            &renderer.descriptors,
+            &Arc::new(DynamicUniformBufferManager::new(
+                renderer
+                    .instance
+                    .get_physical_device_properties(renderer.physical_device)
+                    .limits
+                    .min_uniform_buffer_offset_alignment,
+            )),
+            &renderer.runner,
+            Rc::new(RefCell::new(imgui)),
+        );
+        context.enable_cached_text(Rc::new(factory));
+        context.draw_ui(1. / 60., |ui| {
+            assert!(unsafe {
+                imgui::sys::ImFont_FindGlyphNoFallback(imgui::sys::igGetFont(), '永' as u32)
+                    .is_null()
+            });
+            assert_eq!(
+                context
+                    .measure_cached_text(ui.current_font().id(), 18., 1., "永国")
+                    .unwrap()[1],
+                36.
+            );
+            assert!(context.draw_cached_text(ui, [0., 0.], 18., 1., [1.; 4], "永国"));
+            assert!(!context.draw_cached_text(ui, [0., 0.], 18., 0., [1.; 4], "\u{10ffff}"));
+        });
+        let mut imgui = context.context_mut();
+        let draw = imgui.render();
+        let mut vertices = draw.draw_lists().flat_map(|list| list.vtx_buffer());
+        let first = vertices.next().unwrap().pos;
+        let second = vertices.nth(3).unwrap().pos;
+        assert_eq!(draw.total_vtx_count, 8);
+        assert!(second[1] - first[1] > 12., "{first:?} -> {second:?}");
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
     fn preview_target_rejects_invalid_extents_and_preserves_its_ui_handle() {
         use std::cell::RefCell;
 

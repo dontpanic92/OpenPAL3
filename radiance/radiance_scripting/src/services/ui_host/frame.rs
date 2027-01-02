@@ -15,6 +15,7 @@ pub struct ImguiFrameState<'a> {
     pub textures: RefCell<&'a mut dyn TextureResolver>,
     pub fonts: &'a [imgui::FontId],
     pub dpi_scale: f32,
+    pub(super) imgui_context: Option<std::rc::Rc<radiance::imgui::ImguiContext>>,
     pub(super) fullscreen_window_depth: Cell<u32>,
     pub(super) table_counter: Cell<u32>,
     pub(super) multiline_counter: Cell<u32>,
@@ -93,11 +94,20 @@ impl<'a> ImguiFrameState<'a> {
             textures: RefCell::new(textures),
             fonts,
             dpi_scale,
+            imgui_context: None,
             fullscreen_window_depth: Cell::new(0),
             table_counter: Cell::new(0),
             multiline_counter: Cell::new(0),
             list_clipped_index: Cell::new(-1),
         }
+    }
+
+    pub(crate) fn with_context(
+        mut self,
+        context: std::rc::Rc<radiance::imgui::ImguiContext>,
+    ) -> Self {
+        self.imgui_context = Some(context);
+        self
     }
 
     pub(super) fn scaled_size(&self, w: f32, h: f32) -> [f32; 2] {
@@ -233,7 +243,8 @@ pub fn with_ui_host<R>(
 ) -> R {
     let ui = ui_manager.ui();
     let fonts: Vec<imgui::FontId> = ui.fonts().fonts().to_vec();
-    let mut frame = ImguiFrameState::new(ui, textures, &fonts, ui_manager.dpi_scale());
+    let mut frame = ImguiFrameState::new(ui, textures, &fonts, ui_manager.dpi_scale())
+        .with_context(ui_manager.imgui_context());
     let ui_host = ImguiUiHost::create();
     with_imgui_frame(&mut frame, || body(&ui_host))
 }

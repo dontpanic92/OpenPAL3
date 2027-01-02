@@ -1,5 +1,6 @@
 mod factory;
 mod fullscreen;
+mod glyph_atlas;
 mod material;
 mod native_buffer;
 mod preview_viewport;

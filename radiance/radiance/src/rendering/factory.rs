@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{error::Error, rc::Rc};
 
 use imgui::TextureId;
 
@@ -55,7 +55,43 @@ impl std::fmt::Display for UploadBatchError {
 
 impl std::error::Error for UploadBatchError {}
 
+/// One fixed-size Alpha8 texture, sampled as white RGB with coverage as alpha.
+pub trait GlyphAtlasPage {
+    fn texture_id(&self) -> TextureId;
+
+    /// Write tightly packed Alpha8 coverage without replacing the texture.
+    /// The backend orders the write against prior and subsequent sampling.
+    fn upload(
+        &mut self,
+        origin: [u16; 2],
+        extent: [u16; 2],
+        coverage: &[u8],
+    ) -> Result<(), Box<dyn Error>>;
+}
+
+pub(super) fn check_glyph_upload(
+    page: [u16; 2],
+    origin: [u16; 2],
+    extent: [u16; 2],
+    coverage: &[u8],
+) -> Result<(), Box<dyn Error>> {
+    if (0..2)
+        .any(|i| extent[i] == 0 || u32::from(origin[i]) + u32::from(extent[i]) > u32::from(page[i]))
+        || coverage.len() != usize::from(extent[0]) * usize::from(extent[1])
+    {
+        return Err("invalid glyph atlas upload region or coverage length".into());
+    }
+    Ok(())
+}
+
 pub trait ComponentFactory {
+    fn create_glyph_atlas_page(
+        &self,
+        _extent: [u16; 2],
+    ) -> Result<Box<dyn GlyphAtlasPage>, Box<dyn Error>> {
+        Err("this renderer does not support glyph atlas pages".into())
+    }
+
     /// Begin batching GPU buffer/texture upload commands into a single
     /// submission. Calls may nest; the batch flushes when the outermost
     /// [`try_end_upload_batch`](Self::try_end_upload_batch) runs (or earlier if staged

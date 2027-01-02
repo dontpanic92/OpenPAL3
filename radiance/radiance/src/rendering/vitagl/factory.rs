@@ -28,6 +28,15 @@ pub struct VitaGLComponentFactory {
 }
 
 impl ComponentFactory for VitaGLComponentFactory {
+    fn create_glyph_atlas_page(
+        &self,
+        extent: [u16; 2],
+    ) -> Result<Box<dyn crate::rendering::GlyphAtlasPage>, Box<dyn std::error::Error>> {
+        Ok(Box::new(super::glyph_atlas::VitaGlyphAtlasPage::new(
+            extent,
+        )?))
+    }
+
     fn supports_preview_targets(&self) -> bool {
         true
     }

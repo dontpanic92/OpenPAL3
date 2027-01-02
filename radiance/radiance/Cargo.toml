@@ -6,6 +6,7 @@ edition = "2024"
 build = "build.rs"
 
 [dependencies]
+ab_glyph = "0.2"
 anyhow = "1"
 bitflags = "1.2.1"
 crosscom = { path = "../../crosscom/runtime/rust" }

@@ -10,6 +10,28 @@ pub struct ImageView {
 }
 
 impl ImageView {
+    pub(super) fn new_glyph_atlas_view(device: Rc<Device>, image: vk::Image) -> VkResult<Self> {
+        let create_info = vk::ImageViewCreateInfo::default()
+            .format(vk::Format::R8_UNORM)
+            .image(image)
+            .components(
+                vk::ComponentMapping::default()
+                    .r(vk::ComponentSwizzle::ONE)
+                    .g(vk::ComponentSwizzle::ONE)
+                    .b(vk::ComponentSwizzle::ONE)
+                    .a(vk::ComponentSwizzle::R),
+            )
+            .subresource_range(
+                vk::ImageSubresourceRange::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .layer_count(1)
+                    .level_count(1),
+            )
+            .view_type(vk::ImageViewType::TYPE_2D);
+        let image_view = device.create_image_view(&create_info)?;
+        Ok(Self { device, image_view })
+    }
+
     pub fn new_color_image_view(
         device: Rc<Device>,
         image: vk::Image,
