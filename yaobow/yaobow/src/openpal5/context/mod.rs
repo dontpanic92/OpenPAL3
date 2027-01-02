@@ -18,6 +18,7 @@ mod camera;
 mod difficulty;
 mod help;
 mod path_camera;
+mod pause_slots;
 pub(super) mod point_light;
 mod scene_title;
 mod screen_filter;
@@ -514,6 +515,7 @@ pub struct Pal5ScriptContext {
     difficulty: difficulty::Difficulty,
     difficulty_picker: Option<difficulty::Picker>,
     pause_menu_open: bool,
+    pause_slots: pause_slots::PauseSlots,
     pause_slot_summaries: [Option<String>; 5],
     pause_status_msg: Option<String>,
 
@@ -664,6 +666,7 @@ impl Pal5ScriptContext {
             difficulty: difficulty::Difficulty::default(),
             difficulty_picker: None,
             pause_menu_open: false,
+            pause_slots: pause_slots::PauseSlots::default(),
             pause_slot_summaries: [None, None, None, None, None],
             pause_status_msg: None,
             cam_eye: Vec3::new(0.0, 0.0, 0.0),
@@ -1022,6 +1025,7 @@ impl Pal5ScriptContext {
         self.difficulty_picker = None;
         self.difficulty = data.difficulty;
         self.pause_menu_open = false;
+        self.pause_slots.reset();
         self.pause_status_msg = None;
         self.wide_screen = false;
         self.video_player.stop();
@@ -1356,6 +1360,7 @@ impl Pal5ScriptContext {
                 .pressed()
         {
             self.pause_menu_open = !self.pause_menu_open;
+            self.pause_slots.reset();
             self.pause_status_msg = None;
             if self.pause_menu_open {
                 self.refresh_pause_slot_summaries();

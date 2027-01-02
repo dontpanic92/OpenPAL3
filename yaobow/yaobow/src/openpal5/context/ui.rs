@@ -9,6 +9,7 @@ use radiance::math::Rect;
 use radiance::rendering::{ComponentFactory, Sprite};
 use radiance::scene::Viewport;
 
+use super::pause_slots::SlotCommand;
 use super::{ActiveBattle, ActiveChoice, Dialog, Pal5SaveData, Pal5ScriptContext};
 
 impl Pal5ScriptContext {
@@ -490,7 +491,8 @@ impl Pal5ScriptContext {
         }
     }
 
-    fn draw_title_selection(&self, ui: &imgui::Ui) -> Option<(i32, Option<i32>)> {
+    fn draw_title_selection(&self, ui: &imgui::Ui, blocked: bool) -> Option<(i32, Option<i32>)> {
+        let _disabled = ui.begin_disabled(blocked);
         if self.game != shared::GameType::PAL5Q || self.party.is_empty() {
             return None;
         }
@@ -555,17 +557,13 @@ impl Pal5ScriptContext {
                 .collect::<Vec<_>>()
                 .join(" / ")
         };
-        let summaries = self.pause_slot_summaries.clone();
-        let status_msg = self.pause_status_msg.clone();
-
-        let mut save_slot: Option<i32> = None;
-        let mut load_slot: Option<i32> = None;
-        let mut close_menu = false;
-        let mut title_selection = None;
-
         let ui = self.ui.ui();
+        let blocked = self
+            .pause_slots
+            .route_inspector(ui.is_mouse_down(imgui::MouseButton::Left));
         let [w, h] = ui.io().display_size;
-        ui.window("pal5_pause_menu")
+        let result = ui
+            .window("pal5_pause_menu")
             .position([w * 0.5, h * 0.5], imgui::Condition::Always)
             .position_pivot([0.5, 0.5])
             .always_auto_resize(true)
@@ -581,31 +579,27 @@ impl Pal5ScriptContext {
                 ui.text(format!("场景: {map_name}   主线进度: {progress}"));
                 ui.text(format!("队伍: {party_label}   金钱: {money} 文"));
                 ui.separator();
-                for (idx, summary) in summaries.iter().enumerate() {
-                    let slot = (idx + 1) as i32;
-                    let desc = summary.as_deref().unwrap_or("(空)");
-                    ui.text(format!("存档 {slot}: {desc}"));
-                    ui.same_line();
-                    if ui.button(format!("保存##save_{slot}")) {
-                        save_slot = Some(slot);
-                    }
-                    title_selection = self.draw_title_selection(ui);
-                    if summary.is_some() {
-                        ui.same_line();
-                        if ui.button(format!("读取##load_{slot}")) {
-                            load_slot = Some(slot);
-                        }
-                    }
-                }
-                if let Some(msg) = &status_msg {
+                let surface =
+                    crate::openpal5::ui::UiCanvas::without_host(&self.ui, &|_, _| {}, &|_| {});
+                let slots =
+                    self.pause_slots
+                        .render(ui, &surface, &self.pause_slot_summaries, blocked);
+                let title_selection = self.draw_title_selection(ui, blocked);
+                if let Some(msg) = &self.pause_status_msg {
                     ui.separator();
                     ui.text_colored([0.5, 1.0, 0.5, 1.0], msg);
                 }
                 ui.separator();
-                if ui.button("继续游戏 (Esc)") {
-                    close_menu = true;
-                }
+                let _disabled = ui.begin_disabled(blocked);
+                let close_menu = ui.button("继续游戏 (Esc)");
+                (title_selection, slots, close_menu)
             });
+        let Some((title_selection, (slot_command, inspection, over_slots), close_menu)) = result
+        else {
+            return;
+        };
+        self.pause_slots
+            .draw_inspector(ui, inspection.as_ref(), over_slots);
 
         if let Some((role, title)) = title_selection {
             if !self.equipped_titles.select(
@@ -616,7 +610,7 @@ impl Pal5ScriptContext {
             ) {
                 self.pause_status_msg = Some("无法装备此称号".into());
             }
-        } else if let Some(slot) = save_slot {
+        } else if let Some(SlotCommand::Save(slot)) = slot_command {
             match self.save_to_slot(slot) {
                 Ok(_) => {
                     self.refresh_pause_slot_summaries();
@@ -626,12 +620,13 @@ impl Pal5ScriptContext {
                     self.pause_status_msg = Some(format!("保存存档 {slot} 失败: {e}"));
                 }
             }
-        } else if let Some(slot) = load_slot {
+        } else if let Some(SlotCommand::Load(slot)) = slot_command {
             if let Err(e) = self.load_from_slot(slot) {
                 self.pause_status_msg = Some(format!("读取存档 {slot} 失败: {e}"));
             }
         } else if close_menu {
             self.pause_menu_open = false;
+            self.pause_slots.reset();
             self.pause_status_msg = None;
         }
     }

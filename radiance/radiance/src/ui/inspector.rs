@@ -68,11 +68,23 @@ impl UiInspector {
         frame: Option<&UiInspectionFrame>,
         to_imgui: UiInspectionSpace,
     ) {
+        self.draw_with_pick_region(ui, frame, to_imgui, !ui.io().want_capture_mouse);
+    }
+
+    /// For retained content embedded in an ImGui window, use that window's
+    /// clipped hover region instead of the global ImGui mouse-capture flag.
+    pub fn draw_with_pick_region(
+        &mut self,
+        ui: &Ui,
+        frame: Option<&UiInspectionFrame>,
+        to_imgui: UiInspectionSpace,
+        pointer_over_presentation: bool,
+    ) {
         if let Some(frame) = frame {
             self.highlight.update(frame);
             match self.pick {
                 PickState::Armed
-                    if !ui.io().want_capture_mouse && ui.is_mouse_clicked(MouseButton::Left) =>
+                    if pointer_over_presentation && ui.is_mouse_clicked(MouseButton::Left) =>
                 {
                     self.pick = PickState::UntilRelease;
                     if let Some(target) = frame.pick(ui.io().mouse_pos, to_imgui) {
