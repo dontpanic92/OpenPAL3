@@ -1,92 +1,54 @@
 use std::{
-    collections::BTreeMap,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, ensure};
-use mini_fs::{EntryKind, LocalFs, MiniFs, Store, StoreExt};
-use packfs::{
-    cpk::CpkFs, fmb::fmb_fs::FmbFs, imd::imd_fs::ImdFs, memory_file::MemoryFile,
-    pkg::pkg_fs::PkgFs, sfb::sfb_fs::SfbFs,
-};
+use anyhow::{Context, Result};
+use editor_core::{assets::AssetIndex, installation};
+use mini_fs::MiniFs;
 use serde::{Deserialize, Serialize};
+use shared::GameType;
 
-pub const ROOT: &str = "/";
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum GameTitle {
-    Pal3,
-    Pal3a,
-    Pal4,
-    Pal5,
-    Pal5q,
-    Swd5,
-    Swdhc,
-    Swdcf,
-}
-
-impl GameTitle {
-    pub const SELECTABLE: [Self; 5] = [
-        Self::Pal5,
-        Self::Pal5q,
-        Self::Swd5,
-        Self::Swdhc,
-        Self::Swdcf,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Pal3 => "Chinese Paladin 3",
-            Self::Pal3a => "Chinese Paladin 3 Side Story",
-            Self::Pal4 => "Chinese Paladin 4",
-            Self::Pal5 => "Chinese Paladin 5",
-            Self::Pal5q => "Chinese Paladin 5 Prequel",
-            Self::Swd5 => "Xuan-Yuan Sword 5",
-            Self::Swdhc => "Xuan-Yuan Sword: Clouds of the Han",
-            Self::Swdcf => "Xuan-Yuan Sword: Clouds Faraway",
-        }
-    }
-
-    fn archives(self) -> &'static [&'static str] {
-        match self {
-            Self::Pal3 | Self::Pal3a | Self::Pal4 => &["cpk"],
-            Self::Pal5 | Self::Pal5q => &["pkg"],
-            Self::Swd5 | Self::Swdhc | Self::Swdcf => &["sfb", "fmb", "imd"],
-        }
-    }
-
-    fn pkg_game(self) -> Option<shared::GameType> {
-        match self {
-            Self::Pal5 => Some(shared::GameType::PAL5),
-            Self::Pal5q => Some(shared::GameType::PAL5Q),
-            _ => None,
-        }
-    }
-
-    fn matches_asset_layout(self, assets: &[Asset]) -> bool {
-        match self {
-            Self::Pal5 | Self::Pal5q => assets
-                .iter()
-                .any(|asset| asset.search_key == "/config/data/mapinfo.ini"),
-            Self::Swd5 | Self::Swdhc | Self::Swdcf => assets.iter().any(|asset| {
-                asset.search_key.strip_prefix("/act/").is_some_and(|name| {
-                    name.strip_suffix(".atp").is_some_and(|stem| {
-                        stem.len() == 8 && stem.bytes().all(|byte| byte.is_ascii_digit())
-                    })
-                })
-            }),
-            _ => false,
-        }
+pub fn title_label(title: GameType) -> &'static str {
+    match title {
+        GameType::PAL3 => "Chinese Paladin 3",
+        GameType::PAL3A => "Chinese Paladin 3 Side Story",
+        GameType::PAL4 => "Chinese Paladin 4",
+        GameType::PAL5 => "Chinese Paladin 5",
+        GameType::PAL5Q => "Chinese Paladin 5 Prequel",
+        GameType::SWD5 => "Xuan-Yuan Sword 5",
+        GameType::SWDHC => "Xuan-Yuan Sword: Clouds of the Han",
+        GameType::SWDCF => "Xuan-Yuan Sword: Clouds Faraway",
+        _ => title.full_name(),
     }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct Installation {
     pub root: PathBuf,
-    pub title: GameTitle,
+    #[serde(with = "title_key")]
+    pub title: GameType,
+}
+
+mod title_key {
+    use super::*;
+    use serde::{Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(title: &GameType, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(title.config_key())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<GameType, D::Error> {
+        let key = String::deserialize(deserializer)?;
+        GameType::from_config_key(&key)
+            .filter(|title| {
+                title.is_pal3_family()
+                    || *title == GameType::PAL4
+                    || installation::SELECTABLE_TITLES.contains(title)
+            })
+            .ok_or_else(|| D::Error::custom(format!("unsupported game title {key}")))
+    }
 }
 
 #[derive(Deserialize)]
@@ -114,7 +76,7 @@ pub fn load_games(path: &Path) -> Result<Vec<Installation>> {
                     SavedInstallation::Current(installation) => installation,
                     SavedInstallation::Legacy(root) => Installation {
                         root,
-                        title: GameTitle::Pal4,
+                        title: GameType::PAL4,
                     },
                 })
                 .collect())
@@ -136,85 +98,9 @@ pub fn save_games(path: &Path, games: &[Installation]) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AssetKind {
-    Scene,
-    Model,
-    Texture,
-    Audio,
-    Video,
-    Script,
-    Data,
-    Other,
-}
-
-impl AssetKind {
-    pub const ALL: [Self; 8] = [
-        Self::Scene,
-        Self::Model,
-        Self::Texture,
-        Self::Audio,
-        Self::Video,
-        Self::Script,
-        Self::Data,
-        Self::Other,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Scene => "Scenes",
-            Self::Model => "Models",
-            Self::Texture => "Textures",
-            Self::Audio => "Audio",
-            Self::Video => "Video",
-            Self::Script => "Scripts",
-            Self::Data => "Data",
-            Self::Other => "Other",
-        }
-    }
-
-    fn classify(name: &str) -> Self {
-        let ext = name
-            .rsplit_once('.')
-            .map(|(_, ext)| ext)
-            .unwrap_or_default();
-        match ext.to_ascii_lowercase().as_str() {
-            "scn" | "nav" | "bsp" | "gob" => Self::Scene,
-            "dff" | "anm" | "ifp" | "mv3" | "pol" | "cvd" => Self::Model,
-            "tga" | "png" | "dds" | "bmp" | "jpg" | "jpeg" => Self::Texture,
-            "mp3" | "smp" | "wav" | "ogg" => Self::Audio,
-            "bik" => Self::Video,
-            "sce" | "scs" | "csb" | "nod" | "asm" => Self::Script,
-            "amf" | "gdb" | "ini" | "txt" | "cfg" | "csv" | "xml" | "json" => Self::Data,
-            _ => Self::Other,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub struct Asset {
-    pub path: String,
-    pub name: String,
-    pub kind: AssetKind,
-    search_key: String,
-}
-
-#[derive(Debug)]
-pub enum Entry {
-    Folder { path: String, name: String },
-    File(usize),
-}
-
-#[derive(Default)]
-struct AssetIndex {
-    assets: Vec<Asset>,
-    folders: BTreeMap<String, Vec<Entry>>,
-}
-
 pub struct GameSession {
     pub installation: Installation,
-    pub assets: Vec<Asset>,
-    pub folders: BTreeMap<String, Vec<Entry>>,
+    pub index: AssetIndex,
     pub warnings: Vec<String>,
 }
 
@@ -224,271 +110,29 @@ impl GameSession {
         Self::open_installation(root, None)
     }
 
-    pub fn open_installation(root: &Path, title: Option<GameTitle>) -> Result<(Self, MiniFs)> {
-        let root = root
-            .canonicalize()
-            .with_context(|| format!("open installation {}", root.display()))?;
-        let title = title.filter(|title| GameTitle::SELECTABLE.contains(title));
-        let mut packages = Vec::new();
-        if let Some(title) = title {
-            collect_packages(&root, title.archives(), &mut packages)?;
-        } else {
-            Self::collect_cpk_packages(&root, &mut packages)?;
-        }
-        packages.sort_unstable();
-
-        let mut vfs = MiniFs::new(false).mount(ROOT, LocalFs::new(&root));
-        let mut warnings = Vec::new();
-        for package in packages {
-            let relative = package.strip_prefix(&root)?;
-            vfs = mount_package(vfs, relative, &package, title, &mut warnings);
-        }
-        let AssetIndex { assets, folders } = AssetIndex::read(&vfs, &mut warnings)?;
-        let title = match title {
-            Some(title) if title.matches_asset_layout(&assets) => Ok(title),
-            Some(title) => anyhow::bail!(
-                "No recognizable {} data at {}. Choose the game folder, not a subfolder.{}",
-                title.name(),
-                root.display(),
-                warnings.first().map_or_else(String::new, |warning| format!(
-                    " Archive warning: {warning}"
-                ))
-            ),
-            None => Self::detect_title(&assets).with_context(|| match warnings.first() {
-                Some(warning) => format!("Could not recognize {}. {warning}", root.display()),
-                None => format!("Could not recognize {}", root.display()),
-            }),
-        }?;
+    pub fn open_installation(root: &Path, title: Option<GameType>) -> Result<(Self, MiniFs)> {
+        let installation::LibraryInstallation {
+            root,
+            title,
+            mounts,
+            index,
+        } = installation::open_library(root, title)?;
         Ok((
             Self {
                 installation: Installation { root, title },
-                assets,
-                folders,
-                warnings,
+                index,
+                warnings: mounts.warnings,
             },
-            vfs,
+            mounts.vfs,
         ))
-    }
-
-    fn collect_cpk_packages(root: &Path, packages: &mut Vec<PathBuf>) -> Result<()> {
-        let mut has_game_data = false;
-        for entry in fs::read_dir(root).with_context(|| format!("list {}", root.display()))? {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() {
-                continue;
-            }
-            let name = entry.file_name();
-            if ["gamedata", "basedata", "scene", "movie", "music"]
-                .iter()
-                .any(|dir| name.eq_ignore_ascii_case(dir))
-            {
-                has_game_data |=
-                    name.eq_ignore_ascii_case("gamedata") || name.eq_ignore_ascii_case("basedata");
-                collect_packages(&entry.path(), GameTitle::Pal4.archives(), packages)?;
-            }
-        }
-        ensure!(
-            has_game_data,
-            "Choose a PAL3, PAL3A, or PAL4 installation folder containing basedata or gamedata."
-        );
-        Ok(())
-    }
-
-    fn detect_title(assets: &[Asset]) -> Result<GameTitle> {
-        let mut pal3 = false;
-        let mut pal3a = false;
-        let mut pal4 = false;
-        for asset in assets {
-            let path = asset.search_key.as_str();
-            pal3 |= path == "/basedata/basedata/ui/uilib/ui_opt.tli";
-            pal3a |= path == "/basedata/basedata/ui/uiartist.plug";
-            pal4 |= path.starts_with("/gamedata/script/") && path.ends_with(".csb");
-        }
-        match (pal3, pal3a, pal4) {
-            (true, false, false) => Ok(GameTitle::Pal3),
-            (false, true, false) => Ok(GameTitle::Pal3a),
-            (false, false, true) => Ok(GameTitle::Pal4),
-            (false, false, false) => anyhow::bail!("No PAL3, PAL3A, or PAL4 assets were found."),
-            _ => anyhow::bail!(
-                "Assets from more than one game were found. Choose a single installation."
-            ),
-        }
-    }
-}
-
-impl AssetIndex {
-    fn read(vfs: &MiniFs, warnings: &mut Vec<String>) -> Result<Self> {
-        let mut index = Self::default();
-        let mut pending = vec![ROOT.to_owned()];
-        while let Some(dir) = pending.pop() {
-            let mut children = vfs.entries(&dir)?.collect::<io::Result<Vec<_>>>()?;
-            children.sort_by_cached_key(|entry| {
-                (
-                    entry.kind != EntryKind::Dir,
-                    entry.name.to_string_lossy().to_lowercase(),
-                    entry.name.clone(),
-                )
-            });
-            let mut entries = Vec::new();
-            for entry in children {
-                // LocalFs names are store-relative; archive names are already basenames.
-                let Some(name) = Path::new(&entry.name)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                else {
-                    warnings.push(format!("Skipped a non-Unicode entry under {dir}"));
-                    continue;
-                };
-                let path = format!("{}/{name}", dir.trim_end_matches('/'));
-                if entry.kind == EntryKind::Dir {
-                    pending.push(path.clone());
-                    entries.push(Entry::Folder {
-                        path,
-                        name: name.to_owned(),
-                    });
-                } else {
-                    entries.push(Entry::File(index.assets.len()));
-                    index.assets.push(Asset {
-                        search_key: path.to_lowercase(),
-                        path,
-                        name: name.to_owned(),
-                        kind: AssetKind::classify(name),
-                    });
-                }
-            }
-            index.folders.insert(dir, entries);
-        }
-        Ok(index)
-    }
-}
-
-impl GameSession {
-    pub fn search(&self, query: &str, kind: Option<AssetKind>) -> Vec<usize> {
-        let query = query.trim().to_lowercase();
-        self.assets
-            .iter()
-            .enumerate()
-            .filter(|(_, asset)| {
-                kind.is_none_or(|kind| asset.kind == kind)
-                    && query
-                        .split_whitespace()
-                        .all(|term| asset.search_key.contains(term))
-            })
-            .map(|(id, _)| id)
-            .collect()
-    }
-}
-
-fn collect_packages(dir: &Path, extensions: &[&str], packages: &mut Vec<PathBuf>) -> Result<()> {
-    for entry in fs::read_dir(dir).with_context(|| format!("list {}", dir.display()))? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        let path = entry.path();
-        if kind.is_dir() {
-            collect_packages(&path, extensions, packages)?;
-        } else if kind.is_file()
-            && path.extension().is_some_and(|ext| {
-                extensions
-                    .iter()
-                    .any(|candidate| ext.eq_ignore_ascii_case(candidate))
-            })
-        {
-            packages.push(path);
-        }
-    }
-    Ok(())
-}
-
-fn mount_package(
-    vfs: MiniFs,
-    relative: &Path,
-    path: &Path,
-    title: Option<GameTitle>,
-    warnings: &mut Vec<String>,
-) -> MiniFs {
-    fn mount(
-        vfs: MiniFs,
-        target: PathBuf,
-        store: Result<impl Store<File = MemoryFile> + 'static>,
-        relative: &Path,
-        warnings: &mut Vec<String>,
-    ) -> MiniFs {
-        match store {
-            Ok(store) => vfs.mount(target, store),
-            Err(error) => {
-                warnings.push(format!("{}: {error:#}", relative.display()));
-                vfs
-            }
-        }
-    }
-
-    let target = Path::new(ROOT).join(relative.with_extension(""));
-    let parent = Path::new(ROOT).join(relative.parent().unwrap_or(Path::new("")));
-    let extension = relative
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(str::to_ascii_lowercase);
-    match extension.as_deref() {
-        Some("cpk") => mount(vfs, target, CpkFs::new(path), relative, warnings),
-        Some("pkg") => {
-            let store = title
-                .and_then(GameTitle::pkg_game)
-                .and_then(|game| game.pkg_key())
-                .context("No package reader configured for the selected title")
-                .and_then(|key| PkgFs::new(path, key));
-            mount(vfs, target, store, relative, warnings)
-        }
-        Some("sfb") => mount(vfs, target, SfbFs::create(path), relative, warnings),
-        Some("fmb") => mount(
-            vfs,
-            parent.join("Model"),
-            FmbFs::create(path),
-            relative,
-            warnings,
-        ),
-        Some("imd") => mount(
-            vfs,
-            parent.join("Texture"),
-            ImdFs::create(path),
-            relative,
-            warnings,
-        ),
-        _ => vfs,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn tree_and_search_share_asset_ids() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        fs::create_dir(dir.path().join("role"))?;
-        fs::write(dir.path().join("role/云天河.DDS"), b"texture")?;
-        fs::write(dir.path().join("role/Yun.dff"), b"model")?;
-        let vfs = MiniFs::new(false).mount(ROOT, LocalFs::new(dir.path()));
-        let mut warnings = Vec::new();
-        let AssetIndex { assets, folders } = AssetIndex::read(&vfs, &mut warnings)?;
-        let game = GameSession {
-            installation: Installation {
-                root: dir.path().to_owned(),
-                title: GameTitle::Pal4,
-            },
-            assets,
-            folders,
-            warnings,
-        };
-        let hits = game.search("role 云天河 DDS", Some(AssetKind::Texture));
-        assert_eq!(hits.len(), 1);
-        assert!(
-            game.folders["/role"]
-                .iter()
-                .any(|entry| matches!(entry, Entry::File(id) if *id == hits[0]))
-        );
-        assert!(game.search("DDS", Some(AssetKind::Model)).is_empty());
-        Ok(())
-    }
+    use editor_core::assets::{AssetKind, Entry};
+    use mini_fs::StoreExt;
 
     #[test]
     fn game_paths_survive_reloading_settings() -> Result<()> {
@@ -499,14 +143,17 @@ mod tests {
         fs::write(&path, r#"["PAL4 安装"]"#)?;
         let mut games = vec![Installation {
             root: PathBuf::from("PAL4 安装"),
-            title: GameTitle::Pal4,
+            title: GameType::PAL4,
         }];
         assert_eq!(load_games(&path)?, games);
         games.push(Installation {
             root: PathBuf::from("PAL3A"),
-            title: GameTitle::Pal3a,
+            title: GameType::PAL3A,
         });
         save_games(&path, &games)?;
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        assert_eq!(saved[0]["title"], "pal4");
+        assert_eq!(saved[1]["title"], "pal3a");
         assert_eq!(load_games(&path)?, games);
         fs::write(&path, b"invalid")?;
         assert!(load_games(&path).is_err());
@@ -522,13 +169,13 @@ mod tests {
         fs::write(root.join("gamedata/script/Music.csb"), b"script")?;
         let (game, _) = GameSession::open(&root)?;
         let path = dir.path().join("settings/games.json");
-        assert_eq!(game.installation.title, GameTitle::Pal4);
+        assert_eq!(game.installation.title, GameType::PAL4);
         save_games(&path, &[game.installation])?;
         let (reopened, _) = GameSession::open(&load_games(&path)?[0].root)?;
-        let result = reopened.search("music.csb", None);
+        let result = reopened.index.search("music.csb", None);
         assert_eq!(result.len(), 1);
         assert!(
-            reopened.folders["/gamedata/script"]
+            reopened.index.folders["/gamedata/script"]
                 .iter()
                 .any(|entry| matches!(entry, Entry::File(id) if *id == result[0]))
         );
@@ -542,13 +189,13 @@ mod tests {
         fs::create_dir_all(root.join("Config/Data"))?;
         fs::write(root.join("Config/Data/MapInfo.ini"), b"[Map]")?;
         let settings = dir.path().join("games.json");
-        for title in [GameTitle::Pal5, GameTitle::Pal5q] {
+        for title in [GameType::PAL5, GameType::PAL5Q] {
             let (game, _) = GameSession::open_installation(&root, Some(title))?;
             assert_eq!(game.installation.title, title);
             save_games(&settings, std::slice::from_ref(&game.installation))?;
             assert_eq!(load_games(&settings)?, [game.installation]);
         }
-        assert!(GameSession::open_installation(&root, Some(GameTitle::Swd5)).is_err());
+        assert!(GameSession::open_installation(&root, Some(GameType::SWD5)).is_err());
         Ok(())
     }
 
@@ -589,7 +236,7 @@ mod tests {
             &[0, 7, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0],
             b"texture.dds",
         )?;
-        for title in [GameTitle::Swd5, GameTitle::Swdhc, GameTitle::Swdcf] {
+        for title in [GameType::SWD5, GameType::SWDHC, GameType::SWDCF] {
             let (game, vfs) = GameSession::open_installation(dir.path(), Some(title))?;
             assert_eq!(game.installation.title, title);
             for (path, expected) in [
@@ -601,7 +248,12 @@ mod tests {
                 vfs.open(path)?.read_to_end(&mut data)?;
                 assert_eq!(data, expected, "{path}");
             }
-            assert_eq!(game.search("voice 0.mp3", Some(AssetKind::Audio)).len(), 1);
+            assert_eq!(
+                game.index
+                    .search("voice 0.mp3", Some(AssetKind::Audio))
+                    .len(),
+                1
+            );
             assert!(
                 game.warnings
                     .iter()
@@ -617,6 +269,7 @@ mod tests {
         let path = std::env::var_os("YAOBOW_TEST_PAL4").context("set YAOBOW_TEST_PAL4")?;
         let (game, _) = GameSession::open(Path::new(&path))?;
         let archived = game
+            .index
             .assets
             .iter()
             .find(|asset| {
@@ -633,12 +286,13 @@ mod tests {
             .rsplit_once('/')
             .context("asset has no parent")?;
         let id = reopened
+            .index
             .search(&archived.name, Some(archived.kind))
             .into_iter()
-            .find(|&id| reopened.assets[id].path == archived.path)
+            .find(|&id| reopened.index.assets[id].path == archived.path)
             .context("archived asset not found by search")?;
         assert!(
-            reopened.folders[parent]
+            reopened.index.folders[parent]
                 .iter()
                 .any(|entry| matches!(entry, Entry::File(file) if *file == id))
         );
@@ -650,27 +304,29 @@ mod tests {
     fn detects_pal3_family_and_mounts_scene_archives() -> Result<()> {
         use std::io::Read as _;
         for (var, title, atlas) in [
-            ("YAOBOW_TEST_PAL3", GameTitle::Pal3, "ui_opt.tli"),
-            ("YAOBOW_TEST_PAL3A", GameTitle::Pal3a, "uiartist.plug"),
+            ("YAOBOW_TEST_PAL3", GameType::PAL3, "ui_opt.tli"),
+            ("YAOBOW_TEST_PAL3A", GameType::PAL3A, "uiartist.plug"),
         ] {
             let root = std::env::var_os(var).with_context(|| format!("set {var}"))?;
             let (game, vfs) = GameSession::open(Path::new(&root))?;
             assert_eq!(game.installation.title, title);
             let atlas = game
+                .index
                 .assets
                 .iter()
                 .find(|asset| {
                     asset.name.eq_ignore_ascii_case(atlas)
-                        && asset.search_key.starts_with("/basedata/basedata/")
+                        && asset.search_key().starts_with("/basedata/basedata/")
                 })
                 .context("missing atlas")?;
             assert_ne!(vfs.open(&atlas.path)?.read(&mut [0])?, 0);
             let scene = game
+                .index
                 .assets
                 .iter()
                 .find(|asset| {
-                    asset.search_key.starts_with("/scene/")
-                        && asset.search_key.ends_with(".scn")
+                    asset.search_key().starts_with("/scene/")
+                        && asset.search_key().ends_with(".scn")
                         && !game.installation.root.join(&asset.path[1..]).exists()
                 })
                 .context("missing archived scene")?;

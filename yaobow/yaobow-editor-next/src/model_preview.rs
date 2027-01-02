@@ -367,6 +367,7 @@ mod tests {
         let root = std::env::var_os("YAOBOW_TEST_PAL4").context("set YAOBOW_TEST_PAL4")?;
         let (game, vfs) = GameSession::open(Path::new(&root))?;
         let asset = game
+            .index
             .assets
             .iter()
             .find(|asset| {

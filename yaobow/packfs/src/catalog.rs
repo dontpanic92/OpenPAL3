@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 /// Kind of package a [`MountedPackage`] refers to. Mirrors the file
-/// extensions recognized by `mount_packages_recursive`.
+/// extensions recognized by the package mount code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PackageType {
     Cpk,

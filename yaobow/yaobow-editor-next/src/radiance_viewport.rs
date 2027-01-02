@@ -711,6 +711,7 @@ mod tests {
             assert_eq!(changed, 0, "{path} pixels changed after resizing back");
             if path.ends_with("/101.dff") {
                 let clip_asset = game
+                    .index
                     .assets
                     .iter()
                     .find(|asset| {

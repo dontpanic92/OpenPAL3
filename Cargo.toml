@@ -13,6 +13,7 @@ members = [
     "yaobow/agent_server",
     "yaobow/asset_project",
     "yaobow/common",
+    "yaobow/editor-core",
     "yaobow/fileformats",
     "yaobow/macros",
     "yaobow/shared",

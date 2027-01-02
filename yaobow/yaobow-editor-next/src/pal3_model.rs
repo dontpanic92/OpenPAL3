@@ -32,7 +32,8 @@ use shared::{
     },
 };
 
-use crate::{asset_documents::read_bounded, game_library::GameTitle};
+use crate::asset_documents::read_bounded;
+use shared::GameType;
 
 #[derive(Clone, Copy)]
 pub enum Pal3ModelFormat {
@@ -42,8 +43,8 @@ pub enum Pal3ModelFormat {
 }
 
 impl Pal3ModelFormat {
-    pub fn from_path(title: GameTitle, path: &str) -> Option<Self> {
-        if !matches!(title, GameTitle::Pal3 | GameTitle::Pal3a) {
+    pub fn from_path(title: GameType, path: &str) -> Option<Self> {
+        if !title.is_pal3_family() {
             return None;
         }
         match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {

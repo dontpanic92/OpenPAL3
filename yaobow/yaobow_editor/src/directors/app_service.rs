@@ -69,9 +69,21 @@ impl IAppServiceImpl for AppService {
         }
 
         // Build a per-game vfs and asset loader.
-        let pkg_key = game.pkg_key();
         let factory = self.app.engine().borrow().rendering_component_factory();
-        let (raw_vfs, catalog) = packfs::init_virtual_fs_with_catalog(&asset_path, pkg_key);
+        let packfs::MountedAssets {
+            vfs: raw_vfs,
+            catalog,
+            warnings,
+        } = match editor_core::installation::mount_configured(asset_path.as_ref(), game) {
+            Ok(mounts) => mounts,
+            Err(error) => {
+                log::error!("Could not open {}: {error:#}", game.config_key());
+                return None;
+            }
+        };
+        for warning in warnings {
+            log::warn!("{warning}");
+        }
         let overlay = crate::services::project_overlay::new_shared_overlay_index();
         // Mount the project preview overlay now, while the VFS is still
         // owned (pre-`Rc`), at the highest priority so a later-opened

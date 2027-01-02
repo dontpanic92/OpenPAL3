@@ -1852,6 +1852,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
+name = "editor-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "mini-fs",
+ "packfs",
+ "shared",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10403,6 +10413,7 @@ dependencies = [
  "ash",
  "crosscom",
  "dirs 6.0.0",
+ "editor-core",
  "encoding_rs",
  "env_logger",
  "fileformats",

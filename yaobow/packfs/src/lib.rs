@@ -62,146 +62,209 @@ pub fn init_virtual_fs<P: AsRef<Path>>(local_asset_path: P, pkg_key: Option<&str
 /// Same as [`init_virtual_fs`], but additionally returns an
 /// [`AssetCatalog`] recording the physical relative path, VFS mount
 /// point, and format of every package that got mounted. Useful for a
-/// patcher that needs to map a VFS path back to the on-disk package
-/// (and internal path within it) that should be rebuilt — see
-/// [`AssetCatalog::resolve`] and [`cpk::CpkRebuilder`].
+/// patcher looking up candidate packages by mount prefix. The catalog
+/// does not verify which package actually contains a member.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub fn init_virtual_fs_with_catalog<P: AsRef<Path>>(
     local_asset_path: P,
     pkg_key: Option<&str>,
 ) -> (MiniFs, AssetCatalog) {
-    log::debug!(
-        "Initializing virtual file system with {:?}",
-        local_asset_path.as_ref()
-    );
-    let local = LocalFs::new(local_asset_path.as_ref());
-    let vfs = MiniFs::new(false).mount("/", local);
-    let mut catalog = AssetCatalog::new(local_asset_path.as_ref());
-    let vfs = mount_packages_recursive(
+    let MountedAssets {
         vfs,
+        catalog,
+        warnings,
+    } = mount_assets(
         local_asset_path.as_ref(),
-        &PathBuf::from("./"),
-        None,
         pkg_key,
-        &mut catalog,
-    );
-
+        MountProfile::Stock,
+        true,
+    )
+    .expect("initialize asset file system");
+    for warning in warnings {
+        log::error!("{warning}");
+    }
     (vfs, catalog)
 }
 
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-fn mount_packages_recursive(
-    mut vfs: MiniFs,
-    local_path: &Path,
+#[derive(Clone, Copy)]
+pub enum MountProfile<'a> {
+    /// Keep stock discovery order, extension matching and PALSound exclusion.
+    Stock,
+    /// Scan only these extensions, case-insensitively and in sorted path order.
+    Scoped {
+        extensions: &'a [&'a str],
+        /// Paths relative to the installation root; empty means the entire root.
+        directories: &'a [PathBuf],
+    },
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub struct MountedAssets {
+    pub vfs: MiniFs,
+    pub catalog: AssetCatalog,
+    pub warnings: Vec<String>,
+}
+
+/// Mount an installation, reporting unreadable archives without discarding
+/// the working mounts. Directory discovery errors are fatal.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub fn try_mount_assets(
+    root: &Path,
+    pkg_key: Option<&str>,
+    profile: MountProfile<'_>,
+) -> anyhow::Result<MountedAssets> {
+    mount_assets(root, pkg_key, profile, false)
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn mount_assets(
+    root: &Path,
+    #[cfg_attr(not(feature = "pkg"), allow(unused_variables))] pkg_key: Option<&str>,
+    profile: MountProfile<'_>,
+    stock_errors: bool,
+) -> anyhow::Result<MountedAssets> {
+    log::debug!("Initializing virtual file system with {:?}", root);
+    if !stock_errors {
+        anyhow::ensure!(
+            root.is_dir(),
+            "Not an installation directory: {}",
+            root.display()
+        );
+    }
+    let mut packages = Vec::new();
+    match profile {
+        MountProfile::Scoped { directories, .. } if !directories.is_empty() => {
+            for dir in directories {
+                anyhow::ensure!(
+                    dir.components()
+                        .all(|part| matches!(part, std::path::Component::Normal(_))),
+                    "Package scan path must be relative to the installation: {}",
+                    dir.display()
+                );
+                collect_packages(root, dir, None, profile, &mut packages)?;
+            }
+        }
+        _ => collect_packages(root, Path::new(""), None, profile, &mut packages)?,
+    }
+    if matches!(profile, MountProfile::Scoped { .. }) {
+        packages.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    }
+
+    let mut vfs = MiniFs::new(false).mount("/", LocalFs::new(root));
+    let mut catalog = AssetCatalog::new(root);
+    let mut warnings = Vec::new();
+    for (relative, kind) in packages {
+        let path = root.join(&relative);
+        let target = Path::new("/").join(relative.with_extension(""));
+        macro_rules! mount {
+            ($target:expr, $store:expr) => {{
+                let target = $target;
+                log::debug!("Mounting {:?} <- {:?}", &target, &path);
+                match $store {
+                    Ok(store) => {
+                        vfs = vfs.mount(target.clone(), store);
+                        catalog.record(relative, target, kind);
+                    }
+                    Err(error) => {
+                        let error = anyhow::Error::from(error)
+                            .context(format!("Skipping unreadable package {}", path.display()));
+                        if stock_errors && kind != PackageType::Cpk {
+                            return Err(error);
+                        }
+                        warnings.push(format!("{error:#}"));
+                    }
+                }
+            }};
+        }
+        match kind {
+            #[cfg(feature = "cpk")]
+            PackageType::Cpk => mount!(target, CpkFs::new(&path)),
+            #[cfg(feature = "fmb")]
+            PackageType::Fmb => {
+                mount!(target.parent().unwrap().join("Model"), FmbFs::create(&path))
+            }
+            #[cfg(feature = "imd")]
+            PackageType::Imd => mount!(
+                target.parent().unwrap().join("Texture"),
+                ImdFs::create(&path)
+            ),
+            #[cfg(feature = "sfb")]
+            PackageType::Sfb => mount!(target, SfbFs::create(&path)),
+            #[cfg(feature = "pkg")]
+            PackageType::Pkg => match pkg_key {
+                Some(key) => mount!(target, PkgFs::new(&path, key)),
+                None if matches!(profile, MountProfile::Scoped { .. }) => {
+                    warnings.push(format!(
+                        "No package reader configured for {}",
+                        path.display()
+                    ));
+                }
+                None => log::debug!("Didn't mount {:?} as pkg key is not provided", &path),
+            },
+            #[cfg(feature = "zpk")]
+            PackageType::Zpk => mount!(target, ZpkFs::create(&path)),
+            #[cfg(feature = "zpkg")]
+            PackageType::Zpkg => mount!(target, ZpkgFs::create(&path)),
+            PackageType::Zip => mount!(target, ZipFs::open(&path)),
+            PackageType::Ypk => mount!(target, ypk::YpkFs::new(&path)),
+            #[allow(unreachable_patterns)]
+            _ => {}
+        }
+    }
+    Ok(MountedAssets {
+        vfs,
+        catalog,
+        warnings,
+    })
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn collect_packages(
+    root: &Path,
     relative_path: &Path,
     file_type: Option<fs::FileType>,
-    pkg_key: Option<&str>,
-    catalog: &mut AssetCatalog,
-) -> MiniFs {
-    let path = local_path.join(relative_path);
-    // Directory entries already know their type; only query the path when
-    // that type is unavailable or a link needs to be followed.
+    profile: MountProfile<'_>,
+    packages: &mut Vec<(PathBuf, PackageType)>,
+) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+
+    let path = root.join(relative_path);
+    let stock = matches!(profile, MountProfile::Stock);
+    if !stock && file_type.is_some_and(|kind| !kind.is_dir() && !kind.is_file()) {
+        return Ok(());
+    }
     let is_dir = file_type
         .filter(|kind| !kind.is_symlink())
         .map_or_else(|| path.is_dir(), |kind| kind.is_dir());
     if is_dir {
-        for entry in fs::read_dir(path).unwrap() {
-            let entry = entry.unwrap();
+        for entry in fs::read_dir(&path).with_context(|| format!("list {}", path.display()))? {
+            let entry = entry.with_context(|| format!("list {}", path.display()))?;
             let name = entry.file_name();
-            if name.eq_ignore_ascii_case("PALSound") {
+            if stock && name.eq_ignore_ascii_case("PALSound") {
                 continue;
             }
-
-            vfs = mount_packages_recursive(
-                vfs,
-                local_path,
+            let kind = entry.file_type();
+            collect_packages(
+                root,
                 &relative_path.join(name),
-                entry.file_type().ok(),
-                pkg_key,
-                catalog,
-            );
+                if stock { kind.ok() } else { Some(kind?) },
+                profile,
+                packages,
+            )?;
         }
-    } else {
-        let vfs_path = PathBuf::from("/").join(relative_path.with_extension(""));
-        // Physical path recorded in the catalog, relative to
-        // `local_path`, without the `mount_packages_recursive` internal
-        // `./` recursion prefix.
-        let physical_relative_path = relative_path
-            .strip_prefix("./")
-            .unwrap_or(relative_path)
-            .to_path_buf();
-
-        match path.extension().and_then(|ext| ext.to_str()) {
-            #[cfg(feature = "cpk")]
-            Some("cpk") => {
-                log::debug!("Mounting {:?} <- {:?}", &vfs_path, &path);
-                match CpkFs::new(&path) {
-                    Ok(cpk) => {
-                        vfs = vfs.mount(vfs_path.clone(), cpk);
-                        catalog.record(physical_relative_path, vfs_path, PackageType::Cpk);
-                    }
-                    Err(error) => {
-                        log::error!("Skipping unreadable CPK package {:?}: {error:#}", &path);
-                    }
-                }
-            }
-            #[cfg(feature = "fmb")]
-            Some("fmb") => {
-                let vfs_path = vfs_path.parent().unwrap().join("Model");
-                log::debug!("Mounting {:?} <- {:?}", &vfs_path, &path);
-                vfs = vfs.mount(vfs_path.clone(), FmbFs::create(path).unwrap());
-                catalog.record(physical_relative_path, vfs_path, PackageType::Fmb);
-            }
-            #[cfg(feature = "imd")]
-            Some("imd") => {
-                let vfs_path = vfs_path.parent().unwrap().join("Texture");
-                log::debug!("Mounting {:?} <- {:?}", &vfs_path, &path);
-                vfs = vfs.mount(vfs_path.clone(), ImdFs::create(path).unwrap());
-                catalog.record(physical_relative_path, vfs_path, PackageType::Imd);
-            }
-            #[cfg(feature = "sfb")]
-            Some("sfb") => {
-                log::debug!("Mounting {:?} <- {:?}", &vfs_path, &path);
-                vfs = vfs.mount(vfs_path.clone(), SfbFs::create(path).unwrap());
-                catalog.record(physical_relative_path, vfs_path, PackageType::Sfb);
-            }
-            #[cfg(feature = "pkg")]
-            Some("pkg") => match pkg_key {
-                None => log::debug!("Didn't mount {:?} as pkg key is not provided", &path),
-                Some(key) => {
-                    log::debug!("Mounting {:?} <- {:?}", &vfs_path, &path);
-                    vfs = vfs.mount(vfs_path.clone(), PkgFs::new(path, key).unwrap());
-                    catalog.record(physical_relative_path, vfs_path, PackageType::Pkg);
-                }
-            },
-            #[cfg(feature = "zpk")]
-            Some("zpk") => {
-                log::debug!("Mounting {:?} <- {:?}", &vfs_path, &path);
-                vfs = vfs.mount(vfs_path.clone(), ZpkFs::create(path).unwrap());
-                catalog.record(physical_relative_path, vfs_path, PackageType::Zpk);
-            }
-            #[cfg(feature = "zpkg")]
-            Some("zpkg") => {
-                log::debug!("Mounting {:?} <- {:?}", &vfs_path, &path);
-                vfs = vfs.mount(vfs_path.clone(), ZpkgFs::create(path).unwrap());
-                catalog.record(physical_relative_path, vfs_path, PackageType::Zpkg);
-            }
-            Some("zip") => {
-                log::debug!("Mounting {:?} <- {:?}", &vfs_path, &path);
-                let z = ZipFs::open(path).unwrap();
-                vfs = vfs.mount(vfs_path.clone(), z);
-                catalog.record(physical_relative_path, vfs_path, PackageType::Zip);
-            }
-            Some("ypk") => {
-                log::debug!("Mounting {:?} <- {:?}", &vfs_path, &path);
-                vfs = vfs.mount(vfs_path.clone(), ypk::YpkFs::new(path).unwrap());
-                catalog.record(physical_relative_path, vfs_path, PackageType::Ypk);
-            }
-            _ => {}
+    } else if let Some(ext) = relative_path.extension().and_then(|ext| ext.to_str()) {
+        let included = match profile {
+            MountProfile::Stock => !ext.bytes().any(|byte| byte.is_ascii_uppercase()),
+            MountProfile::Scoped { extensions, .. } => extensions
+                .iter()
+                .any(|candidate| ext.eq_ignore_ascii_case(candidate)),
+        };
+        if included && let Some(kind) = PackageType::from_extension(ext) {
+            packages.push((relative_path.to_owned(), kind));
         }
     }
-
-    vfs
+    Ok(())
 }
 
 #[cfg(vita)]
@@ -210,7 +273,6 @@ fn create_reader<P: AsRef<Path>>(path: P) -> anyhow::Result<Box<dyn SeekRead>> {
     Ok(Box::new(file))
 }
 
-
 #[cfg(any(windows, linux, macos, ios, android))]
 fn create_reader<P: AsRef<Path>>(path: P) -> anyhow::Result<Box<dyn SeekRead>> {
     let file = std::fs::File::open(path.as_ref())?;
@@ -218,13 +280,28 @@ fn create_reader<P: AsRef<Path>>(path: P) -> anyhow::Result<Box<dyn SeekRead>> {
     Ok(Box::new(std::io::Cursor::new(mem)))
 }
 
-#[cfg(all(target_arch = "wasm32", target_os = "unknown", feature = "browser-runtime"))]
+#[cfg(all(
+    target_arch = "wasm32",
+    target_os = "unknown",
+    feature = "browser-runtime"
+))]
 pub mod browser;
 
-#[cfg(all(target_arch = "wasm32", target_os = "unknown", feature = "browser-runtime"))]
+#[cfg(all(
+    target_arch = "wasm32",
+    target_os = "unknown",
+    feature = "browser-runtime"
+))]
 pub use browser::init_virtual_fs;
 
-#[cfg(all(target_arch = "wasm32", target_os = "unknown", feature = "browser-runtime"))]
+#[cfg(all(
+    target_arch = "wasm32",
+    target_os = "unknown",
+    feature = "browser-runtime"
+))]
 fn create_reader<P: AsRef<std::path::Path>>(path: P) -> anyhow::Result<Box<dyn common::SeekRead>> {
-    Ok(Box::new(std::io::BufReader::with_capacity(64 * 1024, browser::open(path.as_ref())?)))
+    Ok(Box::new(std::io::BufReader::with_capacity(
+        64 * 1024,
+        browser::open(path.as_ref())?,
+    )))
 }

@@ -1,0 +1,14 @@
+[package]
+name = "editor-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+mini-fs = { workspace = true }
+packfs = { path = "../packfs", default-features = false, features = ["cpk", "fmb", "imd", "pkg", "sfb"] }
+shared = { path = "../shared", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"

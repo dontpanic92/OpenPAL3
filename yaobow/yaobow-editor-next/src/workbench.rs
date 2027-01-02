@@ -28,11 +28,16 @@ use radiance::video::{VideoStream as _, VideoStreamState};
 
 use crate::{
     asset_documents::{self, AssetReader, AudioPreview, Document, Preview, VideoPreview},
-    game_library::{self, AssetKind, Entry, GameSession, GameTitle, Installation, ROOT},
+    game_library::{self, GameSession, Installation, title_label},
     model_preview::{ModelClip, ModelData},
     pal3_model::Pal3ModelFormat,
     radiance_viewport::{self, ModelView, Orbit},
 };
+use editor_core::{
+    assets::{AssetKind, Entry, ROOT},
+    installation::SELECTABLE_TITLES,
+};
+use shared::GameType;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SidebarTab {
@@ -55,7 +60,7 @@ struct Workspace {
 
 impl Workspace {
     fn new(game: GameSession, reader: AssetReader, query: &str, cx: &mut gpui::App) -> Self {
-        let results = game.search(query, None);
+        let results = game.index.search(query, None);
         let tree = cx.new(|cx| TreeState::new(cx).items(Self::file_tree_items(&game, ROOT)));
         Self {
             game,
@@ -113,7 +118,8 @@ impl Workspace {
     }
 
     fn file_tree_items(game: &GameSession, dir: &str) -> Vec<TreeItem> {
-        game.folders
+        game.index
+            .folders
             .get(dir)
             .into_iter()
             .flatten()
@@ -121,7 +127,9 @@ impl Workspace {
                 Entry::Folder { path, name } => TreeItem::new(path.clone(), name.clone())
                     .folder(true)
                     .children(Self::file_tree_items(game, path)),
-                Entry::File(id) => TreeItem::new(id.to_string(), game.assets[*id].name.clone()),
+                Entry::File(id) => {
+                    TreeItem::new(id.to_string(), game.index.assets[*id].name.clone())
+                }
             })
             .collect()
     }
@@ -186,12 +194,12 @@ impl Workbench {
 
     fn refresh_results(&mut self) {
         if let Some(work) = &mut self.workspace {
-            work.results = work.game.search(&self.query, work.category);
+            work.results = work.game.index.search(&self.query, work.category);
             work.result_scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
     }
 
-    fn add_game(&mut self, title: Option<GameTitle>, window: &mut Window, cx: &mut Context<Self>) {
+    fn add_game(&mut self, title: Option<GameType>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(settings) = self.settings.clone() else {
             return;
         };
@@ -207,7 +215,7 @@ impl Workbench {
                 title
                     .map_or_else(
                         || "Choose a PAL3, PAL3A, or PAL4 installation".to_owned(),
-                        |title| format!("Choose the {} installation", title.name()),
+                        |title| format!("Choose the {} installation", title_label(title)),
                     )
                     .into(),
             ),
@@ -238,7 +246,7 @@ impl Workbench {
     fn open_game(
         &mut self,
         path: PathBuf,
-        title: Option<GameTitle>,
+        title: Option<GameType>,
         save_to: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -313,12 +321,12 @@ impl Workbench {
             document.pinned |= pinned;
         } else {
             let mut document = Document::new(id, pinned);
-            let path = work.game.assets[id].path.clone();
+            let path = work.game.index.assets[id].path.clone();
             let texture = asset_documents::texture_format(&path);
             let text = asset_documents::is_text(&path);
             let audio = asset_documents::audio_codec(&path);
             let title = work.game.installation.title;
-            let pal4 = title == GameTitle::Pal4;
+            let pal4 = title == GameType::PAL4;
             let data = if pal4 {
                 asset_documents::DataFormat::from_path(&path)
             } else {
@@ -503,7 +511,7 @@ impl Workbench {
         doc.task = None;
         view.borrow_mut().set_clip(None);
         if let Some(clip) = clip {
-            let asset = &work.game.assets[clip];
+            let asset = &work.game.index.assets[clip];
             let (path, name) = (asset.path.clone(), asset.name.clone());
             let reader = work.reader.clone();
             view.borrow_mut().clip_loading = true;
@@ -547,6 +555,7 @@ impl Workbench {
         let Some(work) = &self.workspace else { return };
         let Some(asset) = work
             .game
+            .index
             .assets
             .get(id)
             .filter(|_| work.selected == Some(id))
@@ -643,7 +652,7 @@ impl Workbench {
                         .selected_index(active)
                         .children(work.documents.iter().map(|doc| {
                             let id = doc.asset;
-                            let name = work.game.assets[id].name.clone();
+                            let name = work.game.index.assets[id].name.clone();
                             Tab::new()
                                 .aria_label(format!(
                                     "{}: {name}",
@@ -848,12 +857,12 @@ impl Workbench {
                         } else {
                             let surface = surface.clone();
                             let id = doc.asset;
-                            let clip_options: Vec<_> = work.game.assets[id].path.rsplit_once('/')
+                            let clip_options: Vec<_> = work.game.index.assets[id].path.rsplit_once('/')
                                 .filter(|(_, file)| file.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("dff")))
-                                .and_then(|(folder, _)| work.game.folders.get(folder))
+                                .and_then(|(folder, _)| work.game.index.folders.get(folder))
                                 .into_iter().flatten().filter_map(|entry| {
                                     let Entry::File(index) = entry else { return None };
-                                    let asset = &work.game.assets[*index];
+                                    let asset = &work.game.index.assets[*index];
                                     asset.name.rsplit_once('.').filter(|(_, ext)| ext.eq_ignore_ascii_case("anm"))
                                         .map(|_| (*index, asset.name.clone()))
                                 }).collect();
@@ -993,8 +1002,8 @@ impl Workbench {
                             move |menu, _, _| {
                                 std::iter::once((None, "Auto-detect PAL3, PAL3A, or PAL4"))
                                     .chain(
-                                        GameTitle::SELECTABLE
-                                            .map(|title| (Some(title), title.name())),
+                                        SELECTABLE_TITLES
+                                            .map(|title| (Some(title), title_label(title))),
                                     )
                                     .fold(menu, |menu, (title, label)| {
                                         let this = this.clone();
@@ -1019,7 +1028,7 @@ impl Workbench {
             .children(self.games.iter().enumerate().map(|(index, game)| {
                 let path = game.root.clone();
                 let game_title = game.title;
-                let title = game_title.name();
+                let title = title_label(game_title);
                 div()
                     .flex()
                     .flex_wrap()
@@ -1123,7 +1132,7 @@ impl Workbench {
                 range
                     .filter_map(|row| {
                         let id = *work.results.get(row)?;
-                        let asset = &work.game.assets[id];
+                        let asset = &work.game.index.assets[id];
                         Some(
                             search_result_row(row, asset.name.clone(), id, work.selected, cx)
                                 .h(px(42.))
@@ -1239,7 +1248,7 @@ impl Workbench {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(work.game.installation.title.name()),
+                            .child(title_label(work.game.installation.title)),
                     ),
                 None => header.child(div().flex_1().min_w_0().truncate().child("Game Library")),
             })
@@ -1252,7 +1261,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let selected = work.selected.and_then(|id| work.game.assets.get(id));
+        let selected = work.selected.and_then(|id| work.game.index.assets.get(id));
         div()
             .flex_1()
             .min_h_0()
@@ -1395,7 +1404,7 @@ impl Workbench {
             .child(
                 StatusBar::new()
                     .flex_shrink_0()
-                    .left(format!("{} assets · Read only", work.game.assets.len()))
+                    .left(format!("{} assets · Read only", work.game.index.assets.len()))
                     .when_some(selected, |bar, asset| {
                         bar.child(div().min_w_0().truncate().child(asset.path.clone()))
                     })
@@ -1575,7 +1584,10 @@ mod tests {
         for (folder, leaf) in [(a, &a.children[0]), (b, &b.children[0])] {
             let id: usize = leaf.id.parse()?;
             assert_eq!(leaf.label, "same.txt");
-            assert_eq!(game.assets[id].path, format!("{}/same.txt", folder.id));
+            assert_eq!(
+                game.index.assets[id].path,
+                format!("{}/same.txt", folder.id)
+            );
         }
         assert_eq!(empty.id, "/gamedata/empty");
         assert!(empty.is_folder() && empty.children.is_empty());

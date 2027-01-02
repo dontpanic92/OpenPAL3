@@ -2,44 +2,16 @@
 //! and buckets every file by extension, then serves filtered queries
 //! to the resources panel.
 //!
-//! Read-only; no mutation paths. The index is built lazily on the
-//! first method call and cached for the hub's lifetime — the editor's
-//! VFS is mounted once per opened game and never changes underneath
-//! us, so a one-time scan is sufficient.
+//! The index is built lazily and invalidated when the project overlay changes.
 
 use std::cell::RefCell;
-use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crosscom::ComRc;
-use mini_fs::{EntryKind, MiniFs, StoreExt};
+use editor_core::assets::{AssetIndex, AssetKind, BrowseProfile};
+use mini_fs::MiniFs;
 
 use crate::comdef::editor_services::{IResourceManager, IResourceManagerImpl};
-
-const CATEGORIES: &[&str] = &[
-    "Scenes",   // 0
-    "Models",   // 1
-    "Textures", // 2
-    "Audio",    // 3
-    "Video",    // 4
-    "Scripts",  // 5
-    "Data",     // 6
-    "Other",    // 7
-];
-
-fn classify(ext: &str) -> usize {
-    match ext {
-        "scn" | "nav" | "bsp" | "gob" => 0,
-        "mv3" | "cvd" | "dff" | "anm" | "pol" => 1,
-        "tga" | "png" | "dds" | "bmp" | "jpg" | "jpeg" => 2,
-        "mp3" | "smp" | "wav" | "ogg" => 3,
-        "bik" => 4,
-        "sce" | "nod" | "h" | "asm" => 5,
-        "ini" | "txt" | "conf" | "cfg" | "log" | "csv" | "xml" | "json" => 6,
-        _ => 7,
-    }
-}
 
 pub struct ResourceManager {
     vfs: Rc<MiniFs>,
@@ -62,44 +34,21 @@ impl ResourceManager {
         if self.buckets.borrow().is_some() {
             return;
         }
-        let mut buckets: Vec<Vec<String>> = (0..CATEGORIES.len()).map(|_| Vec::new()).collect();
-        // Depth-first walk over MiniFs.
-        let mut stack: Vec<PathBuf> = vec![PathBuf::from("/")];
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = self.vfs.entries(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                // Some MiniFs stores (notably `LocalFs`) return entry
-                // names relative to the *store root* rather than to
-                // the queried directory — e.g. listing "/scene/Q01"
-                // yields entries named "scene/Q01/Q01.scn". Joining
-                // those raw against `dir` doubles the prefix and
-                // produces broken paths (`/scene/Q01/scene/Q01/...`).
-                // Mirror `VfsService::entry_display_name` and keep
-                // just the basename so the resulting paths line up
-                // with what the rest of the editor (vfs + previewer
-                // hub) actually opens.
-                let name = display_name(&entry.name);
-                if name.is_empty() {
-                    continue;
-                }
-                let child = join_path(&dir, &name);
-                match entry.kind {
-                    EntryKind::Dir => stack.push(child),
-                    EntryKind::File => {
-                        let ext = Path::new(&name)
-                            .extension()
-                            .and_then(|e| e.to_str())
-                            .map(|e| e.to_lowercase())
-                            .unwrap_or_default();
-                        let bucket = classify(&ext);
-                        if let Some(s) = child.to_str() {
-                            buckets[bucket].push(s.to_string());
-                        }
-                    }
-                }
+        let mut warnings = Vec::new();
+        let index = AssetIndex::read(&self.vfs, BrowseProfile::Categories, &mut warnings);
+        for warning in warnings {
+            log::warn!("{warning}");
+        }
+        let index = match index {
+            Ok(index) => index,
+            Err(error) => {
+                log::error!("Could not index resources: {error:#}");
+                return;
             }
+        };
+        let mut buckets = vec![Vec::new(); AssetKind::ALL.len()];
+        for asset in index.assets {
+            buckets[asset.kind as usize].push(asset.path);
         }
         for b in &mut buckets {
             b.sort();
@@ -121,27 +70,6 @@ impl ResourceManager {
     }
 }
 
-fn join_path(dir: &Path, name: &str) -> PathBuf {
-    let d = dir.to_string_lossy();
-    if d == "/" || d.is_empty() {
-        PathBuf::from(format!("/{}", name))
-    } else {
-        PathBuf::from(format!("{}/{}", d.trim_end_matches('/'), name))
-    }
-}
-
-/// Reduce a raw `mini_fs::Entry::name` to a basename. Some store
-/// implementations populate `name` with the path relative to the
-/// store root rather than the queried directory; trimming to the
-/// last path component keeps the resource browser aligned with the
-/// vfs path scheme everywhere else in the editor.
-fn display_name(raw: &OsStr) -> String {
-    let path = PathBuf::from(raw);
-    path.file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| raw.to_string_lossy().to_string())
-}
-
 impl ResourceManager {
     /// Drops the cached category index. The next `category_*` call
     /// rescans the VFS, picking up any paths a project overlay just
@@ -157,11 +85,13 @@ impl IResourceManagerImpl for ResourceManager {
     }
 
     fn category_count(&self) -> i32 {
-        CATEGORIES.len() as i32
+        AssetKind::ALL.len() as i32
     }
 
     fn category_name(&self, idx: i32) -> &str {
-        CATEGORIES.get(idx as usize).copied().unwrap_or("")
+        AssetKind::ALL
+            .get(idx as usize)
+            .map_or("", |kind| kind.label())
     }
 
     fn category_entry_count(&self, idx: i32, filter: &str) -> i32 {
@@ -209,21 +139,7 @@ fn nth_match(bucket: &[String], filter: &str, row: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsString;
     use std::fs;
-
-    #[test]
-    fn display_name_strips_path_prefix() {
-        // LocalFs returns entry names relative to the store root,
-        // e.g. "scene/Q01/Q01.scn" when listing "/scene/Q01". The
-        // helper must reduce that to just "Q01.scn".
-        assert_eq!(
-            display_name(&OsString::from("scene/Q01/Q01.scn")),
-            "Q01.scn"
-        );
-        assert_eq!(display_name(&OsString::from("Q01.scn")), "Q01.scn");
-        assert_eq!(display_name(&OsString::from("scene")), "scene");
-    }
 
     #[test]
     fn category_index_emits_clean_paths_for_nested_localfs() {
@@ -243,14 +159,14 @@ mod tests {
         let vfs = Rc::new(mini_fs::MiniFs::new(false).mount("/", mini_fs::LocalFs::new(&root)));
         let rm = ResourceManager::create(vfs);
 
-        let scenes_idx = CATEGORIES.iter().position(|c| *c == "Scenes").unwrap() as i32;
+        let scenes_idx = AssetKind::Scene as i32;
         assert_eq!(rm.category_entry_count(scenes_idx, ""), 1);
         assert_eq!(
             rm.category_entry_path(scenes_idx, "", 0).to_string(),
             "/scene/Q01/Q01.scn"
         );
 
-        let data_idx = CATEGORIES.iter().position(|c| *c == "Data").unwrap() as i32;
+        let data_idx = AssetKind::Data as i32;
         assert_eq!(
             rm.category_entry_path(data_idx, "", 0).to_string(),
             "/root.txt"

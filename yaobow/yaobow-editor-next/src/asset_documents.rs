@@ -13,11 +13,8 @@ use mini_fs::{MiniFs, StoreExt};
 use radiance::video::VideoStream as _;
 use texture_image as image;
 
-use crate::{
-    game_library::{GameSession, GameTitle},
-    pal3_model::Pal3ModelFormat,
-    radiance_viewport::ModelView,
-};
+use crate::{game_library::GameSession, pal3_model::Pal3ModelFormat, radiance_viewport::ModelView};
+use shared::GameType;
 
 type Job = Box<dyn FnOnce(&MiniFs) + Send>;
 
@@ -25,7 +22,7 @@ type Job = Box<dyn FnOnce(&MiniFs) + Send>;
 pub struct AssetReader(mpsc::Sender<Job>);
 
 impl AssetReader {
-    pub async fn open(root: PathBuf, title: Option<GameTitle>) -> Result<(GameSession, Self)> {
+    pub async fn open(root: PathBuf, title: Option<GameType>) -> Result<(GameSession, Self)> {
         let (send_job, jobs) = mpsc::channel::<Job>();
         let (send_game, game) = oneshot::channel();
         // MiniFs and its archive readers stay on their owning thread.
@@ -260,7 +257,7 @@ pub fn texture_format(path: &str) -> Option<image::ImageFormat> {
 
 pub fn preview_texture(
     vfs: &MiniFs,
-    title: GameTitle,
+    title: GameType,
     path: &str,
     format: image::ImageFormat,
 ) -> Result<TexturePreview> {
@@ -289,14 +286,14 @@ pub(crate) fn read_bounded(vfs: &MiniFs, path: &str, limit: u64) -> Result<Vec<u
 
 const MAX_TEXTURE_DIMENSION: u32 = 8192;
 
-fn is_swd_png(title: GameTitle, format: image::ImageFormat) -> bool {
+fn is_swd_png(title: GameType, format: image::ImageFormat) -> bool {
     format == image::ImageFormat::Png
-        && matches!(title, GameTitle::Swd5 | GameTitle::Swdhc | GameTitle::Swdcf)
+        && matches!(title, GameType::SWD5 | GameType::SWDHC | GameType::SWDCF)
 }
 
 fn decode_texture(
     vfs: &MiniFs,
-    title: GameTitle,
+    title: GameType,
     path: &str,
     mut format: image::ImageFormat,
 ) -> Result<image::RgbaImage> {
@@ -320,7 +317,7 @@ fn decode_texture(
         .decode()
         .with_context(|| format!("decode {path}"))?
         .into_rgba8();
-    if title == GameTitle::Pal3 && format == image::ImageFormat::Dds {
+    if title == GameType::PAL3 && format == image::ImageFormat::Dds {
         image::imageops::flip_vertical_in_place(&mut rgba);
     }
     Ok(rgba)
@@ -377,7 +374,7 @@ pub enum ExportFormat {
 }
 
 impl ExportFormat {
-    pub fn converted(title: GameTitle, path: &str) -> Option<Self> {
+    pub fn converted(title: GameType, path: &str) -> Option<Self> {
         if texture_format(path)
             .is_some_and(|format| format != image::ImageFormat::Png || is_swd_png(title, format))
         {
@@ -385,7 +382,7 @@ impl ExportFormat {
         } else if is_text(path) {
             Some(Self::Utf8)
         } else if Pal3ModelFormat::from_path(title, path).is_some()
-            || title == GameTitle::Pal4
+            || title == GameType::PAL4
                 && Path::new(path)
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("dff"))
@@ -426,7 +423,7 @@ impl ExportFormat {
 
 pub fn export_asset(
     vfs: &MiniFs,
-    title: GameTitle,
+    title: GameType,
     asset: &str,
     output: &Path,
     roots: &[PathBuf],
@@ -466,7 +463,7 @@ pub fn export_asset(
                 format.export(vfs, asset)
             } else {
                 ensure!(
-                    title == GameTitle::Pal4
+                    title == GameType::PAL4
                         && Path::new(asset)
                             .extension()
                             .is_some_and(|ext| ext.eq_ignore_ascii_case("dff")),
@@ -528,7 +525,8 @@ mod tests {
         let root = std::env::var_os("YAOBOW_TEST_PAL4").context("set YAOBOW_TEST_PAL4")?;
         let (game, vfs) = GameSession::open(Path::new(&root))?;
         let fixture = |ext: &str| {
-            game.assets
+            game.index
+                .assets
                 .iter()
                 .find(|asset| {
                     asset
@@ -562,7 +560,8 @@ mod tests {
         source.stop();
         for (ext, format) in [("amf", DataFormat::Amf), ("anm", DataFormat::Anm)] {
             assert!(
-                game.assets
+                game.index
+                    .assets
                     .iter()
                     .filter(|asset| {
                         asset
@@ -606,7 +605,7 @@ mod tests {
     fn export_original(vfs: &MiniFs, asset: &str, output: &Path, roots: &[PathBuf]) -> Result<()> {
         export_asset(
             vfs,
-            GameTitle::Pal4,
+            GameType::PAL4,
             asset,
             output,
             roots,
@@ -639,12 +638,8 @@ mod tests {
         image::RgbaImage::from_pixel(2, 1, image::Rgba([255, 1, 2, 255]))
             .save(files.path().join("source.TGA"))?;
         let vfs = MiniFs::new(false).mount("/", LocalFs::new(files.path()));
-        let preview = preview_texture(
-            &vfs,
-            GameTitle::Pal4,
-            "/source.TGA",
-            image::ImageFormat::Tga,
-        )?;
+        let preview =
+            preview_texture(&vfs, GameType::PAL4, "/source.TGA", image::ImageFormat::Tga)?;
         assert_eq!((preview.width, preview.height), (2, 1));
         assert_eq!(&preview.image.as_bytes(0).unwrap()[..4], &[2, 1, 255, 255]);
         Ok(())
@@ -659,7 +654,7 @@ mod tests {
         let output = files.path().join("copy.png");
         export_asset(
             &vfs,
-            GameTitle::Pal4,
+            GameType::PAL4,
             "/source.tga",
             &output,
             &[],
@@ -669,7 +664,7 @@ mod tests {
         assert!(
             export_asset(
                 &vfs,
-                GameTitle::Pal4,
+                GameType::PAL4,
                 "/source.tga",
                 &output,
                 &[],
@@ -704,15 +699,15 @@ mod tests {
         fs::write(files.path().join("atlas.dds"), dds)?;
         let vfs = MiniFs::new(false).mount("/", LocalFs::new(files.path()));
         let path = "/atlas.dds";
-        let preview = preview_texture(&vfs, GameTitle::Pal3, path, image::ImageFormat::Dds)?;
+        let preview = preview_texture(&vfs, GameType::PAL3, path, image::ImageFormat::Dds)?;
         assert_eq!((preview.width, preview.height), (4, 8));
         assert_eq!(&preview.image.as_bytes(0).unwrap()[..4], &[255, 0, 0, 255]);
         let output = files.path().join("atlas.png");
-        export_asset(&vfs, GameTitle::Pal3, path, &output, &[], ExportFormat::Png)?;
+        export_asset(&vfs, GameType::PAL3, path, &output, &[], ExportFormat::Png)?;
         let exported = image::open(output)?.into_rgba8();
         assert_eq!(exported.get_pixel(0, 0).0, [0, 0, 255, 255]);
         assert_eq!(exported.get_pixel(0, 7).0, [255, 0, 0, 255]);
-        let unflipped = decode_texture(&vfs, GameTitle::Pal3a, path, image::ImageFormat::Dds)?;
+        let unflipped = decode_texture(&vfs, GameType::PAL3A, path, image::ImageFormat::Dds)?;
         assert_eq!(unflipped.get_pixel(0, 0).0, [255, 0, 0, 255]);
         Ok(())
     }
@@ -753,7 +748,7 @@ mod tests {
             .mount("/", LocalFs::new(files.path()))
             .mount("/Texture", packfs::imd::imd_fs::ImdFs::create(archive)?);
         let path = "/Texture/imd.png";
-        for title in [GameTitle::Swd5, GameTitle::Swdhc, GameTitle::Swdcf] {
+        for title in [GameType::SWD5, GameType::SWDHC, GameType::SWDCF] {
             let preview = preview_texture(&vfs, title, path, image::ImageFormat::Png)?;
             assert_eq!((preview.width, preview.height), (2, 1));
             assert_eq!(
@@ -768,7 +763,7 @@ mod tests {
             assert_eq!(image::open(&output)?.into_rgba8(), expected);
             fs::remove_file(output)?;
         }
-        let title = GameTitle::Swd5;
+        let title = GameType::SWD5;
         assert_eq!(
             decode_texture(&vfs, title, "/real.png", image::ImageFormat::Png)?,
             expected
@@ -776,7 +771,7 @@ mod tests {
         let error =
             decode_texture(&vfs, title, "/truncated.png", image::ImageFormat::Png).unwrap_err();
         assert!(format!("{error:#}").contains("does not match 2 x 1 RGBA"));
-        assert!(ExportFormat::converted(GameTitle::Pal4, path).is_none());
+        assert!(ExportFormat::converted(GameType::PAL4, path).is_none());
         Ok(())
     }
 
@@ -810,9 +805,10 @@ mod tests {
         let root = std::env::var_os("YAOBOW_TEST_PAL4").context("set YAOBOW_TEST_PAL4")?;
         let (game, vfs) = GameSession::open(Path::new(&root))?;
         let asset = game
-            .search("p56.smp", Some(crate::game_library::AssetKind::Audio))
+            .index
+            .search("p56.smp", Some(editor_core::assets::AssetKind::Audio))
             .into_iter()
-            .map(|id| &game.assets[id])
+            .map(|id| &game.index.assets[id])
             .find(|asset| asset.name.eq_ignore_ascii_case("p56.smp"))
             .context("no p56.smp in the PAL4 audio catalog")?;
         let codec = audio_codec(&asset.path).context("SMP has no preview codec")?;
@@ -844,7 +840,7 @@ mod tests {
         let output = files.path().join("source.utf8.txt");
         export_asset(
             &vfs,
-            GameTitle::Pal4,
+            GameType::PAL4,
             "/source.ini",
             &output,
             &[],
@@ -855,7 +851,7 @@ mod tests {
         assert!(
             export_asset(
                 &vfs,
-                GameTitle::Pal4,
+                GameType::PAL4,
                 "/broken.ini",
                 &broken,
                 &[],
@@ -877,7 +873,7 @@ mod tests {
         let roots = [game.installation.root];
         export_asset(
             &vfs,
-            GameTitle::Pal4,
+            GameType::PAL4,
             "/gamedata/palobject/YM11/YM11.dff",
             &output,
             &roots,
@@ -922,7 +918,7 @@ mod tests {
         let rejected = dest.path().join("actor.glb");
         let error = export_asset(
             &vfs,
-            GameTitle::Pal4,
+            GameType::PAL4,
             "/gamedata/PALActor/101/101.dff",
             &rejected,
             &roots,
@@ -940,6 +936,7 @@ mod tests {
         let root = std::env::var_os("YAOBOW_TEST_PAL4").context("set YAOBOW_TEST_PAL4")?;
         let (game, vfs) = GameSession::open(Path::new(&root))?;
         let (asset, preview) = game
+            .index
             .assets
             .iter()
             .filter(|asset| {
