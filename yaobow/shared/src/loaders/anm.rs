@@ -80,3 +80,38 @@ pub fn load_anm_action(action: &AnmAction) -> Vec<Vec<AnimKeyFrame>> {
 
     frames
 }
+
+/// Validate key links before reconstructing tracks for an inspected asset.
+pub fn try_load_anm_action(action: &AnmAction) -> anyhow::Result<Vec<Vec<AnimKeyFrame>>> {
+    let stride = match action.kf_type {
+        1 => 36,
+        2 => 24,
+        kind => anyhow::bail!("Unsupported animation keyframe type {kind}."),
+    };
+    for (index, key) in action.keyframes.iter().enumerate() {
+        anyhow::ensure!(
+            [
+                key.ts, key.rot.x, key.rot.y, key.rot.z, key.rot.w, key.pos.x, key.pos.y, key.pos.z
+            ]
+            .into_iter()
+            .all(f32::is_finite),
+            "Animation keyframe {index} contains non-finite values."
+        );
+        if key.ts != 0. {
+            let offset = key.pref_frame_off as usize;
+            let previous = offset / stride;
+            anyhow::ensure!(
+                offset % stride == 0 && previous < index && action.keyframes[previous].ts < key.ts,
+                "Animation keyframe {index} has an invalid predecessor."
+            );
+        }
+    }
+    let tracks = load_anm_action(action);
+    anyhow::ensure!(
+        tracks.iter().all(|track| track
+            .windows(2)
+            .all(|pair| pair[0].timestamp < pair[1].timestamp)),
+        "Animation tracks contain keys out of order."
+    );
+    Ok(tracks)
+}

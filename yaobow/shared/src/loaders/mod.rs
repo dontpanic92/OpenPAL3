@@ -349,21 +349,34 @@ impl TextureResolver for Swd5TextureResolver {
     }
 
     fn decode_texture(&self, data: Vec<u8>) -> Option<image::RgbaImage> {
-        if let Some((width, height)) = swd_imd_rgba_dimensions(&data) {
-            return image::RgbaImage::from_raw(width, height, data[8..].to_vec());
+        if let Ok((width, height, pixels)) = swd_imd_rgba(&data, u32::MAX) {
+            return image::RgbaImage::from_raw(width, height, pixels.to_vec());
         }
         radiance::rendering::decode_texture_data(Some(data))
     }
 }
 
-#[cfg(feature = "swd5-runtime")]
-fn swd_imd_rgba_dimensions(data: &[u8]) -> Option<(u32, u32)> {
-    let width = u32::from_le_bytes(data.get(..4)?.try_into().ok()?);
-    let height = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?);
-    let pixel_bytes = (width as usize)
-        .checked_mul(height as usize)?
-        .checked_mul(4)?;
-    (pixel_bytes != 0 && pixel_bytes == data.len() - 8).then_some((width, height))
+/// Interpret the RGBA payload exposed by IMD stores as a `.png` member.
+pub fn swd_imd_rgba(data: &[u8], max_dimension: u32) -> anyhow::Result<(u32, u32, &[u8])> {
+    let Some((header, pixels)) = data.split_first_chunk::<8>() else {
+        anyhow::bail!("missing IMD texture dimensions");
+    };
+    let [width, height] = header.as_chunks::<4>().0 else {
+        unreachable!("IMD header contains exactly two dimensions");
+    };
+    let (width, height) = (u32::from_le_bytes(*width), u32::from_le_bytes(*height));
+    anyhow::ensure!(
+        (1..=max_dimension).contains(&width) && (1..=max_dimension).contains(&height),
+        "invalid IMD texture dimensions: {width} x {height}"
+    );
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|count| count.checked_mul(4));
+    anyhow::ensure!(
+        expected == Some(pixels.len()),
+        "IMD texture pixel data does not match {width} x {height} RGBA"
+    );
+    Ok((width, height, pixels))
 }
 
 #[cfg(all(test, feature = "swd5-runtime"))]

@@ -31,7 +31,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use fileformats::mv3::{MV3_TICKS_PER_SECOND, Mv3File, Mv3Mesh, Mv3Model};
+use fileformats::mv3::{Mv3File, Mv3Frame, Mv3Mesh, Mv3Model};
 use gltf_json::accessor::Type as AccType;
 use gltf_json::animation::{Channel, Property, Sampler, Target};
 use gltf_json::material::PbrBaseColorFactor;
@@ -177,11 +177,8 @@ pub fn export_mv3_to_glb(
                 let time_acc = match shared_time_acc {
                     Some(acc) => acc,
                     None => {
-                        let times: Vec<f32> = model
-                            .frames
-                            .iter()
-                            .map(|f| f.timestamp as f32 / MV3_TICKS_PER_SECOND)
-                            .collect();
+                        let times: Vec<f32> =
+                            model.frames.iter().map(Mv3Frame::time_seconds).collect();
                         let acc = b.push_f32_accessor(&times, AccType::Scalar, true);
                         shared_time_acc = Some(acc);
                         acc

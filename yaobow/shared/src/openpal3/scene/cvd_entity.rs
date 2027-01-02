@@ -500,21 +500,12 @@ impl CvdModelComponent {
     }
 
     fn duration(&self) -> f32 {
-        [
-            self.position_keyframes
-                .as_ref()
-                .map(|k| track_duration(&k.frames, |k| k.timestamp)),
-            self.rotation_keyframes
-                .as_ref()
-                .map(|k| track_duration(&k.frames, |k| k.timestamp)),
-            self.scale_keyframes
-                .as_ref()
-                .map(|k| track_duration(&k.frames, |k| k.timestamp)),
-        ]
-        .into_iter()
-        .flatten()
-        .chain(self.mesh_timestamps.iter().copied())
-        .fold(0., f32::max)
+        part_duration(
+            self.position_keyframes.as_ref(),
+            self.rotation_keyframes.as_ref(),
+            self.scale_keyframes.as_ref(),
+            &self.mesh_timestamps,
+        )
     }
 
     fn set_time(&self, time: f32, mesh_time: f32) {
@@ -650,6 +641,41 @@ fn track_duration<T>(keys: &[T], timestamp: impl Fn(&T) -> f32) -> f32 {
         .zip(keys.last())
         .map(|(first, last)| timestamp(last) - timestamp(first))
         .unwrap_or(0.)
+}
+
+fn part_duration(
+    position: Option<&CvdPositionKeyFrames>,
+    rotation: Option<&CvdRotationKeyFrames>,
+    scale: Option<&CvdScaleKeyFrames>,
+    mesh: &[f32],
+) -> f32 {
+    [
+        position.map(|k| track_duration(&k.frames, |k| k.timestamp)),
+        rotation.map(|k| track_duration(&k.frames, |k| k.timestamp)),
+        scale.map(|k| track_duration(&k.frames, |k| k.timestamp)),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(mesh.iter().copied())
+    .fold(0., f32::max)
+}
+
+/// Determine the playback span before constructing any preview entities.
+pub fn embedded_animation_duration(file: &CvdFile) -> f32 {
+    let mut pending = file.models.iter().collect::<Vec<_>>();
+    let mut duration: f32 = 0.;
+    while let Some(node) = pending.pop() {
+        pending.extend(node.children.iter().flatten());
+        if let Some(model) = &node.model {
+            duration = duration.max(part_duration(
+                model.position_keyframes.as_ref(),
+                model.rotation_keyframes.as_ref(),
+                model.scale_keyframes.as_ref(),
+                &model.mesh.unknown_data,
+            ));
+        }
+    }
+    duration
 }
 
 pub(in super::super) fn animation_duration(entity: &ComRc<IEntity>) -> f32 {

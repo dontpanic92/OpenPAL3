@@ -16,10 +16,9 @@ video-ffmpeg = ["shared/video-ffmpeg"]
 anyhow = "1.0"
 asset_project = { path = "../asset_project" }
 byteorder = "1.3.4"
-chardet = "0.2.4"
 common = { path = "../common" }
 crosscom = { path = "../../crosscom/runtime/rust" }
-editor-core = { path = "../editor-core" }
+editor-core = { path = "../editor-core", features = ["legacy-text"] }
 encoding_rs = { workspace = true }
 fileformats = { path = "../fileformats", default-features = false, features = ["all-formats"] }
 image = { workspace = true }

@@ -5,28 +5,27 @@
 //! per-file state — handles do — so opening many files in parallel is fine.
 
 use std::cell::RefCell;
-use std::io::{BufReader, Read};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use byteorder::{LittleEndian, ReadBytesExt};
-use chardet::detect;
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use fileformats::{binrw::BinRead, mv3::read_mv3, nod::NodFile, pol::read_pol, rwbs};
-use image::ImageFormat;
+use editor_core::{
+    pal3::{Pal3Model, Pal3ModelFormat},
+    preview::{self, ModelFormat, PreviewKind, PreviewPolicy},
+};
+use fileformats::{binrw::BinRead, nod::NodFile};
 use mini_fs::{MiniFs, StoreExt};
-use radiance::audio::{AudioEngine, Codec as AudioCodec};
+use radiance::audio::AudioEngine;
 use radiance::comdef::{IEntity, ISceneManager};
 use radiance::rendering::ComponentFactory;
 use radiance::video::Codec as VideoCodec;
 use radiance_scripting::services::{ImguiTextureCache, render_target::RenderTargetRegistrar};
 use shared::GameType;
-use shared::loaders::anm::load_anm;
-use shared::loaders::smp::load_smp;
 use shared::openpal3::loaders::{
-    cvd_loader::cvd_load_from_file, nav_loader::nav_load_from_file, sce_loader::sce_load_from_file,
-    scn_loader::scn_load_from_file, tli::TliDict,
+    nav_loader::nav_load_from_file, sce_loader::sce_load_from_file, scn_loader::scn_load_from_file,
+    tli::TliDict,
 };
 
 use crate::comdef::editor_services::{
@@ -52,7 +51,7 @@ const KIND_VIDEO: i32 = 4;
 const KIND_MODEL: i32 = 5;
 const KIND_STRUCTURED: i32 = 6;
 // Ordinal 7 is reserved for `Scene` in the script-side enum (it's
-// never returned by `classify_path` today — scenes go through
+// never returned by classification — scenes go through
 // `open_scene` ahead of classify in `open_content_tab`).
 const KIND_UI_LAYOUT: i32 = 8;
 
@@ -120,6 +119,10 @@ impl PreviewerHub {
         // script/UI path; codegen copies the &str into a CString immediately.
         unsafe { (*self.last_string.as_ptr()).as_str() }
     }
+
+    fn preview_kind(&self, path: &str) -> PreviewKind {
+        preview::classify(self.game_type, path, PreviewPolicy::Legacy)
+    }
 }
 
 fn extension(path: &str) -> Option<String> {
@@ -127,21 +130,6 @@ fn extension(path: &str) -> Option<String> {
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_lowercase())
-}
-
-fn classify_path(path: &str) -> i32 {
-    match extension(path).as_deref() {
-        Some("h" | "asm" | "ini" | "txt" | "conf" | "cfg" | "log" | "lua") => KIND_TEXT,
-        Some("tga" | "png" | "dds") => KIND_IMAGE,
-        Some("mp3" | "smp" | "wav" | "ogg") => KIND_AUDIO,
-        Some("bik") => KIND_VIDEO,
-        Some("mv3" | "cvd" | "dff" | "anm" | "bsp" | "pol") => KIND_MODEL,
-        Some("scn" | "nav" | "sce" | "nod" | "tli") => KIND_STRUCTURED,
-        // .xml is content-classified separately: see `classify_xml` —
-        // a `<GUILayout>` root tags the file as KIND_UI_LAYOUT, all
-        // other .xml files fall through to KIND_UNSUPPORTED.
-        _ => KIND_UNSUPPORTED,
-    }
 }
 
 /// Peek the first ~512 bytes of an .xml file and return KIND_UI_LAYOUT
@@ -183,37 +171,22 @@ fn jsonify<T: ?Sized + serde::Serialize>(t: &T) -> String {
 
 impl IPreviewerHubImpl for PreviewerHub {
     fn classify(&self, vfs_path: &str) -> i32 {
-        let kind = classify_path(vfs_path);
-        if kind != KIND_UNSUPPORTED {
-            return kind;
+        match self.preview_kind(vfs_path) {
+            PreviewKind::Text => KIND_TEXT,
+            PreviewKind::Texture(_) => KIND_IMAGE,
+            PreviewKind::Audio(_) => KIND_AUDIO,
+            PreviewKind::Video => KIND_VIDEO,
+            PreviewKind::Model(_) => KIND_MODEL,
+            PreviewKind::Structured => KIND_STRUCTURED,
+            _ if extension(vfs_path).as_deref() == Some("xml") => classify_xml(&self.vfs, vfs_path),
+            _ => KIND_UNSUPPORTED,
         }
-        // Fall back to a content peek for `.xml`: PAL4 ships its UI
-        // layouts as `<GUILayout>` XML under `gamedata/ui2/ui/layouts/`.
-        if extension(vfs_path).as_deref() == Some("xml") {
-            return classify_xml(&self.vfs, vfs_path);
-        }
-        KIND_UNSUPPORTED
     }
 
     fn open_text(&self, vfs_path: &str) -> &str {
-        let path = PathBuf::from(vfs_path);
-        let value = match self.vfs.read_to_end(&path) {
-            Ok(bytes) => {
-                let result = detect(&bytes);
-                let coder = encoding_rs::Encoding::for_label(
-                    chardet::charset2encoding(&result.0).as_bytes(),
-                )
-                .unwrap_or(encoding_rs::GBK);
-                let (cow, had_errors) = coder.decode_without_bom_handling(&bytes);
-                if had_errors {
-                    cow.replace('\u{FFFD}', "")
-                } else {
-                    cow.into_owned()
-                }
-            }
-            Err(_) => "Cannot open this file".to_string(),
-        };
-        self.set_last(value)
+        let text = preview::read_legacy_text(&self.vfs, vfs_path)
+            .unwrap_or_else(|error| format!("Cannot open this file: {error:#}"));
+        self.set_last(text)
     }
 
     fn dump_structured(&self, vfs_path: &str) -> &str {
@@ -222,12 +195,16 @@ impl IPreviewerHubImpl for PreviewerHub {
             Some("scn") => jsonify(&scn_load_from_file(
                 &self.vfs,
                 &path,
-                shared::GameType::PAL3,
+                if self.game_type.is_pal3_family() {
+                    self.game_type
+                } else {
+                    GameType::PAL3
+                },
             )),
             Some("nav") => jsonify(&nav_load_from_file(&self.vfs, &path)),
             Some("sce") => jsonify(&sce_load_from_file(&self.vfs, &path)),
-            Some("anm") => match load_anm(&self.vfs, &path) {
-                Ok(anm) => jsonify(&anm),
+            Some("anm") => match preview::read_anm_tracks(&self.vfs, vfs_path) {
+                Ok(anm) => jsonify(&anm.unwrap_or_default()),
                 Err(e) => e.to_string(),
             },
             Some("nod") => match self.vfs.open(&path) {
@@ -247,59 +224,29 @@ impl IPreviewerHubImpl for PreviewerHub {
     }
 
     fn open_image(&self, vfs_path: &str) -> Option<ComRc<IImageHandle>> {
-        let path = PathBuf::from(vfs_path);
-        let extension = extension(vfs_path)?;
-        match extension.as_str() {
-            "tga" | "png" | "dds" => {}
-            _ => return None,
-        }
-
-        let bytes = self.vfs.read_to_end(&path).ok()?;
-        let dyn_image = match (extension.as_str(), self.game_type) {
-            ("png", GameType::SWD5 | GameType::SWDCF | GameType::SWDHC) => {
-                if bytes.len() < 8 {
-                    return None;
-                }
-                let width = (&bytes[0..4]).read_u32::<LittleEndian>().ok()?;
-                let height = (&bytes[4..8]).read_u32::<LittleEndian>().ok()?;
-                let data = &bytes[8..];
-                let img = image::RgbaImage::from_raw(width, height, data.to_vec())?;
-                image::DynamicImage::ImageRgba8(img)
-            }
-            _ => image::load_from_memory(&bytes)
-                .or_else(|_| image::load_from_memory_with_format(&bytes, ImageFormat::Tga))
-                .ok()?,
+        let PreviewKind::Texture(format) = self.preview_kind(vfs_path) else {
+            return None;
         };
-        // PAL3's `.dds` atlases are saved bottom-up (D3D9 convention)
-        // but the `image` crate's DXT decoder feeds bytes top-down with
-        // no flip. Apply the same fix-up the start-menu scene uses so
-        // editor previews of PAL3 UI atlases (e.g. `ui/UILib/10.dds`)
-        // match their TLI sprite coordinates. Game-specific scope: PAL3
-        // only — other games' DDS textures haven't shown this issue.
-        let dyn_image = if extension == "dds" && self.game_type == GameType::PAL3 {
-            dyn_image.flipv()
-        } else {
-            dyn_image
-        };
-        let rgba = dyn_image.to_rgba8();
+        let rgba = preview::decode_texture_with_policy(
+            &self.vfs,
+            self.game_type,
+            vfs_path,
+            format,
+            PreviewPolicy::Legacy,
+        )
+        .map_err(|error| log::warn!("Texture preview failed for {vfs_path}: {error:#}"))
+        .ok()?;
         let (width, height) = rgba.dimensions();
-        ImageHandle::create(self.cache.clone(), &rgba.into_raw(), width, height)
+        ImageHandle::create(self.cache.clone(), rgba.as_raw(), width, height)
     }
 
     fn open_audio(&self, vfs_path: &str) -> Option<ComRc<IAudioHandle>> {
-        let path = PathBuf::from(vfs_path);
-        let extension = extension(vfs_path)?;
-        let codec = match extension.as_str() {
-            "mp3" | "smp" => AudioCodec::Mp3,
-            "wav" => AudioCodec::Wav,
-            "ogg" => AudioCodec::Ogg,
-            _ => return None,
+        let PreviewKind::Audio(codec) = self.preview_kind(vfs_path) else {
+            return None;
         };
-
-        let mut data = self.vfs.read_to_end(&path).ok()?;
-        if extension == "smp" {
-            data = load_smp(data).ok()?;
-        }
+        let data = preview::read_audio_bytes(&self.vfs, vfs_path)
+            .map_err(|error| log::warn!("Audio preview failed for {vfs_path}: {error:#}"))
+            .ok()?;
         let mut source = self.audio_engine.create_source();
         source.set_data(data, codec);
         Some(AudioHandle::create(source))
@@ -307,11 +254,9 @@ impl IPreviewerHubImpl for PreviewerHub {
 
     fn open_video(&self, vfs_path: &str) -> Option<ComRc<IVideoHandle>> {
         let path = PathBuf::from(vfs_path);
-        let extension = extension(vfs_path)?;
-        let codec = match extension.as_str() {
-            "bik" => VideoCodec::Bik,
-            _ => return None,
-        };
+        if !matches!(self.preview_kind(vfs_path), PreviewKind::Video) {
+            return None;
+        }
 
         let reader = Box::new(BufReader::new(self.vfs.open(&path).ok()?));
         let mut player = self.factory.create_video_player();
@@ -319,7 +264,7 @@ impl IPreviewerHubImpl for PreviewerHub {
             self.factory.clone(),
             self.audio_engine.clone(),
             reader,
-            codec,
+            VideoCodec::Bik,
             true,
         )?;
         Some(VideoHandle::create(
@@ -331,17 +276,39 @@ impl IPreviewerHubImpl for PreviewerHub {
     }
 
     fn open_model(&self, vfs_path: &str) -> Option<ComRc<IModelHandle>> {
-        let path = PathBuf::from(vfs_path);
-        let ext = extension(vfs_path)?;
-        let (text, entity) = match ext.as_str() {
-            "mv3" => load_mv3(&self.vfs, &path, &self.asset_loader)?,
-            "cvd" => load_cvd(&self.vfs, &path, &self.asset_loader)?,
-            "dff" | "anm" => load_dff(&self.vfs, &path, &self.asset_loader, self.game_type)?,
-            "bsp" => load_bsp(&self.vfs, &path, &self.asset_loader, self.game_type)?,
-            "pol" => load_pol(&self.vfs, &path, &self.asset_loader)?,
-            _ => return None,
+        let PreviewKind::Model(format) = self.preview_kind(vfs_path) else {
+            return None;
         };
-        let glb_exporter = build_glb_exporter(self.vfs.clone(), &path, &ext);
+        let (text, entity, glb_exporter) = match format {
+            ModelFormat::Pal3(format) => {
+                let (text, entity) =
+                    load_pal3_model(&self.vfs, vfs_path, &self.asset_loader, format)
+                        .map_err(|error| {
+                            log::warn!("Model preview failed for {vfs_path}: {error:#}")
+                        })
+                        .ok()?;
+                let path = vfs_path.to_owned();
+                let vfs = self.vfs.clone();
+                let exporter: Box<dyn Fn() -> anyhow::Result<Vec<u8>>> =
+                    Box::new(move || format.export(&vfs, &path));
+                (text, entity, Some(exporter))
+            }
+            ModelFormat::Dff | ModelFormat::Anm => {
+                let (text, entity) = load_dff(
+                    &self.vfs,
+                    vfs_path,
+                    &self.asset_loader,
+                    self.game_type,
+                    format,
+                )?;
+                (text, entity, None)
+            }
+            ModelFormat::Bsp => {
+                let (text, entity) =
+                    load_bsp(&self.vfs, vfs_path, &self.asset_loader, self.game_type)?;
+                (text, entity, None)
+            }
+        };
         Some(ModelHandle::create(
             text,
             entity,
@@ -401,241 +368,165 @@ impl IPreviewerHubImpl for PreviewerHub {
     }
 }
 
-fn load_mv3(
+fn load_pal3_model(
     vfs: &MiniFs,
-    path: &Path,
+    path: &str,
     asset_loader: &DevToolsAssetLoader,
-) -> Option<(String, ComRc<IEntity>)> {
+    format: Pal3ModelFormat,
+) -> anyhow::Result<(String, ComRc<IEntity>)> {
+    use anyhow::Context as _;
     use radiance::scene::CoreEntity;
-    use shared::openpal3::comdef::IRoleController;
-    use shared::openpal3::scene::{
-        RoleAnimationRepeatMode, RoleController, create_animated_mesh_from_mv3,
+    use shared::openpal3::{
+        comdef::IRoleController,
+        loaders::pol::create_entity_from_pol_file,
+        scene::{
+            RoleAnimationRepeatMode, RoleController, create_animated_mesh_from_mv3_file,
+            create_entity_from_cvd_file,
+        },
     };
 
-    let text = read_mv3(&mut BufReader::new(vfs.open(path).ok()?))
-        .map(|f| jsonify(&f))
-        .unwrap_or_else(|_| "Unsupported".to_string());
-
-    // Build a fresh preview entity whose sole IAnimatedMeshComponent is
-    // the user-selected mv3. The previous version reused
-    // `create_mv3_entity("101", "preview", ...)`, but role 101 has no
-    // "preview" action, so `RoleController::new` fell back to
-    // `c01.mv3` and set `idle_anim_name = "c01"`. After we added the
-    // user's mv3 under `IAnimatedMeshComponent::uuid()`, the very next
-    // `entity.load()` walked components: `RoleController::on_loading`
-    // saw `is_active && idle_anim_name == "c01"` and called
-    // `idle()` -> `play_anim("c01")` -> `entity.add_component(...)`
-    // with the *role-101* c01 anim, clobbering the user's mv3. The
-    // preview therefore always animated whatever c01 was, on top of
-    // whatever rendering geometry happened to be set last by the
-    // chain of `set_morph_targets -> load_geometries` calls
-    // `new_from_idle_animation` triggers for walking/running.
-    //
-    // Construct the controller directly via
-    // `new_from_idle_animation` with `idle_anim_name == "preview"`
-    // and the user's anim pre-registered, so the on-load `idle()`
-    // call re-plays the same animation we want and `role_name`
-    // points at a non-existent role (so walking/running probes find
-    // nothing and don't pull in unrelated mv3 data).
+    let model = format.load(vfs, path)?;
+    let path = Path::new(path);
     let factory = asset_loader.component_factory();
-    let entity = CoreEntity::create("preview".to_string(), true);
-    let anim =
-        create_animated_mesh_from_mv3(entity.clone(), &factory, asset_loader.vfs(), path).ok()?;
-
-    let asset_mgr = asset_loader.pal3()?.clone();
-    let controller = RoleController::new_from_idle_animation(
-        entity.clone(),
-        asset_mgr,
-        "__preview__",
-        "preview",
-        anim.clone(),
-    );
-    entity.add_component(
-        IRoleController::uuid(),
-        crosscom::ComRc::from_object(controller),
-    );
-
-    if let Some(controller) = RoleController::get_role_controller(entity.clone()) {
-        let c = controller.inner::<RoleController>();
-        c.play_anim_mesh("preview".to_string(), anim, RoleAnimationRepeatMode::Loop);
-        c.set_active(true);
-    }
-
-    Some((text, entity))
-}
-
-fn load_cvd(
-    vfs: &MiniFs,
-    path: &Path,
-    asset_loader: &DevToolsAssetLoader,
-) -> Option<(String, ComRc<IEntity>)> {
-    use shared::openpal3::scene::create_entity_from_cvd_model;
-    let text = cvd_load_from_file(vfs, path)
-        .map(|f| jsonify(&f))
-        .unwrap_or_else(|_| "Unsupported".to_string());
-    let entity = create_entity_from_cvd_model(
-        asset_loader.component_factory(),
-        vfs,
-        path,
-        "preview".to_string(),
-        true,
-    );
-    Some((text, entity))
+    let name = "preview".to_owned();
+    Ok(match &model {
+        Pal3Model::Mv3(file) => {
+            let entity = CoreEntity::create(name, true);
+            let anim =
+                create_animated_mesh_from_mv3_file(entity.clone(), &factory, vfs, path, file)?;
+            let asset_mgr = asset_loader
+                .pal3()
+                .context("missing PAL3 preview asset manager")?
+                .clone();
+            // Register the selected clip as idle so entity loading cannot replace it
+            // with a stock role's idle animation.
+            let controller = RoleController::new_from_idle_animation(
+                entity.clone(),
+                asset_mgr,
+                "__preview__",
+                "preview",
+                anim.clone(),
+            );
+            entity.add_component(IRoleController::uuid(), ComRc::from_object(controller));
+            if let Some(controller) = RoleController::get_role_controller(entity.clone()) {
+                let controller = controller.inner::<RoleController>();
+                controller.play_anim_mesh(
+                    "preview".to_owned(),
+                    anim,
+                    RoleAnimationRepeatMode::Loop,
+                );
+                controller.set_active(true);
+            }
+            (jsonify(file), entity)
+        }
+        Pal3Model::Cvd(file) => (
+            jsonify(file),
+            create_entity_from_cvd_file(factory, vfs, path, name, file),
+        ),
+        Pal3Model::Pol(file) => (
+            jsonify(file),
+            create_entity_from_pol_file(&factory, vfs, path, name, file),
+        ),
+    })
 }
 
 fn load_dff(
     vfs: &MiniFs,
-    path: &Path,
+    path: &str,
     asset_loader: &DevToolsAssetLoader,
     game_type: GameType,
+    format: ModelFormat,
 ) -> Option<(String, ComRc<IEntity>)> {
     use radiance::comdef::{IArmatureComponent, IComponent};
-    use shared::loaders::Pal4TextureResolver;
-    use shared::loaders::dff::{DffLoaderConfig, create_entity_from_dff_model};
-    use shared::openpal4::actor::{
-        IPal4ActorAnimationControllerExt, Pal4ActorAnimationConfig, Pal4ActorAnimationController,
+    use shared::loaders::{
+        Pal4TextureResolver,
+        dff::{DffLoaderConfig, create_entity_from_dff_chunks_ref},
     };
-    use shared::openpal4::comdef::IPal4ActorAnimationController;
-
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_lowercase());
-
-    let text = if ext.as_deref() == Some("dff") {
-        let mut buf = vec![];
-        let _ = vfs.open(path).ok()?.read_to_end(&mut buf);
-        rwbs::read_dff(&buf)
-            .map(|f| jsonify(&f))
-            .unwrap_or_else(|_| "Unsupported".to_string())
-    } else {
-        load_anm(vfs, path)
-            .map(|f| jsonify(&f))
-            .unwrap_or_else(|_| "Unsupported".to_string())
+    use shared::openpal4::{
+        actor::{
+            IPal4ActorAnimationControllerExt, Pal4ActorAnimationConfig,
+            Pal4ActorAnimationController,
+        },
+        comdef::IPal4ActorAnimationController,
     };
 
-    let entity = if ext.as_deref() == Some("dff") {
-        create_entity_from_dff_model(
-            &asset_loader.component_factory(),
+    let config = DffLoaderConfig::new(&Pal4TextureResolver);
+    let factory = asset_loader.component_factory();
+    let read_chunks = |path| {
+        preview::read_preview_dff(vfs, path)
+            .map_err(|error| log::warn!("DFF preview failed for {path}: {error:#}"))
+            .ok()
+    };
+    if matches!(format, ModelFormat::Dff) {
+        let chunks = read_chunks(path)?;
+        let entity = create_entity_from_dff_chunks_ref(
+            &factory,
             vfs,
-            path,
-            "preview".to_string(),
+            Path::new(path),
+            "preview".to_owned(),
             true,
-            &DffLoaderConfig::new(&Pal4TextureResolver {}),
-        )
-        .map_err(|e| {
-            log::warn!(
-                "load_mv3/dff preview failed for {}: {:#}",
-                path.display(),
-                e
-            )
-        })
-        .ok()?
-    } else if game_type == GameType::PAL4 {
-        let folder_path = path.parent()?;
-        let actor_name = folder_path.file_name()?.to_str()?;
-        let dff_path = folder_path.join(format!("{}.dff", actor_name));
-        let entity = create_entity_from_dff_model(
-            &asset_loader.component_factory(),
-            vfs,
-            dff_path.clone(),
-            "preview".to_string(),
-            true,
-            &DffLoaderConfig::new(&Pal4TextureResolver {}),
-        )
-        .map_err(|e| {
-            log::warn!(
-                "PAL4 actor DFF preview failed for {}: {:#}",
-                dff_path.display(),
-                e
-            )
-        })
-        .ok()?;
-
-        let armature = entity
-            .get_component(IArmatureComponent::uuid())?
-            .query_interface::<IArmatureComponent>()?;
-        let pal4_loader = asset_loader.pal4()?;
-        let controller =
-            Pal4ActorAnimationController::create(actor_name.to_string(), pal4_loader, armature);
-        entity.add_component(
-            IPal4ActorAnimationController::uuid(),
-            controller.query_interface::<IComponent>()?,
+            &config,
+            &chunks,
         );
-        let anm = load_anm(asset_loader.vfs(), path).unwrap_or_default();
-        controller.play_animation(anm, vec![], Pal4ActorAnimationConfig::Looping);
-        entity
-    } else {
+        return Some((jsonify(&chunks), entity));
+    }
+    if game_type != GameType::PAL4 {
         return None;
-    };
+    }
 
+    let tracks = preview::read_anm_tracks(vfs, path)
+        .map_err(|error| log::warn!("ANM preview failed for {path}: {error:#}"))
+        .ok()?
+        .unwrap_or_default();
+    let folder = Path::new(path).parent()?;
+    let actor_name = folder.file_name()?.to_str()?;
+    let dff_path = folder.join(format!("{actor_name}.dff"));
+    let chunks = read_chunks(dff_path.to_str()?)?;
+    let entity = create_entity_from_dff_chunks_ref(
+        &factory,
+        vfs,
+        &dff_path,
+        "preview".to_owned(),
+        true,
+        &config,
+        &chunks,
+    );
+    let armature = entity
+        .get_component(IArmatureComponent::uuid())?
+        .query_interface::<IArmatureComponent>()?;
+    let controller =
+        Pal4ActorAnimationController::create(actor_name.to_owned(), asset_loader.pal4()?, armature);
+    entity.add_component(
+        IPal4ActorAnimationController::uuid(),
+        controller.query_interface::<IComponent>()?,
+    );
+    let text = jsonify(&tracks);
+    controller.play_animation(tracks, vec![], Pal4ActorAnimationConfig::Looping);
     Some((text, entity))
 }
 
 fn load_bsp(
     vfs: &MiniFs,
-    path: &Path,
+    path: &str,
     asset_loader: &DevToolsAssetLoader,
     game_type: GameType,
 ) -> Option<(String, ComRc<IEntity>)> {
-    use shared::loaders::bsp::create_entity_from_bsp_model;
-    let mut buf = vec![];
-    let _ = vfs.open(path).ok()?.read_to_end(&mut buf);
-    let text = rwbs::read_bsp(&buf)
-        .map(|f| jsonify(&f))
-        .unwrap_or_else(|_| "Unsupported".to_string());
-    let entity = create_entity_from_bsp_model(
-        &asset_loader.component_factory(),
-        vfs,
-        path,
-        "preview".to_string(),
-        game_type.dff_loader_config()?,
-    )
-    .map_err(|e| log::warn!("BSP preview failed for {}: {:#}", path.display(), e))
-    .ok()?;
-    Some((text, entity))
-}
-
-fn load_pol(
-    vfs: &MiniFs,
-    path: &Path,
-    asset_loader: &DevToolsAssetLoader,
-) -> Option<(String, ComRc<IEntity>)> {
-    use shared::openpal3::loaders::pol::create_entity_from_pol_model;
-    let text = read_pol(&mut BufReader::new(vfs.open(path).ok()?))
-        .map(|f| jsonify(&f))
-        .unwrap_or_else(|_| "Unsupported".to_string());
-    let entity = create_entity_from_pol_model(
-        &asset_loader.component_factory(),
-        vfs,
-        path,
-        "preview".to_string(),
-        true,
-    );
-    Some((text, entity))
-}
-
-fn build_glb_exporter(
-    vfs: Rc<MiniFs>,
-    path: &Path,
-    ext: &str,
-) -> Option<Box<dyn Fn() -> anyhow::Result<Vec<u8>>>> {
-    use shared::exporters::gltf::{export_cvd_to_glb, export_mv3_to_glb, export_pol_to_glb};
-    let path_buf = path.to_path_buf();
-    match ext {
-        "mv3" => Some(Box::new(move || {
-            let mv3 = read_mv3(&mut BufReader::new(vfs.open(&path_buf)?))?;
-            export_mv3_to_glb(&mv3, &vfs, &path_buf)
-        })),
-        "pol" => Some(Box::new(move || {
-            let pol = read_pol(&mut BufReader::new(vfs.open(&path_buf)?))?;
-            export_pol_to_glb(&pol, &vfs, &path_buf)
-        })),
-        "cvd" => Some(Box::new(move || {
-            let cvd = cvd_load_from_file(&vfs, &path_buf)
-                .map_err(|e| anyhow::anyhow!("cvd load failed: {:?}", e))?;
-            export_cvd_to_glb(&cvd, &vfs, &path_buf)
-        })),
-        _ => None,
+    use radiance::scene::CoreEntity;
+    use shared::loaders::bsp::create_entity_from_bsp_world_data;
+    let worlds = preview::read_bsp(vfs, path)
+        .map_err(|error| log::warn!("BSP preview failed for {path}: {error:#}"))
+        .ok()?;
+    let entity = CoreEntity::create("preview".to_owned(), true);
+    let config = game_type.dff_loader_config()?;
+    if let Some(world) = worlds.first() {
+        create_entity_from_bsp_world_data(
+            &asset_loader.component_factory(),
+            vfs,
+            Path::new(path),
+            entity.clone(),
+            config,
+            world,
+        );
     }
+    Some((jsonify(&worlds), entity))
 }

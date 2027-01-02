@@ -1,19 +1,23 @@
 use std::{
-    io::{self, Read, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, mpsc},
     thread,
 };
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result};
+use editor_core::preview::decode_texture;
+pub use editor_core::{
+    export::{ExportFormat, export_asset},
+    preview::{StructuredPreview, read_audio, read_bounded, read_text},
+};
 use futures_channel::oneshot;
 use gpui::RenderImage;
 use gpui_kit::component::input::EditorState;
-use mini_fs::{MiniFs, StoreExt};
+use mini_fs::MiniFs;
 use radiance::video::VideoStream as _;
 use texture_image as image;
 
-use crate::{game_library::GameSession, pal3_model::Pal3ModelFormat, radiance_viewport::ModelView};
+use crate::{game_library::GameSession, radiance_viewport::ModelView};
 use shared::GameType;
 
 type Job = Box<dyn FnOnce(&MiniFs) + Send>;
@@ -81,68 +85,6 @@ pub enum Preview {
     Failed(String),
 }
 
-pub struct StructuredPreview {
-    pub columns: [&'static str; 3],
-    pub rows: Arc<[[String; 3]]>,
-}
-
-#[derive(Clone, Copy)]
-pub enum DataFormat {
-    Anm,
-    Amf,
-}
-
-impl DataFormat {
-    pub fn from_path(path: &str) -> Option<Self> {
-        match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
-            "anm" => Some(Self::Anm),
-            "amf" => Some(Self::Amf),
-            _ => None,
-        }
-    }
-
-    pub fn read(self, vfs: &MiniFs, path: &str) -> Result<StructuredPreview> {
-        let data = read_bounded(vfs, path, 32 * 1024 * 1024)?;
-        Ok(match self {
-            Self::Anm => StructuredPreview {
-                columns: ["Action", "Duration (s)", "Keyframes"],
-                rows: fileformats::rwbs::read_anm(&data)
-                    .with_context(|| format!("decode {path}"))?
-                    .iter()
-                    .enumerate()
-                    .map(|(index, action)| {
-                        [
-                            (index + 1).to_string(),
-                            format!("{:.3}", action.duration),
-                            action.keyframes.len().to_string(),
-                        ]
-                    })
-                    .collect(),
-            },
-            Self::Amf => {
-                use fileformats::{binrw::BinRead, pal4::amf::AmfFile};
-                let file = AmfFile::read(&mut io::Cursor::new(data))
-                    .with_context(|| format!("decode {path}"))?;
-                StructuredPreview {
-                    columns: ["Index", "Event", "Time (s)"],
-                    rows: file
-                        .events()
-                        .iter()
-                        .enumerate()
-                        .map(|(index, event)| {
-                            [
-                                (index + 1).to_string(),
-                                event.get_name(),
-                                format!("{:.3}", event.get_tick()),
-                            ]
-                        })
-                        .collect(),
-                }
-            }
-        })
-    }
-}
-
 pub struct AudioPreview {
     pub source: std::rc::Rc<std::cell::RefCell<Box<dyn radiance::audio::AudioCustomDecoderSource>>>,
 }
@@ -201,58 +143,10 @@ impl VideoPreview {
     }
 }
 
-pub fn audio_codec(path: &str) -> Option<radiance::audio::Codec> {
-    use radiance::audio::Codec::*;
-    match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
-        "mp3" | "smp" => Some(Mp3),
-        "ogg" => Some(Ogg),
-        "wav" => Some(Wav),
-        _ => None,
-    }
-}
-
-pub fn read_audio(
-    vfs: &MiniFs,
-    path: &str,
-    codec: radiance::audio::Codec,
-) -> Result<Box<dyn radiance::audio::Decoder>> {
-    let data = read_bounded(vfs, path, 128 * 1024 * 1024)?;
-    let data = if Path::new(path)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("smp"))
-    {
-        shared::loaders::smp::load_smp(data).with_context(|| format!("decode SMP {path}"))?
-    } else {
-        data
-    };
-    let mut decoder = radiance::audio::create_decoder(data, codec);
-    ensure!(
-        decoder
-            .fetch_samples()
-            .context("decode the first audio frame")?
-            .is_some_and(|samples| !samples.data.is_empty()),
-        "This audio file contains no playable samples."
-    );
-    decoder.reset();
-    Ok(decoder)
-}
-
 pub struct TexturePreview {
     pub image: Arc<RenderImage>,
     pub width: u32,
     pub height: u32,
-}
-
-pub fn texture_format(path: &str) -> Option<image::ImageFormat> {
-    use image::ImageFormat::*;
-    match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
-        "bmp" => Some(Bmp),
-        "dds" => Some(Dds),
-        "jpeg" | "jpg" => Some(Jpeg),
-        "png" => Some(Png),
-        "tga" => Some(Tga),
-        _ => None,
-    }
 }
 
 pub fn preview_texture(
@@ -268,231 +162,6 @@ pub fn preview_texture(
         width,
         height,
     })
-}
-
-pub(crate) fn read_bounded(vfs: &MiniFs, path: &str, limit: u64) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    vfs.open(path)
-        .with_context(|| format!("open {path}"))?
-        .take(limit + 1)
-        .read_to_end(&mut bytes)
-        .with_context(|| format!("read {path}"))?;
-    ensure!(
-        bytes.len() as u64 <= limit,
-        "{path} exceeds the {limit}-byte limit"
-    );
-    Ok(bytes)
-}
-
-const MAX_TEXTURE_DIMENSION: u32 = 8192;
-
-fn is_swd_png(title: GameType, format: image::ImageFormat) -> bool {
-    format == image::ImageFormat::Png
-        && matches!(title, GameType::SWD5 | GameType::SWDHC | GameType::SWDCF)
-}
-
-fn decode_texture(
-    vfs: &MiniFs,
-    title: GameType,
-    path: &str,
-    mut format: image::ImageFormat,
-) -> Result<image::RgbaImage> {
-    let bytes = read_bounded(vfs, path, 128 * 1024 * 1024)?;
-    if is_swd_png(title, format) {
-        match image::guess_format(&bytes) {
-            Ok(image::ImageFormat::Png) => {}
-            Ok(image::ImageFormat::Dds) => format = image::ImageFormat::Dds,
-            _ => {
-                return decode_imd_rgba(bytes)
-                    .with_context(|| format!("decode SWD texture {path}"));
-            }
-        }
-    }
-    let mut reader = image::ImageReader::with_format(io::Cursor::new(bytes), format);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_TEXTURE_DIMENSION);
-    limits.max_image_height = Some(MAX_TEXTURE_DIMENSION);
-    reader.limits(limits);
-    let mut rgba = reader
-        .decode()
-        .with_context(|| format!("decode {path}"))?
-        .into_rgba8();
-    if title == GameType::PAL3 && format == image::ImageFormat::Dds {
-        image::imageops::flip_vertical_in_place(&mut rgba);
-    }
-    Ok(rgba)
-}
-
-fn decode_imd_rgba(mut bytes: Vec<u8>) -> Result<image::RgbaImage> {
-    let [width, height, ..] = bytes.as_chunks::<4>().0 else {
-        anyhow::bail!("missing IMD texture dimensions");
-    };
-    let width = u32::from_le_bytes(*width);
-    let height = u32::from_le_bytes(*height);
-    ensure!(
-        (1..=MAX_TEXTURE_DIMENSION).contains(&width)
-            && (1..=MAX_TEXTURE_DIMENSION).contains(&height),
-        "invalid IMD texture dimensions: {width} x {height}"
-    );
-    ensure!(
-        bytes.len() - 8 == (width * height * 4) as usize,
-        "IMD texture pixel data does not match {width} x {height} RGBA"
-    );
-    bytes.drain(..8);
-    image::RgbaImage::from_raw(width, height, bytes).context("invalid IMD RGBA texture")
-}
-
-pub fn is_text(path: &str) -> bool {
-    path.rsplit_once('.').is_some_and(|(_, ext)| {
-        matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "asm" | "csv" | "h" | "ini" | "json" | "log" | "lua" | "txt" | "xml"
-        )
-    })
-}
-
-pub fn read_text(vfs: &MiniFs, path: &str) -> Result<String> {
-    let bytes = read_bounded(vfs, path, 512 * 1024)?;
-    let text = if let Some((encoding, bom_len)) = encoding_rs::Encoding::for_bom(&bytes) {
-        encoding.decode_without_bom_handling_and_without_replacement(&bytes[bom_len..])
-    } else if let Ok(text) = std::str::from_utf8(&bytes) {
-        Some(text.into())
-    } else {
-        encoding_rs::GBK.decode_without_bom_handling_and_without_replacement(&bytes)
-    }
-    .with_context(|| format!("{path} is not valid UTF-8, BOM-marked Unicode, or GBK text"))?;
-    ensure!(!text.contains('\0'), "{path} contains binary data");
-    Ok(text.into_owned())
-}
-
-#[derive(Clone, Copy)]
-pub enum ExportFormat {
-    Original,
-    Png,
-    Utf8,
-    Glb,
-}
-
-impl ExportFormat {
-    pub fn converted(title: GameType, path: &str) -> Option<Self> {
-        if texture_format(path)
-            .is_some_and(|format| format != image::ImageFormat::Png || is_swd_png(title, format))
-        {
-            Some(Self::Png)
-        } else if is_text(path) {
-            Some(Self::Utf8)
-        } else if Pal3ModelFormat::from_path(title, path).is_some()
-            || title == GameType::PAL4
-                && Path::new(path)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("dff"))
-        {
-            Some(Self::Glb)
-        } else {
-            None
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Original => "Export Original…",
-            Self::Png => "Export as PNG…",
-            Self::Utf8 => "Export as UTF-8 Text…",
-            Self::Glb => "Export as GLB…",
-        }
-    }
-
-    pub fn suggested_name(self, name: &str) -> String {
-        match self {
-            Self::Original => name.to_owned(),
-            Self::Png => Path::new(name)
-                .with_extension("png")
-                .to_string_lossy()
-                .into_owned(),
-            Self::Utf8 => Path::new(name)
-                .with_extension("utf8.txt")
-                .to_string_lossy()
-                .into_owned(),
-            Self::Glb => Path::new(name)
-                .with_extension("glb")
-                .to_string_lossy()
-                .into_owned(),
-        }
-    }
-}
-
-pub fn export_asset(
-    vfs: &MiniFs,
-    title: GameType,
-    asset: &str,
-    output: &Path,
-    roots: &[PathBuf],
-    format: ExportFormat,
-) -> Result<()> {
-    let parent = output
-        .parent()
-        .context("export path has no parent")?
-        .canonicalize()
-        .with_context(|| format!("resolve the export folder for {}", output.display()))?;
-    ensure!(
-        !roots
-            .iter()
-            .any(|root| parent.ancestors().any(|folder| same_path(folder, root))),
-        "Choose an export folder outside the game installation."
-    );
-    let name = output.file_name().context("export path has no filename")?;
-    let mut temp = tempfile::NamedTempFile::new_in(&parent)?;
-    match format {
-        ExportFormat::Original => {
-            let mut original = vfs.open(asset).with_context(|| format!("open {asset}"))?;
-            io::copy(&mut original, &mut temp).with_context(|| format!("export {asset}"))?;
-        }
-        ExportFormat::Png => {
-            let source = texture_format(asset).context("unsupported source texture format")?;
-            decode_texture(vfs, title, asset, source)?
-                .write_to(temp.as_file_mut(), image::ImageFormat::Png)
-                .with_context(|| format!("encode {asset} as PNG"))?;
-        }
-        ExportFormat::Utf8 => {
-            ensure!(is_text(asset), "unsupported source text format");
-            temp.write_all(read_text(vfs, asset)?.as_bytes())
-                .with_context(|| format!("encode {asset} as UTF-8"))?;
-        }
-        ExportFormat::Glb => {
-            let glb = if let Some(format) = Pal3ModelFormat::from_path(title, asset) {
-                format.export(vfs, asset)
-            } else {
-                ensure!(
-                    title == GameType::PAL4
-                        && Path::new(asset)
-                            .extension()
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("dff")),
-                    "unsupported GLB source model"
-                );
-                let bytes = read_bounded(vfs, asset, 128 * 1024 * 1024)?;
-                let chunks = fileformats::rwbs::read_dff(&bytes)
-                    .with_context(|| format!("parse DFF {asset}"))?;
-                shared::exporters::gltf::export_pal4_dff_to_glb(&chunks, vfs, Path::new(asset))
-            }
-            .with_context(|| format!("convert {asset} to GLB"))?;
-            temp.write_all(&glb).context("write GLB")?;
-        }
-    }
-    temp.persist_noclobber(parent.join(name)).with_context(|| {
-        format!(
-            "save {} (existing files are not overwritten)",
-            output.display()
-        )
-    })?;
-    Ok(())
-}
-
-fn same_path(a: &Path, b: &Path) -> bool {
-    if cfg!(any(target_os = "macos", windows)) {
-        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
-    } else {
-        a == b
-    }
 }
 
 pub struct Document {
@@ -599,8 +268,13 @@ mod tests {
     }
 
     use super::*;
-    use mini_fs::LocalFs;
-    use std::fs;
+    use editor_core::preview::{DataFormat, audio_codec, texture_format};
+    use mini_fs::{LocalFs, StoreExt};
+    use std::{
+        fs,
+        io::{self, Read},
+        path::Path,
+    };
 
     fn export_original(vfs: &MiniFs, asset: &str, output: &Path, roots: &[PathBuf]) -> Result<()> {
         export_asset(

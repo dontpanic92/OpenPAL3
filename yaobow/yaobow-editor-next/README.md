@@ -4,6 +4,8 @@ This standalone desktop prototype is separate from the main Cargo workspace so
 GPUI and wgpu do not enter the game or existing editor's dependency graph.
 Both editors use `editor-core` for installation mounting and asset indexing.
 Editor Next retains its scoped archive discovery and its own Game Library settings.
+The editors also share preview routing, CPU-side asset preparation, and export.
+Playback controls, render targets, and GPU image lifetimes remain frontend-specific.
 The pinned GPUI revision requires Rust 1.100. Editor Next uses GPUI's Vulkan
 renderer by default on macOS, Linux, and Windows.
 No Cargo feature flags or backend environment variables are required.

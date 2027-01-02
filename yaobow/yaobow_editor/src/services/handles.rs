@@ -270,10 +270,20 @@ impl IModelHandleImpl for ModelHandle {
                 return false;
             }
         };
-        match std::fs::write(output_path, &bytes) {
+        use editor_core::export::{ExistingFile, write_export};
+        use std::{io::Write, path::Path};
+        match write_export(
+            Path::new(output_path),
+            &[],
+            ExistingFile::Replace,
+            |output| {
+                output.write_all(&bytes)?;
+                Ok(())
+            },
+        ) {
             Ok(()) => true,
             Err(e) => {
-                log::warn!("writing {} failed: {}", output_path, e);
+                log::warn!("writing {} failed: {:#}", output_path, e);
                 false
             }
         }

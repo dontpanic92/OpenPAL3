@@ -4,11 +4,26 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+preview = [
+    "dep:crosscom", "dep:encoding_rs", "dep:fileformats",
+    "dep:radiance", "dep:tempfile", "dep:texture-image",
+    "shared/gltf-export", "shared/pal3-runtime", "shared/pal4",
+]
+legacy-text = ["preview", "dep:chardet"]
+
 [dependencies]
 anyhow = "1"
+chardet = { version = "0.2.4", optional = true }
+crosscom = { path = "../../crosscom/runtime/rust", optional = true }
+encoding_rs = { workspace = true, optional = true }
+fileformats = { path = "../fileformats", default-features = false, features = ["pal4", "rwbs"], optional = true }
 mini-fs = { workspace = true }
 packfs = { path = "../packfs", default-features = false, features = ["cpk", "fmb", "imd", "pkg", "sfb"] }
+radiance = { path = "../../radiance/radiance", optional = true }
 shared = { path = "../shared", default-features = false }
+tempfile = { version = "3", optional = true }
+texture-image = { package = "image", version = "0.25.10", default-features = false, features = ["bmp", "dds", "jpeg", "png", "tga"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"

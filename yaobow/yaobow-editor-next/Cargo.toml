@@ -13,8 +13,7 @@ anyhow = "1"
 ash = { version = "0.38", default-features = false }
 crosscom = { path = "../../crosscom/runtime/rust" }
 dirs = "6"
-editor-core = { path = "../editor-core" }
-encoding_rs = "0.8"
+editor-core = { path = "../editor-core", features = ["preview"] }
 env_logger = "0.11"
 fileformats = { path = "../fileformats", default-features = false, features = ["rwbs"] }
 futures-channel = "0.3"
@@ -34,3 +33,6 @@ shared = { path = "../shared", features = ["pal3-runtime", "pal4", "gltf-export"
 tempfile = "3"
 texture-image = { package = "image", version = "0.25.10", default-features = false, features = ["bmp", "dds", "jpeg", "png", "tga"] }
 wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "vulkan-portability", "wgsl"] }
+
+[dev-dependencies]
+encoding_rs = "0.8"

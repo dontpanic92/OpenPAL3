@@ -21,6 +21,14 @@ pub struct Mv3Texture {
 }
 
 impl Mv3Texture {
+    pub fn primary_name(&self) -> anyhow::Result<String> {
+        let name = self
+            .names
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("MV3 material has no texture name"))?;
+        Ok(name.to_string()?)
+    }
+
     /// D3DMATERIAL9 color prefix, read verbatim by gbengine's MV3 material loader.
     pub fn lighting_colors(&self) -> ([f32; 4], [f32; 4], [f32; 4]) {
         (
@@ -68,6 +76,12 @@ pub struct Mv3Frame {
     pub timestamp: u32,
     #[br(count = count)]
     pub vertices: Vec<Mv3Vertex>,
+}
+
+impl Mv3Frame {
+    pub fn time_seconds(&self) -> f32 {
+        self.timestamp as f32 / MV3_TICKS_PER_SECOND
+    }
 }
 
 #[derive(BinRead, BinWrite, Debug, Serialize, Clone)]
@@ -155,6 +169,22 @@ pub struct Mv3File {
     pub textures: Vec<Mv3Texture>,
     #[br(count = model_count)]
     pub models: Vec<Mv3Model>,
+}
+
+impl Mv3File {
+    pub fn mesh_texture(&self, mesh: &Mv3Mesh) -> anyhow::Result<&Mv3Texture> {
+        self.textures
+            .get(mesh.unknown as usize)
+            .ok_or_else(|| anyhow::anyhow!("Invalid MV3 material index {}", mesh.unknown))
+    }
+
+    pub fn embedded_animation_duration(&self) -> f32 {
+        self.models
+            .first()
+            .filter(|model| model.frames.len() > 1)
+            .and_then(|model| model.frames.last())
+            .map_or(0., Mv3Frame::time_seconds)
+    }
 }
 
 pub fn read_mv3(reader: &mut (impl Read + Seek)) -> anyhow::Result<Mv3File> {

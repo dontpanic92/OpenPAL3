@@ -67,6 +67,10 @@ impl TextureRequest {
         }
     }
 
+    pub(super) fn candidates(&self) -> [&Path; 2] {
+        [&self.dds, &self.authored]
+    }
+
     fn resolve(&self, vfs: &MiniFs) -> &TextureProbe {
         self.resolved.get_or_init(|| {
             let (path, opened, cacheable) = match vfs.open(&self.dds) {

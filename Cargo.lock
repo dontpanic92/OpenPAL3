@@ -1386,8 +1386,14 @@ name = "editor-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chardet",
+ "crosscom",
+ "encoding_rs",
+ "fileformats",
+ "image 0.25.10",
  "mini-fs",
  "packfs",
+ "radiance",
  "shared",
  "tempfile",
 ]
@@ -6356,7 +6362,6 @@ dependencies = [
  "anyhow",
  "asset_project",
  "byteorder",
- "chardet",
  "common",
  "crosscom",
  "crosscom-ccidl",

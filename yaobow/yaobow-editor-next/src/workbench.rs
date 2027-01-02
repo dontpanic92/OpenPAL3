@@ -30,12 +30,12 @@ use crate::{
     asset_documents::{self, AssetReader, AudioPreview, Document, Preview, VideoPreview},
     game_library::{self, GameSession, Installation, title_label},
     model_preview::{ModelClip, ModelData},
-    pal3_model::Pal3ModelFormat,
     radiance_viewport::{self, ModelView, Orbit},
 };
 use editor_core::{
     assets::{AssetKind, Entry, ROOT},
     installation::SELECTABLE_TITLES,
+    preview::{ModelFormat, PreviewKind, PreviewPolicy, classify},
 };
 use shared::GameType;
 
@@ -322,36 +322,20 @@ impl Workbench {
         } else {
             let mut document = Document::new(id, pinned);
             let path = work.game.index.assets[id].path.clone();
-            let texture = asset_documents::texture_format(&path);
-            let text = asset_documents::is_text(&path);
-            let audio = asset_documents::audio_codec(&path);
             let title = work.game.installation.title;
-            let pal4 = title == GameType::PAL4;
-            let data = if pal4 {
-                asset_documents::DataFormat::from_path(&path)
-            } else {
-                None
-            };
-            let model_ext = path
-                .rsplit_once('.')
-                .map(|(_, ext)| ext.to_ascii_lowercase());
-            let pal3_model = Pal3ModelFormat::from_path(title, &path);
-            let geometry =
-                pal3_model.is_some() || pal4 && matches!(model_ext.as_deref(), Some("dff" | "bsp"));
-            let video = model_ext.as_deref() == Some("bik");
-            if texture.is_some() || text || geometry || audio.is_some() || data.is_some() || video {
+            let kind = classify(title, &path, PreviewPolicy::Library);
+            if !matches!(kind, PreviewKind::Unsupported) {
                 document.preview = Preview::Loading;
                 let reader = work.reader.clone();
                 document.task = Some(cx.spawn_in(window, async move |this, cx| {
-                    let result = if let Some(format) = texture {
-                        reader
+                    let result = match kind {
+                        PreviewKind::Texture(format) => reader
                             .run(move |vfs| {
                                 asset_documents::preview_texture(vfs, title, &path, format)
                             })
                             .await
-                            .map(Preview::Texture)
-                    } else if text {
-                        reader
+                            .map(Preview::Texture),
+                        PreviewKind::Text => reader
                             .run(move |vfs| asset_documents::read_text(vfs, &path))
                             .await
                             .and_then(|text| {
@@ -362,39 +346,44 @@ impl Workbench {
                                             .default_value(text)
                                     }))
                                 })
-                            })
-                    } else if let Some(format) = data {
-                        reader
+                            }),
+                        PreviewKind::Data(format) => reader
                             .run(move |vfs| format.read(vfs, &path))
                             .await
-                            .map(Preview::Data)
-                    } else if let Some(codec) = audio {
-                        match reader
-                            .run(move |vfs| asset_documents::read_audio(vfs, &path, codec))
-                            .await
-                        {
-                            Ok(decoder) => this
-                                .update(cx, |this, _| this.create_audio_preview(decoder))
-                                .and_then(|result| result),
-                            Err(error) => Err(error),
+                            .map(Preview::Data),
+                        PreviewKind::Audio(codec) => {
+                            match reader
+                                .run(move |vfs| asset_documents::read_audio(vfs, &path, codec))
+                                .await
+                            {
+                                Ok(decoder) => this
+                                    .update(cx, |this, _| this.create_audio_preview(decoder))
+                                    .and_then(|result| result),
+                                Err(error) => Err(error),
+                            }
                         }
-                    } else if video {
-                        match reader
-                            .run(move |vfs| {
-                                asset_documents::read_bounded(vfs, &path, 256 * 1024 * 1024)
-                            })
-                            .await
-                        {
-                            Ok(bytes) => this
-                                .update(cx, |this, _| this.create_video_preview(bytes))
-                                .and_then(|result| result),
-                            Err(error) => Err(error),
+                        PreviewKind::Video => {
+                            match reader
+                                .run(move |vfs| {
+                                    asset_documents::read_bounded(vfs, &path, 256 * 1024 * 1024)
+                                })
+                                .await
+                            {
+                                Ok(bytes) => this
+                                    .update(cx, |this, _| this.create_video_preview(bytes))
+                                    .and_then(|result| result),
+                                Err(error) => Err(error),
+                            }
                         }
-                    } else {
-                        reader
-                            .run(move |vfs| match pal3_model {
-                                Some(format) => ModelData::load_pal3(vfs, &path, format),
-                                None => ModelData::load(vfs, &path),
+                        PreviewKind::Model(format) => reader
+                            .run(move |vfs| match format {
+                                ModelFormat::Pal3(format) => {
+                                    ModelData::load_pal3(vfs, &path, format)
+                                }
+                                ModelFormat::Dff | ModelFormat::Bsp => ModelData::load(vfs, &path),
+                                ModelFormat::Anm => {
+                                    anyhow::bail!("ANM files open as animation data")
+                                }
                             })
                             .await
                             .map(|model| {
@@ -405,7 +394,8 @@ impl Workbench {
                                 let view = std::rc::Rc::new(std::cell::RefCell::new(view));
                                 let surface = radiance_viewport::model_surface(model, view.clone());
                                 Preview::Model { surface, view }
-                            })
+                            }),
+                        PreviewKind::Unsupported | PreviewKind::Structured => Ok(Preview::Metadata),
                     };
                     let _ =
                         this.update(cx, |this, cx| {

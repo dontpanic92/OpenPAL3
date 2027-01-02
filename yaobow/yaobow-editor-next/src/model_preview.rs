@@ -1,6 +1,4 @@
 use std::{
-    collections::HashMap,
-    io::Read,
     path::{Path, PathBuf},
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
@@ -8,10 +6,11 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use crosscom::ComRc;
-use fileformats::rwbs::{
-    clump::Clump, material::Material, read_anm, read_bsp, read_dff, world::World,
+use editor_core::{
+    preview::read_anm_tracks,
+    renderware::{RenderwareGeometry, RenderwarePreview},
 };
-use mini_fs::{MiniFs, StoreExt};
+use mini_fs::MiniFs;
 use radiance::{
     comdef::{
         IAnimatedMeshComponent, IArmatureComponent, IEntity, IScene, ISkinnedMeshComponent,
@@ -25,7 +24,7 @@ use radiance::{
     scene::{CoreEntity, CoreScene, IEntityExt, ISceneExt, SceneLight, SceneLighting},
 };
 use shared::loaders::{
-    Pal4TextureResolver, TextureResolver,
+    TextureResolver,
     bsp::create_entity_from_bsp_world_data,
     dff::{DffLoaderConfig, create_entity_from_dff_chunks_ref},
 };
@@ -50,44 +49,7 @@ impl ModelClip {
     }
 
     pub fn load(vfs: &MiniFs, path: &str) -> Result<Self> {
-        let data = crate::asset_documents::read_bounded(vfs, path, 32 * 1024 * 1024)?;
-        let actions = read_anm(&data).with_context(|| format!("Decode animation {path}"))?;
-        let action = actions
-            .first()
-            .context("This animation contains no actions.")?;
-        let stride = match action.kf_type {
-            1 => 36,
-            2 => 24,
-            kind => anyhow::bail!("Unsupported animation keyframe type {kind}."),
-        };
-        for (index, key) in action.keyframes.iter().enumerate() {
-            ensure!(
-                [
-                    key.ts, key.rot.x, key.rot.y, key.rot.z, key.rot.w, key.pos.x, key.pos.y,
-                    key.pos.z
-                ]
-                .into_iter()
-                .all(f32::is_finite),
-                "Animation keyframe {index} contains non-finite values."
-            );
-            if key.ts != 0. {
-                let offset = key.pref_frame_off as usize;
-                let previous = offset / stride;
-                ensure!(
-                    offset % stride == 0
-                        && previous < index
-                        && action.keyframes[previous].ts < key.ts,
-                    "Animation keyframe {index} has an invalid predecessor."
-                );
-            }
-        }
-        let tracks = shared::loaders::anm::load_anm_action(action);
-        ensure!(
-            tracks.iter().all(|track| track
-                .windows(2)
-                .all(|pair| pair[0].timestamp < pair[1].timestamp)),
-            "Animation tracks contain keys out of order."
-        );
+        let tracks = read_anm_tracks(vfs, path)?.context("This animation contains no actions.")?;
         let duration = tracks
             .iter()
             .filter_map(|track| track.last())
@@ -110,22 +72,19 @@ impl ModelClip {
 pub struct ModelData {
     path: PathBuf,
     geometry: ModelGeometry,
-    textures: PreviewTextures,
     texture_namespace: String,
 }
 
 enum ModelGeometry {
-    Dff(Vec<Clump>),
-    Bsp(Box<World>),
+    Renderware(RenderwarePreview),
     Pal3(Box<Pal3Preview>),
 }
 
-#[derive(Default)]
-struct PreviewTextures(HashMap<String, Option<Vec<u8>>>);
+struct PreviewTextures<'a>(&'a RenderwarePreview);
 
-impl TextureResolver for PreviewTextures {
+impl TextureResolver for PreviewTextures<'_> {
     fn resolve_texture(&self, _: &MiniFs, _: &Path, name: &str) -> Option<Vec<u8>> {
-        self.0.get(name)?.clone()
+        self.0.texture(name).map(<[u8]>::to_vec)
     }
 
     fn sampler_override(&self, _: &str) -> Option<SamplerDef> {
@@ -142,7 +101,6 @@ impl ModelData {
         Ok(Self {
             path: path.into(),
             geometry: ModelGeometry::Pal3(Box::new(Pal3Preview::load(vfs, path, format)?)),
-            textures: PreviewTextures::default(),
             texture_namespace: format!("/{}", Self::next_namespace()),
         })
     }
@@ -156,53 +114,16 @@ impl ModelData {
     }
 
     pub fn load(vfs: &MiniFs, path: &str) -> Result<Self> {
-        if path
-            .rsplit_once('.')
-            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("bsp"))
-        {
-            let bytes = crate::asset_documents::read_bounded(vfs, path, 128 * 1024 * 1024)?;
-            let world = read_bsp(&bytes)
-                .with_context(|| format!("parse {path}"))?
-                .into_iter()
-                .next()
-                .context("This BSP file contains no world geometry.")?;
-            return Ok(Self::prepare(
+        let texture_namespace = Self::next_namespace();
+        Ok(Self {
+            path: path.into(),
+            geometry: ModelGeometry::Renderware(RenderwarePreview::load(
                 vfs,
-                PathBuf::from(path),
-                ModelGeometry::Bsp(Box::new(world)),
-            ));
-        }
-        let mut bytes = Vec::new();
-        vfs.open(path)
-            .with_context(|| format!("open {path}"))?
-            .read_to_end(&mut bytes)
-            .with_context(|| format!("read {path}"))?;
-        let chunks = read_dff(&bytes).with_context(|| format!("parse {path}"))?;
-        ensure!(
-            chunks.iter().any(|chunk| !chunk.atomics.is_empty()),
-            "This DFF does not contain any meshes."
-        );
-        for chunk in &chunks {
-            ensure!(
-                chunk.atomics.iter().all(|atomic| {
-                    (atomic.frame as usize) < chunk.frames.len()
-                        && (atomic.geometry as usize) < chunk.geometries.len()
-                }),
-                "{path} has an invalid mesh reference",
-            );
-            ensure!(
-                chunk
-                    .frames
-                    .iter()
-                    .all(|frame| frame.parent < chunk.frames.len() as i32),
-                "{path} has an invalid frame parent",
-            );
-        }
-        Ok(Self::prepare(
-            vfs,
-            PathBuf::from(path),
-            ModelGeometry::Dff(chunks),
-        ))
+                path,
+                &texture_namespace,
+            )?),
+            texture_namespace,
+        })
     }
 
     fn next_namespace() -> String {
@@ -213,72 +134,32 @@ impl ModelData {
         )
     }
 
-    fn prepare(vfs: &MiniFs, path: PathBuf, mut geometry: ModelGeometry) -> Self {
-        let texture_namespace = Self::next_namespace();
-        let mut textures = PreviewTextures::default();
-        let materials: Box<dyn Iterator<Item = &mut Material>> = match &mut geometry {
-            ModelGeometry::Dff(chunks) => Box::new(
-                chunks
-                    .iter_mut()
-                    .flat_map(|chunk| &mut chunk.geometries)
-                    .flat_map(|geometry| &mut geometry.materials),
-            ),
-            ModelGeometry::Bsp(world) => Box::new(world.materials.iter_mut()),
-            ModelGeometry::Pal3(_) => unreachable!("PAL3 previews prepare their own textures"),
-        };
-        for material in materials {
-            for texture in [
-                &mut material.texture,
-                &mut material.bump_map,
-                &mut material.dual_uv_texture,
-            ]
-            .into_iter()
-            .flatten()
-            {
-                for name in [&mut texture.name, &mut texture.mask_name] {
-                    if !name.is_empty() {
-                        // The loader's texture cache is process-wide and retail
-                        // models can use the same name for unrelated textures.
-                        let key = format!("{texture_namespace}{name}");
-                        textures.0.entry(key.clone()).or_insert_with(|| {
-                            Pal4TextureResolver.resolve_texture(vfs, &path, name)
-                        });
-                        *name = key;
-                    }
-                }
-            }
-        }
-        Self {
-            path,
-            geometry,
-            textures,
-            texture_namespace,
-        }
-    }
-
     pub fn scene(&self, renderer: &HostSceneRenderer) -> Result<ModelScene> {
         let scene = CoreScene::create();
         let factory = renderer.factory();
         let vfs = MiniFs::new(false);
         let name = self.path.display().to_string();
-        let config = DffLoaderConfig::new(&self.textures);
         let (model, embedded_animation) = match &self.geometry {
-            ModelGeometry::Dff(chunks) => (
-                create_entity_from_dff_chunks_ref(
-                    &factory, &vfs, &self.path, name, true, &config, chunks,
-                ),
-                None,
-            ),
-            ModelGeometry::Bsp(world) => {
-                let entity = CoreEntity::create(name, true);
-                create_entity_from_bsp_world_data(
-                    &factory,
-                    &vfs,
-                    &self.path,
-                    entity.clone(),
-                    &config,
-                    world,
-                );
+            ModelGeometry::Renderware(preview) => {
+                let resolver = PreviewTextures(preview);
+                let config = DffLoaderConfig::new(&resolver);
+                let entity = match &preview.geometry {
+                    RenderwareGeometry::Dff(chunks) => create_entity_from_dff_chunks_ref(
+                        &factory, &vfs, &self.path, name, true, &config, chunks,
+                    ),
+                    RenderwareGeometry::Bsp(world) => {
+                        let entity = CoreEntity::create(name, true);
+                        create_entity_from_bsp_world_data(
+                            &factory,
+                            &vfs,
+                            &self.path,
+                            entity.clone(),
+                            &config,
+                            world,
+                        );
+                        entity
+                    }
+                };
                 (entity, None)
             }
             ModelGeometry::Pal3(preview) => {
@@ -377,15 +258,22 @@ mod tests {
             })
             .context("PAL4 actor 101 not found")?;
         let model = ModelData::load(&vfs, &asset.path)?;
-        assert!(matches!(&model.geometry, ModelGeometry::Dff(chunks)
-            if chunks.iter().any(|chunk| !chunk.atomics.is_empty())));
+        let ModelGeometry::Renderware(preview) = &model.geometry else {
+            panic!("expected RenderWare preview");
+        };
+        let RenderwareGeometry::Dff(chunks) = &preview.geometry else {
+            panic!("expected DFF geometry");
+        };
+        assert!(chunks.iter().any(|chunk| !chunk.atomics.is_empty()));
         assert!(
-            model
-                .textures
-                .0
-                .values()
-                .flatten()
-                .any(|bytes| !bytes.is_empty())
+            chunks
+                .iter()
+                .flat_map(|chunk| &chunk.geometries)
+                .flat_map(|geometry| &geometry.materials)
+                .filter_map(|material| material.texture.as_ref())
+                .any(|texture| preview
+                    .texture(&texture.name)
+                    .is_some_and(|bytes| !bytes.is_empty()))
         );
         Ok(())
     }

@@ -150,6 +150,36 @@ pub struct CvdFile {
     pub(crate) script_box: Option<crate::openpal3::scene::ScriptPathBox>,
 }
 
+/// Visit the textures the CVD loader can open, preferring DDS as in game.
+pub fn visit_cvd_texture_paths(
+    file: &CvdFile,
+    path: &Path,
+    mut capture: impl FnMut(&Path) -> anyhow::Result<bool>,
+) -> anyhow::Result<()> {
+    let dir = path.parent().unwrap_or_else(|| Path::new(""));
+    let mut pending = file.models.iter().rev().collect::<Vec<_>>();
+    while let Some(node) = pending.pop() {
+        pending.extend(node.children.iter().flatten().rev());
+        if let Some(model) = &node.model
+            && !model.mesh.frames.is_empty()
+        {
+            for material in &model.mesh.materials {
+                if material.triangles.is_some() {
+                    let request = super::texture::TextureRequest::relative_dds_first(
+                        dir,
+                        Path::new(&material.texture_name),
+                    );
+                    let [dds, authored] = request.candidates();
+                    if !capture(dds)? {
+                        capture(authored)?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn cvd_load_from_file<P: AsRef<Path>>(
     vfs: &MiniFs,
     path: P,
@@ -163,13 +193,20 @@ pub(crate) fn cvd_load_from_open_file(
     path: &Path,
     file: mini_fs::File,
 ) -> Result<CvdFile, Box<dyn Error>> {
-    let mut reader = BufReader::new(file);
+    cvd_load_from_asset_reader(vfs, path, &mut BufReader::new(file))
+}
+
+pub fn cvd_load_from_asset_reader(
+    vfs: &MiniFs,
+    path: &Path,
+    reader: &mut dyn Read,
+) -> Result<CvdFile, Box<dyn Error>> {
     let ani_path = path.with_extension("ani");
     let has_ani = ani_path.exists() || vfs.open(&ani_path).is_ok();
     if has_ani {
         println!("Found ani file {:?} which isn't supported yet", ani_path);
     }
-    cvd_load_from_reader(&mut reader, has_ani)
+    cvd_load_from_reader(reader, has_ani)
 }
 
 pub fn cvd_load_from_reader(

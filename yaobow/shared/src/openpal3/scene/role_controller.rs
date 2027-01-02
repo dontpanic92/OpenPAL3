@@ -2642,14 +2642,10 @@ pub fn create_animated_mesh_from_mv3_file(
 
     for model in &mv3file.models {
         for (mesh_index, mesh) in model.meshes.iter().enumerate() {
-            let authored = mv3file.textures.get(mesh.unknown as usize).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Invalid MV3 material index {} in {}",
-                    mesh.unknown,
-                    path.display()
-                )
-            })?;
-            let texture_path = path.with_file_name(authored.names[0].to_string()?);
+            let authored = mv3file
+                .mesh_texture(mesh)
+                .with_context(|| format!("load {}", path.display()))?;
+            let texture_path = path.with_file_name(authored.primary_name()?);
             let material =
                 Pal3ActorMaterialDef::create_mv3(&texture_path.to_string_lossy(), |name| {
                     vfs.open(name).ok()
@@ -2678,12 +2674,6 @@ pub fn create_animated_mesh_from_mv3_file(
         }
     }
 
-    let anim_timestamps: Vec<u32> = mv3file.models[0]
-        .frames
-        .iter()
-        .map(|f| f.timestamp)
-        .collect();
-
     let mut morph_targets: Vec<MorphTarget> = Vec::<MorphTarget>::with_capacity(frames.len());
     for frame_index in 0..mv3file.models[0].frame_count as usize {
         let mut geometries = vec![];
@@ -2693,7 +2683,7 @@ pub fn create_animated_mesh_from_mv3_file(
 
         morph_targets.push(MorphTarget::new(
             geometries,
-            anim_timestamps[frame_index] as f32 / MV3_TICKS_PER_SECOND,
+            first_model.frames[frame_index].time_seconds(),
             component_factory.clone(),
         ));
     }
