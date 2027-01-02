@@ -1,14 +1,17 @@
 use std::rc::Rc;
 
 use crosscom::ComRc;
-use radiance::ui::{UiInspectionCollector, UiLayerId};
+use radiance::ui::{UiEvent, UiInspectionCollector, UiLayerId, UiScreenId, UiTree};
 use radiance_scripting::comdef::services::ISprite;
 
 use super::{
     canvas::{Canvas, Pointer, two, variant},
     confirmation::{ConfirmationDialog, ConfirmationInput, shortcut},
     save_font::SaveFont,
-    save_load::{AudioControls, Browser, BrowserKeys, SlotAction, SystemExitButton},
+    save_load::{
+        AudioControls, Browser, BrowserKeys, BrowserLayer, PreparedBrowserLayer, SlotAction,
+        SystemExitButton,
+    },
 };
 use crate::openpal3::{
     appraisal_art::{note_animation_blend, opening_note_panel},
@@ -29,6 +32,12 @@ const JOURNAL_ROWS: i32 = 9;
 const LINEUP_LEADER_NOTICE: &str = "非迷宫，不可更换队列";
 const LINEUP_FAVOR_PANEL: [f64; 4] = [392., 0., 248., 103.];
 const LINEUP_FAVOR_FILL_WIDTH: f64 = 125.;
+const INVENTORY_VISIBLE_ROWS: usize = 12;
+
+enum InventoryRowAction {
+    Select { index: i32, item: i32 },
+    Arm { index: i32, item: i32 },
+}
 
 #[derive(Clone, Copy)]
 enum JusticeBook {
@@ -81,6 +90,7 @@ pub(super) struct Menu {
     native_targeting: bool,
     feedback: String,
     browser: Browser,
+    inventory_rows: Option<Rc<UiTree>>,
     confirmation_dialog: ConfirmationDialog,
     audio: AudioControls,
     system_exit: SystemExitButton,
@@ -174,6 +184,7 @@ impl Default for Menu {
             native_targeting: false,
             feedback: String::new(),
             browser: Browser::default(),
+            inventory_rows: None,
             confirmation_dialog: ConfirmationDialog::default(),
             audio: AudioControls::default(),
             system_exit: SystemExitButton::default(),
@@ -286,6 +297,7 @@ impl Menu {
 
     pub fn on_close(&mut self, game: &ComRc<IPal3MenuState>) {
         self.audio.finish(game);
+        self.reset_inventory_pointer();
         self.composition_dialog = None;
         self.lineup_notice = None;
         game.sword_purify_cancel();
@@ -348,6 +360,7 @@ impl Menu {
     }
 
     fn reset_panel(&mut self) {
+        self.reset_inventory_pointer();
         self.page = 0;
         self.item = 0;
         self.from_bag = false;
@@ -360,6 +373,12 @@ impl Menu {
         self.sword_purifying = false;
         self.sword_stock_category = 0;
         self.cancel_item();
+    }
+
+    fn reset_inventory_pointer(&mut self) {
+        if let Some(tree) = &mut self.inventory_rows {
+            Rc::make_mut(tree).reset_pointer();
+        }
     }
 
     fn enter_panel(&mut self, game: &ComRc<IPal3MenuState>) {
@@ -710,10 +729,10 @@ impl Menu {
     }
 
     pub fn paint(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) -> bool {
-        let mut inspection = if self.tab == 7 {
-            self.browser.begin_inspection(c, false)
-        } else {
-            None
+        let mut inspection = match self.tab {
+            1 => self.browser.begin_inspection(c, UiScreenId(3)),
+            7 => self.browser.begin_inspection(c, UiScreenId(2)),
+            _ => None,
         };
         let open = self.paint_frame(c, game, p, &mut inspection);
         self.browser.present_inspector(c, inspection);
@@ -727,16 +746,23 @@ impl Menu {
         p: Pointer,
         inspection: &mut Option<UiInspectionCollector>,
     ) -> bool {
-        let (mut p, inspector_blocks) = if self.tab == 7 {
+        let (mut p, inspector_blocks) = if matches!(self.tab, 1 | 7) {
             self.browser.inspector_pointer(p)
         } else {
             (p, false)
         };
+        if self.tab == 1 && inspector_blocks {
+            self.click_cycle = 0;
+            self.second_click = false;
+            self.held = -1;
+            self.reset_inventory_pointer();
+        }
         let right_click = c.ui.mouse_clicked(1);
         if right_click || (self.using_item != 0 && !has_item_target(game, self.using_item)) {
             self.cancel_item();
             self.held = -1;
             self.system_exit.reset();
+            self.reset_inventory_pointer();
             self.feedback.clear();
         }
         let exiting = self.exit_confirmation;
@@ -890,6 +916,7 @@ impl Menu {
                 }
             }
             if !modal && self.panel_keys(game, keys) {
+                self.reset_inventory_pointer();
                 p.press = false;
                 p.release = false;
                 self.second_click = false;
@@ -972,7 +999,7 @@ impl Menu {
                 }
             }
             match self.tab {
-                1 => self.paint_inventory(c, game, p),
+                1 => self.paint_inventory(c, game, p, inspection),
                 2 => self.paint_equipment(c, game, p),
                 3 => self.paint_magic(c, game, p),
                 4 => self.paint_formation(c, game, p, !modal),
@@ -1260,7 +1287,13 @@ impl Menu {
 }
 
 impl Menu {
-    fn paint_inventory(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
+    fn paint_inventory(
+        &mut self,
+        c: &Canvas,
+        game: &ComRc<IPal3MenuState>,
+        p: Pointer,
+        inspection: &mut Option<UiInspectionCollector>,
+    ) {
         paint_item_header(c, game, self.role, 1, None);
         if game.is_pal3a() {
             c.blit(&format!("{COMMON}ListFrame.tga"), 254., 121., 339., 418.);
@@ -1302,7 +1335,7 @@ impl Menu {
                 self.feedback.clear();
             }
         }
-        let selected_y = self.paint_list(c, game, p);
+        let selected_y = self.paint_list(c, game, p, inspection);
         self.paint_item(c, game, &format!("{}_word.tga", names[self.category]), p);
         self.paint_action(c, game, p);
         self.paint_list_selection(c, selected_y);
@@ -1434,7 +1467,7 @@ impl Menu {
         if !self.from_bag {
             self.select_item(game.equipment_item(self.role, self.equipment_slot));
         }
-        let selected_y = self.paint_list(c, game, p);
+        let selected_y = self.paint_list(c, game, p, &mut None);
         self.paint_item(
             c,
             game,
@@ -1505,7 +1538,13 @@ impl Menu {
         indices
     }
 
-    fn paint_list(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) -> Option<f64> {
+    fn paint_list(
+        &mut self,
+        c: &Canvas,
+        game: &ComRc<IPal3MenuState>,
+        p: Pointer,
+        inspection: &mut Option<UiInspectionCollector>,
+    ) -> Option<f64> {
         let indices = self.inventory_indices(game);
         let count = indices.len() as i32;
         let maximum = (count - 12).max(0);
@@ -1599,8 +1638,36 @@ impl Menu {
             c.blit(&grid, 269., 201. + f64::from(row) * 23., 256., 24.);
         }
         let mut selected_y = None;
+        if self.tab == 1 {
+            let (rows, action) = self.prepare_inventory_rows(c, game, p, &indices);
+            rows.present(c, inspection, (1, "Inventory items", false));
+            drop(rows);
+            if let Some(action) = action {
+                match action {
+                    InventoryRowAction::Select { index, item } => {
+                        self.select_item(item);
+                        self.list_cursor = index;
+                        self.feedback.clear();
+                    }
+                    InventoryRowAction::Arm { index, item } => {
+                        self.reset_inventory_pointer();
+                        self.select_item(item);
+                        self.list_cursor = index;
+                        self.held = -1;
+                        self.arm_item(game);
+                    }
+                }
+            }
+            if self.list_cursor >= 0 {
+                selected_y = indices[self.page as usize..]
+                    .iter()
+                    .take(INVENTORY_VISIBLE_ROWS)
+                    .position(|&index| game.inventory_item(index) == self.item)
+                    .map(|row| 201. + row as f64 * 23.);
+            }
+        }
         let mut equip_on_second_click = false;
-        for row in 0..12 {
+        for row in 0..if self.tab == 2 { 12 } else { 0 } {
             if self.page + row >= count {
                 break;
             }
@@ -1608,43 +1675,23 @@ impl Menu {
             let id = game.inventory_item(index);
             let y = 201. + f64::from(row) * 23.;
             let over = p.over(269., y, 256., 23.);
-            let allowed = self.tab != 2
-                || game.can_equip_item(self.role, self.equipment_slot, id)
+            let allowed = game.can_equip_item(self.role, self.equipment_slot, id)
                 || game.equipment_item(self.role, self.equipment_slot) == id;
-            c.clip([269., y, 485., y + 23.], |c| {
-                c.text(
-                    269.,
-                    y + 2.,
-                    16.,
-                    if allowed {
-                        [0.047, 0.122, 0., 1.]
-                    } else {
-                        [0.44, 0.44, 0.44, 1.]
-                    },
-                    &game.item_name(id),
-                );
-            });
-            c.clip([489., y, 535., y + 23.], |c| {
-                c.small_text(489., y + 2., &game.inventory_quantity(index).to_string())
-            });
+            paint_inventory_row(c, game, index, id, y, allowed);
             if interactive && over && p.press && self.second_click {
                 self.select_item(id);
                 self.list_cursor = self.page + row;
                 self.held = -1;
-                if self.tab == 2 {
-                    self.from_bag = true;
-                    self.feedback.clear();
-                    equip_on_second_click = true;
-                } else {
-                    self.arm_item(game);
-                }
+                self.from_bag = true;
+                self.feedback.clear();
+                equip_on_second_click = true;
             } else if interactive && self.button(100 + row, over, p) {
                 self.select_item(id);
                 self.list_cursor = self.page + row;
-                self.from_bag = self.tab == 2;
+                self.from_bag = true;
                 self.feedback.clear();
             }
-            if self.list_cursor >= 0 && id == self.item && (self.tab == 1 || self.from_bag) {
+            if self.list_cursor >= 0 && id == self.item && self.from_bag {
                 selected_y = Some(y);
             }
         }
@@ -1681,6 +1728,62 @@ impl Menu {
             }
         }
         selected_y
+    }
+
+    fn prepare_inventory_rows(
+        &mut self,
+        c: &Canvas,
+        game: &ComRc<IPal3MenuState>,
+        p: Pointer,
+        indices: &[i32],
+    ) -> (PreparedBrowserLayer, Option<InventoryRowAction>) {
+        let mut layer = BrowserLayer::layout(&mut self.inventory_rows, || {
+            std::array::from_fn::<_, INVENTORY_VISIBLE_ROWS, _>(|row| {
+                (
+                    row as u32,
+                    "Inventory item",
+                    [269., 201. + row as f64 * 23., 256., 23.],
+                    true,
+                )
+            })
+        });
+        let first = self.page as usize;
+        let entries = std::array::from_fn::<_, INVENTORY_VISIBLE_ROWS, _>(|row| {
+            indices
+                .get(first + row)
+                .map(|&index| (index, game.inventory_item(index)))
+        });
+        for (row, entry) in entries.into_iter().enumerate() {
+            let id = row as u32;
+            let node = layer.node_mut(id);
+            node.set_visible(entry.is_some());
+            node.set_binding_key(entry.map(|(_, item)| u64::from(item as u32)));
+            node.report_pointer_press = true;
+            layer.record(id, c, |c, [_, y, ..]| {
+                if let Some((index, item)) = entry {
+                    paint_inventory_row(c, game, index, item, y, true);
+                }
+            });
+        }
+        let action = layer
+            .advance(c, p, !self.native_targeting)
+            .into_iter()
+            .find_map(|event| {
+                let (row, arm) = match event {
+                    UiEvent::Pressed { id, .. } if self.second_click => (id as usize, true),
+                    UiEvent::Clicked { id, .. } if p.release => (id as usize, false),
+                    _ => return None,
+                };
+                let (_, item) = entries[row]?;
+                let index = (first + row) as i32;
+                Some(if arm {
+                    InventoryRowAction::Arm { index, item }
+                } else {
+                    InventoryRowAction::Select { index, item }
+                })
+            });
+        let rows = layer.prepare(c, &mut self.inventory_rows);
+        (rows, action)
     }
 
     fn paint_list_selection(&self, c: &Canvas, selected_y: Option<f64>) {
@@ -3268,6 +3371,32 @@ fn leader_badge_art(role: i32, pal3a: bool) -> Option<&'static str> {
     }
     .get(role as usize)
     .copied()
+}
+
+fn paint_inventory_row(
+    c: &Canvas,
+    game: &ComRc<IPal3MenuState>,
+    index: i32,
+    item: i32,
+    y: f64,
+    allowed: bool,
+) {
+    c.clip([269., y, 485., y + 23.], |c| {
+        c.text(
+            269.,
+            y + 2.,
+            16.,
+            if allowed {
+                [0.047, 0.122, 0., 1.]
+            } else {
+                [0.44, 0.44, 0.44, 1.]
+            },
+            &game.item_name(item),
+        );
+    });
+    c.clip([489., y, 535., y + 23.], |c| {
+        c.small_text(489., y + 2., &game.inventory_quantity(index).to_string());
+    });
 }
 
 fn paint_item_header(

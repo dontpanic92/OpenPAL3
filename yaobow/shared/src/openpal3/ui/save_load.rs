@@ -24,7 +24,7 @@ const SYSTEM_EXIT: (u64, &str, bool) = (6, "System exit", false);
 const SYSTEM_AUDIO: (u64, &str, bool) = (7, "System audio", false);
 
 #[derive(Default)]
-struct BrowserLayer {
+pub(super) struct BrowserLayer {
     tree: Option<Rc<UiTree>>,
     paints: Vec<(u32, RecordedPaint)>,
     selected: Option<u32>,
@@ -33,7 +33,7 @@ struct BrowserLayer {
 }
 
 impl BrowserLayer {
-    fn layout<const N: usize>(
+    pub(super) fn layout<const N: usize>(
         cache: &mut Option<Rc<UiTree>>,
         nodes: impl FnOnce() -> [(u32, &'static str, [f64; 4], bool); N],
     ) -> Self {
@@ -61,7 +61,7 @@ impl BrowserLayer {
         Self::reuse(cache)
     }
 
-    fn node_mut(&mut self, id: u32) -> &mut UiNode {
+    pub(super) fn node_mut(&mut self, id: u32) -> &mut UiNode {
         Rc::make_mut(self.tree.as_mut().expect("browser layout"))
             .node_mut(id)
             .expect("browser node")
@@ -83,14 +83,24 @@ impl BrowserLayer {
         pointer.over(x, y, w, h)
     }
 
-    fn record(&mut self, id: u32, canvas: &Canvas, paint: impl FnOnce(&Canvas, [f64; 4])) {
+    pub(super) fn record(
+        &mut self,
+        id: u32,
+        canvas: &Canvas,
+        paint: impl FnOnce(&Canvas, [f64; 4]),
+    ) {
         debug_assert!(!self.paints.iter().any(|(node, _)| *node == id));
         let bounds = self.rect(id);
         let paint = canvas.record_component([bounds[0], bounds[1]], |canvas| paint(canvas, bounds));
         self.paints.push((id, paint));
     }
 
-    fn advance(&mut self, canvas: &Canvas, pointer: Pointer, enabled: bool) -> Vec<UiEvent> {
+    pub(super) fn advance(
+        &mut self,
+        canvas: &Canvas,
+        pointer: Pointer,
+        enabled: bool,
+    ) -> Vec<UiEvent> {
         for node in Rc::make_mut(self.tree.as_mut().expect("browser layout")).roots_mut() {
             if matches!(node.kind, ControlKind::Button { .. }) {
                 node.set_enabled(enabled);
@@ -148,7 +158,11 @@ impl BrowserLayer {
         }
     }
 
-    fn prepare(self, canvas: &Canvas, cache: &mut Option<Rc<UiTree>>) -> PreparedBrowserLayer {
+    pub(super) fn prepare(
+        self,
+        canvas: &Canvas,
+        cache: &mut Option<Rc<UiTree>>,
+    ) -> PreparedBrowserLayer {
         let tree = self.tree.expect("browser layout");
         debug_assert_eq!(tree.roots().len(), self.paints.len());
         *cache = Some(tree.clone());
@@ -169,7 +183,7 @@ impl BrowserLayer {
     }
 }
 
-struct PreparedBrowserLayer {
+pub(super) struct PreparedBrowserLayer {
     tree: Rc<UiTree>,
     frame: UiTreeFrame,
     paints: Vec<(u32, RecordedPaint)>,
@@ -250,7 +264,7 @@ impl BrowserTrees {
 }
 
 impl PreparedBrowserLayer {
-    fn present(
+    pub(super) fn present(
         &self,
         canvas: &Canvas,
         inspection: &mut Option<UiInspectionCollector>,
@@ -1011,7 +1025,7 @@ impl Browser {
     }
 
     pub fn paint(&mut self, c: &Canvas, standalone: bool, p: Pointer, blocked: bool) -> i32 {
-        let mut inspection = self.begin_inspection(c, standalone);
+        let mut inspection = self.begin_inspection(c, UiScreenId(if standalone { 1 } else { 2 }));
         let action = self.paint_frame(c, standalone, p, blocked, &mut inspection);
         self.present_inspector(c, inspection);
         action
@@ -1020,12 +1034,12 @@ impl Browser {
     pub(super) fn begin_inspection(
         &mut self,
         c: &Canvas,
-        standalone: bool,
+        screen: UiScreenId,
     ) -> Option<UiInspectionCollector> {
         if self.inspector.is_some() {
             self.inspection_frame += 1;
             Some(UiInspectionCollector::new(
-                UiScreenId(if standalone { 1 } else { 2 }),
+                screen,
                 self.inspection_frame,
                 UiRect::new(
                     0.,

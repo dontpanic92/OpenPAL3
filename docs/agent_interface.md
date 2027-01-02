@@ -1259,6 +1259,10 @@ System it also shows the volume controls and Return to Title button and
 confirmation. **Pick widget** consumes the left-button gesture through
 release. A prompt blocks picks on the controls behind it. This does not
 require the agent server; the shared adventure toolbar is not inspected.
+The in-game **Inventory** tab also exposes its visible item rows in the
+inspector. Each visible row is bound to its current item. If sorting or
+scrolling replaces that item while a press is held, release does not
+select the replacement.
 
 `HY_Mode` (88) now retains the raw mode across save/load and applies native
 role-5 side effects in both titles: mode 0 clears presence and movement, mode 1

@@ -4423,7 +4423,7 @@ fn inventory_and_equipment_draw_grid_and_retained_selection_separately() {
             |pointer| {
                 native.recorder.calls.borrow_mut().clear();
                 if tab == 1 {
-                    menu.paint_inventory(&c, &native.game, pointer);
+                    menu.paint_inventory(&c, &native.game, pointer, &mut None);
                 } else {
                     menu.paint_equipment(&c, &native.game, pointer);
                 }
@@ -4506,7 +4506,7 @@ fn empty_item_categories_draw_the_grid_without_labels_or_a_selection() {
                 ..Menu::default()
             };
             native.recorder.calls.borrow_mut().clear();
-            let selected_y = menu.paint_list(&c, &native.game, idle);
+            let selected_y = menu.paint_list(&c, &native.game, idle, &mut None);
             menu.paint_list_selection(&c, selected_y);
             assert!(
                 native
@@ -4519,7 +4519,7 @@ fn empty_item_categories_draw_the_grid_without_labels_or_a_selection() {
             native.recorder.calls.borrow_mut().clear();
             menu.category = 1;
             menu.equipment_category = 1;
-            let selected_y = menu.paint_list(&c, &native.game, idle);
+            let selected_y = menu.paint_list(&c, &native.game, idle, &mut None);
             menu.paint_list_selection(&c, selected_y);
             let grid = sprite_id(&format!("ui/GameMainUI/{panel}/List_Grid.tga"));
             let calls = native.recorder.calls.borrow();
@@ -9478,6 +9478,7 @@ fn inventory_and_equipment_buttons_play_select_only_on_completed_click() {
                 press: true,
                 release: false,
             },
+            &mut None,
         );
         assert!(host.take_menu_sounds().is_empty());
         menu.paint_list(
@@ -9490,6 +9491,7 @@ fn inventory_and_equipment_buttons_play_select_only_on_completed_click() {
                 press: false,
                 release: true,
             },
+            &mut None,
         );
         assert_eq!(host.take_menu_sounds(), ["wa004"]);
         assert_eq!(menu.item_sort, 0);
@@ -9729,6 +9731,85 @@ fn native_inventory_click_clock_matches_polled_release_boundaries() {
         true,
         "a third click remains second-state; expiry is polled only while released"
     );
+}
+
+#[test]
+fn retained_ui_acceptance_pal3_inventory_replay_and_row_rebinding() {
+    use radiance::ui::{UiInspectionSpace, UiRect};
+
+    let (recorder, ui) = RecordingUiHost::create();
+    recorder.set_display_size(1600, 600);
+    let data = Rc::new(menu_data_with_scopes(
+        &[(42, "Medicine", 1), (43, "Other", 1)],
+        &[],
+    ));
+    let state = Rc::new(RefCell::new(PersistentState::new("inventory-rows".into())));
+    state.borrow_mut().add_item(42, 3, &data);
+    state.borrow_mut().add_item(43, 2, &data);
+    let game = Pal3MenuState::create(state, Some(data));
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&ui, Some(&atlas)).unwrap();
+    let mut menu = Menu {
+        tab: 1,
+        ..Menu::default()
+    };
+    let indices = menu.inventory_indices(&game);
+    assert_eq!(indices.len(), 2);
+    let press = Pointer {
+        x: 300.,
+        y: 208.,
+        press: true,
+        release: false,
+        down: true,
+    };
+    let release = Pointer {
+        press: false,
+        release: true,
+        down: false,
+        ..press
+    };
+    let (rows, action) = menu.prepare_inventory_rows(&c, &game, press, &indices);
+    assert!(action.is_none());
+    let mut capture = Some(UiInspectionCollector::new(
+        UiScreenId(3),
+        1,
+        UiRect::new(0., 0., 1600., 600.),
+        [1.; 2],
+    ));
+    rows.present(&c, &mut None, (1, "Inventory items", false));
+    let plain = std::mem::take(&mut *recorder.calls.borrow_mut());
+    rows.present(&c, &mut capture, (1, "Inventory items", false));
+    assert_eq!(plain, std::mem::take(&mut *recorder.calls.borrow_mut()));
+    let snapshot = capture.unwrap().finish();
+    assert_eq!(
+        snapshot
+            .pick([700., 208.], UiInspectionSpace::Screen)
+            .unwrap()
+            .binding,
+        Some(game.inventory_item(indices[0]) as u64)
+    );
+    assert!(
+        snapshot
+            .pick([700., 256.], UiInspectionSpace::Screen)
+            .is_none()
+    );
+    drop(rows);
+
+    let rebound = [indices[1], indices[0]];
+    assert!(
+        menu.prepare_inventory_rows(&c, &game, release, &rebound)
+            .1
+            .is_none()
+    );
+    assert!(
+        menu.prepare_inventory_rows(&c, &game, press, &rebound)
+            .1
+            .is_none()
+    );
+    assert!(matches!(
+        menu.prepare_inventory_rows(&c, &game, release, &rebound).1,
+        Some(InventoryRowAction::Select { index: 0, item }) if item == game.inventory_item(rebound[0])
+    ));
 }
 
 #[test]
