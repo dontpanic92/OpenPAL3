@@ -10,7 +10,7 @@ use radiance::rendering::{ComponentFactory, Sprite};
 use radiance::scene::Viewport;
 use radiance::ui::{ImmediateUi, ImmediateWindowOptions, UiDrawLayer};
 
-use super::pause_slots::{PauseSlotStyle, SlotCommand};
+use super::pause_screen::{PauseCommand, PauseModel, TitleRow};
 use super::{ActiveBattle, ActiveChoice, Dialog, Pal5SaveData, Pal5ScriptContext};
 
 impl Pal5ScriptContext {
@@ -483,60 +483,7 @@ impl Pal5ScriptContext {
         }
     }
 
-    fn draw_title_selection(
-        &self,
-        ui: &ImmediateUi<'_>,
-        disabled_color: [f32; 4],
-        blocked: bool,
-    ) -> Option<(i32, Option<i32>)> {
-        ui.with_disabled(blocked, || {
-            if self.game != shared::GameType::PAL5Q || self.party.is_empty() {
-                return None;
-            }
-            let definitions = self.asset_loader.titles();
-            ui.separator();
-            ui.text("称号");
-            if definitions.is_empty() {
-                ui.text_colored(disabled_color, "称号资料不可用");
-            }
-            for &role in &self.party {
-                let current = self.equipped_titles.get(role);
-                let preview = match current {
-                    Some(id) => definitions
-                        .get(&id)
-                        .map(|title| title.name.clone())
-                        .unwrap_or_else(|| format!("称号 #{id}")),
-                    None => "未装备".into(),
-                };
-                ui.text(self.party_member_display_name(role));
-                ui.same_line();
-                ui.set_next_item_width(180.0);
-                let selected = ui.combo(&format!("title_role_{role}"), &preview, || {
-                    if ui.selectable("unequipped", "未装备", current.is_none()) {
-                        return Some(None);
-                    }
-                    for (&id, title) in definitions {
-                        if self.title_progress.can_equip(role, id, title)
-                            && ui.selectable(
-                                &format!("title_{id}"),
-                                &title.name,
-                                current == Some(id),
-                            )
-                        {
-                            return Some(Some(id));
-                        }
-                    }
-                    None
-                });
-                if let Some(Some(title)) = selected {
-                    return Some((role, title));
-                }
-            }
-            None
-        })
-    }
-
-    pub(super) fn update_pause_menu(&mut self) {
+    pub(super) fn update_pause_menu(&mut self, escape: bool) {
         if !self.pause_menu_open {
             return;
         }
@@ -556,75 +503,56 @@ impl Pal5ScriptContext {
                 .collect::<Vec<_>>()
                 .join(" / ")
         };
-        let frame_input = self.ui.frame_input();
-        let blocked = self.pause_slots.route_inspector(frame_input.pointer.down);
-        let opts = ImmediateWindowOptions::centered_modal(frame_input.viewport.size);
-        let ui_mgr = self.ui.clone();
-        let result = ui_mgr.with_immediate_window("pal5_pause_menu", opts, |ui| {
-            ui.with_native_game_font(|| {
-                ui.text("仙剑奇侠传五 — 系统菜单");
-                ui.separator();
-                ui.text(format!("场景: {map_name}   主线进度: {progress}"));
-                ui.text(format!("队伍: {party_label}   金钱: {money} 文"));
-                ui.separator();
-                let metrics = ui.frame_metrics();
-                let slot_style = PauseSlotStyle {
-                    padding: metrics.frame_padding,
-                    gap: metrics.item_spacing[0],
-                    line_height: metrics.frame_height,
-                    pitch: metrics.frame_height_with_spacing,
-                    rounding: metrics.frame_rounding,
-                    border_size: metrics.frame_border_size,
-                    button_color: metrics.button_color,
-                    button_hovered_color: metrics.button_hovered_color,
-                    button_active_color: metrics.button_active_color,
-                    border_color: metrics.border_color,
-                    text_color: metrics.text_color,
-                };
-                let origin = ui.cursor_screen_pos();
-                let window_hovered = ui.is_window_hovered();
-                let slots = ui.with_window_surface(|surface| {
-                    self.pause_slots.render(
-                        surface,
-                        origin,
-                        window_hovered,
-                        frame_input,
-                        slot_style,
-                        &self.pause_slot_summaries,
-                        blocked,
-                    )
-                });
-                ui.dummy(slots.size);
-                let title_selection =
-                    self.draw_title_selection(ui, metrics.text_disabled_color, blocked);
-                if let Some(msg) = &self.pause_status_msg {
-                    ui.separator();
-                    ui.text_colored([0.5, 1.0, 0.5, 1.0], msg);
-                }
-                ui.separator();
-                let close_menu =
-                    ui.with_disabled(blocked, || ui.button("resume", "继续游戏 (Esc)"));
-                (title_selection, slots, close_menu)
-            })
+        let definitions = self.asset_loader.titles();
+        let titles = (self.game == shared::GameType::PAL5Q && !self.party.is_empty()).then(|| {
+            self.party
+                .iter()
+                .map(|&role| {
+                    let current = self.equipped_titles.get(role);
+                    let preview = match current {
+                        Some(id) => definitions
+                            .get(&id)
+                            .map(|title| title.name.clone())
+                            .unwrap_or_else(|| format!("称号 #{id}")),
+                        None => "未装备".into(),
+                    };
+                    let mut choices = Vec::new();
+                    if self.pause_screen.title_picker_role() == Some(role) {
+                        choices.push((None, "未装备".into()));
+                        choices.extend(definitions.iter().filter_map(|(&id, title)| {
+                            self.title_progress
+                                .can_equip(role, id, title)
+                                .then(|| (Some(id), title.name.clone()))
+                        }));
+                    }
+                    TitleRow {
+                        role,
+                        name: self.party_member_display_name(role),
+                        current,
+                        preview,
+                        choices,
+                    }
+                })
+                .collect()
         });
-        let Some((title_selection, slots, close_menu)) = result else {
-            return;
+        let model = PauseModel {
+            scene: format!("场景: {map_name}   主线进度: {progress}"),
+            party: format!("队伍: {party_label}   金钱: {money} 文"),
+            summaries: &self.pause_slot_summaries,
+            titles,
+            titles_available: !definitions.is_empty(),
+            status: self.pause_status_msg.as_deref(),
         };
-        let slot_command = slots.command;
-        self.pause_slots
-            .draw_inspector(&*self.ui, slots.inspection.as_ref(), slots.hovered);
-
-        if let Some((role, title)) = title_selection {
-            if !self.equipped_titles.select(
-                role,
-                title,
-                &self.title_progress,
-                self.asset_loader.titles(),
-            ) {
-                self.pause_status_msg = Some("无法装备此称号".into());
+        match self.pause_screen.render(&*self.ui, &model, escape) {
+            Some(PauseCommand::Equip(role, title)) => {
+                if !self
+                    .equipped_titles
+                    .select(role, title, &self.title_progress, definitions)
+                {
+                    self.pause_status_msg = Some("无法装备此称号".into());
+                }
             }
-        } else if let Some(SlotCommand::Save(slot)) = slot_command {
-            match self.save_to_slot(slot) {
+            Some(PauseCommand::Save(slot)) => match self.save_to_slot(slot) {
                 Ok(_) => {
                     self.refresh_pause_slot_summaries();
                     self.pause_status_msg = Some(format!("已保存到存档 {slot}"));
@@ -632,15 +560,18 @@ impl Pal5ScriptContext {
                 Err(e) => {
                     self.pause_status_msg = Some(format!("保存存档 {slot} 失败: {e}"));
                 }
+            },
+            Some(PauseCommand::Load(slot)) => {
+                if let Err(e) = self.load_from_slot(slot) {
+                    self.pause_status_msg = Some(format!("读取存档 {slot} 失败: {e}"));
+                }
             }
-        } else if let Some(SlotCommand::Load(slot)) = slot_command {
-            if let Err(e) = self.load_from_slot(slot) {
-                self.pause_status_msg = Some(format!("读取存档 {slot} 失败: {e}"));
+            Some(PauseCommand::Resume) => {
+                self.pause_menu_open = false;
+                self.pause_screen.reset();
+                self.pause_status_msg = None;
             }
-        } else if close_menu {
-            self.pause_menu_open = false;
-            self.pause_slots.reset();
-            self.pause_status_msg = None;
+            None => {}
         }
     }
 

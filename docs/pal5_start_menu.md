@@ -1940,11 +1940,12 @@ PAL5 uses the shared card list when the authored panel defines
 gain the Prequel confirmation.
 
 The in-game Esc menu in both games keeps the existing five Yaobow save slots,
-separate Save and Load actions, and status messages. The slot rows now use
-retained controls inside the existing pause window; Load is shown only for a
-readable slot. With `YAOBOW_UI_INSPECTOR=1`, the inspector can pick those
-controls. The game applies the selected action after the pause window is
-drawn. This does not replace the pause window with a retail options layout.
+separate Save and Load actions, and status messages. The entire screen,
+including the PAL5Q title picker and Resume button, uses retained painting.
+Load is shown only for a readable slot. The title picker blocks the controls
+underneath it, and `YAOBOW_UI_INSPECTOR=1` enables inspection of the pause
+screen. Save, Load, Equip and Resume (including Escape) are applied after
+the outgoing menu is presented. This is not a retail options layout.
 
 Both games queue the no-argument `player.AutoSave()` as opcode `0x1b`
 (PAL5 `0x870bd0` → `0x7dda84`; PAL5Q `0x8ad170` → `0x807644`).
