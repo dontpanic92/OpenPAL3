@@ -42,6 +42,7 @@ if [[ ! -f $app/Cargo.lock ]] || ! cmp -s "$root/Cargo.lock" "$app/base.lock"; t
 fi
 mkdir -p "$app/.cargo" "$app/src"
 cp "$root"/src/*.rs "$app/src/"
+cp "$root/build.rs" "$app/build.rs"
 cat > "$app/.cargo/config.toml" <<TOML
 # Redirect the editor and Kit to the same patched GPUI workspace.
 [patch.crates-io]
@@ -59,9 +60,13 @@ platform=$(uname -s)
 case $platform in
     MINGW*|MSYS*|CYGWIN*)
         export CARGO_TARGET_DIR=$(cygpath -am "$build")
+        export YAOBOW_EDITOR_KIT_THEMES_DIR=$(cygpath -am "$root/target/vulkan/$kit/themes")
         binary=$binary.exe
         ;;
-    *) export CARGO_TARGET_DIR=$build ;;
+    *)
+        export CARGO_TARGET_DIR=$build
+        export YAOBOW_EDITOR_KIT_THEMES_DIR=$root/target/vulkan/$kit/themes
+        ;;
 esac
 cd "$app"
 cargo +1.100.0 build

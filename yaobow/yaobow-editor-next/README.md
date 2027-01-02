@@ -29,25 +29,32 @@ The editor opens to the Game Library. Choose **Add PAL4 installation** and
 select the game directory containing `gamedata`. Editor Next remembers the
 validated installation in its own application settings. Reopen it from the
 library to browse the mounted files in **Files**, or use the adjacent
-**Search** tab to search by filename or path and filter by asset type. Both
-tabs share the selection and inspector. Click an asset to open it in the
+**Search** tab to search by filename or path and filter by asset type. These
+segmented tabs share the selection and inspector. Click an asset to open it in the
 reusable preview tab, or double-click to pin it. Texture previews support PNG, TGA, BMP, JPEG,
 and supported DDS encodings, with independent zoom per tab. Open a PAL4 DFF to
 see its model and textures in the Radiance viewport. Use the orbit and zoom
 buttons to inspect the bind pose; pinned tabs remember their camera. Animation
 playback is not yet supported. Other assets show metadata.
 
-The editor uses GPUI Kit's dark theme for the library, search, preview tabs
-and toolbars, inspector, status bar, and feedback. Drag the dividers to resize
-the Files/Search, preview, and Inspector panes. The preview tab menu shows
+Use the theme menu at the top right of the library or workbench to switch
+between GPUI Kit's Default Light, Default Dark, and its additional palettes,
+such as Catppuccin, Solarized, and Tokyo Night. The editor starts in Default
+Dark until you choose a theme, and remembers your choice across restarts.
+Drag the dividers to resize the Files/Search, preview, and Inspector panes.
+The preview tab menu shows
 tabs that do not fit in the strip. Hover over a preview control for its
-tooltip. File and search lists remain virtualized, and model previews still
-render through Radiance's shared Vulkan viewport.
+tooltip. **Files** uses GPUI Kit's virtualized tree with keyboard navigation,
+expandable folders, and a visible scrollbar when the tree overflows.
+**Search** remains a flat virtualized list. Model
+previews render through Radiance's shared Vulkan viewport.
 
 Use **Export Original…** in the inspector to copy the selected asset as-is,
 including files inside CPK archives. Export does not overwrite existing files
 or write into registered game installations. Browsing, previewing, and
 exporting do not require a project.
+Opening an installation and exporting a file show a modal progress dialog
+without moving the workbench layout.
 
 The `--smoke-window` Vulkan viewport shows a textured cube from an orbiting
 Radiance camera.

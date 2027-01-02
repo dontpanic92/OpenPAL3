@@ -1,3 +1,4 @@
+mod appearance;
 mod asset_documents;
 mod game_library;
 mod model_preview;
@@ -15,11 +16,7 @@ use gpui::{
 };
 use gpui_kit::{
     base::Root,
-    component::{
-        ActiveTheme as _,
-        status_bar::StatusBar,
-        theme::{Theme, ThemeMode},
-    },
+    component::{ActiveTheme as _, status_bar::StatusBar},
 };
 
 struct EditorShell {
@@ -135,7 +132,7 @@ fn main() -> Result<()> {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
-            Theme::change(ThemeMode::Dark, None, cx);
+            appearance::init(cx);
 
             let diagnostic = smoke_window
                 || env::var_os("YAOBOW_VIEWPORT_DIAGNOSTIC").as_deref() == Some(OsStr::new("1"));

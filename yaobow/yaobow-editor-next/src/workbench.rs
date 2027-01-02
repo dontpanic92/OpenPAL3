@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, ops::Range, path::PathBuf};
+use std::{ops::Range, path::PathBuf};
 
 use anyhow::Context as _;
 use gpui::{
@@ -6,17 +6,21 @@ use gpui::{
     UniformListScrollHandle, Window, div, img, prelude::*, px, uniform_list,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _,
+    ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _,
     alert::Alert,
     button::{Button, ButtonVariants as _},
     description_list::DescriptionList,
+    dialog::{DialogEntrance, DialogId},
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     input::{Input, InputEvent, InputState},
+    list::ListItem,
+    progress::Progress,
     resizable::{h_resizable, resizable_panel},
     spinner::Spinner,
     status_bar::StatusBar,
     tab::{Tab, TabBar},
     toolbar::Toolbar,
+    tree::{TreeItem, TreeState, tree},
 };
 
 use crate::{
@@ -39,80 +43,60 @@ struct Workspace {
     document_scroll: gpui::ScrollHandle,
     sidebar_tab: SidebarTab,
     selected: Option<usize>,
-    expanded: BTreeSet<String>,
-    tree: Vec<(usize, String, usize)>,
+    tree: Entity<TreeState>,
     results: Vec<usize>,
     category: Option<AssetKind>,
-    tree_scroll: UniformListScrollHandle,
     result_scroll: UniformListScrollHandle,
 }
 
 impl Workspace {
-    fn new(game: GameSession, reader: AssetReader, query: &str) -> Self {
+    fn new(game: GameSession, reader: AssetReader, query: &str, cx: &mut gpui::App) -> Self {
         let results = game.search(query, None);
-        let mut this = Self {
+        let tree = cx.new(|cx| TreeState::new(cx).items(Self::file_tree_items(&game, ROOT)));
+        Self {
             game,
             reader,
             documents: Vec::new(),
             document_scroll: gpui::ScrollHandle::new(),
             sidebar_tab: SidebarTab::Files,
             selected: None,
-            expanded: BTreeSet::from([ROOT.to_owned()]),
-            tree: Vec::new(),
+            tree,
             results,
             category: None,
-            tree_scroll: UniformListScrollHandle::new(),
             result_scroll: UniformListScrollHandle::new(),
-        };
-        this.refresh_tree();
-        this
-    }
-
-    fn refresh_tree(&mut self) {
-        fn visit(
-            work: &Workspace,
-            path: &str,
-            depth: usize,
-            rows: &mut Vec<(usize, String, usize)>,
-        ) {
-            if let Some(entries) = work.game.folders.get(path) {
-                for (index, entry) in entries.iter().enumerate() {
-                    rows.push((depth, path.to_owned(), index));
-                    if let Entry::Folder { path, .. } = entry
-                        && work.expanded.contains(path)
-                    {
-                        visit(work, path, depth + 1, rows);
-                    }
-                }
-            }
         }
-        let mut rows = Vec::new();
-        visit(self, ROOT, 0, &mut rows);
-        self.tree = rows;
     }
 
-    fn select(&mut self, id: usize, reveal: bool) {
+    fn select(&mut self, id: usize, reveal: bool, cx: &mut gpui::App) {
         self.selected = Some(id);
         if reveal {
-            let mut path = self.game.assets[id].path.as_str();
-            while let Some((parent, _)) = path.rsplit_once('/') {
-                if parent.is_empty() {
-                    break;
+            let key = id.to_string().into();
+            self.tree.update(cx, |tree, cx| {
+                if let Some(index) = tree.index_of(&key) {
+                    tree.scroll_to_item(index, ScrollStrategy::Center);
+                } else {
+                    tree.reveal_item(&key, ScrollStrategy::Center, cx);
                 }
-
-                self.expanded.insert(parent.to_owned());
-                path = parent;
-            }
-            self.refresh_tree();
-            if let Some(row) = self.tree.iter().position(|(_, dir, index)| {
-                matches!(self.game.folders[dir][*index], Entry::File(asset) if asset == id)
-            }) {
-                self.tree_scroll.scroll_to_item(row, ScrollStrategy::Center);
-            }
+                tree.set_selected_index(tree.index_of(&key), cx);
+            });
         } else if let Some(row) = self.results.iter().position(|asset| *asset == id) {
             self.result_scroll
                 .scroll_to_item(row, ScrollStrategy::Center);
         }
+    }
+
+    fn file_tree_items(game: &GameSession, dir: &str) -> Vec<TreeItem> {
+        game.folders
+            .get(dir)
+            .into_iter()
+            .flatten()
+            .map(|entry| match entry {
+                Entry::Folder { path, name } => TreeItem::new(path.clone(), name.clone())
+                    .folder(true)
+                    .children(Self::file_tree_items(game, path)),
+                Entry::File(id) => TreeItem::new(id.to_string(), game.assets[*id].name.clone()),
+            })
+            .collect()
     }
 
     fn reveal_selected_document(&self) {
@@ -133,7 +117,7 @@ pub struct Workbench {
     search: Entity<InputState>,
     _search_changed: Subscription,
     query: String,
-    busy: Option<&'static str>,
+    busy: bool,
     error: Option<String>,
     notice: Option<String>,
     show_warnings: bool,
@@ -164,7 +148,7 @@ impl Workbench {
             search,
             _search_changed,
             query: String::new(),
-            busy: None,
+            busy: false,
             error,
             notice: None,
             show_warnings: false,
@@ -178,11 +162,11 @@ impl Workbench {
         }
     }
 
-    fn add_game(&mut self, cx: &mut Context<Self>) {
+    fn add_game(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(settings) = self.settings.clone() else {
             return;
         };
-        if self.busy.is_some() {
+        if self.busy {
             return;
         }
         let prompt = cx.prompt_for_paths(PathPromptOptions {
@@ -192,19 +176,18 @@ impl Workbench {
             starting_directory: None,
             prompt: Some("Choose the PAL4 installation".into()),
         });
-        self.busy = Some("Choose a game folder...");
-        self.error = None;
+        self.busy = true;
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let response =
                 async { Ok::<_, anyhow::Error>(prompt.await.context("folder picker closed")??) }
                     .await;
-            let _ = this.update(cx, |this, cx| {
-                this.busy = None;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
                 match response {
                     Ok(Some(paths)) => {
                         if let Some(path) = paths.into_iter().next() {
-                            this.open_game(path, Some(settings), cx);
+                            this.open_game(path, Some(settings), window, cx);
                         }
                     }
                     Ok(None) => {}
@@ -216,15 +199,26 @@ impl Workbench {
         .detach();
     }
 
-    fn open_game(&mut self, path: PathBuf, save_to: Option<PathBuf>, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
+    fn open_game(
+        &mut self,
+        path: PathBuf,
+        save_to: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
             return;
         }
-        self.busy = Some("Mounting archives and indexing assets...");
-        self.error = None;
+        self.busy = true;
+        let dialog = progress_dialog(
+            window,
+            cx,
+            "Opening installation",
+            "Mounting archives and indexing assets…",
+        );
         cx.notify();
         let mut games = self.games.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = async {
                 let (game, reader) = AssetReader::open(path).await?;
                 if let Some(settings) = save_to
@@ -239,13 +233,15 @@ impl Workbench {
                 Ok::<_, anyhow::Error>((game, reader, games))
             }
             .await;
-            let _ = this.update(cx, |this, cx| {
-                this.busy = None;
+            let _ = this.update_in(cx, |this, window, cx| {
+                window.close_dialog_by_id(dialog, cx);
+                this.busy = false;
                 match result {
                     Ok((game, reader, games)) => {
                         this.games = games;
-                        this.workspace = Some(Workspace::new(game, reader, &this.query));
+                        this.workspace = Some(Workspace::new(game, reader, &this.query, cx));
                         this.show_warnings = false;
+                        this.error = None;
                         this.notice = None;
                     }
                     Err(error) => this.error = Some(format!("{error:#}")),
@@ -260,7 +256,7 @@ impl Workbench {
         let Some(work) = &mut self.workspace else {
             return;
         };
-        work.select(id, reveal);
+        work.select(id, reveal, cx);
         if let Some(document) = work.documents.iter_mut().find(|doc| doc.asset == id) {
             document.pinned |= pinned;
         } else {
@@ -326,7 +322,10 @@ impl Workbench {
                     .documents
                     .get(index.min(work.documents.len().saturating_sub(1)))
                 {
-                    work.select(doc.asset, true);
+                    work.select(doc.asset, true, cx);
+                } else {
+                    work.tree
+                        .update(cx, |tree, cx| tree.set_selected_index(None, cx));
                 }
                 work.reveal_selected_document();
             }
@@ -334,8 +333,8 @@ impl Workbench {
         }
     }
 
-    fn export_selected(&mut self, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
+    fn export_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
             return;
         }
         let Some(work) = &self.workspace else { return };
@@ -357,15 +356,22 @@ impl Workbench {
         if !roots.contains(&work.game.root) {
             roots.push(work.game.root.clone());
         }
-        self.error = None;
-        self.notice = None;
-        self.busy = Some("Exporting original...");
+        self.busy = true;
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut dialog = None;
             let result = async {
                 let Some(output) = prompt.await.context("export dialog closed")?? else {
                     return Ok(None);
                 };
+                dialog = Some(this.update_in(cx, |_, window, cx| {
+                    progress_dialog(
+                        window,
+                        cx,
+                        "Exporting original",
+                        "Copying the asset to the selected location…",
+                    )
+                })?);
                 let label = output.display().to_string();
                 reader
                     .run(move |vfs| asset_documents::export_original(vfs, &path, &output, &roots))
@@ -373,10 +379,16 @@ impl Workbench {
                 Ok::<_, anyhow::Error>(Some(label))
             }
             .await;
-            let _ = this.update(cx, |this, cx| {
-                this.busy = None;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(dialog) = dialog {
+                    window.close_dialog_by_id(dialog, cx);
+                }
+                this.busy = false;
                 match result {
-                    Ok(Some(path)) => this.notice = Some(format!("Exported original to {path}")),
+                    Ok(Some(path)) => {
+                        this.error = None;
+                        this.notice = Some(format!("Exported original to {path}"));
+                    }
                     Ok(None) => {}
                     Err(error) => this.error = Some(format!("{error:#}")),
                 }
@@ -578,7 +590,6 @@ impl Workbench {
             .p_6()
             .id("game-library")
             .overflow_y_scroll()
-            .child(div().text_xl().child("Game Library"))
             .child(
                 div()
                     .text_color(cx.theme().muted_foreground)
@@ -588,9 +599,9 @@ impl Workbench {
                 panel.child(
                     Button::new("add-game")
                         .primary()
-                        .disabled(self.busy.is_some())
+                        .disabled(self.busy)
                         .label("Add PAL4 installation…")
-                        .on_click(cx.listener(|this, _, _, cx| this.add_game(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.add_game(window, cx))),
                 )
             })
             .when(self.games.is_empty(), |panel| {
@@ -631,62 +642,60 @@ impl Workbench {
                         Button::new(("game", index))
                             .label("Open")
                             .accessibility_label(format!("Open {PAL4} at {}", path.display()))
-                            .disabled(self.busy.is_some())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_game(path.clone(), None, cx);
+                            .disabled(self.busy)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_game(path.clone(), None, window, cx);
                             })),
                     )
             }))
     }
 
     fn file_tree(&self, work: &Workspace, cx: &mut Context<Self>) -> impl IntoElement {
-        uniform_list(
-            "file-tree",
-            work.tree.len(),
-            cx.processor(|this, range: Range<usize>, _, cx| {
-                let Some(work) = &this.workspace else {
-                    return Vec::new();
+        let view = cx.weak_entity();
+        div()
+            .flex_1()
+            .min_h_0()
+            // Keep the scrollbar clear of the pane divider's resize hit area.
+            .pr_1p5()
+            .child(tree(&work.tree, move |row, entry, _, _, _| {
+                let icon = if !entry.is_folder() {
+                    IconName::File
+                } else if entry.is_expanded() {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
                 };
-                range
-                    .filter_map(|row| {
-                        let (depth, dir, index) = work.tree.get(row)?;
-                        Some(match &work.game.folders[dir][*index] {
-                            Entry::Folder { path, name } => {
-                                let path = path.clone();
-                                let prefix = if work.expanded.contains(&path) {
-                                    "▾"
-                                } else {
-                                    "▸"
-                                };
-                                row_button(row, format!("{prefix} {name}"), false, cx)
-                                    .pl(px(8. + *depth as f32 * 14.))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(work) = &mut this.workspace {
-                                            if !work.expanded.remove(&path) {
-                                                work.expanded.insert(path.clone());
-                                            }
-                                            work.refresh_tree();
-                                            cx.notify();
-                                        }
-                                    }))
-                            }
-                            Entry::File(id) => asset_row(
-                                row,
-                                work.game.assets[*id].name.clone(),
-                                *id,
-                                work.selected,
-                                false,
-                                cx,
-                            )
-                            .pl(px(22. + *depth as f32 * 14.)),
-                        })
+                let item = entry.item();
+                let row = ListItem::new(row)
+                    .h(px(27.))
+                    .text_sm()
+                    .px_2()
+                    .pl(px(8. + entry.depth() as f32 * 14.))
+                    .pr_4()
+                    .child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .items_center()
+                            .gap_1()
+                            .child(gpui_kit::component::Icon::new(icon).small())
+                            .child(div().min_w_0().truncate().child(item.label.clone())),
+                    );
+                if entry.is_folder() {
+                    row
+                } else {
+                    let id = item
+                        .id
+                        .parse()
+                        .expect("file tree leaves have asset indices");
+                    let view = view.clone();
+                    row.on_click(move |event, _, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.open_document(id, event.click_count() >= 2, false, cx);
+                        });
                     })
-                    .collect()
-            }),
-        )
-        .track_scroll(&work.tree_scroll)
-        .flex_1()
-        .min_h_0()
+                }
+            }))
     }
 
     fn search_panel(&self, work: &Workspace, cx: &mut Context<Self>) -> impl IntoElement {
@@ -702,7 +711,7 @@ impl Workbench {
                         let id = *work.results.get(row)?;
                         let asset = &work.game.assets[id];
                         Some(
-                            asset_row(row, asset.name.clone(), id, work.selected, true, cx)
+                            search_result_row(row, asset.name.clone(), id, work.selected, cx)
                                 .h(px(42.))
                                 .items_start()
                                 .justify_center()
@@ -775,31 +784,27 @@ impl Workbench {
             })
     }
 
-    fn explorer(&self, work: &Workspace, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = work.selected.and_then(|id| work.game.assets.get(id));
+    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .flex_1()
-            .min_h_0()
             .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .items_center()
-                    .px_3()
-                    .py_2()
-                    .bg(cx.theme().muted)
-                    .border_b_1()
-                    .border_color(cx.theme().border)
+            .flex_shrink_0()
+            .gap_3()
+            .items_center()
+            .px_3()
+            .py_2()
+            .bg(cx.theme().muted)
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .map(|header| match &self.workspace {
+                Some(_) => header
                     .child(
                         Button::new("back")
                             .small()
                             .ghost()
                             .label("Game Library")
-                            .disabled(self.busy.is_some())
+                            .disabled(self.busy)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if this.busy.is_none() {
+                                if !this.busy {
                                     this.workspace = None;
                                     this.error = None;
                                     this.notice = None;
@@ -807,8 +812,19 @@ impl Workbench {
                                 }
                             })),
                     )
-                    .child(div().truncate().child(PAL4)),
-            )
+                    .child(div().flex_1().min_w_0().truncate().child(PAL4)),
+                None => header.child(div().flex_1().min_w_0().truncate().child("Game Library")),
+            })
+            .child(crate::appearance::menu(cx))
+    }
+
+    fn explorer(&self, work: &Workspace, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = work.selected.and_then(|id| work.game.assets.get(id));
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("workbench-panes")
@@ -824,23 +840,27 @@ impl Workbench {
                                         .flex_col()
                                         .bg(cx.theme().colors.list)
                                         .child(
-                                            TabBar::new("explorer-tabs")
-                                                .underline()
-                                                .child(Tab::new().label("Files"))
-                                                .child(Tab::new().label("Search"))
-                                                .selected_index(usize::from(
-                                                    work.sidebar_tab == SidebarTab::Search,
-                                                ))
-                                                .on_click(cx.listener(|this, index, _, cx| {
-                                                    if let Some(work) = &mut this.workspace {
-                                                        work.sidebar_tab = if *index == 0 {
-                                                            SidebarTab::Files
-                                                        } else {
-                                                            SidebarTab::Search
-                                                        };
-                                                        cx.notify();
-                                                    }
-                                                })),
+                                            div().flex_shrink_0().p_2().child(
+                                                TabBar::new("explorer-tabs")
+                                                    .segmented()
+                                                    .small()
+                                                    .w_full()
+                                                    .child(Tab::new().flex_1().label("Files"))
+                                                    .child(Tab::new().flex_1().label("Search"))
+                                                    .selected_index(usize::from(
+                                                        work.sidebar_tab == SidebarTab::Search,
+                                                    ))
+                                                    .on_click(cx.listener(|this, index, _, cx| {
+                                                        if let Some(work) = &mut this.workspace {
+                                                            work.sidebar_tab = if *index == 0 {
+                                                                SidebarTab::Files
+                                                            } else {
+                                                                SidebarTab::Search
+                                                            };
+                                                            cx.notify();
+                                                        }
+                                                    })),
+                                            ),
                                         )
                                         .map(|sidebar| match work.sidebar_tab {
                                             SidebarTab::Files => {
@@ -906,10 +926,12 @@ impl Workbench {
                                                                 .small()
                                                                 .outline()
                                                                 .label("Export Original…")
-                                                                .disabled(self.busy.is_some())
+                                                                .disabled(self.busy)
                                                                 .on_click(cx.listener(
-                                                                    |this, _, _, cx| {
-                                                                        this.export_selected(cx)
+                                                                    |this, _, window, cx| {
+                                                                        this.export_selected(
+                                                                            window, cx,
+                                                                        )
                                                                     },
                                                                 )),
                                                         ),
@@ -974,18 +996,51 @@ impl Render for Workbench {
             .flex_col()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .child(self.header(cx))
             .when_some(self.error.clone(), |view, error| {
                 view.child(Alert::error("workbench-error", error))
             })
             .when_some(self.notice.clone(), |view, notice| {
                 view.child(Alert::success("workbench-notice", notice))
             })
-            .when_some(self.busy, |view, busy| view.child(loading(busy)))
             .map(|view| match &self.workspace {
                 Some(work) => view.child(self.explorer(work, cx)),
                 None => view.child(self.library(cx)),
             })
     }
+}
+
+fn progress_dialog(
+    window: &mut Window,
+    cx: &mut gpui::App,
+    title: &'static str,
+    message: &'static str,
+) -> DialogId {
+    window.open_dialog(cx, move |dialog, _, cx| {
+        dialog
+            .centered()
+            .entrance(DialogEntrance::FadeSlide)
+            .width(px(350.))
+            .title(title)
+            .close_button(false)
+            .overlay_closable(false)
+            .keyboard(false)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(message)
+                    .child(
+                        Progress::new("operation-progress")
+                            .small()
+                            .loading(true)
+                            .accessibility_label(title),
+                    ),
+            )
+    })
 }
 
 fn heading(label: impl Into<gpui::SharedString>, cx: &gpui::App) -> gpui::Div {
@@ -1021,6 +1076,7 @@ fn row_button(row: usize, label: String, selected: bool, cx: &gpui::App) -> Stat
     div()
         .id(row)
         .h(px(27.))
+        .text_sm()
         .px_2()
         .flex()
         .items_center()
@@ -1030,17 +1086,52 @@ fn row_button(row: usize, label: String, selected: bool, cx: &gpui::App) -> Stat
         .child(div().min_w_0().truncate().child(label))
 }
 
-fn asset_row(
+fn search_result_row(
     row: usize,
     label: String,
     id: usize,
     selected: Option<usize>,
-    reveal: bool,
     cx: &mut Context<Workbench>,
 ) -> Stateful<gpui::Div> {
     row_button(row, label, selected == Some(id), cx).on_click(cx.listener(
         move |this, event: &gpui::ClickEvent, _, cx| {
-            this.open_document(id, event.click_count() >= 2, reveal, cx);
+            this.open_document(id, event.click_count() >= 2, true, cx);
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_tree_distinguishes_same_named_assets_and_keeps_empty_folders() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        for folder in ["a", "b", "empty", "script"] {
+            std::fs::create_dir_all(dir.path().join("gamedata").join(folder))?;
+        }
+        for folder in ["a", "b"] {
+            std::fs::write(
+                dir.path().join("gamedata").join(folder).join("same.txt"),
+                b"",
+            )?;
+        }
+        std::fs::write(dir.path().join("gamedata/script/Music.csb"), b"")?;
+        let (game, _) = GameSession::open(dir.path())?;
+        let roots = Workspace::file_tree_items(&game, ROOT);
+        let data = roots.iter().find(|item| item.id == "/gamedata").unwrap();
+        let [a, b, empty, _script] = data.children.as_slice() else {
+            panic!("expected all four game folders");
+        };
+        assert_eq!(a.id, "/gamedata/a");
+        assert_eq!(b.id, "/gamedata/b");
+        for (folder, leaf) in [(a, &a.children[0]), (b, &b.children[0])] {
+            let id: usize = leaf.id.parse()?;
+            assert_eq!(leaf.label, "same.txt");
+            assert_eq!(game.assets[id].path, format!("{}/same.txt", folder.id));
+        }
+        assert_eq!(empty.id, "/gamedata/empty");
+        assert!(empty.is_folder() && empty.children.is_empty());
+        Ok(())
+    }
 }
