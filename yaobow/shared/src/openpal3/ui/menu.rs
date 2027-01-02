@@ -33,6 +33,13 @@ const LINEUP_LEADER_NOTICE: &str = "非迷宫，不可更换队列";
 const LINEUP_FAVOR_PANEL: [f64; 4] = [392., 0., 248., 103.];
 const LINEUP_FAVOR_FILL_WIDTH: f64 = 125.;
 const INVENTORY_VISIBLE_ROWS: usize = 12;
+const INVENTORY_CATEGORIES: [&str; 6] = [
+    "Resume", "Treasure", "Attack", "Smelt", "Ancient", "Special",
+];
+const ITEM_SORTS: [&str; 3] = ["SortUse", "SortPrice", "SortFunc"];
+const LIST_UP: [f64; 4] = [536., 216., 22., 26.];
+const LIST_DOWN: [f64; 4] = [536., 448., 22., 26.];
+const LIST_TRACK: [f64; 4] = [536., 242., 22., 206.];
 
 enum InventoryRowAction {
     Select { index: i32, item: i32 },
@@ -91,6 +98,11 @@ pub(super) struct Menu {
     feedback: String,
     browser: Browser,
     inventory_rows: Option<Rc<UiTree>>,
+    inventory_categories: Option<Rc<UiTree>>,
+    inventory_scroll: Option<Rc<UiTree>>,
+    inventory_sort: Option<Rc<UiTree>>,
+    inventory_action: Option<Rc<UiTree>>,
+    inventory_party: Option<Rc<UiTree>>,
     confirmation_dialog: ConfirmationDialog,
     audio: AudioControls,
     system_exit: SystemExitButton,
@@ -185,6 +197,11 @@ impl Default for Menu {
             feedback: String::new(),
             browser: Browser::default(),
             inventory_rows: None,
+            inventory_categories: None,
+            inventory_scroll: None,
+            inventory_sort: None,
+            inventory_action: None,
+            inventory_party: None,
             confirmation_dialog: ConfirmationDialog::default(),
             audio: AudioControls::default(),
             system_exit: SystemExitButton::default(),
@@ -376,7 +393,17 @@ impl Menu {
     }
 
     fn reset_inventory_pointer(&mut self) {
-        if let Some(tree) = &mut self.inventory_rows {
+        for tree in [
+            &mut self.inventory_rows,
+            &mut self.inventory_categories,
+            &mut self.inventory_scroll,
+            &mut self.inventory_sort,
+            &mut self.inventory_action,
+            &mut self.inventory_party,
+        ]
+        .into_iter()
+        .flatten()
+        {
             Rc::make_mut(tree).reset_pointer();
         }
     }
@@ -829,6 +856,7 @@ impl Menu {
         if (keys.cancel || (right_click && self.magic_target.is_some())) && !modal {
             if self.using_item != 0 || self.magic_target.is_some() {
                 self.cancel_item();
+                self.reset_inventory_pointer();
                 self.magic_target = None;
                 self.held = -1;
                 self.second_click = false;
@@ -923,7 +951,10 @@ impl Menu {
             }
             let status = self.tab == 0;
             let first_member = if status { 0 } else { self.party_page };
-            for i in 0..if self.tab <= 3 { 4 } else { 0 } {
+            if self.tab == 1 {
+                self.paint_inventory_party(c, game, p, count, inspection);
+            }
+            for i in 0..if matches!(self.tab, 0 | 2 | 3) { 4 } else { 0 } {
                 let role = game.member_role(first_member + i);
                 if role >= 0 {
                     if status {
@@ -951,24 +982,13 @@ impl Menu {
                         continue;
                     }
                     let over = p.over(606., y, 184., 100.);
-                    if self.native_targeting && over && p.press && self.second_click {
-                        self.use_on(game, role);
-                        self.held = -1;
-                    } else if self.button(30 + i, over, p) {
+                    if self.button(30 + i, over, p) {
                         if let Some(target) = &mut self.magic_target {
                             if target.role >= 0
                                 && game.field_magic_targets(self.role, target.spell) & (1 << role)
                                     != 0
                             {
                                 target.role = role;
-                            }
-                        } else if self.tab == 1 && self.using_item != 0 {
-                            if self.native_targeting {
-                                self.role = role;
-                                self.target_mask =
-                                    game.item_target_mask(self.using_item, role, false);
-                            } else {
-                                self.use_on(game, role);
                             }
                         } else {
                             game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
@@ -992,7 +1012,7 @@ impl Menu {
                 c.blit(&format!("{ROOT}State/bian.tga"), 553., 0., 64., 16.);
                 paint_page_preview(c, game, 0);
             }
-            if count > 4 && (1..=3).contains(&self.tab) {
+            if count > 4 && matches!(self.tab, 2 | 3) {
                 c.menu_text(608., 524., "切换队员", true);
                 if self.button(40, p.over(600., 518., 164., 24.), p) {
                     self.party_page = if self.party_page == 0 { 4 } else { 0 };
@@ -1287,6 +1307,87 @@ impl Menu {
 }
 
 impl Menu {
+    fn paint_inventory_party(
+        &mut self,
+        c: &Canvas,
+        game: &ComRc<IPal3MenuState>,
+        p: Pointer,
+        count: i32,
+        inspection: &mut Option<UiInspectionCollector>,
+    ) {
+        const PAGE: u32 = 4;
+        let mut party = BrowserLayer::layout(&mut self.inventory_party, || {
+            std::array::from_fn::<_, 5, _>(|i| {
+                if i == PAGE as usize {
+                    (PAGE, "Switch party page", [600., 518., 164., 24.], true)
+                } else {
+                    (
+                        i as u32,
+                        "Party member",
+                        [606., 62. + i as f64 * 122., 184., 100.],
+                        true,
+                    )
+                }
+            })
+        });
+        let roles =
+            std::array::from_fn::<_, 4, _>(|i| game.member_role(self.party_page + i as i32));
+        for (i, role) in roles.into_iter().enumerate() {
+            let id = i as u32;
+            let node = party.node_mut(id);
+            node.set_visible(role >= 0);
+            node.set_binding_key((role >= 0).then_some(role as u64));
+            node.report_pointer_press = true;
+            party.record(id, c, |c, [_, y, ..]| {
+                if role >= 0 {
+                    paint_resources(c, game, role, y, role == self.role, false);
+                }
+            });
+        }
+        party.node_mut(PAGE).set_visible(count > 4);
+        party.record(PAGE, c, |c, [x, y, ..]| {
+            c.menu_text(x + 8., y + 6., "切换队员", true)
+        });
+        let events = party.advance(c, p, true);
+        let use_pressed = events.iter().find_map(|event| match event {
+            UiEvent::Pressed { id, .. } if self.native_targeting && self.second_click => {
+                roles.get(*id as usize).copied()
+            }
+            _ => None,
+        });
+        let clicked = inventory_release(events, p);
+        party.select_visual(
+            roles
+                .iter()
+                .position(|&role| role >= 0 && role == self.role)
+                .map(|i| i as u32),
+        );
+        party.prepare(c, &mut self.inventory_party).present(
+            c,
+            inspection,
+            (5, "Inventory party", false),
+        );
+        if let Some(role) = use_pressed {
+            self.reset_inventory_pointer();
+            self.held = -1;
+            self.use_on(game, role);
+        } else if clicked == Some(PAGE) {
+            self.party_page = if self.party_page == 0 { 4 } else { 0 };
+        } else if let Some(role) = clicked.and_then(|id| roles.get(id as usize).copied()) {
+            if self.using_item == 0 {
+                game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
+                self.role = role;
+                self.reset_panel();
+                self.feedback.clear();
+            } else if self.native_targeting {
+                self.role = role;
+                self.target_mask = game.item_target_mask(self.using_item, role, false);
+            } else {
+                self.use_on(game, role);
+            }
+        }
+    }
+
     fn paint_inventory(
         &mut self,
         c: &Canvas,
@@ -1306,38 +1407,47 @@ impl Menu {
                 393.,
             );
         }
-        let names = [
-            "Resume", "Treasure", "Attack", "Smelt", "Ancient", "Special",
-        ];
-        for (i, name) in names.iter().enumerate() {
-            let x = if i == 5 { 529. } else { 266. + i as f64 * 53. };
-            let over = p.over(x, 123., 42., 50.);
-            c.blit(
-                &format!(
-                    "{ROOT}Prop/{name}{}.tga",
-                    if self.category == i {
-                        "2"
-                    } else if over {
-                        "1"
-                    } else {
-                        "0"
-                    }
-                ),
-                x,
-                123.,
-                42.,
-                50.,
-            );
-            if self.button(60 + i as i32, over, p) {
-                game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
-                self.category = i;
-                self.reset_panel();
-                self.feedback.clear();
-            }
+        let mut categories = BrowserLayer::layout(&mut self.inventory_categories, || {
+            std::array::from_fn::<_, 6, _>(|i| {
+                let x = if i == 5 { 529. } else { 266. + i as f64 * 53. };
+                (i as u32, INVENTORY_CATEGORIES[i], [x, 123., 42., 50.], true)
+            })
+        });
+        let category = inventory_release(categories.advance(c, p, true), p);
+        let selected =
+            Some(self.category as u32).filter(|&old| category.is_none_or(|clicked| clicked >= old));
+        categories.select_visual(selected);
+        for (i, name) in INVENTORY_CATEGORIES.into_iter().enumerate() {
+            let id = i as u32;
+            let over = categories.over(id, p);
+            categories.record(id, c, |c, [x, y, w, h]| {
+                let suffix = if selected == Some(id) {
+                    "2"
+                } else if over {
+                    "1"
+                } else {
+                    "0"
+                };
+                c.blit(&format!("{ROOT}Prop/{name}{suffix}.tga"), x, y, w, h);
+            });
+        }
+        categories
+            .prepare(c, &mut self.inventory_categories)
+            .present(c, inspection, (2, "Inventory categories", false));
+        if let Some(category) = category {
+            game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
+            self.category = category as usize;
+            self.reset_panel();
+            self.feedback.clear();
         }
         let selected_y = self.paint_list(c, game, p, inspection);
-        self.paint_item(c, game, &format!("{}_word.tga", names[self.category]), p);
-        self.paint_action(c, game, p);
+        self.paint_item(
+            c,
+            game,
+            &format!("{}_word.tga", INVENTORY_CATEGORIES[self.category]),
+            p,
+        );
+        self.paint_action(c, game, p, inspection);
         self.paint_list_selection(c, selected_y);
     }
 
@@ -1477,7 +1587,7 @@ impl Menu {
             ),
             p,
         );
-        self.paint_action(c, game, p);
+        self.paint_action(c, game, p, &mut None);
         self.paint_list_selection(c, selected_y);
     }
 
@@ -1550,76 +1660,7 @@ impl Menu {
         let maximum = (count - 12).max(0);
         self.page = clamp(self.page, maximum);
         let interactive = !self.native_targeting;
-        let wheel = if interactive && p.over(251., 177., 336., 341.) {
-            c.ui.mouse_wheel()
-        } else {
-            0.
-        };
-        let up = p.over(536., 216., 22., 26.);
-        let bottom = p.over(536., 448., 22., 26.);
-        if wheel > 0. || (interactive && self.button(50, up, p)) {
-            self.page = clamp(self.page - 1, maximum);
-        }
-        if wheel < 0. || (interactive && self.button(51, bottom, p)) {
-            self.page = clamp(self.page + 1, maximum);
-        }
-        if interactive && p.press && p.over(536., 242., 22., 206.) {
-            self.held = 52;
-        }
-        if interactive && p.down && self.held == 52 {
-            let mut first = 0;
-            while first < maximum
-                && p.y > 256. + 178. * (f64::from(first) + 0.5) / f64::from(maximum)
-            {
-                first += 1;
-            }
-            self.page = first;
-        }
-        c.blit(
-            &format!(
-                "{COMMON}Scroll/scrollbar{}.tga",
-                if up && p.down {
-                    "6"
-                } else if up {
-                    "5"
-                } else {
-                    "4"
-                }
-            ),
-            536.,
-            216.,
-            22.,
-            26.,
-        );
-        c.blit(
-            &format!(
-                "{COMMON}Scroll/scrollbar{}.tga",
-                if bottom && p.down {
-                    "9"
-                } else if bottom {
-                    "8"
-                } else {
-                    "7"
-                }
-            ),
-            536.,
-            448.,
-            22.,
-            26.,
-        );
-        let thumb_y = 242.
-            + if maximum == 0 {
-                0.
-            } else {
-                178. * f64::from(self.page) / f64::from(maximum)
-            };
-        c.blit(
-            &format!("{COMMON}Scroll/scrollbar0.tga"),
-            534.,
-            thumb_y,
-            26.,
-            28.,
-        );
+        self.paint_list_scroll(c, p, maximum, interactive, inspection);
         let present = indices.iter().any(|i| game.inventory_item(*i) == self.item);
         if (self.tab == 1 || self.from_bag) && !present {
             self.list_cursor = -1;
@@ -1698,36 +1739,162 @@ impl Menu {
         if equip_on_second_click {
             self.activate_action(game);
         }
-        for (i, name) in ["SortUse", "SortPrice", "SortFunc"].iter().enumerate() {
-            let x = 271. + i as f64 * 102.;
-            let over = p.over(x, 521., 94., 20.);
-            c.blit(
-                &format!(
-                    "{COMMON}{name}{}.tga",
-                    if usize::from(self.item_sort) == i {
-                        "2"
-                    } else if interactive && over {
-                        "1"
-                    } else {
-                        "0"
-                    }
-                ),
-                x,
-                521.,
-                94.,
-                20.,
+        self.paint_list_sort(c, game, p, interactive, inspection);
+        selected_y
+    }
+
+    fn paint_list_scroll(
+        &mut self,
+        c: &Canvas,
+        p: Pointer,
+        maximum: i32,
+        interactive: bool,
+        inspection: &mut Option<UiInspectionCollector>,
+    ) {
+        let wheel = if interactive && p.over(251., 177., 336., 341.) {
+            c.ui.mouse_wheel()
+        } else {
+            0.
+        };
+        let wheel_up = wheel > 0.;
+        let wheel_down = wheel < 0.;
+        let mut scroll = (self.tab == 1).then(|| {
+            BrowserLayer::layout(&mut self.inventory_scroll, || {
+                [
+                    (0, "Scroll up", LIST_UP, true),
+                    (1, "Scroll down", LIST_DOWN, true),
+                    (2, "Scroll track", LIST_TRACK, true),
+                ]
+            })
+        });
+        let up = p.over(LIST_UP[0], LIST_UP[1], LIST_UP[2], LIST_UP[3]);
+        let bottom = p.over(LIST_DOWN[0], LIST_DOWN[1], LIST_DOWN[2], LIST_DOWN[3]);
+        let (step_up, step_down, track_held) = if let Some(scroll) = &mut scroll {
+            let released = inventory_release(scroll.advance(c, p, interactive), p);
+            (released == Some(0), released == Some(1), scroll.pressed(2))
+        } else {
+            let step_up = interactive && !wheel_up && self.button(50, up, p);
+            let step_down = interactive && !wheel_down && self.button(51, bottom, p);
+            if interactive
+                && p.press
+                && p.over(LIST_TRACK[0], LIST_TRACK[1], LIST_TRACK[2], LIST_TRACK[3])
+            {
+                self.held = 52;
+            }
+            (step_up, step_down, self.held == 52)
+        };
+        if wheel_up || step_up {
+            self.page = clamp(self.page - 1, maximum);
+        }
+        if wheel_down || step_down {
+            self.page = clamp(self.page + 1, maximum);
+        }
+        if interactive && p.down && track_held {
+            let mut first = 0;
+            while first < maximum
+                && p.y > 256. + 178. * (f64::from(first) + 0.5) / f64::from(maximum)
+            {
+                first += 1;
+            }
+            self.page = first;
+        }
+        let up_art = if up && p.down {
+            6
+        } else if up {
+            5
+        } else {
+            4
+        };
+        let down_art = if bottom && p.down {
+            9
+        } else if bottom {
+            8
+        } else {
+            7
+        };
+        let thumb_y = 242.
+            + if maximum == 0 {
+                0.
+            } else {
+                178. * f64::from(self.page) / f64::from(maximum)
+            };
+        let thumb = [534., thumb_y, 26., 28.];
+        if let Some(mut scroll) = scroll {
+            scroll.record(0, c, |c, bounds| {
+                paint_list_scroll_sprite(c, up_art, bounds)
+            });
+            scroll.record(1, c, |c, bounds| {
+                paint_list_scroll_sprite(c, down_art, bounds)
+            });
+            scroll.record(2, c, |c, _| paint_list_scroll_sprite(c, 0, thumb));
+            scroll.prepare(c, &mut self.inventory_scroll).present(
+                c,
+                inspection,
+                (3, "Inventory scrolling", false),
+            );
+        } else {
+            paint_list_scroll_sprite(c, up_art, LIST_UP);
+            paint_list_scroll_sprite(c, down_art, LIST_DOWN);
+            paint_list_scroll_sprite(c, 0, thumb);
+        }
+    }
+
+    fn paint_list_sort(
+        &mut self,
+        c: &Canvas,
+        game: &ComRc<IPal3MenuState>,
+        p: Pointer,
+        interactive: bool,
+        inspection: &mut Option<UiInspectionCollector>,
+    ) {
+        let bounds = |i| [271. + i as f64 * 102., 521., 94., 20.];
+        if self.tab == 1 {
+            let mut sort = BrowserLayer::layout(&mut self.inventory_sort, || {
+                std::array::from_fn::<_, 3, _>(|i| (i as u32, ITEM_SORTS[i], bounds(i), true))
+            });
+            let clicked = inventory_release(sort.advance(c, p, true), p);
+            sort.select_visual(Some(u32::from(self.item_sort)));
+            for (i, name) in ITEM_SORTS.into_iter().enumerate() {
+                let over = interactive && sort.over(i as u32, p);
+                let selected = usize::from(self.item_sort) == i;
+                sort.record(i as u32, c, |c, bounds| {
+                    paint_list_sort_sprite(c, name, selected, over, bounds)
+                });
+            }
+            sort.prepare(c, &mut self.inventory_sort).present(
+                c,
+                inspection,
+                (4, "Inventory sorting", false),
+            );
+            if let Some(clicked) = clicked {
+                self.select_item_sort(game, clicked as u8, interactive);
+            }
+            return;
+        }
+        for (i, name) in ITEM_SORTS.into_iter().enumerate() {
+            let [x, y, w, h] = bounds(i);
+            let over = p.over(x, y, w, h);
+            paint_list_sort_sprite(
+                c,
+                name,
+                usize::from(self.item_sort) == i,
+                interactive && over,
+                [x, y, w, h],
             );
             if self.button(55 + i as i32, over, p) {
-                if interactive {
-                    game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
-                    self.item_sort = i as u8;
-                    self.page = 0;
-                } else {
-                    game.play_item_menu_sound(false);
-                }
+                self.select_item_sort(game, i as u8, interactive);
             }
         }
-        selected_y
+    }
+
+    fn select_item_sort(&mut self, game: &ComRc<IPal3MenuState>, sort: u8, interactive: bool) {
+        if interactive {
+            game.play_save_browser_sound(super::SaveBrowserSound::Select as i32);
+            self.item_sort = sort;
+            self.page = 0;
+        } else {
+            game.play_item_menu_sound(false);
+        }
     }
 
     fn prepare_inventory_rows(
@@ -1836,7 +2003,13 @@ impl Menu {
         c.small_text(22., 504., &format!("价格 {}", game.item_price(self.item)));
     }
 
-    fn paint_action(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, p: Pointer) {
+    fn paint_action(
+        &mut self,
+        c: &Canvas,
+        game: &ComRc<IPal3MenuState>,
+        p: Pointer,
+        inspection: &mut Option<UiInspectionCollector>,
+    ) {
         if self.tab == 2 && !self.from_bag {
             if !self.feedback.is_empty() {
                 c.menu_text(269., 524., &self.feedback, true);
@@ -1882,14 +2055,45 @@ impl Menu {
                 },
             )
         };
-        if enabled && over {
-            c.fill([269., 494., 525., 518.], [0.5, 0.7, 0.3, 0.25]);
+        let mut action = (self.tab == 1).then(|| {
+            BrowserLayer::layout(&mut self.inventory_action, || {
+                [(0, "Use or cancel item", [269., 494., 256., 24.], true)]
+            })
+        });
+        let clicked = if let Some(action) = &mut action {
+            let item = if self.using_item == 0 {
+                self.item
+            } else {
+                self.using_item
+            };
+            let binding = (u64::from(item as u32) << 1) | u64::from(self.using_item != 0);
+            action.node_mut(0).set_binding_key(Some(binding));
+            let clicked = inventory_release(action.advance(c, p, enabled), p).is_some();
+            action.record(0, c, |c, [x, y, w, h]| {
+                if enabled && over {
+                    c.fill([x, y, x + w, y + h], [0.5, 0.7, 0.3, 0.25]);
+                }
+                c.small_text(x, y + 6., label);
+            });
+            clicked
+        } else {
+            if enabled && over {
+                c.fill([269., 494., 525., 518.], [0.5, 0.7, 0.3, 0.25]);
+            }
+            c.small_text(269., 500., label);
+            enabled && self.button(300, over, p)
+        };
+        if let Some(action) = action {
+            action.prepare(c, &mut self.inventory_action).present(
+                c,
+                inspection,
+                (6, "Inventory action", false),
+            );
         }
-        c.small_text(269., 500., label);
         if !self.feedback.is_empty() {
             c.menu_text(269., 524., &self.feedback, true);
         }
-        if enabled && self.button(300, over, p) {
+        if clicked {
             self.activate_action(game);
         }
     }
@@ -3371,6 +3575,37 @@ fn leader_badge_art(role: i32, pal3a: bool) -> Option<&'static str> {
     }
     .get(role as usize)
     .copied()
+}
+
+fn inventory_release(events: Vec<UiEvent>, pointer: Pointer) -> Option<u32> {
+    if !pointer.release {
+        return None;
+    }
+    events.into_iter().find_map(|event| match event {
+        UiEvent::Clicked { id, .. } => Some(id),
+        _ => None,
+    })
+}
+
+fn paint_list_scroll_sprite(c: &Canvas, art: u8, [x, y, w, h]: [f64; 4]) {
+    c.blit(&format!("{COMMON}Scroll/scrollbar{art}.tga"), x, y, w, h);
+}
+
+fn paint_list_sort_sprite(
+    c: &Canvas,
+    name: &str,
+    selected: bool,
+    over: bool,
+    [x, y, w, h]: [f64; 4],
+) {
+    let suffix = if selected {
+        "2"
+    } else if over {
+        "1"
+    } else {
+        "0"
+    };
+    c.blit(&format!("{COMMON}{name}{suffix}.tga"), x, y, w, h);
 }
 
 fn paint_inventory_row(

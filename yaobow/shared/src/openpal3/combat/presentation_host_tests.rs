@@ -6209,7 +6209,7 @@ fn shipped_camera_records_control_owned_casting_banners_without_reopening_finish
                         for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
                             context.io_mut().display_size = size;
                             for _ in 0..2 {
-                                host.ui.draw_spell_names(context.frame(), Some(&data));
+                                host.ui.draw_spell_names(context.frame(), Some(&data), None);
                                 let painted = context.render().total_vtx_count > 0;
                                 assert_eq!(painted, expected, "{source}/{variant}/{native_skin}");
                             }
@@ -6250,7 +6250,7 @@ fn shipped_camera_records_control_owned_casting_banners_without_reopening_finish
                 );
                 let rng = *host.commands.battle().rng();
                 assert_eq!(*final_rng.get_or_insert(rng), rng);
-                host.ui.draw_spell_names(context.frame(), Some(&data));
+                host.ui.draw_spell_names(context.frame(), Some(&data), None);
                 assert_eq!(context.render().total_vtx_count, 0);
                 host.arena.scene.unload();
             }

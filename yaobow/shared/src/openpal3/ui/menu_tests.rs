@@ -9813,6 +9813,174 @@ fn retained_ui_acceptance_pal3_inventory_replay_and_row_rebinding() {
 }
 
 #[test]
+fn retained_ui_acceptance_pal3_inventory_scroll_capture_and_sort_settlement() {
+    use radiance::ui::{UiInspectionSpace, UiRect};
+
+    let (recorder, ui) = RecordingUiHost::create();
+    recorder.set_display_size(1600, 600);
+    let items: Vec<_> = (40..55).map(|item| (item, "Medicine", 1)).collect();
+    let data = Rc::new(menu_data_with_scopes(&items, &[]));
+    let state = Rc::new(RefCell::new(PersistentState::new(
+        "inventory-controls".into(),
+    )));
+    for item in 40..55 {
+        assert!(state.borrow_mut().add_item(item, 1, &data));
+    }
+    let game = Pal3MenuState::create(state, Some(data));
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&ui, Some(&atlas)).unwrap();
+    let mut menu = Menu {
+        tab: 1,
+        ..Menu::default()
+    };
+    let frame = |menu: &mut Menu, x, y, edge, inspect: bool| {
+        let p = Pointer {
+            x,
+            y,
+            press: edge == 1,
+            release: edge == -1,
+            down: edge > 0,
+        };
+        let mut capture = inspect.then(|| {
+            UiInspectionCollector::new(UiScreenId(3), 1, UiRect::new(0., 0., 1600., 600.), [1.; 2])
+        });
+        menu.paint_inventory(&c, &game, p, &mut capture);
+        (
+            menu.page,
+            menu.item_sort,
+            capture.map(UiInspectionCollector::finish),
+        )
+    };
+    assert_eq!(menu.inventory_indices(&game).len(), 15);
+    let (_, _, snapshot) = frame(&mut menu, 0., 0., 0, true);
+    let snapshot = snapshot.unwrap();
+    assert_eq!(
+        snapshot
+            .layers
+            .iter()
+            .map(|layer| layer.name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Inventory categories",
+            "Inventory scrolling",
+            "Inventory items",
+            "Inventory sorting",
+            "Inventory action"
+        ],
+    );
+    for (point, layer) in [([720., 133.], 2), ([945., 400.], 3), ([790., 530.], 4)] {
+        assert_eq!(
+            snapshot
+                .pick(point, UiInspectionSpace::Screen)
+                .unwrap()
+                .layer,
+            UiLayerId(layer)
+        );
+    }
+
+    assert_eq!(frame(&mut menu, 545., 460., 1, false).0, 0);
+    assert_eq!(frame(&mut menu, 545., 460., -1, false).0, 1);
+    assert_eq!(frame(&mut menu, 545., 250., 1, false).0, 0);
+    assert_eq!(frame(&mut menu, 650., 510., 2, false).0, 3);
+    assert_eq!(frame(&mut menu, 650., 200., -1, false).0, 3);
+    assert_eq!(frame(&mut menu, 390., 530., 1, false).1, 0);
+    let (page, sort, snapshot) = frame(&mut menu, 390., 530., -1, true);
+    let snapshot = snapshot.unwrap();
+    let sort_nodes = &snapshot.layers[3].trees[0].nodes;
+    assert_eq!((page, sort), (0, 1));
+    assert!(sort_nodes[0].selected);
+    assert!(!sort_nodes[1].selected);
+    let (_, _, snapshot) = frame(&mut menu, 0., 0., 0, true);
+    assert!(snapshot.unwrap().layers[3].trees[0].nodes[1].selected);
+
+    recorder.set_mouse_wheel(-3.);
+    assert_eq!(frame(&mut menu, 300., 250., 0, false).0, 1);
+    recorder.set_mouse_wheel(0.);
+    frame(&mut menu, 330., 140., 1, false);
+    assert_eq!(menu.category, 0);
+    let (page, _, snapshot) = frame(&mut menu, 330., 140., -1, true);
+    assert_eq!((page, menu.category), (0, 1));
+    assert!(
+        snapshot
+            .unwrap()
+            .pick([700., 208.], UiInspectionSpace::Screen)
+            .is_none()
+    );
+}
+
+#[test]
+fn retained_ui_acceptance_pal3_inventory_rejects_rebound_action_and_party_releases() {
+    use radiance::ui::{UiInspectionSpace, UiRect};
+
+    let (recorder, ui) = RecordingUiHost::create();
+    recorder.set_display_size(1600, 600);
+    let data = Rc::new(menu_data_with_scopes(
+        &[(42, "Medicine", 1), (43, "Other", 1)],
+        &[],
+    ));
+    let state = Rc::new(RefCell::new(PersistentState::new(
+        "inventory-targeting".into(),
+    )));
+    {
+        let mut state = state.borrow_mut();
+        state.party_mut().set_in_team(1, true);
+        state.stats_mut().set_resource(0, Resource::Hp, 12, &data);
+        assert!(state.add_item(42, 1, &data));
+        assert!(state.add_item(43, 1, &data));
+    }
+    let game = Pal3MenuState::create(state.clone(), Some(data));
+    let atlas = ComRc::<IPal3UiAtlas>::from_object(TestAtlas);
+    let c = Canvas::fitted(&ui, Some(&atlas)).unwrap();
+    let mut menu = Menu {
+        tab: 1,
+        item: 42,
+        role: 0,
+        ..Default::default()
+    };
+    let pointer = |x, y, down| Pointer {
+        x,
+        y,
+        press: down,
+        release: !down,
+        down,
+    };
+    let mut capture = Some(UiInspectionCollector::new(
+        UiScreenId(3),
+        1,
+        UiRect::new(0., 0., 1600., 600.),
+        [1.; 2],
+    ));
+
+    assert!(has_item_target(&game, 42) && has_item_target(&game, 43));
+    menu.paint_action(&c, &game, pointer(300., 500., true), &mut capture);
+    menu.select_item(43);
+    menu.paint_action(&c, &game, pointer(300., 500., false), &mut None);
+    assert_eq!(menu.using_item, 0);
+    menu.paint_action(&c, &game, pointer(300., 500., true), &mut None);
+    menu.paint_action(&c, &game, pointer(300., 500., false), &mut None);
+    assert_eq!(menu.using_item, 43);
+    menu.paint_action(&c, &game, pointer(300., 500., true), &mut None);
+    menu.paint_action(&c, &game, pointer(300., 500., false), &mut None);
+    assert_eq!(menu.using_item, 0);
+
+    assert_eq!(game.member_role(0), 0);
+    menu.paint_inventory_party(&c, &game, pointer(640., 75., true), 2, &mut capture);
+    state.borrow_mut().party_mut().set_in_team(0, false);
+    assert_eq!(game.member_role(0), 1);
+    menu.paint_inventory_party(&c, &game, pointer(640., 75., false), 1, &mut None);
+    assert_eq!(menu.role, 0, "release must not select the replacement role");
+    menu.paint_inventory_party(&c, &game, pointer(640., 75., true), 1, &mut None);
+    menu.paint_inventory_party(&c, &game, pointer(640., 75., false), 1, &mut None);
+    assert_eq!(menu.role, 1);
+
+    let snapshot = capture.unwrap().finish();
+    let pick = |point| snapshot.pick(point, UiInspectionSpace::Screen).unwrap();
+    assert_eq!(pick([700., 500.]).layer, UiLayerId(6));
+    assert_eq!(pick([1040., 75.]).layer, UiLayerId(5));
+    assert_eq!(pick([1040., 75.]).binding, Some(0));
+}
+
+#[test]
 fn native_inventory_second_click_targets_reuses_and_cancels_without_consuming_invalid_actions() {
     let (recorder, ui) = RecordingUiHost::create();
     recorder.set_display_size(1600, 900);

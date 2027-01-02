@@ -1259,10 +1259,11 @@ System it also shows the volume controls and Return to Title button and
 confirmation. **Pick widget** consumes the left-button gesture through
 release. A prompt blocks picks on the controls behind it. This does not
 require the agent server; the shared adventure toolbar is not inspected.
-The in-game **Inventory** tab also exposes its visible item rows in the
-inspector. Each visible row is bound to its current item. If sorting or
-scrolling replaces that item while a press is held, release does not
-select the replacement.
+The in-game **Inventory** tab also exposes its categories, scrollbar,
+sort controls, visible item rows, item action, and party controls in the
+inspector. Rows and portraits are bound to their current item or member.
+If the binding changes while a press is held, release does not act on
+the replacement.
 
 `HY_Mode` (88) now retains the raw mode across save/load and applies native
 role-5 side effects in both titles: mode 0 clears presence and movement, mode 1
@@ -3089,6 +3090,56 @@ Attack/spell handoff and deferred costs at four viewport/aspect sizes. Thirteen
 portable UI regressions and normal shared/app/PAL3A-only checks pass.
 PAL3A combat artwork loading remains gated pending its title-specific resource
 mapping; shared logic compilation is not PAL3A artwork or windowed/GPU acceptance.
+
+The PAL3/PAL3A command wheel replays its artwork from a prepared retained
+frame without rerunning input. With `YAOBOW_UI_INSPECTOR=1`, a read-only
+snapshot shows the wheel buttons and the PAL3-only Magic Sword button
+when visible. Native pointer dispatch still decides which button wins
+where they overlap. The PAL3/PAL3A Protect selector also replays from a
+retained frame and exposes its favorability bars, party buttons, and
+confirmation button. Party buttons still toggle on the native click,
+while confirmation settles on release after the outgoing window paints.
+The Lineup selector exposes formation slots, party portraits, and the
+dragged portrait. The enlarged drag artwork is visual only: drops still
+choose the formation with the greatest overlap with the unscaled portrait.
+The AI tactics selector exposes its title-specific nameplate, six toggles,
+and confirmation button. Toggle coupling, sounds, and the decision to
+enable auto-battle still belong to the native combat logic.
+The spell selector's panel, six element tabs, visible rows, and scrollbar
+pieces are also inspectable. Row bindings follow the caster and spell
+when the list scrolls. The selection highlight draws over the row text
+but under the scrollbar. Tab changes still update the artwork and rows
+together, including PAL3A's disabled-tab artwork. The skill selector reuses
+the same retained list presentation, with its own Qi column and list bounds.
+Its selection highlight can remain visible on a skill that cannot execute.
+The item selector uses the same presentation for its three category tabs,
+item names and counts, selection, and scrollbar. Visible rows bind to the
+caster and item ID, so a category change or scroll cannot transfer an
+inspector selection to a different item. Native code still handles scrolling,
+descriptions, tooltips, and immediate use or target picking. When no selector
+is being inspected, the passive inspector shows the party resource HUD and
+initiative timeline together. Party cards, portraits, gauges, and status
+icons follow the actor in each packed party slot. Markers retain their actor
+slot identity as they move or rise above another marker. The HUD snapshot
+also includes visible actor labels and enemy status strips. Labels still use
+native world projection and text scaling, and enemy icons retain their
+unscaled viewport spacing and tint. Native combat code still owns gauge
+updates, marker timing, and portrait clicks, including PAL3A's shorter hit
+region than its portrait art. PAL3A's Five-Spirit Wheel and arena-element
+badge are also inspectable. Overlapping enabled wheel controls still draw
+their own hover artwork, but only the last eligible control in native order
+handles the click. Flying absorption orbs appear in the foreground layer
+and retain their identity until they reach the wheel; repainting does not
+advance their flight. Spell and skill banners are inspectable too. Each
+side still shares one banner: an active banner can have no text, and a
+newer caption is not replaced by an older one when its writer finishes.
+Combat speech bubbles and floating feedback join actor labels in the background
+HUD layer. Bubbles retain native projection, jitter, wrapping, and fade, and
+repeating the same line starts a new inspectable bubble. Feedback follows native
+group scan order and keeps its identity while it moves and fades; repainting
+does not advance it. The ending screen exposes victory and defeat banners in
+the background and the full-viewport fade in the foreground. Experience cards,
+gain notices, and reward notices are not included in inspection yet.
 
 Accepted native command-wheel clicks now queue `wa001` once. The live trial
 drains those cues through `GlobalState`'s shared sound bank immediately after

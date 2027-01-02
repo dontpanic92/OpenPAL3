@@ -1692,9 +1692,9 @@ impl BattlePresentationHost {
         if self.ending.is_some() {
             self.cancel_selection();
             self.ui.clear_speech_bubble();
-            self.ui.draw_feedbacks(ui, &self.feedback_draws);
-            self.ui.draw_imbibe_orbs(ui);
-            if let (Some(ending), Some(overlays)) = (&self.ending, &self.ending_ui) {
+            self.ui.draw_feedbacks(ui, &self.feedback_draws, None);
+            self.ui.draw_imbibe_orbs(ui, None);
+            if let (Some(ending), Some(overlays)) = (&self.ending, &mut self.ending_ui) {
                 let result = overlays.draw(ui, ending.victory_presentation());
                 let _ = self.guard_result(result);
             }
@@ -1714,7 +1714,7 @@ impl BattlePresentationHost {
             self.arena
                 .target_hits(ui.io().display_size, ui.io().mouse_pos)
         });
-        let source_cancelled = self.ui.draw_with_actor_idle(
+        let (source_cancelled, mut hud_inspection) = self.ui.draw_with_hud_inspection(
             ui,
             &self.commands,
             names,
@@ -1757,10 +1757,12 @@ impl BattlePresentationHost {
         self.ui.draw_spell_names(
             ui,
             self.trial_casting.as_ref().map(|(data, _)| data.as_ref()),
+            hud_inspection.as_mut(),
         );
-        self.ui.draw_speech_bubble(ui);
-        self.ui.draw_feedbacks(ui, &self.feedback_draws);
-        self.ui.draw_imbibe_orbs(ui);
+        self.ui.draw_speech_bubble(ui, hud_inspection.as_mut());
+        self.ui
+            .draw_feedbacks(ui, &self.feedback_draws, hud_inspection.as_mut());
+        self.ui.draw_imbibe_orbs(ui, hud_inspection.as_mut());
         self.sync_selection_hold();
         if source_cancelled {
             self.commands.set_paused(
@@ -1795,8 +1797,12 @@ impl BattlePresentationHost {
                     &self.arena.scene.camera(),
                     slot,
                     anchor,
+                    hud_inspection.as_mut(),
                 );
             }
+        }
+        if let Some(inspection) = hud_inspection {
+            radiance::ui::UiInspector::draw_passive(ui, &inspection.finish());
         }
     }
 
@@ -5038,6 +5044,7 @@ impl BattlePresentationHost {
                 self.feedback_viewport,
             ) {
                 self.feedback_draws.push(FloatingFeedback {
+                    group: group_id,
                     slot,
                     text: kind.text(&self.money_suffix, &self.witch_label),
                     position: draw.position,

@@ -419,7 +419,9 @@ fn shipped_ending_banners_draw_native_rectangles_and_fade_above_ui() {
                 .unwrap(),
         );
         let ui = context.frame();
-        overlay.draw(ui, &mut Textures, [0., 0.], 1.5).unwrap();
+        overlay
+            .draw(ui, &mut Textures, [0., 0.], 1.5, None)
+            .unwrap();
         let data = context.render();
         let vertices: Vec<_> = data
             .draw_lists()
@@ -469,7 +471,9 @@ fn shipped_ending_banners_draw_native_rectangles_and_fade_above_ui() {
         .add_rect([100., 100.], [200., 200.], [1., 1., 1., 1.])
         .filled(true)
         .build();
-    overlay.draw(ui, &mut Textures, [0., 0.], 1.5).unwrap();
+    overlay
+        .draw(ui, &mut Textures, [0., 0.], 1.5, None)
+        .unwrap();
     let data = context.render();
     let last = data.draw_lists().last().unwrap();
     let vertices = last.vtx_buffer();

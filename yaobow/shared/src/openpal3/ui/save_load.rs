@@ -78,7 +78,7 @@ impl BrowserLayer {
         [rect.x, rect.y, rect.width, rect.height].map(f64::from)
     }
 
-    fn over(&self, id: u32, pointer: Pointer) -> bool {
+    pub(super) fn over(&self, id: u32, pointer: Pointer) -> bool {
         let [x, y, w, h] = self.rect(id);
         pointer.over(x, y, w, h)
     }
@@ -137,12 +137,19 @@ impl BrowserLayer {
         events
     }
 
-    fn pressed(&self, id: u32) -> bool {
+    pub(super) fn pressed(&self, id: u32) -> bool {
         self.frame
             .as_ref()
             .expect("browser input frame")
             .root_control_state(self.tree.as_ref().unwrap().node(id).expect("browser node"))
             .pressed
+    }
+
+    pub(super) fn select_visual(&mut self, id: Option<u32>) {
+        self.frame = self
+            .frame
+            .take()
+            .map(|frame| frame.with_visual_selection(id));
     }
 
     fn click(&mut self, canvas: &Canvas, pointer: Pointer, enabled: bool, id: u32) -> bool {

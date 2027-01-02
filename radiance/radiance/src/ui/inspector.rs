@@ -130,7 +130,9 @@ impl UiInspector {
         let flags = if interactive {
             WindowFlags::empty()
         } else {
-            WindowFlags::NO_INPUTS | WindowFlags::NO_SAVED_SETTINGS
+            WindowFlags::NO_INPUTS
+                | WindowFlags::NO_SAVED_SETTINGS
+                | WindowFlags::NO_FOCUS_ON_APPEARING
         };
         ui.window(title)
             .flags(flags)

@@ -1,4 +1,4 @@
-use super::{CombatRng, native_integer};
+use super::{CombatRng, group_scheduler::GroupId, native_integer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeedbackKind {
@@ -51,6 +51,7 @@ pub struct FeedbackDraw {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FloatingFeedback {
+    pub group: GroupId,
     pub slot: usize,
     pub text: String,
     pub position: [f32; 2],

@@ -126,15 +126,29 @@ pub(super) fn position(
     ])
 }
 
+fn glyph_advance(ch: char, scale: f32) -> f32 {
+    if ch.is_ascii() {
+        10. * scale
+    } else {
+        20. * scale
+    }
+}
+
+pub(super) fn bounds(text: &str, position: [i32; 2], scale: f32) -> radiance::ui::UiRect {
+    let font_size = (20. * scale).max(1.);
+    let width = text.chars().map(|ch| glyph_advance(ch, scale)).sum();
+    radiance::ui::UiRect::new(
+        position[0] as f32,
+        position[1] as f32 - font_size,
+        width,
+        font_size,
+    )
+}
+
 /// Native `TextPool::Render` (`PAL3 0x4df749..0x4df7cf`) draws type-1 combat
 /// labels with `ScaleX = 40 / screen_width`, `ScaleY = 40 / screen_height` in
 /// NDC (`[-1, +1]`), i.e. 20 px at 800×600 scaled with display resolution.
-pub(super) fn draw(ui: &imgui::Ui, text: &str, position: [i32; 2]) {
-    let [width, height] = ui.io().display_size;
-    let scale = (width / 800.).min(height / 600.);
-    if !scale.is_finite() || scale <= 0. {
-        return;
-    }
+pub(super) fn draw(ui: &imgui::Ui, text: &str, position: [i32; 2], scale: f32) {
     let font_size = (20. * scale).max(1.);
     let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::LARGE)
         .map(|font| ui.push_font(font));
@@ -158,11 +172,7 @@ pub(super) fn draw(ui: &imgui::Ui, text: &str, position: [i32; 2]) {
                 std::ptr::null(),
             );
         }
-        x += if ch.is_ascii() {
-            10. * scale
-        } else {
-            20. * scale
-        };
+        x += glyph_advance(ch, scale);
     }
 }
 

@@ -33,7 +33,7 @@ fn check_fallback_spell_names(data: &StatsData) {
                 },
             );
         }
-        panel.draw_spell_names(context.frame(), Some(data));
+        panel.draw_spell_names(context.frame(), Some(data), None);
         assert_eq!(context.render().total_vtx_count > 0, visible);
         assert!(panel.skin.is_none());
         assert!(panel.spell_data.is_none());
@@ -674,7 +674,7 @@ fn speech_bubble_fades_and_expires_after_native_duration() {
     imgui.io_mut().display_size = [800., 600.];
     let _ = imgui.fonts().build_rgba32_texture();
     let frame = imgui.new_frame();
-    ui.draw_speech_bubble(frame);
+    ui.draw_speech_bubble(frame, None);
     let _ = imgui.render();
     assert!(ui.speech_bubble().is_none());
 }
@@ -4219,7 +4219,7 @@ fn check_original_defend_selector(
                 .add_mouse_button_event(imgui::MouseButton::Left, click);
             let ui = context.frame();
             panel.draw_with_actor_idle(ui, &commands, &names, [true; ACTOR_SLOTS], true, None);
-            panel.draw_scene_label(ui, &commands, &camera, source, anchor);
+            panel.draw_scene_label(ui, &commands, &camera, source, anchor, None);
             let draw = context.render();
             let phase = if frame < 5 {
                 "before"

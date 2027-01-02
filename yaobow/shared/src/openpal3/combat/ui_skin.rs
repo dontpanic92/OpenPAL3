@@ -13,15 +13,82 @@ use crate::{
     GameType,
     openpal3::{asset_manager::AssetManager, loaders::stats::StatsData},
 };
+use radiance::{
+    comdef::IUiHost,
+    ui::{
+        ControlKind, UiInspectionCollector, UiLayerId, UiNode, UiPaintContext, UiRect, UiSurface,
+        UiTree, UiTreeFrame, UiTreeId,
+    },
+};
+use radiance_scripting::services::ui_host::ImguiUiHost;
 
 use super::{
     battle::BattleState,
     ending_ui::bitmap_uv,
     party_hud::{self, PartyHud},
+    resource_feedback::FloatingFeedback,
+    spell_name::{self, BannerCaption},
     timeline::ACTOR_SLOTS,
     timeline_hud::{self, TimelineMarker},
     trial_result::{ResultArtwork, TrialResultUi},
 };
+
+const SPELL_BANNER_LABELS: [&str; 2] = ["Party spell banner", "Enemy spell banner"];
+
+pub(super) struct SpellBannerView {
+    tree: UiTree,
+    surface: ComRc<IUiHost>,
+    captions: [Option<BannerCaption>; 2],
+    next_binding: u64,
+}
+
+impl SpellBannerView {
+    pub(super) fn new(game: GameType) -> Self {
+        let rect = native_rect(spell_name::banner_rect_for_game(game).map(|v| v as f32));
+        Self {
+            tree: UiTree::from_roots(
+                SPELL_BANNER_LABELS
+                    .into_iter()
+                    .enumerate()
+                    .map(|(side, name)| {
+                        let mut node = UiNode::new(side as u32, name, rect, ControlKind::Static);
+                        node.custom_paint = true;
+                        node
+                    })
+                    .collect(),
+            ),
+            surface: ImguiUiHost::create(),
+            captions: [None, None],
+            next_binding: 0,
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        origin: [f32; 2],
+        scale: f32,
+        captions: &[Option<BannerCaption>; 2],
+        names: [Option<&str>; 2],
+    ) -> UiTreeFrame {
+        for (side, node) in self.tree.roots_mut().iter_mut().enumerate() {
+            node.set_visible(captions[side].is_some());
+            if self.captions[side] != captions[side] {
+                self.captions[side].clone_from(&captions[side]);
+                node.set_binding_key(captions[side].as_ref().map(|_| {
+                    self.next_binding += 1;
+                    self.next_binding
+                }));
+                node.name.clear();
+                node.name.push_str(SPELL_BANNER_LABELS[side]);
+                if let Some(name) = names[side] {
+                    node.name.push_str(": ");
+                    node.name.push_str(name);
+                }
+            }
+        }
+        self.tree.artwork_frame(origin, scale, None, None)
+    }
+}
 
 struct HudArtwork {
     panels: [ComRc<ISprite>; 2],
@@ -30,6 +97,280 @@ struct HudArtwork {
     sword: Option<[ComRc<ISprite>; 2]>,
     number: ComRc<ISprite>,
     statuses: [ComRc<ISprite>; super::party_hud::STATUS_ART.len()],
+}
+
+#[derive(Clone, Copy)]
+enum PartyHudPart {
+    Panel,
+    Portrait,
+    Name,
+    Gauge(usize),
+    Sword,
+    Status(usize),
+}
+
+pub(super) struct PartyHudView {
+    tree: UiTree,
+    surface: ComRc<IUiHost>,
+    parts: Vec<(usize, PartyHudPart)>,
+}
+
+impl PartyHudView {
+    pub(super) fn new(game: GameType) -> Self {
+        let mut parts = Vec::new();
+        let mut roots = Vec::new();
+        let mut add = |slot, part, label: &str, rect: [i32; 4]| {
+            let mut node = UiNode::new(
+                parts.len() as u32,
+                label,
+                native_rect(rect.map(|v| v as f32)),
+                ControlKind::Static,
+            );
+            node.custom_paint = true;
+            roots.push(node);
+            parts.push((slot, part));
+        };
+        for slot in 0..4 {
+            add(
+                slot,
+                PartyHudPart::Panel,
+                "Party card",
+                party_hud::panel_rect(slot),
+            );
+        }
+        for slot in 0..4 {
+            add(
+                slot,
+                PartyHudPart::Portrait,
+                "Portrait",
+                party_hud::portrait_rect_for_game(game, slot),
+            );
+            add(
+                slot,
+                PartyHudPart::Name,
+                "Nameplate",
+                party_hud::name_rect_for_game(game, slot),
+            );
+            for (resource, label) in ["HP gauge", "Qi gauge", "MP gauge"].into_iter().enumerate() {
+                add(
+                    slot,
+                    PartyHudPart::Gauge(resource),
+                    label,
+                    party_hud::gauge_rect_for_game(game, slot, resource),
+                );
+            }
+            if game == GameType::PAL3 {
+                add(
+                    slot,
+                    PartyHudPart::Sword,
+                    "Magic Sword gauge",
+                    [12, 508, 42, 594],
+                );
+            }
+        }
+        for slot in 0..4 {
+            for (index, (_, label, ..)) in party_hud::STATUS_ART.into_iter().enumerate() {
+                add(
+                    slot,
+                    PartyHudPart::Status(index),
+                    label,
+                    party_hud::status_rect(slot, index),
+                );
+            }
+        }
+        Self {
+            tree: UiTree::from_roots(roots),
+            surface: ImguiUiHost::create(),
+            parts,
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        origin: [f32; 2],
+        scale: f32,
+        hud: &PartyHud,
+        battle: &BattleState,
+        enabled: [bool; 5],
+        has_sword: bool,
+    ) -> UiTreeFrame {
+        let actors = std::array::from_fn::<_, 4, _>(|slot| {
+            hud.rows.get(slot).and_then(|row| battle.actor(row.role))
+        });
+        let statuses = actors.map(|actor| actor.map(party_hud::status_icons));
+        for (node, &(slot, part)) in self.tree.roots_mut().iter_mut().zip(&self.parts) {
+            let role = hud.rows.get(slot).map(|row| row.role);
+            node.set_binding_key(role.map(|role| role as u64));
+            node.set_visible(match part {
+                PartyHudPart::Panel => role.is_some(),
+                PartyHudPart::Sword => has_sword && role == Some(0) && actors[slot].is_some(),
+                PartyHudPart::Status(index) => statuses[slot].is_some_and(|icons| icons[index]),
+                _ => actors[slot].is_some(),
+            });
+            if matches!(part, PartyHudPart::Portrait) {
+                node.set_enabled(role.is_some_and(|role| enabled[role]));
+            }
+        }
+        self.tree.artwork_frame(origin, scale, None, None)
+    }
+}
+
+pub(super) struct SceneLabelView {
+    tree: UiTree,
+    surface: ComRc<IUiHost>,
+}
+
+impl SceneLabelView {
+    pub(super) fn new() -> Self {
+        let nodes = std::iter::once("").chain(party_hud::STATUS_ART.map(|(_, name, ..)| name));
+        Self {
+            tree: UiTree::from_roots(
+                nodes
+                    .enumerate()
+                    .map(|(index, name)| {
+                        let mut node =
+                            UiNode::new(index as u32, name, UiRect::default(), ControlKind::Static);
+                        node.custom_paint = true;
+                        node
+                    })
+                    .collect(),
+            ),
+            surface: ImguiUiHost::create(),
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        slot: usize,
+        text: &str,
+        baseline: [i32; 2],
+        scale: f32,
+        enemy: Option<&super::battle::PhysicalActor>,
+    ) -> UiTreeFrame {
+        let (label, icons) = self.tree.roots_mut().split_first_mut().unwrap();
+        label.set_visible(!text.is_empty());
+        label.set_binding_key(Some(slot as u64));
+        if label.name != text {
+            label.name.clear();
+            label.name.push_str(text);
+        }
+        label.rect = super::target_label::bounds(text, baseline, scale);
+        let rects = enemy.map(|actor| super::target_label::status_rects(actor, baseline));
+        for (index, node) in icons.iter_mut().enumerate() {
+            let rect = rects.as_ref().and_then(|rects| rects[index]);
+            node.set_visible(rect.is_some());
+            node.set_binding_key(Some(slot as u64));
+            if let Some(rect) = rect {
+                node.rect = native_rect(rect.map(|v| v as f32));
+            }
+        }
+        // Labels and status icons are already laid out in viewport pixels.
+        self.tree.artwork_frame([0.; 2], 1., None, None)
+    }
+}
+
+pub(super) const WORLD_HUD_LAYER: UiLayerId = UiLayerId(3);
+pub(super) const WORLD_HUD_LAYER_NAME: &str = "World HUD";
+
+pub(super) struct FloatingFeedbackView {
+    trees: HashMap<usize, UiTree>,
+    surface: ComRc<IUiHost>,
+}
+
+impl FloatingFeedbackView {
+    pub(super) fn new() -> Self {
+        Self {
+            trees: HashMap::new(),
+            surface: ImguiUiHost::create(),
+        }
+    }
+
+    pub(super) fn draw(
+        &mut self,
+        ui: &imgui::Ui,
+        draws: &[FloatingFeedback],
+        mut inspection: Option<&mut UiInspectionCollector>,
+    ) {
+        let [width, height] = ui.io().display_size;
+        let scale = (width / 800.).min(height / 600.);
+        if !scale.is_finite() || scale <= 0. || !width.is_finite() || !height.is_finite() {
+            return;
+        }
+        let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::LARGE)
+            .map(|font| ui.push_font(font));
+        let font_size = (24. * scale).max(1.);
+        let font = unsafe { imgui::sys::igGetFont() };
+        for draw in draws {
+            if draw.color >> 24 == 0 || draw.text.is_empty() {
+                continue;
+            }
+            let x = ((f64::from(draw.position[0]) + 1.) * f64::from(width) * 0.5) as f32;
+            let y = ((1. - f64::from(draw.position[1])) * f64::from(height) * 0.5) as f32;
+            if !x.is_finite() || !y.is_finite() {
+                continue;
+            }
+            let tree = self.trees.entry(draw.group.slot).or_insert_with(|| {
+                let mut node = UiNode::new(0, "", UiRect::default(), ControlKind::Static);
+                node.custom_paint = true;
+                UiTree::from_node(node)
+            });
+            let node = tree.root_mut();
+            let binding = Some(u64::from(draw.group.generation));
+            if node.binding_key() != binding {
+                node.set_binding_key(binding);
+                node.name = format!("Floating feedback: {}", draw.text);
+            }
+            let text = draw.text.as_bytes().as_ptr_range();
+            let mut size = imgui::sys::ImVec2 { x: 0., y: 0. };
+            unsafe {
+                imgui::sys::ImFont_CalcTextSizeA(
+                    &mut size,
+                    font,
+                    font_size,
+                    f32::MAX,
+                    0.,
+                    text.start.cast(),
+                    text.end.cast(),
+                    std::ptr::null_mut(),
+                );
+            }
+            node.rect = UiRect::new(0., 0., size.x, size.y);
+            let frame = tree.artwork_frame([x, y], 1., None, None);
+            let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+                let rect = ctx.bounds;
+                unsafe {
+                    imgui::sys::ImDrawList_AddText_FontPtr(
+                        imgui::sys::igGetBackgroundDrawList_Nil(),
+                        font,
+                        font_size,
+                        imgui::sys::ImVec2 {
+                            x: rect.x,
+                            y: rect.y,
+                        },
+                        rgba_color(draw.color),
+                        text.start.cast(),
+                        text.end.cast(),
+                        0.,
+                        std::ptr::null(),
+                    );
+                }
+            };
+            if let Some(inspection) = inspection.as_deref_mut() {
+                let layer = inspection.ensure_layer(WORLD_HUD_LAYER, WORLD_HUD_LAYER_NAME, false);
+                // Speech uses tree 0; actor labels use trees 1 through ACTOR_SLOTS.
+                let id = UiTreeId((1 + ACTOR_SLOTS + draw.group.slot) as u64);
+                inspection.layer_mut(layer).present_tree(
+                    id,
+                    &self.surface,
+                    tree,
+                    &frame,
+                    Some(&painter),
+                );
+            } else {
+                tree.paint_frame_with(&self.surface, &frame, &painter);
+            }
+        }
+    }
 }
 
 /// Native `CBUI::Create` (0x517970..0x5179fe) `ui/combat/dialog.tga` (ID `0x400`, `CBUI +0x438`)
@@ -42,9 +383,104 @@ pub(super) const DIALOG_BUBBLE_COLOR_RGB: [u8; 3] = [0x32, 0xff, 0xff];
 #[allow(dead_code)]
 pub(super) const DIALOG_BUBBLE_DURATION: f32 = 2.0;
 
+pub(super) struct SpeechBubbleView {
+    tree: UiTree,
+    surface: ComRc<IUiHost>,
+    message_id: u64,
+}
+
+impl SpeechBubbleView {
+    pub(super) fn new() -> Self {
+        let mut node = UiNode::new(
+            0,
+            "Speech bubble",
+            UiRect::new(0., 0., DIALOG_BUBBLE_SIZE[0], DIALOG_BUBBLE_SIZE[1]),
+            ControlKind::Static,
+        );
+        node.custom_paint = true;
+        Self {
+            tree: UiTree::from_node(node),
+            surface: ImguiUiHost::create(),
+            message_id: 0,
+        }
+    }
+
+    pub(super) fn bind_message(&mut self, text: &str) {
+        self.message_id += 1;
+        let node = self.tree.root_mut();
+        node.set_binding_key(Some(self.message_id));
+        node.name.clear();
+        node.name.push_str("Speech bubble: ");
+        node.name.push_str(text);
+    }
+
+    fn prepare(&self, anchor: [f32; 2], jitter_x: i32, scale: f32) -> Option<UiTreeFrame> {
+        let x = anchor[0] + (DIALOG_BUBBLE_OFFSET[0] + jitter_x as f32) * scale;
+        let y = anchor[1] + DIALOG_BUBBLE_OFFSET[1] * scale;
+        (x.is_finite() && y.is_finite()).then(|| self.tree.artwork_frame([x, y], scale, None, None))
+    }
+}
+
 struct TimelineArtwork {
     background: ComRc<ISprite>,
     markers: HashMap<String, ComRc<ISprite>>,
+}
+
+pub(super) struct TimelineTrack {
+    tree: UiTree,
+    surface: ComRc<IUiHost>,
+}
+
+impl TimelineTrack {
+    pub(super) fn new(game: GameType) -> Self {
+        let node = |id, name: &str, rect| {
+            let mut node = UiNode::new(id, name, rect, ControlKind::Static);
+            node.custom_paint = true;
+            node
+        };
+        let background = node(
+            0,
+            "Initiative track",
+            native_rect(timeline_hud::background_rect_for_game(game).map(|v| v as f32)),
+        );
+        let markers = (0..ACTOR_SLOTS).map(|slot| {
+            let name = if slot < 5 {
+                format!("Party marker {}", slot + 1)
+            } else {
+                format!("Enemy marker {}", slot - 4)
+            };
+            node(slot as u32 + 1, &name, UiRect::default())
+        });
+        Self {
+            tree: UiTree::from_roots(std::iter::once(background).chain(markers).collect()),
+            surface: ImguiUiHost::create(),
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        origin: [f32; 2],
+        scale: f32,
+        markers: impl Iterator<Item = (usize, [i32; 4])>,
+    ) -> UiTreeFrame {
+        let mut layout = [None; ACTOR_SLOTS];
+        for (index, (slot, rect)) in markers.enumerate() {
+            layout[slot] = Some((index, native_rect(rect.map(|v| v as f32))));
+        }
+        let roots = &mut self.tree.roots_mut()[1..];
+        for node in roots.iter_mut() {
+            let entry = layout[node.id as usize - 1];
+            node.set_visible(entry.is_some());
+            if let Some((_, rect)) = entry {
+                node.rect = rect;
+            }
+        }
+        // Native selection raises a marker without changing its actor identity.
+        roots.sort_unstable_by_key(|node| {
+            layout[node.id as usize - 1].map_or(ACTOR_SLOTS, |(order, _)| order)
+        });
+        self.tree.artwork_frame(origin, scale, None, None)
+    }
 }
 
 /// Native PAL3A `0x5ebeb4..0x5ebec4` (`0x50cad0..0x50cb14`):
@@ -73,6 +509,137 @@ pub(super) const FIVE_WHEEL_TRANSFORM_RECT: [f32; 4] = [8., 45., 45., 84.];
 pub(super) enum FiveWheelAction {
     Petal(usize),
     Transform,
+}
+
+pub(super) struct FiveSpiritHud {
+    wheel: UiTree,
+    badge: UiTree,
+    surface: ComRc<IUiHost>,
+}
+
+struct FiveWheelFrame {
+    tree: UiTreeFrame,
+    states: [usize; 6],
+    hovered_action: Option<FiveWheelAction>,
+}
+
+impl FiveSpiritHud {
+    pub(super) fn new() -> Self {
+        let node = |id, name: &str, rect, kind| {
+            let mut node = UiNode::new(id, name, native_rect(rect), kind);
+            node.custom_paint = true;
+            node
+        };
+        let [left, top, ..] = FIVE_WHEEL_PANEL_RECT;
+        let button = |index, name: &str, [l, t, r, b]: [f32; 4]| {
+            node(
+                index,
+                name,
+                [left + l, top + t, left + r, top + b],
+                ControlKind::Button {
+                    hover_sound: None,
+                    click_sound: None,
+                    selected: false,
+                },
+            )
+        };
+        let mut wheel = vec![node(
+            0,
+            "Five-Spirit Wheel",
+            FIVE_WHEEL_PANEL_RECT,
+            ControlKind::Static,
+        )];
+        for (index, rect) in FIVE_WHEEL_PETAL_RECTS.into_iter().enumerate() {
+            wheel.push(button(
+                index as u32 + 1,
+                &format!("Petal {}", index + 1),
+                rect,
+            ));
+        }
+        wheel.push(button(6, "Transform", FIVE_WHEEL_TRANSFORM_RECT));
+        Self {
+            wheel: UiTree::from_roots(wheel),
+            badge: UiTree::from_roots(vec![node(
+                0,
+                "Arena element",
+                FIVE_LINEUP_BADGE_RECT,
+                ControlKind::Static,
+            )]),
+            surface: ImguiUiHost::create(),
+        }
+    }
+
+    fn prepare_wheel(
+        &mut self,
+        origin: [f32; 2],
+        scale: f32,
+        stages: [u8; 5],
+        transform_level: u8,
+        source: Option<usize>,
+        mouse: [f32; 2],
+        mouse_down: bool,
+    ) -> FiveWheelFrame {
+        let mut states = [0; 6];
+        let mut hovered = None;
+        for (index, node) in self.wheel.roots_mut()[1..].iter_mut().enumerate() {
+            let enabled = source.is_some()
+                && if index == 5 {
+                    transform_level > 0
+                } else {
+                    stages[index] >= 3
+                };
+            node.set_enabled(enabled);
+            node.set_binding_key(source.map(|slot| slot as u64));
+            let [l, t, r, b] = combat_canvas_rect(node.rect, origin, scale);
+            // Every enabled overlap paints its own hover; only the last wins dispatch.
+            if enabled && mouse[0] >= l && mouse[0] <= r && mouse[1] >= t && mouse[1] <= b {
+                hovered = Some(node.id);
+                states[index] = if mouse_down { 2 } else { 1 };
+            } else if !enabled && index < 5 {
+                states[index] = stages[index].min(2) as usize;
+            }
+        }
+        FiveWheelFrame {
+            tree: self
+                .wheel
+                .artwork_frame(origin, scale, hovered, hovered.filter(|_| mouse_down)),
+            states,
+            hovered_action: hovered.map(|id| {
+                if id == 6 {
+                    FiveWheelAction::Transform
+                } else {
+                    FiveWheelAction::Petal(id as usize - 1)
+                }
+            }),
+        }
+    }
+
+    fn present(
+        &self,
+        id: UiTreeId,
+        tree: &UiTree,
+        frame: &UiTreeFrame,
+        painter: &radiance::ui::UiPainter<'_>,
+        inspection: Option<&mut UiInspectionCollector>,
+    ) {
+        if let Some(inspection) = inspection {
+            let layer = inspection.ensure_layer(UiLayerId(4), "Five-Spirit HUD", false);
+            inspection
+                .layer_mut(layer)
+                .present_tree(id, &self.surface, tree, frame, Some(painter));
+        } else {
+            tree.paint_frame_with(&self.surface, frame, painter);
+        }
+    }
+}
+
+fn combat_canvas_rect(rect: UiRect, origin: [f32; 2], scale: f32) -> [f32; 4] {
+    [
+        origin[0] + rect.x * scale,
+        origin[1] + rect.y * scale,
+        origin[0] + (rect.x + rect.width) * scale,
+        origin[1] + (rect.y + rect.height) * scale,
+    ]
 }
 
 /// Native PAL3A `0x5ec31c..0x5ec320`: `ImbibeNimbus0..4.tga` orb size (`32 x 32`).
@@ -143,6 +710,53 @@ impl ImbibeOrb {
     }
 }
 
+struct ImbibeFlight {
+    id: UiTreeId,
+    orb: ImbibeOrb,
+    tree: UiTree,
+}
+
+impl ImbibeFlight {
+    fn prepare(&mut self, origin: [f32; 2], scale: f32) -> UiTreeFrame {
+        let [x, y] = self.orb.pos;
+        self.tree.root_mut().rect = UiRect::new(x, y, IMBIBE_ORB_SIZE, IMBIBE_ORB_SIZE);
+        self.tree.artwork_frame(origin, scale, None, None)
+    }
+}
+
+pub(super) struct ImbibeOverlay {
+    flights: Vec<ImbibeFlight>,
+    next_id: u64,
+    surface: ComRc<IUiHost>,
+}
+
+impl ImbibeOverlay {
+    pub(super) fn new() -> Self {
+        Self {
+            flights: Vec::new(),
+            next_id: 1,
+            surface: ImguiUiHost::create(),
+        }
+    }
+
+    pub(super) fn push(&mut self, orb: ImbibeOrb) {
+        let mut node = UiNode::new(0, "Absorption orb", UiRect::default(), ControlKind::Static);
+        node.set_binding_key(Some(orb.slot as u64));
+        node.custom_paint = true;
+        self.flights.push(ImbibeFlight {
+            id: UiTreeId(self.next_id),
+            orb,
+            tree: UiTree::from_roots(vec![node]),
+        });
+        self.next_id += 1;
+    }
+
+    pub(super) fn advance(&mut self, delta_sec: f32) {
+        self.flights
+            .retain_mut(|flight| !flight.orb.step(delta_sec));
+    }
+}
+
 struct FiveWheelArtwork {
     panel: ComRc<ISprite>,
     petals_disabled: [[ComRc<ISprite>; 3]; 5],
@@ -161,6 +775,277 @@ struct SpellArtwork {
     item_tabs: [[ComRc<ISprite>; 2]; 3],
     scroll: [ComRc<ISprite>; 10],
     selection: ComRc<ISprite>,
+}
+
+const LIST_PANEL: u32 = 0;
+const LIST_TAB_START: u32 = 1;
+const LIST_SCROLL_PARTS: [&str; 3] = ["Scroll up", "Scroll down", "Scroll thumb"];
+
+pub(super) struct CombatListPanel {
+    tree: UiTree,
+    surface: ComRc<IUiHost>,
+    list: [f32; 4],
+    row_start: usize,
+}
+
+#[derive(Default)]
+pub(super) struct SpellPanelContent<'a> {
+    pub visible: &'a [super::spell_selection::SpellRow<'a>],
+    pub enabled: &'a [u32],
+    pub selected: Option<usize>,
+    pub scroll: &'a [(usize, [i32; 4])],
+}
+
+impl CombatListPanel {
+    pub(super) fn for_spells(game: GameType) -> Self {
+        Self::new_list(
+            "Spell panel",
+            super::spell_selection::panel_for_game(game),
+            super::spell_selection::list_for_game(game),
+            super::spell_selection::TABS
+                .into_iter()
+                .enumerate()
+                .map(|(tab, name)| (name, UiRect::new(40. + tab as f32 * 32., 27., 32., 32.))),
+        )
+    }
+
+    pub(super) fn for_skills(game: GameType) -> Self {
+        Self::new_list(
+            "Skill panel",
+            super::spell_selection::SKILL_PANEL,
+            super::spell_selection::skill_list_for_game(game),
+            std::iter::empty(),
+        )
+    }
+
+    pub(super) fn for_items(game: GameType) -> Self {
+        Self::new_list(
+            "Item panel",
+            super::spell_selection::item_panel_for_game(game),
+            super::spell_selection::item_list_for_game(game),
+            super::spell_selection::ITEM_TABS
+                .into_iter()
+                .zip(super::spell_selection::ITEM_TAB_RECTS.map(native_rect)),
+        )
+    }
+
+    fn new_list<'a>(
+        name: &str,
+        panel_rect: [f32; 4],
+        list: [f32; 4],
+        tabs: impl ExactSizeIterator<Item = (&'a str, UiRect)>,
+    ) -> Self {
+        let [left, top, right, bottom] = panel_rect;
+        let mut panel = UiNode::new(
+            LIST_PANEL,
+            name,
+            UiRect::new(0., 0., right - left, bottom - top),
+            ControlKind::Static,
+        );
+        panel.custom_paint = true;
+        let row_start = LIST_TAB_START as usize + tabs.len();
+        let tabs = tabs.enumerate().map(|(tab, (name, rect))| {
+            let mut node = UiNode::new(
+                LIST_TAB_START + tab as u32,
+                name,
+                rect,
+                ControlKind::Button {
+                    hover_sound: None,
+                    click_sound: None,
+                    selected: false,
+                },
+            );
+            node.custom_paint = true;
+            node
+        });
+        let row_count = super::spell_selection::visible_rows(list);
+        let rows = (0..row_count).map(|row| {
+            let top = list[1] + 4. + row as f32 * 19.;
+            let rect = UiRect::new(
+                list[0],
+                top,
+                list[2] - list[0] - 16.,
+                (list[3] - top).min(19.),
+            );
+            let mut node = UiNode::new(
+                (row_start + row) as u32,
+                "",
+                rect,
+                ControlKind::Button {
+                    hover_sound: None,
+                    click_sound: None,
+                    selected: false,
+                },
+            );
+            node.custom_paint = true;
+            node.set_visible(false);
+            node
+        });
+        let scrollbar = LIST_SCROLL_PARTS
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let mut node = UiNode::new(
+                    (row_start + row_count + index) as u32,
+                    name,
+                    UiRect::default(),
+                    ControlKind::Static,
+                );
+                node.custom_paint = true;
+                node.set_visible(false);
+                node
+            });
+        Self {
+            tree: UiTree::from_roots(
+                std::iter::once(panel)
+                    .chain(tabs)
+                    .chain(rows)
+                    .chain(scrollbar)
+                    .collect(),
+            ),
+            surface: ImguiUiHost::create(),
+            list,
+            row_start,
+        }
+    }
+
+    pub(super) fn hovered_tab(
+        &self,
+        ui: &imgui::Ui,
+        scale: f32,
+        disabled_tab: Option<usize>,
+    ) -> Option<usize> {
+        let mut hovered = None;
+        for (tab, node) in self.tree.roots()[LIST_TAB_START as usize..self.row_start]
+            .iter()
+            .enumerate()
+        {
+            let rect = node.rect;
+            ui.set_cursor_pos([rect.x * scale, rect.y * scale]);
+            ui.invisible_button(
+                format!("##spell-tab-{}", node.name),
+                [rect.width * scale, rect.height * scale],
+            );
+            if disabled_tab != Some(tab)
+                && ui.is_item_hovered_with_flags(
+                    imgui::ItemHoveredFlags::ALLOW_WHEN_BLOCKED_BY_ACTIVE_ITEM
+                        | if ui.io().want_capture_mouse {
+                            imgui::ItemHoveredFlags::empty()
+                        } else {
+                            imgui::ItemHoveredFlags::ALLOW_WHEN_OVERLAPPED
+                        },
+                )
+            {
+                hovered = Some(tab);
+            }
+        }
+        hovered
+    }
+
+    pub(super) fn tab_at(&self, point: [f32; 2]) -> Option<usize> {
+        self.tree.roots()[LIST_TAB_START as usize..self.row_start]
+            .iter()
+            .position(|node| {
+                let rect = node.rect;
+                point[0] >= rect.x
+                    && point[0] < rect.x + rect.width
+                    && point[1] >= rect.y
+                    && point[1] < rect.y + rect.height
+            })
+    }
+
+    fn prepare(
+        &mut self,
+        origin: [f32; 2],
+        scale: f32,
+        source: usize,
+        selected: usize,
+        disabled: Option<usize>,
+        hovered: Option<usize>,
+    ) -> UiTreeFrame {
+        for (tab, node) in self.tree.roots_mut()[LIST_TAB_START as usize..self.row_start]
+            .iter_mut()
+            .enumerate()
+        {
+            node.set_binding_key(Some(source as u64));
+            node.set_enabled(disabled != Some(tab));
+            node.set_selected(selected == tab);
+        }
+        self.tree.artwork_frame(
+            origin,
+            scale,
+            hovered
+                .filter(|tab| Some(*tab) != disabled)
+                .map(|tab| LIST_TAB_START + tab as u32),
+            None,
+        )
+    }
+
+    fn scroll_start(&self) -> usize {
+        self.tree.roots().len() - LIST_SCROLL_PARTS.len()
+    }
+
+    fn bind_content(&mut self, source: usize, tab: usize, content: &SpellPanelContent<'_>) {
+        self.bind_list(
+            source,
+            tab,
+            content.visible.iter().map(|row| {
+                let id = row.definition.id;
+                (
+                    id,
+                    row.definition.name.as_str(),
+                    content.enabled.contains(&id),
+                )
+            }),
+            content.selected.filter(|&row| {
+                content
+                    .visible
+                    .get(row)
+                    .is_some_and(|row| content.enabled.contains(&row.definition.id))
+            }),
+            content.scroll,
+        );
+    }
+
+    fn bind_list<'a>(
+        &mut self,
+        source: usize,
+        tab: usize,
+        mut rows: impl Iterator<Item = (u32, &'a str, bool)>,
+        selected: Option<usize>,
+        scroll: &[(usize, [i32; 4])],
+    ) {
+        let scroll_start = self.scroll_start();
+        let nodes = self.tree.roots_mut();
+        for (index, node) in nodes[self.row_start..scroll_start].iter_mut().enumerate() {
+            let Some((id, name, enabled)) = rows.next() else {
+                node.set_visible(false);
+                node.set_binding_key(None);
+                continue;
+            };
+            node.set_visible(true);
+            node.set_binding_key(Some(((source as u64) << 32) | u64::from(id)));
+            if node.name != name {
+                node.name.clear();
+                node.name.push_str(name);
+            }
+            node.set_enabled(enabled);
+            node.set_selected(selected == Some(index));
+        }
+        for (index, node) in nodes[scroll_start..].iter_mut().enumerate() {
+            let piece = scroll.get(index);
+            node.set_visible(piece.is_some());
+            node.set_binding_key(piece.map(|_| ((source as u64) << 32) | tab as u64));
+            if let Some((_, [left, top, right, bottom])) = piece {
+                node.rect = UiRect::new(
+                    self.list[0] + *left as f32,
+                    self.list[1] + *top as f32,
+                    (right - left) as f32,
+                    (bottom - top) as f32,
+                );
+            }
+        }
+    }
 }
 
 struct AiWindowArtwork {
@@ -221,6 +1106,129 @@ pub(super) const AI_TOGGLE_RECTS: [[f32; 4]; 6] = [
 ];
 /// Native 0x51b49d (`0xdc` ok) rect relative to `AI_WINDOW_PANEL`.
 pub(super) const AI_OK_RECT: [f32; 4] = [35., 127., 127., 153.];
+const AI_BACKGROUND: u32 = 0;
+const AI_NAMEPLATE: u32 = 1;
+const AI_TOGGLE_START: u32 = 2;
+const AI_OK: u32 = AI_TOGGLE_START + AI_TOGGLE_RECTS.len() as u32;
+
+pub(super) struct AiSelector {
+    tree: UiTree,
+    surface: ComRc<IUiHost>,
+}
+
+impl AiSelector {
+    fn new(game: GameType) -> Self {
+        let node = |id, name, rect, kind| {
+            let mut node = UiNode::new(id, name, native_rect(rect), kind);
+            node.custom_paint = true;
+            node
+        };
+        let mut roots = vec![
+            node(
+                AI_BACKGROUND,
+                "AI tactics",
+                [0., 0., 158., 158.],
+                ControlKind::Static,
+            ),
+            node(
+                AI_NAMEPLATE,
+                "Tactics actor",
+                ai_nameplate_rect(game),
+                ControlKind::Static,
+            ),
+        ];
+        let names = [
+            "Attack",
+            "Items",
+            "Skills",
+            "Spells",
+            "Aggressive",
+            "AI enabled",
+        ];
+        for (index, (rect, name)) in AI_TOGGLE_RECTS.into_iter().zip(names).enumerate() {
+            roots.push(node(
+                AI_TOGGLE_START + index as u32,
+                name,
+                rect,
+                ControlKind::Button {
+                    hover_sound: None,
+                    click_sound: None,
+                    selected: false,
+                },
+            ));
+        }
+        roots.push(node(
+            AI_OK,
+            "Confirm tactics",
+            AI_OK_RECT,
+            ControlKind::Button {
+                hover_sound: None,
+                click_sound: None,
+                selected: false,
+            },
+        ));
+        Self {
+            tree: UiTree::from_roots(roots),
+            surface: ImguiUiHost::create(),
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        origin: [f32; 2],
+        scale: f32,
+        role_slot: usize,
+        toggles: [bool; 6],
+        hovered: impl Fn(UiRect) -> bool,
+        input: super::spell_selection::SpellMouseInput,
+        ok_pressed: &mut bool,
+    ) -> (UiTreeFrame, Option<AiWindowAction>) {
+        let nameplate = self.tree.node_mut(AI_NAMEPLATE).expect("AI nameplate");
+        nameplate.set_visible(role_slot < 5);
+        nameplate.set_binding_key(Some(role_slot as u64));
+        let mut hovered_node = None;
+        for (index, selected) in toggles.into_iter().enumerate() {
+            let id = AI_TOGGLE_START + index as u32;
+            let toggle = self.tree.node_mut(id).expect("AI tactics toggle");
+            toggle.set_binding_key(Some(role_slot as u64));
+            toggle.set_selected(selected);
+            if hovered_node.is_none() && hovered(toggle.rect.scaled(origin, scale)) {
+                hovered_node = Some(id);
+            }
+        }
+        let ok = self.tree.node_mut(AI_OK).expect("AI tactics confirmation");
+        ok.set_binding_key(Some(role_slot as u64));
+        let ok_hovered = hovered(ok.rect.scaled(origin, scale));
+        let confirmed = selector_confirmed(ok_hovered, input, ok_pressed);
+        let action = hovered_node
+            .filter(|_| input.clicked)
+            .map(|id| AiWindowAction::Toggle((id - AI_TOGGLE_START) as usize))
+            .or_else(|| confirmed.then_some(AiWindowAction::Confirm));
+        if ok_hovered {
+            hovered_node = Some(AI_OK);
+        }
+        let frame =
+            self.tree
+                .artwork_frame(origin, scale, hovered_node, (*ok_pressed).then_some(AI_OK));
+        (frame, action)
+    }
+}
+
+fn selector_confirmed(
+    hovered: bool,
+    input: super::spell_selection::SpellMouseInput,
+    pressed: &mut bool,
+) -> bool {
+    if hovered && input.clicked {
+        *pressed = true;
+    }
+    if *pressed && !input.held {
+        *pressed = false;
+        hovered
+    } else {
+        false
+    }
+}
 
 /// Native 0x517cb3 (`CBLineupWindow`) screen rect on the 800x600 canvas (`230x250`).
 pub(super) const LINEUP_WINDOW_PANEL: [f32; 4] = [9., 232., 239., 482.];
@@ -248,6 +1256,188 @@ pub(super) fn lineup_slot_rects(game: GameType) -> &'static [[f32; 4]; 6] {
         &LINEUP_SLOT_RECTS_PAL3A
     } else {
         &LINEUP_SLOT_RECTS
+    }
+}
+
+const LINEUP_BACKGROUND: u32 = 0;
+const LINEUP_SLOT_START: u32 = 1;
+const LINEUP_ROLE_START: u32 = LINEUP_SLOT_START + LINEUP_SLOT_RECTS.len() as u32;
+const LINEUP_DRAG: u32 = LINEUP_ROLE_START + 5;
+
+#[derive(Clone, Copy)]
+pub(super) struct LineupMember {
+    pub formation: i32,
+    pub movable: bool,
+    pub role_id: Option<u32>,
+}
+
+pub(super) struct LineupSelector {
+    tree: UiTree,
+    surface: ComRc<IUiHost>,
+}
+
+impl LineupSelector {
+    fn new(game: GameType) -> Self {
+        let slots = lineup_slot_rects(game).map(native_rect);
+        let mut background = UiNode::new(
+            LINEUP_BACKGROUND,
+            "Lineup",
+            UiRect::new(0., 0., 230., 250.),
+            ControlKind::Static,
+        );
+        background.custom_paint = true;
+        let mut roots = vec![background];
+        let button = || ControlKind::Button {
+            hover_sound: None,
+            click_sound: None,
+            selected: false,
+        };
+        for (index, rect) in slots.into_iter().enumerate() {
+            roots.push(UiNode::new(
+                LINEUP_SLOT_START + index as u32,
+                format!("Formation {}", index + 1),
+                rect,
+                button(),
+            ));
+        }
+        for id in LINEUP_ROLE_START..=LINEUP_DRAG {
+            let name = if id == LINEUP_DRAG {
+                "Dragged party member"
+            } else {
+                "Party member"
+            };
+            let mut node = UiNode::new(id, name, UiRect::default(), button());
+            node.custom_paint = true;
+            roots.push(node);
+        }
+        Self {
+            tree: UiTree::from_roots(roots),
+            surface: ImguiUiHost::create(),
+        }
+    }
+
+    fn slots(&self) -> impl Iterator<Item = UiRect> + '_ {
+        self.tree.roots()[LINEUP_SLOT_START as usize..LINEUP_ROLE_START as usize]
+            .iter()
+            .map(|node| node.rect)
+    }
+
+    fn formation_rect(&self, formation: i32) -> Option<UiRect> {
+        self.slots().nth(formation.checked_sub(1)?.try_into().ok()?)
+    }
+
+    fn prepare(
+        &mut self,
+        origin: [f32; 2],
+        scale: f32,
+        members: [Option<LineupMember>; 5],
+        mouse: [f32; 2],
+        left_pressed: bool,
+        left_down: bool,
+        drag_role: &mut Option<usize>,
+        drag_offset: &mut [f32; 2],
+        selected_role: &mut Option<usize>,
+    ) -> (UiTreeFrame, Option<(usize, i32)>) {
+        let [x, y] = [
+            (mouse[0] - origin[0]) / scale,
+            (mouse[1] - origin[1]) / scale,
+        ];
+        let hovered_slot = self.slots().position(|rect| rect.contains(x, y));
+        let can_swap = |role: usize, target| {
+            members[role].is_some_and(|member| member.movable && member.formation != target)
+        };
+        let mut swap = None;
+        if left_pressed && drag_role.is_none() {
+            if let (Some(role), Some(index)) = (*selected_role, hovered_slot) {
+                let target = index as i32 + 1;
+                if can_swap(role, target) {
+                    *selected_role = None;
+                    swap = Some((role, target));
+                }
+            }
+            if swap.is_none() {
+                for (role, member) in members.iter().enumerate() {
+                    if let Some(member) = member
+                        && member.movable
+                        && let Some(rect) = self.formation_rect(member.formation)
+                        && rect.contains(x, y)
+                    {
+                        *drag_role = Some(role);
+                        *drag_offset = [x - rect.x, y - rect.y];
+                        *selected_role = Some(role);
+                        break;
+                    }
+                }
+            }
+        }
+        let [left, top] = [x - drag_offset[0], y - drag_offset[1]];
+        if let Some(role) = *drag_role
+            && !left_pressed
+            && !left_down
+        {
+            // The drop uses the unscaled portrait footprint, not the enlarged drag artwork.
+            let best_slot = self
+                .slots()
+                .enumerate()
+                .filter_map(|(index, slot)| {
+                    let w = (left + 40.).min(slot.x + slot.width) - left.max(slot.x);
+                    let h = (top + 38.).min(slot.y + slot.height) - top.max(slot.y);
+                    (w > 0. && h > 0.).then_some((index as i32 + 1, w * h))
+                })
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            *drag_role = None;
+            if let Some((target, _)) = best_slot
+                && can_swap(role, target)
+            {
+                *selected_role = None;
+                swap = Some((role, target));
+            }
+        }
+
+        let mut hovered = hovered_slot.map(|index| LINEUP_SLOT_START + index as u32);
+        for (role, member) in members.into_iter().enumerate() {
+            let id = LINEUP_ROLE_START + role as u32;
+            let rect = member.and_then(|m| self.formation_rect(m.formation));
+            let node = self.tree.node_mut(id).expect("lineup party member");
+            let visible = rect.is_some() && *drag_role != Some(role);
+            node.set_visible(visible);
+            node.set_enabled(member.is_some_and(|m| m.movable));
+            node.set_selected(*selected_role == Some(role));
+            node.set_binding_key(member.and_then(|m| m.role_id).map(u64::from));
+            if let Some(rect) = rect {
+                node.rect = rect;
+                if visible && rect.contains(x, y) {
+                    hovered = Some(id);
+                }
+            }
+        }
+        let drag = self
+            .tree
+            .node_mut(LINEUP_DRAG)
+            .expect("lineup drag artwork");
+        drag.set_visible(drag_role.is_some());
+        drag.set_selected(drag_role.is_some());
+        drag.set_binding_key(
+            drag_role
+                .and_then(|role| members[role]?.role_id)
+                .map(u64::from),
+        );
+        if drag_role.is_some() {
+            drag.rect = UiRect::new(
+                left + 20. - 20. * 1.4,
+                top + 19. - 19. * 1.4,
+                40. * 1.4,
+                38. * 1.4,
+            );
+            if drag.rect.contains(x, y) {
+                hovered = Some(LINEUP_DRAG);
+            }
+        }
+        (
+            self.tree
+                .artwork_frame(origin, scale, hovered, drag_role.map(|_| LINEUP_DRAG)),
+            swap,
+        )
     }
 }
 
@@ -294,6 +1484,130 @@ pub(super) const COMMANDS: [(&str, [f32; 4]); 9] = [
     ("protect", [90., 121., 136., 167.]),
     ("defence", [111., 153., 157., 199.]),
 ];
+const COMMAND_BACKGROUND: u32 = COMMANDS.len() as u32;
+const MAGIC_SWORD_COMMAND: u32 = COMMAND_BACKGROUND + 1;
+const PROTECT_BACKGROUND: u32 = 0;
+const PROTECT_OK: u32 = 1;
+
+pub(super) struct ProtectSelector {
+    tree: UiTree,
+    surface: ComRc<IUiHost>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct ProtectRow {
+    binding: Option<u64>,
+    alive: bool,
+    selected: bool,
+    favor: f32,
+}
+
+impl ProtectSelector {
+    fn new(game: GameType, row_count: usize) -> Self {
+        let node = |id, name, rect, kind| {
+            let mut node = UiNode::new(id, name, native_rect(rect), kind);
+            node.custom_paint = true;
+            node
+        };
+        let mut roots = vec![node(
+            PROTECT_BACKGROUND,
+            "Protect",
+            [0., 0., 230., 200.],
+            ControlKind::Static,
+        )];
+        for row in 0..row_count {
+            let index = protect_row_rect_index(game, row);
+            roots.push(node(
+                Self::role_node(row) - 1,
+                "Favorability",
+                PROTECT_BAR_RECTS[index],
+                ControlKind::Static,
+            ));
+            roots.push(node(
+                Self::role_node(row),
+                "Protect party member",
+                PROTECT_BUTTON_RECTS[index],
+                ControlKind::Button {
+                    hover_sound: None,
+                    click_sound: None,
+                    selected: false,
+                },
+            ));
+        }
+        roots.push(node(
+            PROTECT_OK,
+            "Confirm protect",
+            PROTECT_OK_RECT,
+            ControlKind::Button {
+                hover_sound: None,
+                click_sound: None,
+                selected: false,
+            },
+        ));
+        Self {
+            tree: UiTree::from_roots(roots),
+            surface: ImguiUiHost::create(),
+        }
+    }
+
+    fn role_node(row: usize) -> u32 {
+        3 + 2 * row as u32
+    }
+
+    fn prepare(
+        &mut self,
+        origin: [f32; 2],
+        scale: f32,
+        rows: &[(usize, ProtectRow)],
+        hovered: impl Fn(UiRect) -> bool,
+        input: super::spell_selection::SpellMouseInput,
+        ok_pressed: &mut bool,
+    ) -> (UiTreeFrame, Option<ProtectWindowAction>) {
+        let mut hovered_node = None;
+        let mut action = None;
+        for (row, &(slot, state)) in rows.iter().enumerate() {
+            let id = Self::role_node(row);
+            let node = self.tree.node_mut(id).expect("protect party member");
+            node.set_enabled(state.alive);
+            node.set_selected(state.selected);
+            node.set_binding_key(state.binding);
+            if state.alive && hovered(node.rect.scaled(origin, scale)) && hovered_node.is_none() {
+                hovered_node = Some(id);
+                if input.clicked {
+                    action = Some(ProtectWindowAction::Toggle(slot));
+                }
+            }
+        }
+        let ok_hovered = hovered(
+            self.tree
+                .node(PROTECT_OK)
+                .expect("protect confirmation")
+                .rect
+                .scaled(origin, scale),
+        );
+        if selector_confirmed(ok_hovered, input, ok_pressed) && action.is_none() {
+            action = Some(ProtectWindowAction::Confirm);
+        }
+        let hovered_node = if ok_hovered {
+            Some(PROTECT_OK)
+        } else {
+            hovered_node
+        };
+        (
+            self.tree.artwork_frame(
+                origin,
+                scale,
+                hovered_node,
+                (*ok_pressed).then_some(PROTECT_OK),
+            ),
+            action,
+        )
+    }
+}
+
+fn native_rect([x, y, right, bottom]: [f32; 4]) -> UiRect {
+    UiRect::new(x, y, right - x, bottom - y)
+}
 
 /// Native PAL3A `CCBControlWindow::HandleInput` (`0x50f405`) keyboard actions.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -312,6 +1626,184 @@ pub(super) struct CommandButtons {
     pub focused: Option<usize>,
     pub magic_sword_state: usize,
     pub audio: Vec<super::audio_playback::AudioCue>,
+    wheel: Option<CommandWheel>,
+}
+
+struct CommandWheel {
+    tree: UiTree,
+    surface: ComRc<IUiHost>,
+}
+
+struct PreparedCommandWheel<'a> {
+    wheel: &'a CommandWheel,
+    frame: UiTreeFrame,
+    states: [usize; 9],
+    enabled: [bool; 9],
+    sword_state: usize,
+}
+
+impl CommandWheel {
+    fn new() -> Self {
+        let mut background = UiNode::new(
+            COMMAND_BACKGROUND,
+            "Command wheel",
+            UiRect::new(0., 0., 256., 256.),
+            ControlKind::Static,
+        );
+        background.custom_paint = true;
+        let mut sword = UiNode::new(
+            MAGIC_SWORD_COMMAND,
+            "Magic Sword",
+            native_rect(MAGIC_SWORD_RECT),
+            ControlKind::Button {
+                hover_sound: None,
+                click_sound: None,
+                selected: false,
+            },
+        );
+        sword.custom_paint = true;
+        sword.set_visible(false);
+        let roots = std::iter::once(background)
+            .chain(COMMANDS.into_iter().enumerate().map(
+                |(index, (name, [x, y, right, bottom]))| {
+                    let mut node = UiNode::new(
+                        index as u32,
+                        name,
+                        native_rect([x, y, right, bottom]),
+                        ControlKind::Button {
+                            hover_sound: None,
+                            click_sound: None,
+                            selected: false,
+                        },
+                    );
+                    node.custom_paint = true;
+                    node
+                },
+            ))
+            .chain(std::iter::once(sword))
+            .collect();
+        Self {
+            tree: UiTree::from_roots(roots),
+            surface: ImguiUiHost::create(),
+        }
+    }
+
+    fn bounds(&self, id: u32) -> UiRect {
+        self.tree.node(id).expect("native command wheel node").rect
+    }
+
+    fn position_sword(&mut self, origin: [f32; 2], window: [f32; 2], scale: f32) {
+        let mut rect = native_rect(MAGIC_SWORD_RECT);
+        rect.x += (window[0] - origin[0]) / scale;
+        rect.y += (window[1] - origin[1]) / scale;
+        self.tree
+            .node_mut(MAGIC_SWORD_COMMAND)
+            .expect("Magic Sword node")
+            .rect = rect;
+    }
+
+    fn prepare(
+        &mut self,
+        origin: [f32; 2],
+        scale: f32,
+        source: usize,
+        enabled: [bool; 9],
+        states: [usize; 9],
+        sword: Option<usize>,
+    ) -> PreparedCommandWheel<'_> {
+        for (node, enabled) in self.tree.roots_mut()[1..].iter_mut().zip(enabled) {
+            node.set_enabled(enabled);
+            node.set_binding_key(Some(source as u64));
+        }
+        let sword_node = self
+            .tree
+            .node_mut(MAGIC_SWORD_COMMAND)
+            .expect("Magic Sword node");
+        sword_node.set_visible(sword.is_some());
+        sword_node.set_binding_key(sword.map(|_| source as u64));
+        let foremost = |state| {
+            sword
+                .filter(|&value| value == state)
+                .map(|_| MAGIC_SWORD_COMMAND)
+                .or_else(|| {
+                    states
+                        .iter()
+                        .rposition(|&value| value == state)
+                        .map(|id| id as u32)
+                })
+        };
+        let frame = self
+            .tree
+            .artwork_frame(origin, scale, foremost(1), foremost(2));
+        PreparedCommandWheel {
+            wheel: self,
+            frame,
+            states,
+            enabled,
+            sword_state: sword.unwrap_or_default(),
+        }
+    }
+}
+
+impl PreparedCommandWheel<'_> {
+    fn present(
+        &self,
+        skin: &BattleUiSkin,
+        ui: &imgui::Ui,
+        inspection: Option<&mut UiInspectionCollector>,
+    ) {
+        let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+            let bounds = ctx.bounds;
+            let rect = [
+                bounds.x,
+                bounds.y,
+                bounds.x + bounds.width,
+                bounds.y + bounds.height,
+            ];
+            if ctx.id == COMMAND_BACKGROUND {
+                skin.image(ui, &skin.background, rect, [256., 256.], u32::MAX);
+            } else if ctx.id == MAGIC_SWORD_COMMAND {
+                if let Some(sprites) = &skin.magic_sword {
+                    let local = self.wheel.bounds(ctx.id);
+                    let sprite = &sprites[self.sword_state.min(2)];
+                    let uv = bitmap_uv(
+                        [sprite.width(), sprite.height()],
+                        [local.width, local.height],
+                    );
+                    let draw_list = ui.get_window_draw_list();
+                    draw_list.with_clip_rect([0., 0.], ui.io().display_size, || {
+                        skin.image_on(&draw_list, sprite, rect, uv, u32::MAX);
+                    });
+                }
+            } else {
+                let index = ctx.id as usize;
+                let local = self.wheel.bounds(ctx.id);
+                for state in [
+                    Some(self.states[index]),
+                    (!self.enabled[index]).then_some(3),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    skin.image(
+                        ui,
+                        &skin.buttons[index][state],
+                        rect,
+                        [local.width, local.height],
+                        u32::MAX,
+                    );
+                }
+            }
+        };
+        let CommandWheel { tree, surface } = self.wheel;
+        if let Some(inspection) = inspection {
+            inspection.layer(UiLayerId(1), "Battle commands", false, |layer| {
+                layer.present_tree(UiTreeId(1), surface, tree, &self.frame, Some(&painter));
+            });
+        } else {
+            tree.paint_frame_with(surface, &self.frame, &painter);
+        }
+    }
 }
 
 impl CommandButtons {
@@ -874,25 +2366,41 @@ impl BattleUiSkin {
     }
 
     #[cfg(test)]
-    pub(super) fn spell_names(&self, ui: &imgui::Ui, spells: [Option<u32>; 2]) {
-        let captions = spells.map(|spell| spell.map(super::spell_name::BannerCaption::Spell));
-        self.spell_name_captions(ui, &captions);
+    pub(super) fn spell_names(
+        &self,
+        ui: &imgui::Ui,
+        spells: [Option<u32>; 2],
+        view: &mut SpellBannerView,
+    ) {
+        let captions = spells.map(|spell| spell.map(BannerCaption::Spell));
+        self.spell_name_captions(ui, &captions, view, None);
     }
 
     pub(super) fn spell_name_captions(
         &self,
         ui: &imgui::Ui,
-        captions: &[Option<super::spell_name::BannerCaption>; 2],
+        captions: &[Option<BannerCaption>; 2],
+        view: &mut SpellBannerView,
+        inspection: Option<&mut UiInspectionCollector>,
     ) {
-        if captions.iter().all(Option::is_none) {
-            return;
-        }
         let [width, height] = ui.io().display_size;
         let scale = (width / 800.).min(height / 600.);
         if !scale.is_finite() || scale <= 0. {
             return;
         }
         let origin = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
+        let names = captions.each_ref().map(|caption| match caption {
+            Some(BannerCaption::Spell(spell)) if *spell != 0 => self
+                .stats
+                .magic(*spell)
+                .map(|definition| definition.name.as_str()),
+            Some(BannerCaption::Text(text)) if !text.is_empty() => Some(text.as_str()),
+            _ => None,
+        });
+        let frame = view.prepare(origin, scale, captions, names);
+        if captions.iter().all(Option::is_none) {
+            return;
+        }
         let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
         let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
         ui.window("PAL3 native spell names")
@@ -907,44 +2415,21 @@ impl BattleUiSkin {
             .position(origin, imgui::Condition::Always)
             .size([800. * scale, 100. * scale], imgui::Condition::Always)
             .build(|| {
-                for (side, caption) in captions.iter().enumerate() {
-                    let Some(caption) = caption else {
-                        continue;
-                    };
-                    let banner = super::spell_name::banner_rect_for_game(self.game);
+                let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+                    let side = ctx.id as usize;
                     self.image(
                         ui,
                         &self.spell_names[side],
-                        [
-                            origin[0] + banner[0] as f32 * scale,
-                            origin[1] + banner[1] as f32 * scale,
-                            origin[0] + banner[2] as f32 * scale,
-                            origin[1] + banner[3] as f32 * scale,
-                        ],
-                        [
-                            (banner[2] - banner[0]) as f32,
-                            (banner[3] - banner[1]) as f32,
-                        ],
+                        combat_canvas_rect(ctx.logical_bounds, origin, scale),
+                        ctx.logical_size,
                         u32::MAX,
                     );
-                    let text: &str = match caption {
-                        super::spell_name::BannerCaption::Spell(spell) => {
-                            let Some(definition) = self.stats.magic(*spell).filter(|_| *spell != 0)
-                            else {
-                                continue;
-                            };
-                            &definition.name
-                        }
-                        super::spell_name::BannerCaption::Text(text) => {
-                            if text.is_empty() {
-                                continue;
-                            }
-                            text
-                        }
+                    let Some(text) = names[side] else {
+                        return;
                     };
-                    for (glyph, position) in super::spell_name::glyphs_for_game(self.game, text) {
+                    for (glyph, position) in spell_name::glyphs_for_game(self.game, text) {
                         super::ui::draw_spell_text(
-                            &glyph.to_string(),
+                            glyph.encode_utf8(&mut [0; 4]),
                             [
                                 origin[0] + position[0] as f32 * scale,
                                 origin[1] + position[1] as f32 * scale,
@@ -953,17 +2438,35 @@ impl BattleUiSkin {
                             [1.; 4],
                         );
                     }
+                };
+                if let Some(inspection) = inspection {
+                    inspection.layer(UiLayerId(6), "Spell name banners", false, |layer| {
+                        layer.present_tree(
+                            UiTreeId(1),
+                            &view.surface,
+                            &view.tree,
+                            &frame,
+                            Some(&painter),
+                        );
+                    });
+                } else {
+                    view.tree.paint_frame_with(&view.surface, &frame, &painter);
                 }
             });
     }
 
     /// Native PAL3A `0x50e576..0x50ec60`: renders active `ImbibeNimbus0..4.tga` (`32x32`)
     /// flying spirit orbs in 800×600 UI space.
-    pub(super) fn draw_imbibe_orbs(&self, ui: &imgui::Ui, orbs: &[ImbibeOrb]) {
+    pub(super) fn draw_imbibe_orbs(
+        &self,
+        ui: &imgui::Ui,
+        overlay: &mut ImbibeOverlay,
+        inspection: Option<&mut UiInspectionCollector>,
+    ) {
         let Some(wheel) = &self.five_wheel else {
             return;
         };
-        if orbs.is_empty() {
+        if overlay.flights.is_empty() {
             return;
         }
         let [width, height] = ui.io().display_size;
@@ -973,33 +2476,39 @@ impl BattleUiSkin {
         }
         let origin = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
         let draw_list = ui.get_foreground_draw_list();
-        for orb in orbs {
-            let sprite = &wheel.imbibe_orbs[orb.slot.min(4)];
-            let Some(texture) = self
-                .textures
-                .borrow_mut()
-                .resolve(i64::from(sprite.com_id()))
-            else {
-                continue;
-            };
-            let [x, y] = orb.pos;
+        let mut layer = inspection.map(|inspection| {
+            let index = inspection.ensure_layer(UiLayerId(5), "Absorption orbs", false);
+            inspection.layer_mut(index)
+        });
+        for flight in &mut overlay.flights {
+            let frame = flight.prepare(origin, scale);
+            let sprite = &wheel.imbibe_orbs[flight.orb.slot.min(4)];
             let uv = bitmap_uv(
                 [sprite.width(), sprite.height()],
                 [IMBIBE_ORB_SIZE, IMBIBE_ORB_SIZE],
             );
-            draw_list
-                .add_image(
-                    texture,
-                    [origin[0] + x * scale, origin[1] + y * scale],
-                    [
-                        origin[0] + (x + IMBIBE_ORB_SIZE) * scale,
-                        origin[1] + (y + IMBIBE_ORB_SIZE) * scale,
-                    ],
-                )
-                .uv_min([uv[0], uv[1]])
-                .uv_max([uv[2], uv[3]])
-                .col(u32::MAX)
-                .build();
+            let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+                self.image_on(
+                    &draw_list,
+                    sprite,
+                    combat_canvas_rect(ctx.logical_bounds, origin, scale),
+                    uv,
+                    u32::MAX,
+                );
+            };
+            if let Some(layer) = layer.as_deref_mut() {
+                layer.present_tree(
+                    flight.id,
+                    &overlay.surface,
+                    &flight.tree,
+                    &frame,
+                    Some(&painter),
+                );
+            } else {
+                flight
+                    .tree
+                    .paint_frame_with(&overlay.surface, &frame, &painter);
+            }
         }
     }
 
@@ -1008,8 +2517,10 @@ impl BattleUiSkin {
         ui: &imgui::Ui,
         stages: [u8; 5],
         transform_level: u8,
-        interactive: bool,
+        source: Option<usize>,
         clicked: bool,
+        view: &mut FiveSpiritHud,
+        inspection: Option<&mut UiInspectionCollector>,
     ) -> Option<FiveWheelAction> {
         let Some(wheel) = &self.five_wheel else {
             return None;
@@ -1021,19 +2532,11 @@ impl BattleUiSkin {
         }
         let origin = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
         let [pl, pt, pr, pb] = FIVE_WHEEL_PANEL_RECT;
-        let screen = |rect: [f32; 4]| {
-            [
-                origin[0] + rect[0] * scale,
-                origin[1] + rect[1] * scale,
-                origin[0] + rect[2] * scale,
-                origin[1] + rect[3] * scale,
-            ]
-        };
         let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
         let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
         let mut action = None;
         let mut flags = imgui::WindowFlags::NO_BRING_TO_FRONT_ON_FOCUS;
-        if !interactive {
+        if source.is_none() {
             flags |= imgui::WindowFlags::NO_INPUTS;
         }
         ui.window("PAL3A native five wheel")
@@ -1054,67 +2557,54 @@ impl BattleUiSkin {
                 imgui::Condition::Always,
             )
             .build(|| {
-                self.image(
-                    ui,
-                    &wheel.panel,
-                    screen(FIVE_WHEEL_PANEL_RECT),
-                    [pr - pl, pb - pt],
-                    u32::MAX,
+                let frame = view.prepare_wheel(
+                    origin,
+                    scale,
+                    stages,
+                    transform_level,
+                    source,
+                    ui.io().mouse_pos,
+                    ui.is_mouse_down(imgui::MouseButton::Left),
                 );
-                let mouse = ui.io().mouse_pos;
-                let mouse_down = ui.is_mouse_down(imgui::MouseButton::Left);
-                for (slot, &[rl, rt, rr, rb]) in FIVE_WHEEL_PETAL_RECTS.iter().enumerate() {
-                    let rect = screen([pl + rl, pt + rt, pl + rr, pt + rb]);
-                    let enabled = interactive && stages[slot] >= 3;
-                    let hovered = mouse[0] >= rect[0]
-                        && mouse[0] <= rect[2]
-                        && mouse[1] >= rect[1]
-                        && mouse[1] <= rect[3];
-                    let sprite = if enabled {
-                        let state = if hovered && mouse_down {
-                            2
-                        } else if hovered {
-                            1
-                        } else {
-                            0
-                        };
-                        if hovered && clicked {
-                            action = Some(FiveWheelAction::Petal(slot));
-                        }
-                        &wheel.petals_enabled[slot][state]
-                    } else {
-                        &wheel.petals_disabled[slot][stages[slot].min(2) as usize]
-                    };
-                    self.image(ui, sprite, rect, [rr - rl, rb - rt], u32::MAX);
+                if clicked {
+                    action = frame.hovered_action;
                 }
-                let [tl, tt, tr, tb] = FIVE_WHEEL_TRANSFORM_RECT;
-                let rect = screen([pl + tl, pt + tt, pl + tr, pt + tb]);
-                let transform_enabled = interactive && transform_level > 0;
-                let hovered = mouse[0] >= rect[0]
-                    && mouse[0] <= rect[2]
-                    && mouse[1] >= rect[1]
-                    && mouse[1] <= rect[3];
-                let sprite = if transform_enabled {
-                    let state = if hovered && mouse_down {
-                        2
-                    } else if hovered {
-                        1
-                    } else {
-                        0
+                let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+                    let sprite = match ctx.id {
+                        0 => &wheel.panel,
+                        6 if ctx.enabled => &wheel.transform_enabled[frame.states[5]],
+                        6 => &wheel.transform_disabled,
+                        id => {
+                            let slot = id as usize - 1;
+                            let state = frame.states[slot];
+                            if ctx.enabled {
+                                &wheel.petals_enabled[slot][state]
+                            } else {
+                                &wheel.petals_disabled[slot][state]
+                            }
+                        }
                     };
-                    if hovered && clicked {
-                        action = Some(FiveWheelAction::Transform);
-                    }
-                    &wheel.transform_enabled[state]
-                } else {
-                    &wheel.transform_disabled
+                    self.image(
+                        ui,
+                        sprite,
+                        combat_canvas_rect(ctx.logical_bounds, origin, scale),
+                        ctx.logical_size,
+                        u32::MAX,
+                    );
                 };
-                self.image(ui, sprite, rect, [tr - tl, tb - tt], u32::MAX);
+                view.present(UiTreeId(1), &view.wheel, &frame.tree, &painter, inspection);
             });
         action
     }
 
-    pub(super) fn five_lineup_badge(&self, ui: &imgui::Ui, element: u8, owner: u8) {
+    pub(super) fn five_lineup_badge(
+        &self,
+        ui: &imgui::Ui,
+        element: u8,
+        owner: u8,
+        view: &mut FiveSpiritHud,
+        inspection: Option<&mut UiInspectionCollector>,
+    ) {
         let Some(badges) = &self.five_lineup_badges else {
             return;
         };
@@ -1146,123 +2636,142 @@ impl BattleUiSkin {
             )
             .size([(r - l) * scale, (b - t) * scale], imgui::Condition::Always)
             .build(|| {
-                self.image(
-                    ui,
-                    sprite,
-                    [
-                        origin[0] + l * scale,
-                        origin[1] + t * scale,
-                        origin[0] + r * scale,
-                        origin[1] + b * scale,
-                    ],
-                    [r - l, b - t],
-                    u32::MAX,
-                );
+                view.badge
+                    .root_mut()
+                    .set_binding_key(Some((u64::from(owner) << 8) | u64::from(element)));
+                let frame = view.badge.artwork_frame(origin, scale, None, None);
+                let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+                    self.image(
+                        ui,
+                        sprite,
+                        combat_canvas_rect(ctx.logical_bounds, origin, scale),
+                        ctx.logical_size,
+                        u32::MAX,
+                    );
+                };
+                view.present(UiTreeId(2), &view.badge, &frame, &painter, inspection);
             });
-    }
-
-    pub(super) fn spell_tabs_input(
-        &self,
-        ui: &imgui::Ui,
-        scale: f32,
-        logical_click: bool,
-        disabled_tab: Option<usize>,
-    ) -> Option<usize> {
-        let mut clicked = None;
-        for (tab, name) in super::spell_selection::TABS.iter().enumerate() {
-            let x = 40. + tab as f32 * 32.;
-            ui.set_cursor_pos([x * scale, 27. * scale]);
-            ui.invisible_button(format!("##spell-tab-{name}"), [32. * scale; 2]);
-            if disabled_tab == Some(tab) {
-                continue;
-            }
-            if logical_click
-                && ui.is_item_hovered_with_flags(
-                    imgui::ItemHoveredFlags::ALLOW_WHEN_BLOCKED_BY_ACTIVE_ITEM
-                        | if ui.io().want_capture_mouse {
-                            imgui::ItemHoveredFlags::empty()
-                        } else {
-                            imgui::ItemHoveredFlags::ALLOW_WHEN_OVERLAPPED
-                        },
-                )
-            {
-                clicked = Some(tab);
-            }
-        }
-        clicked
     }
 
     pub(super) fn spell_panel(
         &self,
         ui: &imgui::Ui,
         scale: f32,
+        source: usize,
         selected: usize,
         disabled_tab: Option<usize>,
+        hovered: Option<usize>,
+        panel: &mut CombatListPanel,
+        content: SpellPanelContent<'_>,
+        inspection: Option<&mut UiInspectionCollector>,
     ) {
         let origin = ui.window_pos();
-        let panel = super::spell_selection::panel_for_game(self.game);
-        let size = [panel[2] - panel[0], panel[3] - panel[1]];
-        self.image(
+        panel.bind_content(source, selected, &content);
+        let frame = panel.prepare(origin, scale, source, selected, disabled_tab, hovered);
+        self.paint_list_panel(
             ui,
-            &self.spells.panel,
-            [
-                origin[0],
-                origin[1],
-                origin[0] + size[0] * scale,
-                origin[1] + size[1] * scale,
-            ],
-            size,
-            u32::MAX,
+            panel,
+            &frame,
+            scale,
+            "Battle spells",
+            16.,
+            content.scroll,
+            inspection,
+            |index, enabled| {
+                super::ui::draw_spell_row_text(
+                    &content.visible[index],
+                    index,
+                    origin,
+                    scale,
+                    enabled,
+                )
+            },
+            |ctx| {
+                if ctx.id == LIST_PANEL {
+                    &self.spells.panel
+                } else {
+                    let tab = (ctx.id - LIST_TAB_START) as usize;
+                    if !ctx.enabled
+                        && let Some(Some(disabled)) = self.spells.disabled_tabs.get(tab)
+                    {
+                        disabled
+                    } else {
+                        &self.spells.tabs[tab][usize::from(tab == selected)]
+                    }
+                }
+            },
         );
-        for tab in 0..super::spell_selection::TABS.len() {
-            let x = 40. + tab as f32 * 32.;
-            let sprite = if disabled_tab == Some(tab)
-                && let Some(Some(disabled)) = self.spells.disabled_tabs.get(tab)
-            {
-                disabled
+    }
+
+    fn paint_list_panel<'a>(
+        &'a self,
+        ui: &imgui::Ui,
+        panel: &CombatListPanel,
+        frame: &UiTreeFrame,
+        scale: f32,
+        name: &str,
+        row_clip_inset: f32,
+        scroll: &[(usize, [i32; 4])],
+        inspection: Option<&mut UiInspectionCollector>,
+        draw_row: impl Fn(usize, bool),
+        sprite_for_header: impl Fn(UiPaintContext) -> &'a ComRc<ISprite>,
+    ) {
+        let origin = ui.window_pos();
+        let list = panel.list;
+        let [left, top, right, bottom] = list;
+        let rows = &panel.tree.roots()[panel.row_start..panel.scroll_start()];
+        let last_row = rows.iter().rposition(|node| node.visible);
+        let selected_row = rows.iter().position(|node| {
+            let state = frame.root_control_state(node);
+            state.visible && state.selected
+        });
+        let row_start = panel.row_start as u32;
+        let scroll_start = panel.scroll_start() as u32;
+        let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+            if (row_start..scroll_start).contains(&ctx.id) {
+                let index = (ctx.id - row_start) as usize;
+                ui.get_window_draw_list().with_clip_rect(
+                    [origin[0] + left * scale, origin[1] + top * scale],
+                    [
+                        origin[0] + (right - row_clip_inset) * scale,
+                        origin[1] + bottom * scale,
+                    ],
+                    || draw_row(index, ctx.enabled),
+                );
+                // Native SelPic sits above every row's glyphs but below the scrollbar child.
+                if last_row == Some(index)
+                    && let Some(row) = selected_row
+                {
+                    self.list_selection(ui, scale, list, row);
+                }
+                return;
+            }
+            let sprite = if ctx.id >= scroll_start {
+                let (image, _) = scroll[(ctx.id - scroll_start) as usize];
+                &self.spells.scroll[image]
             } else {
-                &self.spells.tabs[tab][usize::from(tab == selected)]
+                sprite_for_header(ctx)
             };
+            let rect = ctx.bounds;
             self.image(
                 ui,
                 sprite,
-                [
-                    origin[0] + x * scale,
-                    origin[1] + 27. * scale,
-                    origin[0] + (x + 32.) * scale,
-                    origin[1] + 59. * scale,
-                ],
-                [32., 32.],
+                [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
+                ctx.logical_size,
                 u32::MAX,
             );
+        };
+        let CombatListPanel { tree, surface, .. } = panel;
+        if let Some(inspection) = inspection {
+            inspection.layer(UiLayerId(1), name, true, |layer| {
+                layer.present_tree(UiTreeId(1), surface, tree, frame, Some(&painter));
+            });
+        } else {
+            tree.paint_frame_with(surface, frame, &painter);
         }
     }
 
-    pub(super) fn list_scroll(
-        &self,
-        ui: &imgui::Ui,
-        scale: f32,
-        list: [f32; 4],
-        pieces: &[(usize, [i32; 4])],
-    ) {
-        let origin = ui.window_pos();
-        for &(image, rect) in pieces {
-            self.image(
-                ui,
-                &self.spells.scroll[image],
-                [
-                    origin[0] + (list[0] + rect[0] as f32) * scale,
-                    origin[1] + (list[1] + rect[1] as f32) * scale,
-                    origin[0] + (list[0] + rect[2] as f32) * scale,
-                    origin[1] + (list[1] + rect[3] as f32) * scale,
-                ],
-                [(rect[2] - rect[0]) as f32, (rect[3] - rect[1]) as f32],
-                u32::MAX,
-            );
-        }
-    }
-
-    pub(super) fn list_selection(&self, ui: &imgui::Ui, scale: f32, list: [f32; 4], row: usize) {
+    fn list_selection(&self, ui: &imgui::Ui, scale: f32, list: [f32; 4], row: usize) {
         // Retail draws SelPic over the glyphs, immediately before the scrollbar child.
         let origin = ui.window_pos();
         let rect = super::spell_selection::selection_rect_for_list(list, row);
@@ -1285,53 +2794,98 @@ impl BattleUiSkin {
         );
     }
 
-    pub(super) fn skill_panel(&self, ui: &imgui::Ui, scale: f32) {
+    pub(super) fn skill_panel(
+        &self,
+        ui: &imgui::Ui,
+        scale: f32,
+        source: usize,
+        rows: &[super::spell_selection::SkillRow<'_>],
+        executable: &[bool],
+        selected: Option<usize>,
+        scroll: &[(usize, [i32; 4])],
+        panel: &mut CombatListPanel,
+        inspection: Option<&mut UiInspectionCollector>,
+    ) {
         let origin = ui.window_pos();
-        self.image(
+        panel.bind_list(
+            source,
+            0,
+            rows.iter()
+                .zip(executable)
+                .map(|(row, &enabled)| (row.definition.id, row.definition.name.as_str(), enabled)),
+            selected,
+            scroll,
+        );
+        let frame = panel.tree.artwork_frame(origin, scale, None, None);
+        self.paint_list_panel(
             ui,
-            &self.spells.skill_panel,
-            [
-                origin[0],
-                origin[1],
-                origin[0] + 256. * scale,
-                origin[1] + 256. * scale,
-            ],
-            [256., 256.],
-            u32::MAX,
+            panel,
+            &frame,
+            scale,
+            "Battle skills",
+            0.,
+            scroll,
+            inspection,
+            |index, enabled| {
+                super::ui::draw_skill_row_text(
+                    &rows[index],
+                    self.game,
+                    index,
+                    origin,
+                    scale,
+                    enabled,
+                )
+            },
+            |_| &self.spells.skill_panel,
         );
     }
 
-    pub(super) fn item_panel(&self, ui: &imgui::Ui, scale: f32, active_tab: usize) {
+    pub(super) fn item_panel(
+        &self,
+        ui: &imgui::Ui,
+        scale: f32,
+        source: usize,
+        active_tab: usize,
+        rows: &[super::spell_selection::ItemRow],
+        executable: &[bool],
+        selected: Option<usize>,
+        scroll: &[(usize, [i32; 4])],
+        panel: &mut CombatListPanel,
+        hovered: Option<usize>,
+        inspection: Option<&mut UiInspectionCollector>,
+    ) {
         let origin = ui.window_pos();
-        let panel = super::spell_selection::item_panel_for_game(self.game);
-        let size = [panel[2] - panel[0], panel[3] - panel[1]];
-        self.image(
-            ui,
-            &self.spells.item_panel,
-            [
-                origin[0],
-                origin[1],
-                origin[0] + size[0] * scale,
-                origin[1] + size[1] * scale,
-            ],
-            size,
-            u32::MAX,
+        panel.bind_list(
+            source,
+            active_tab,
+            rows.iter()
+                .zip(executable)
+                .map(|(row, &enabled)| (row.definition.id, row.definition.name.as_str(), enabled)),
+            selected,
+            scroll,
         );
-        for (index, rect) in super::spell_selection::ITEM_TAB_RECTS.iter().enumerate() {
-            let sprite = &self.spells.item_tabs[index][usize::from(index == active_tab)];
-            self.image(
-                ui,
-                sprite,
-                [
-                    origin[0] + rect[0] * scale,
-                    origin[1] + rect[1] * scale,
-                    origin[0] + rect[2] * scale,
-                    origin[1] + rect[3] * scale,
-                ],
-                [32., 32.],
-                u32::MAX,
-            );
-        }
+        let frame = panel.prepare(origin, scale, source, active_tab, None, hovered);
+        self.paint_list_panel(
+            ui,
+            panel,
+            &frame,
+            scale,
+            "Battle items",
+            0.,
+            scroll,
+            inspection,
+            |index, enabled| {
+                super::ui::draw_item_row_text(&rows[index], index, origin, scale, enabled)
+            },
+            |ctx| {
+                if ctx.id == LIST_PANEL {
+                    &self.spells.item_panel
+                } else {
+                    let index = (ctx.id - LIST_TAB_START) as usize;
+                    &self.spells.item_tabs[index][usize::from(index == active_tab)]
+                }
+            },
+        );
     }
 
     pub(super) fn validate_timeline_models(
@@ -1357,6 +2911,8 @@ impl BattleUiSkin {
         ui: &imgui::Ui,
         models: &[String; ACTOR_SLOTS],
         markers: &[TimelineMarker],
+        track: &mut TimelineTrack,
+        inspection: Option<&mut UiInspectionCollector>,
     ) {
         let [width, height] = ui.io().display_size;
         let scale = (width / 800.).min(height / 600.);
@@ -1378,33 +2934,54 @@ impl BattleUiSkin {
             .position(origin, imgui::Condition::Always)
             .size([800. * scale, 80. * scale], imgui::Condition::Always)
             .build(|| {
-                let image = |sprite, rect: [i32; 4], tint| {
+                let mut artwork = [None; ACTOR_SLOTS];
+                let frame = track.prepare(
+                    origin,
+                    scale,
+                    markers.iter().filter_map(|marker| {
+                        let sprite = self
+                            .timeline
+                            .markers
+                            .get(&models[marker.slot].to_ascii_lowercase())?;
+                        artwork[marker.slot] = Some((sprite, marker.tint));
+                        Some((marker.slot, marker.rect))
+                    }),
+                );
+                let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+                    let (sprite, tint) = if ctx.id == 0 {
+                        (&self.timeline.background, u32::MAX)
+                    } else {
+                        artwork[ctx.id as usize - 1].expect("visible timeline marker has artwork")
+                    };
+                    // Project both corners from the track origin to preserve native rounding.
+                    let rect = ctx.logical_bounds;
                     self.image(
                         ui,
                         sprite,
                         [
-                            origin[0] + rect[0] as f32 * scale,
-                            origin[1] + rect[1] as f32 * scale,
-                            origin[0] + rect[2] as f32 * scale,
-                            origin[1] + rect[3] as f32 * scale,
+                            origin[0] + rect.x * scale,
+                            origin[1] + rect.y * scale,
+                            origin[0] + (rect.x + rect.width) * scale,
+                            origin[1] + (rect.y + rect.height) * scale,
                         ],
-                        [(rect[2] - rect[0]) as f32, (rect[3] - rect[1]) as f32],
+                        ctx.logical_size,
                         rgba_color(tint),
                     );
                 };
-                image(
-                    &self.timeline.background,
-                    timeline_hud::background_rect_for_game(self.game),
-                    u32::MAX,
-                );
-                for marker in markers {
-                    if let Some(sprite) = self
-                        .timeline
-                        .markers
-                        .get(&models[marker.slot].to_ascii_lowercase())
-                    {
-                        image(sprite, marker.rect, marker.tint);
-                    }
+                if let Some(inspection) = inspection {
+                    inspection.layer(UiLayerId(1), "Battle timeline", true, |layer| {
+                        layer.present_tree(
+                            UiTreeId(1),
+                            &track.surface,
+                            &track.tree,
+                            &frame,
+                            Some(&painter),
+                        );
+                    });
+                } else {
+                    track
+                        .tree
+                        .paint_frame_with(&track.surface, &frame, &painter);
                 }
             });
     }
@@ -1416,6 +2993,8 @@ impl BattleUiSkin {
         jitter_x: i32,
         text: &str,
         alpha: u8,
+        view: &SpeechBubbleView,
+        inspection: Option<&mut UiInspectionCollector>,
     ) {
         if alpha == 0 || text.is_empty() {
             return;
@@ -1432,11 +3011,9 @@ impl BattleUiSkin {
         else {
             return;
         };
-        let x = anchor_screen[0] + (DIALOG_BUBBLE_OFFSET[0] + jitter_x as f32) * scale;
-        let y = anchor_screen[1] + DIALOG_BUBBLE_OFFSET[1] * scale;
-        if !x.is_finite() || !y.is_finite() {
+        let Some(frame) = view.prepare(anchor_screen, jitter_x, scale) else {
             return;
-        }
+        };
         let tint_argb = (u32::from(alpha) << 24)
             | (u32::from(DIALOG_BUBBLE_COLOR_RGB[0]) << 16)
             | (u32::from(DIALOG_BUBBLE_COLOR_RGB[1]) << 8)
@@ -1445,76 +3022,94 @@ impl BattleUiSkin {
             [self.dialog_bubble.width(), self.dialog_bubble.height()],
             DIALOG_BUBBLE_SIZE,
         );
-        ui.get_background_draw_list()
-            .add_image(
-                texture,
-                [x, y],
-                [
-                    x + DIALOG_BUBBLE_SIZE[0] * scale,
-                    y + DIALOG_BUBBLE_SIZE[1] * scale,
-                ],
-            )
-            .uv_min([uv[0], uv[1]])
-            .uv_max([uv[2], uv[3]])
-            .col(rgba_color(tint_argb))
-            .build();
-        let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::SMALL)
-            .map(|font| ui.push_font(font));
-        let font_size = (16. * scale).max(1.);
-        let color = (u32::from(alpha) << 24)
-            | (u32::from(DIALOG_BUBBLE_COLOR_RGB[2]) << 16)
-            | (u32::from(DIALOG_BUBBLE_COLOR_RGB[1]) << 8)
-            | u32::from(DIALOG_BUBBLE_COLOR_RGB[0]);
-        unsafe {
-            imgui::sys::ImDrawList_AddText_FontPtr(
-                imgui::sys::igGetBackgroundDrawList_Nil(),
-                imgui::sys::igGetFont(),
-                font_size,
-                imgui::sys::ImVec2 {
-                    x: x + DIALOG_BUBBLE_TEXT_INSET[0] * scale,
-                    y: y + DIALOG_BUBBLE_TEXT_INSET[1] * scale,
-                },
-                color,
-                text.as_ptr().cast(),
-                text.as_ptr().add(text.len()).cast(),
-                DIALOG_BUBBLE_WRAP_WIDTH * scale,
-                std::ptr::null(),
-            );
-        }
-    }
-
-    pub(super) fn enemy_statuses(
-        &self,
-        ui: &imgui::Ui,
-        actor: &super::battle::PhysicalActor,
-        baseline: [i32; 2],
-    ) {
-        for (index, rect) in super::target_label::status_rects(actor, baseline)
-            .into_iter()
-            .enumerate()
-        {
-            let Some(rect) = rect else { continue };
-            let sprite = &self.hud.statuses[index];
-            let Some(texture) = self
-                .textures
-                .borrow_mut()
-                .resolve(i64::from(sprite.com_id()))
-            else {
-                continue;
-            };
-            let uv = bitmap_uv(
-                [sprite.width(), sprite.height()],
-                [(rect[2] - rect[0]) as f32, (rect[3] - rect[1]) as f32],
-            );
+        let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+            let rect = ctx.bounds;
             ui.get_background_draw_list()
                 .add_image(
                     texture,
-                    [rect[0] as f32, rect[1] as f32],
-                    [rect[2] as f32, rect[3] as f32],
+                    [rect.x, rect.y],
+                    [rect.x + rect.width, rect.y + rect.height],
                 )
                 .uv_min([uv[0], uv[1]])
                 .uv_max([uv[2], uv[3]])
+                .col(rgba_color(tint_argb))
                 .build();
+            let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::SMALL)
+                .map(|font| ui.push_font(font));
+            unsafe {
+                imgui::sys::ImDrawList_AddText_FontPtr(
+                    imgui::sys::igGetBackgroundDrawList_Nil(),
+                    imgui::sys::igGetFont(),
+                    (16. * scale).max(1.),
+                    imgui::sys::ImVec2 {
+                        x: rect.x + DIALOG_BUBBLE_TEXT_INSET[0] * scale,
+                        y: rect.y + DIALOG_BUBBLE_TEXT_INSET[1] * scale,
+                    },
+                    rgba_color(tint_argb),
+                    text.as_ptr().cast(),
+                    text.as_ptr().add(text.len()).cast(),
+                    DIALOG_BUBBLE_WRAP_WIDTH * scale,
+                    std::ptr::null(),
+                );
+            }
+        };
+        if let Some(inspection) = inspection {
+            let layer = inspection.ensure_layer(WORLD_HUD_LAYER, WORLD_HUD_LAYER_NAME, false);
+            inspection.layer_mut(layer).present_tree(
+                UiTreeId(0),
+                &view.surface,
+                &view.tree,
+                &frame,
+                Some(&painter),
+            );
+        } else {
+            view.tree.paint_frame_with(&view.surface, &frame, &painter);
+        }
+    }
+
+    pub(super) fn scene_label(
+        &self,
+        ui: &imgui::Ui,
+        slot: usize,
+        text: &str,
+        baseline: [i32; 2],
+        enemy: Option<&super::battle::PhysicalActor>,
+        view: &mut SceneLabelView,
+        inspection: Option<&mut UiInspectionCollector>,
+    ) {
+        let [width, height] = ui.io().display_size;
+        let scale = (width / 800.).min(height / 600.);
+        if !scale.is_finite() || scale <= 0. {
+            return;
+        }
+        let frame = view.prepare(slot, text, baseline, scale, enemy);
+        let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+            if ctx.id == 0 {
+                super::target_label::draw(ui, text, baseline, scale);
+                return;
+            }
+            let sprite = &self.hud.statuses[ctx.id as usize - 1];
+            let uv = bitmap_uv([sprite.width(), sprite.height()], ctx.logical_size);
+            let rect = ctx.bounds;
+            self.image_on(
+                &ui.get_background_draw_list(),
+                sprite,
+                [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
+                uv,
+                u32::MAX,
+            );
+        };
+        if let Some(inspection) = inspection {
+            let layer = inspection.ensure_layer(WORLD_HUD_LAYER, WORLD_HUD_LAYER_NAME, false);
+            inspection.layer_mut(layer).present_tree(
+                UiTreeId(slot as u64 + 1),
+                &view.surface,
+                &view.tree,
+                &frame,
+                Some(&painter),
+            );
+        } else {
+            view.tree.paint_frame_with(&view.surface, &frame, &painter);
         }
     }
 
@@ -1538,6 +3133,17 @@ impl BattleUiSkin {
         uv: [f32; 4],
         tint: u32,
     ) {
+        self.image_on(&ui.get_window_draw_list(), sprite, rect, uv, tint);
+    }
+
+    fn image_on(
+        &self,
+        draw_list: &imgui::DrawListMut<'_>,
+        sprite: &ComRc<ISprite>,
+        rect: [f32; 4],
+        uv: [f32; 4],
+        tint: u32,
+    ) {
         let Some(texture) = self
             .textures
             .borrow_mut()
@@ -1545,7 +3151,7 @@ impl BattleUiSkin {
         else {
             return;
         };
-        ui.get_window_draw_list()
+        draw_list
             .add_image(texture, [rect[0], rect[1]], [rect[2], rect[3]])
             .uv_min([uv[0], uv[1]])
             .uv_max([uv[2], uv[3]])
@@ -1559,6 +3165,8 @@ impl BattleUiSkin {
         hud: &PartyHud,
         battle: &BattleState,
         enabled: [bool; 5],
+        view: &mut PartyHudView,
+        inspection: Option<&mut UiInspectionCollector>,
     ) -> Option<usize> {
         let [width, height] = ui.io().display_size;
         let scale = (width / 800.).min(height / 600.);
@@ -1613,80 +3221,113 @@ impl BattleUiSkin {
                         );
                     }
                 };
-                for slot in 0..hud.rows.len() {
-                    image(
-                        &self.hud.panels[usize::from(slot != 0)],
-                        party_hud::panel_rect(slot).map(|v| v as f32),
-                        u32::MAX,
-                    );
-                }
-                for (slot, row) in hud.rows.iter().enumerate() {
-                    let Some(actor) = battle.actor(row.role) else {
-                        continue;
-                    };
-                    let color = if actor.vitals.current.hp <= 0 {
-                        0xff505050
-                    } else {
-                        [
-                            (2, 0xff399aad),
-                            (3, 0xffde7531),
-                            (1, 0xffa466ea),
-                            (0, 0xff52b66b),
-                            (4, 0xffd6ae5a),
-                        ]
-                        .into_iter()
-                        .find_map(|(index, color)| actor.poison.active[index].then_some(color))
-                        .unwrap_or(u32::MAX)
-                    };
-                    let rect = party_hud::portrait_rect_for_game(self.game, slot);
-                    image(
-                        &self.portraits[row.role],
-                        rect.map(|v| v as f32),
-                        rgba_color(color),
-                    );
-                    image(
-                        &self.hud.names[row.role],
-                        party_hud::name_rect_for_game(self.game, slot).map(|v| v as f32),
-                        u32::MAX,
-                    );
-                    for (resource, gauge) in row.gauges.iter().enumerate() {
-                        let rect = party_hud::gauge_rect_for_game(self.game, slot, resource);
-                        gauge_image(&self.hud.bars[0], rect);
-                        gauge_image(&self.hud.bars[resource + 1], gauge.fill_rect(rect, false));
-                        let [x, y] = party_hud::number_position_for_game(self.game, slot, resource);
-                        for (index, digit) in
-                            gauge.displayed_value().to_string().bytes().enumerate()
-                        {
-                            let digit = i32::from(digit) - i32::from(b'0');
-                            let column = (digit % 4) as f32;
-                            let row = (digit / 4) as f32;
-                            let x = x + index as f32 * 12.;
-                            self.image_uv(
-                                ui,
-                                &self.hud.number,
-                                screen([x, y - 15.6, x + 12., y]),
-                                [column / 4., row / 3., (column + 1.) / 4., (row + 1.) / 3.],
-                                rgba_color([0xffa0bcfa, 0xfffbe0a2, 0xfffaa8d5][resource]),
-                            );
+                let frame = view.prepare(
+                    origin,
+                    scale,
+                    hud,
+                    battle,
+                    enabled,
+                    self.hud.sword.is_some(),
+                );
+                let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+                    let (slot, part) = view.parts[ctx.id as usize];
+                    let row = &hud.rows[slot];
+                    let rect = ctx.logical_bounds;
+                    let rect = [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height];
+                    match part {
+                        PartyHudPart::Panel => {
+                            image(&self.hud.panels[usize::from(slot != 0)], rect, u32::MAX)
                         }
-                    }
-                    if row.role == 0 {
-                        if let Some(sword) = &self.hud.sword {
-                            let rect = [12, 508, 42, 594];
+                        PartyHudPart::Portrait => {
+                            let actor = battle
+                                .actor(row.role)
+                                .expect("visible portrait has an actor");
+                            let color = if actor.vitals.current.hp <= 0 {
+                                0xff505050
+                            } else {
+                                [
+                                    (2, 0xff399aad),
+                                    (3, 0xffde7531),
+                                    (1, 0xffa466ea),
+                                    (0, 0xff52b66b),
+                                    (4, 0xffd6ae5a),
+                                ]
+                                .into_iter()
+                                .find_map(|(index, color)| {
+                                    actor.poison.active[index].then_some(color)
+                                })
+                                .unwrap_or(u32::MAX)
+                            };
+                            image(&self.portraits[row.role], rect, rgba_color(color));
+                        }
+                        PartyHudPart::Name => image(&self.hud.names[row.role], rect, u32::MAX),
+                        PartyHudPart::Gauge(resource) => {
+                            let rect = rect.map(|v| v as i32);
+                            let gauge = &row.gauges[resource];
+                            gauge_image(&self.hud.bars[0], rect);
+                            gauge_image(&self.hud.bars[resource + 1], gauge.fill_rect(rect, false));
+                            let [x, y] =
+                                party_hud::number_position_for_game(self.game, slot, resource);
+                            for (index, digit) in
+                                gauge.displayed_value().to_string().bytes().enumerate()
+                            {
+                                let digit = i32::from(digit) - i32::from(b'0');
+                                let column = (digit % 4) as f32;
+                                let row = (digit / 4) as f32;
+                                let x = x + index as f32 * 12.;
+                                self.image_uv(
+                                    ui,
+                                    &self.hud.number,
+                                    screen([x, y - 15.6, x + 12., y]),
+                                    [column / 4., row / 3., (column + 1.) / 4., (row + 1.) / 3.],
+                                    rgba_color([0xffa0bcfa, 0xfffbe0a2, 0xfffaa8d5][resource]),
+                                );
+                            }
+                        }
+                        PartyHudPart::Sword => {
+                            let sword = self
+                                .hud
+                                .sword
+                                .as_ref()
+                                .expect("visible gauge has Magic Sword artwork");
+                            let rect = rect.map(|v| v as i32);
                             gauge_image(&sword[0], rect);
                             gauge_image(&sword[1], hud.sword.fill_rect(rect, true));
                         }
+                        PartyHudPart::Status(index) => {
+                            image(&self.hud.statuses[index], rect, hud.status_tint)
+                        }
                     }
+                };
+                if let Some(inspection) = inspection {
+                    inspection.layer(UiLayerId(2), "Party resources", false, |layer| {
+                        layer.present_tree(
+                            UiTreeId(1),
+                            &view.surface,
+                            &view.tree,
+                            &frame,
+                            Some(&painter),
+                        );
+                    });
+                } else {
+                    view.tree.paint_frame_with(&view.surface, &frame, &painter);
+                }
+                for (node, &(slot, part)) in view.tree.roots().iter().zip(&view.parts) {
+                    if !node.visible || !matches!(part, PartyHudPart::Portrait) {
+                        continue;
+                    }
+                    let role = hud.rows[slot].role;
+                    let actor = battle.actor(role).expect("visible portrait has an actor");
                     ui.set_cursor_screen_pos([
-                        origin[0] + rect[0] as f32 * scale,
-                        origin[1] + rect[1] as f32 * scale,
+                        origin[0] + node.rect.x * scale,
+                        origin[1] + node.rect.y * scale,
                     ]);
-                    let _disabled = ui.begin_disabled(!enabled[row.role]);
+                    let _disabled = ui.begin_disabled(!node.enabled);
                     if ui.invisible_button(
-                        format!("##battle-role-{}", row.role),
+                        format!("##battle-role-{role}"),
                         [64. * scale, 82. * scale],
                     ) {
-                        selected = Some(row.role);
+                        selected = Some(role);
                     }
                     if ui.is_item_hovered_with_flags(imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED) {
                         let current = actor.vitals.current;
@@ -1699,26 +3340,8 @@ impl BattleUiSkin {
                             maximum.qi,
                             current.mp,
                             maximum.mp,
-                            if enabled[row.role] {
-                                "Ready"
-                            } else {
-                                "Not ready"
-                            },
+                            if node.enabled { "Ready" } else { "Not ready" },
                         ));
-                    }
-                }
-                for (slot, row) in hud.rows.iter().enumerate() {
-                    let Some(actor) = battle.actor(row.role) else {
-                        continue;
-                    };
-                    for (index, active) in party_hud::status_icons(actor).into_iter().enumerate() {
-                        if active {
-                            image(
-                                &self.hud.statuses[index],
-                                party_hud::status_rect(slot, index).map(|v| v as f32),
-                                hud.status_tint,
-                            );
-                        }
                     }
                 }
             });
@@ -1734,79 +3357,58 @@ impl BattleUiSkin {
         scale: f32,
         input: super::spell_selection::SpellMouseInput,
         ok_pressed: &mut bool,
+        selector: &mut Option<AiSelector>,
+        inspection: Option<&mut UiInspectionCollector>,
     ) -> Option<AiWindowAction> {
-        let origin = ui.cursor_screen_pos();
-        let screen = |rect: [f32; 4]| {
-            [
-                origin[0] + rect[0] * scale,
-                origin[1] + rect[1] * scale,
-                origin[0] + rect[2] * scale,
-                origin[1] + rect[3] * scale,
-            ]
-        };
-        let hovered = |rect: [f32; 4]| {
-            let s = screen(rect);
-            ui.is_mouse_hovering_rect([s[0], s[1]], [s[2], s[3]])
-        };
-        self.image(
-            ui,
-            &self.ai_window.background,
-            screen([0., 0., 158., 158.]),
-            [158., 158.],
-            u32::MAX,
+        let selector = selector.get_or_insert_with(|| AiSelector::new(self.game));
+        let (frame, action) = selector.prepare(
+            ui.cursor_screen_pos(),
+            scale,
+            role_slot,
+            toggles,
+            |rect| {
+                ui.is_mouse_hovering_rect(
+                    [rect.x, rect.y],
+                    [rect.x + rect.width, rect.y + rect.height],
+                )
+            },
+            input,
+            ok_pressed,
         );
-        if let Some(nameplate) = self.ai_window.names.get(role_slot) {
-            let nameplate_rect = ai_nameplate_rect(self.game);
-            self.image(
-                ui,
-                nameplate,
-                screen(nameplate_rect),
-                [
-                    nameplate_rect[2] - nameplate_rect[0],
-                    nameplate_rect[3] - nameplate_rect[1],
-                ],
-                u32::MAX,
-            );
-        }
-        let mut action = None;
-        for (index, rect) in AI_TOGGLE_RECTS.into_iter().enumerate() {
-            let is_hovered = hovered(rect);
-            if is_hovered && input.clicked && action.is_none() {
-                action = Some(AiWindowAction::Toggle(index));
-            }
-            let sprite = &self.ai_window.toggles[index][usize::from(toggles[index])];
+        let art = &self.ai_window;
+        let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+            let sprite = match ctx.id {
+                AI_BACKGROUND => &art.background,
+                AI_NAMEPLATE => &art.names[role_slot],
+                AI_OK => {
+                    &art.ok[match (ctx.hovered, ctx.pressed) {
+                        (true, true) => 1,
+                        (true, false) => 2,
+                        _ => 0,
+                    }]
+                }
+                id => {
+                    let index = (id - AI_TOGGLE_START) as usize;
+                    &art.toggles[index][usize::from(toggles[index])]
+                }
+            };
+            let rect = ctx.bounds;
             self.image(
                 ui,
                 sprite,
-                screen(rect),
-                [rect[2] - rect[0], rect[3] - rect[1]],
+                [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
+                ctx.logical_size,
                 u32::MAX,
             );
-        }
-        let ok_hovered = hovered(AI_OK_RECT);
-        if ok_hovered && input.clicked {
-            *ok_pressed = true;
-        }
-        if *ok_pressed && !input.held {
-            *ok_pressed = false;
-            if ok_hovered && action.is_none() {
-                action = Some(AiWindowAction::Confirm);
-            }
-        }
-        let ok_state = if *ok_pressed && ok_hovered {
-            1
-        } else if ok_hovered {
-            2
-        } else {
-            0
         };
-        self.image(
-            ui,
-            &self.ai_window.ok[ok_state],
-            screen(AI_OK_RECT),
-            [AI_OK_RECT[2] - AI_OK_RECT[0], AI_OK_RECT[3] - AI_OK_RECT[1]],
-            u32::MAX,
-        );
+        let AiSelector { tree, surface } = selector;
+        if let Some(inspection) = inspection {
+            inspection.layer(UiLayerId(1), "Battle AI tactics", true, |layer| {
+                layer.present_tree(UiTreeId(1), surface, tree, &frame, Some(&painter));
+            });
+        } else {
+            tree.paint_frame_with(surface, &frame, &painter);
+        }
         action
     }
 
@@ -1816,127 +3418,58 @@ impl BattleUiSkin {
     pub(super) fn lineup_window(
         &self,
         ui: &imgui::Ui,
-        formations: [Option<(i32, bool)>; 5],
+        members: [Option<LineupMember>; 5],
         scale: f32,
-        input: super::spell_selection::SpellMouseInput,
         drag_role: &mut Option<usize>,
         drag_offset: &mut [f32; 2],
         selected_role: &mut Option<usize>,
+        selector: &mut Option<LineupSelector>,
+        inspection: Option<&mut UiInspectionCollector>,
     ) -> Option<(usize, i32)> {
-        let origin = ui.cursor_screen_pos();
-        let screen = |rect: [f32; 4]| {
-            [
-                origin[0] + rect[0] * scale,
-                origin[1] + rect[1] * scale,
-                origin[0] + rect[2] * scale,
-                origin[1] + rect[3] * scale,
-            ]
-        };
-        let mouse = ui.io().mouse_pos;
-        let local_mouse = [
-            (mouse[0] - origin[0]) / scale,
-            (mouse[1] - origin[1]) / scale,
-        ];
-        let hovered = |rect: [f32; 4]| {
-            local_mouse[0] >= rect[0]
-                && local_mouse[0] < rect[2]
-                && local_mouse[1] >= rect[1]
-                && local_mouse[1] < rect[3]
-        };
-        let slot_rects = lineup_slot_rects(self.game);
-        let mut swap = None;
-        let left_down = ui.is_mouse_down(imgui::MouseButton::Left);
-        let left_pressed = ui.is_mouse_clicked(imgui::MouseButton::Left);
-        let _ = input;
-        if left_pressed && drag_role.is_none() {
-            if let Some(sel) = *selected_role {
-                if let Some((index, _)) = slot_rects
-                    .iter()
-                    .enumerate()
-                    .find(|(_, rect)| hovered(**rect))
-                {
-                    let target = index as i32 + 1;
-                    if formations[sel].is_some_and(|(cur, alive)| alive && cur != target) {
-                        *selected_role = None;
-                        swap = Some((sel, target));
-                    }
-                }
-            }
-            if swap.is_none() {
-                for (role, entry) in formations.iter().enumerate() {
-                    let Some((formation, true)) = *entry else {
-                        continue;
-                    };
-                    if !(1..=6).contains(&formation) {
-                        continue;
-                    }
-                    let rect = slot_rects[(formation - 1) as usize];
-                    if hovered(rect) {
-                        *drag_role = Some(role);
-                        *drag_offset = [local_mouse[0] - rect[0], local_mouse[1] - rect[1]];
-                        *selected_role = Some(role);
-                        break;
-                    }
-                }
-            }
-        }
-        if let Some(role) = *drag_role {
-            if !left_pressed && !left_down {
-                let left = local_mouse[0] - drag_offset[0];
-                let top = local_mouse[1] - drag_offset[1];
-                let drag_rect = [left, top, left + 40., top + 38.];
-                let best_slot = slot_rects
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, slot)| {
-                        let w = drag_rect[2].min(slot[2]) - drag_rect[0].max(slot[0]);
-                        let h = drag_rect[3].min(slot[3]) - drag_rect[1].max(slot[1]);
-                        (w > 0. && h > 0.).then_some((index as i32 + 1, w * h))
-                    })
-                    .max_by(|a, b| a.1.total_cmp(&b.1))
-                    .map(|(slot, _)| slot);
-                *drag_role = None;
-                if let Some(target) = best_slot
-                    && formations[role].is_some_and(|(cur, alive)| alive && cur != target)
-                {
-                    *selected_role = None;
-                    swap = Some((role, target));
-                }
-            }
-        }
-        self.image(
-            ui,
-            &self.lineup_window.background,
-            screen([0., 0., 230., 250.]),
-            [230., 250.],
-            u32::MAX,
+        let selector = selector.get_or_insert_with(|| LineupSelector::new(self.game));
+        let (frame, swap) = selector.prepare(
+            ui.cursor_screen_pos(),
+            scale,
+            members,
+            ui.io().mouse_pos,
+            ui.is_mouse_clicked(imgui::MouseButton::Left),
+            ui.is_mouse_down(imgui::MouseButton::Left),
+            drag_role,
+            drag_offset,
+            selected_role,
         );
-        for (role, entry) in formations.iter().enumerate() {
-            if *drag_role == Some(role) {
-                continue;
-            }
-            let Some((formation, alive)) = *entry else {
-                continue;
+        let drag_role = *drag_role;
+        let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+            let (sprite, size) = match ctx.id {
+                LINEUP_BACKGROUND => (&self.lineup_window.background, ctx.logical_size),
+                LINEUP_DRAG => {
+                    let role = drag_role.expect("visible lineup drag");
+                    (&self.lineup_window.roles[role][0], [40., 38.])
+                }
+                id => {
+                    let role = (id - LINEUP_ROLE_START) as usize;
+                    (
+                        &self.lineup_window.roles[role][usize::from(!ctx.enabled)],
+                        [40., 38.],
+                    )
+                }
             };
-            if !(1..=6).contains(&formation) {
-                continue;
-            }
-            let rect = slot_rects[(formation - 1) as usize];
-            let sprite = &self.lineup_window.roles[role][usize::from(!alive)];
-            self.image(ui, sprite, screen(rect), [40., 38.], u32::MAX);
-        }
-        if let Some(role) = *drag_role {
-            let cx = local_mouse[0] - drag_offset[0] + 20.;
-            let cy = local_mouse[1] - drag_offset[1] + 19.;
-            let half_w = 20. * 1.4;
-            let half_h = 19. * 1.4;
+            let rect = ctx.bounds;
             self.image(
                 ui,
-                &self.lineup_window.roles[role][0],
-                screen([cx - half_w, cy - half_h, cx + half_w, cy + half_h]),
-                [40., 38.],
+                sprite,
+                [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
+                size,
                 u32::MAX,
             );
+        };
+        let LineupSelector { tree, surface } = selector;
+        if let Some(inspection) = inspection {
+            inspection.layer(UiLayerId(1), "Battle lineup", true, |layer| {
+                layer.present_tree(UiTreeId(1), surface, tree, &frame, Some(&painter));
+            });
+        } else {
+            tree.paint_frame_with(surface, &frame, &painter);
         }
         swap
     }
@@ -1951,118 +3484,137 @@ impl BattleUiSkin {
         scale: f32,
         input: super::spell_selection::SpellMouseInput,
         ok_pressed: &mut bool,
+        selector: &mut Option<ProtectSelector>,
+        inspection: Option<&mut UiInspectionCollector>,
     ) -> Option<ProtectWindowAction> {
-        let origin = ui.cursor_screen_pos();
-        let screen = |rect: [f32; 4]| {
-            [
-                origin[0] + rect[0] * scale,
-                origin[1] + rect[1] * scale,
-                origin[0] + rect[2] * scale,
-                origin[1] + rect[3] * scale,
-            ]
-        };
-        let hovered = |rect: [f32; 4]| {
-            let rect = screen(rect);
-            ui.is_mouse_hovering_rect([rect[0], rect[1]], [rect[2], rect[3]])
-        };
-        self.image(
-            ui,
-            &self.protect_window.background,
-            screen([0., 0., 230., 200.]),
-            [230., 200.],
-            u32::MAX,
-        );
-        let mut action = None;
-        for (row, (slot, sprites)) in self.protect_window.roles.iter().enumerate() {
-            let rect_index = protect_row_rect_index(self.game, row);
-            let bar = PROTECT_BAR_RECTS[rect_index];
-            let actor = battle.actor(*slot);
-            let alive = actor.is_some_and(|a| a.vitals.current.hp > 0);
-            let favor_ratio = actor
-                .map(|a| (a.favor as f32 / 100.0).clamp(0.0, 1.0))
-                .unwrap_or(0.0);
-            self.image(
-                ui,
-                &self.protect_window.bar_back,
-                screen(bar),
-                [bar[2] - bar[0], bar[3] - bar[1]],
-                u32::MAX,
-            );
-            // Native 0x51bd58..0x51bd75 insets: left=48, right=23, top=11, bottom=5.
-            let fill_left = bar[0] + 48.;
-            let fill_top = bar[1] + 11.;
-            let fill_right = bar[2] - 23.;
-            let fill_bottom = bar[3] - 5.;
-            let fill_width = (fill_right - fill_left) * favor_ratio;
-            if fill_width > 0.5 {
-                self.image(
-                    ui,
-                    &self.protect_window.bar_fill,
-                    screen([fill_left, fill_top, fill_left + fill_width, fill_bottom]),
-                    [fill_width, fill_bottom - fill_top],
-                    u32::MAX,
-                );
-                let ball_w = self.protect_window.bar_ball.width() as f32;
-                let ball_h = self.protect_window.bar_ball.height() as f32;
-                let ball_x = (fill_left + fill_width - ball_w * 0.5).clamp(fill_left, fill_right);
-                let ball_y = (fill_top + fill_bottom - ball_h) * 0.5;
-                self.image(
-                    ui,
-                    &self.protect_window.bar_ball,
-                    screen([ball_x, ball_y, ball_x + ball_w, ball_y + ball_h]),
-                    [ball_w, ball_h],
-                    u32::MAX,
-                );
-            }
-            let rect = PROTECT_BUTTON_RECTS[rect_index];
-            if alive && hovered(rect) && input.clicked && action.is_none() {
-                action = Some(ProtectWindowAction::Toggle(*slot));
-            }
-            let state = if !alive {
-                2
-            } else if selected == Some(*slot) {
-                1
-            } else {
-                0
+        let art = &self.protect_window;
+        let selector =
+            selector.get_or_insert_with(|| ProtectSelector::new(self.game, art.roles.len()));
+        let rows: [(usize, ProtectRow); PROTECT_BAR_RECTS.len()] = std::array::from_fn(|row| {
+            let Some(&(slot, _)) = art.roles.get(row) else {
+                return (0, ProtectRow::default());
             };
-            self.image(ui, &sprites[state], screen(rect), [32., 32.], u32::MAX);
-        }
-        let ok_hovered = hovered(PROTECT_OK_RECT);
-        if ok_hovered && input.clicked {
-            *ok_pressed = true;
-        }
-        if *ok_pressed && !input.held {
-            *ok_pressed = false;
-            if ok_hovered && action.is_none() {
-                action = Some(ProtectWindowAction::Confirm);
-            }
-        }
-        let ok_state = if *ok_pressed && ok_hovered {
-            1
-        } else if ok_hovered {
-            2
-        } else {
-            0
-        };
-        self.image(
-            ui,
-            &self.protect_window.ok[ok_state],
-            screen(PROTECT_OK_RECT),
-            [
-                PROTECT_OK_RECT[2] - PROTECT_OK_RECT[0],
-                PROTECT_OK_RECT[3] - PROTECT_OK_RECT[1],
-            ],
-            u32::MAX,
+            let actor = battle.actor(slot);
+            let alive = actor.is_some_and(|a| a.vitals.current.hp > 0);
+            (
+                slot,
+                ProtectRow {
+                    binding: actor.and_then(|a| a.role_id).map(u64::from),
+                    alive,
+                    selected: alive && selected == Some(slot),
+                    favor: actor.map_or(0., |a| (a.favor as f32 / 100.).clamp(0., 1.)),
+                },
+            )
+        });
+        let (frame, action) = selector.prepare(
+            ui.cursor_screen_pos(),
+            scale,
+            &rows[..art.roles.len()],
+            |rect| {
+                ui.is_mouse_hovering_rect(
+                    [rect.x, rect.y],
+                    [rect.x + rect.width, rect.y + rect.height],
+                )
+            },
+            input,
+            ok_pressed,
         );
+        let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+            let rect = ctx.bounds;
+            let screen = |x, y, w, h| [x, y, x + w, y + h];
+            let draw = |sprite, rect: UiRect, size| {
+                self.image(
+                    ui,
+                    sprite,
+                    screen(rect.x, rect.y, rect.width, rect.height),
+                    size,
+                    u32::MAX,
+                );
+            };
+            match ctx.id {
+                PROTECT_BACKGROUND => draw(&art.background, rect, ctx.logical_size),
+                PROTECT_OK => {
+                    let state = match (ctx.hovered, ctx.pressed) {
+                        (true, true) => 1,
+                        (true, false) => 2,
+                        _ => 0,
+                    };
+                    draw(&art.ok[state], rect, ctx.logical_size);
+                }
+                id => {
+                    let row = ((id - 2) / 2) as usize;
+                    let (_, state) = rows[row];
+                    if id == ProtectSelector::role_node(row) {
+                        let sprite = if state.alive {
+                            usize::from(state.selected)
+                        } else {
+                            2
+                        };
+                        draw(&art.roles[row].1[sprite], rect, ctx.logical_size);
+                    } else {
+                        draw(&art.bar_back, rect, ctx.logical_size);
+                        self.paint_protect_favor(ui, ctx, state.favor);
+                    }
+                }
+            }
+        };
+        let ProtectSelector { tree, surface } = selector;
+        if let Some(inspection) = inspection {
+            inspection.layer(UiLayerId(1), "Battle protect", true, |layer| {
+                layer.present_tree(UiTreeId(1), surface, tree, &frame, Some(&painter));
+            });
+        } else {
+            tree.paint_frame_with(surface, &frame, &painter);
+        }
         action
     }
 
-    fn command_hovered(ui: &imgui::Ui, scale: f32) -> [bool; 9] {
+    fn paint_protect_favor(&self, ui: &imgui::Ui, ctx: UiPaintContext, favor_ratio: f32) {
+        let [w, h] = ctx.logical_size;
+        // Native 0x51bd58..0x51bd75 insets: left=48, right=23, top=11, bottom=5.
+        let fill_left = 48.;
+        let fill_top = 11.;
+        let fill_right = w - 23.;
+        let fill_bottom = h - 5.;
+        let fill_width = (fill_right - fill_left) * favor_ratio;
+        let [sx, sy] = ctx.scale;
+        let screen = |x, y, w, h| {
+            [
+                ctx.bounds.x + x * sx,
+                ctx.bounds.y + y * sy,
+                ctx.bounds.x + (x + w) * sx,
+                ctx.bounds.y + (y + h) * sy,
+            ]
+        };
+        if fill_width > 0.5 {
+            self.image(
+                ui,
+                &self.protect_window.bar_fill,
+                screen(fill_left, fill_top, fill_width, fill_bottom - fill_top),
+                [fill_width, fill_bottom - fill_top],
+                u32::MAX,
+            );
+            let ball_w = self.protect_window.bar_ball.width() as f32;
+            let ball_h = self.protect_window.bar_ball.height() as f32;
+            let ball_x = (fill_left + fill_width - ball_w * 0.5).clamp(fill_left, fill_right);
+            let ball_y = (fill_top + fill_bottom - ball_h) * 0.5;
+            self.image(
+                ui,
+                &self.protect_window.bar_ball,
+                screen(ball_x, ball_y, ball_w, ball_h),
+                [ball_w, ball_h],
+                u32::MAX,
+            );
+        }
+    }
+
+    fn command_hovered(ui: &imgui::Ui, scale: f32, wheel: &CommandWheel) -> [bool; 9] {
         let origin = ui.cursor_screen_pos();
-        COMMANDS.map(|(_, rect)| {
+        std::array::from_fn(|id| {
+            let rect = wheel.bounds(id as u32).scaled(origin, scale);
             ui.is_mouse_hovering_rect(
-                [origin[0] + rect[0] * scale, origin[1] + rect[1] * scale],
-                [origin[0] + rect[2] * scale, origin[1] + rect[3] * scale],
+                [rect.x, rect.y],
+                [rect.x + rect.width, rect.y + rect.height],
             )
         })
     }
@@ -2076,7 +3628,9 @@ impl BattleUiSkin {
         input: super::spell_selection::SpellMouseInput,
         permitted: bool,
     ) -> Option<usize> {
-        controls.update(enabled, Self::command_hovered(ui, scale), input, permitted)
+        let wheel = controls.wheel.get_or_insert_with(CommandWheel::new);
+        let hovered = Self::command_hovered(ui, scale, wheel);
+        controls.update(enabled, hovered, input, permitted)
     }
 
     /// Native 0x5196c0 (`0x10d`) is created first in `CBControlPanel`, so `0x445c60` reverse child
@@ -2095,19 +3649,16 @@ impl BattleUiSkin {
             controls.magic_sword_state = 0;
             return false;
         };
-        let blocked_by_wheel = Self::command_hovered(ui, scale)
+        let wheel = controls.wheel.get_or_insert_with(CommandWheel::new);
+        let blocked_by_wheel = Self::command_hovered(ui, scale, wheel)
             .into_iter()
             .zip(enabled)
             .any(|(hovered, active)| hovered && active);
-        let origin = ui.window_pos();
-        let rect = [
-            origin[0] + MAGIC_SWORD_RECT[0] * scale,
-            origin[1] + MAGIC_SWORD_RECT[1] * scale,
-            origin[0] + MAGIC_SWORD_RECT[2] * scale,
-            origin[1] + MAGIC_SWORD_RECT[3] * scale,
-        ];
+        let origin = ui.cursor_screen_pos();
+        wheel.position_sword(origin, ui.window_pos(), scale);
+        let rect = wheel.bounds(MAGIC_SWORD_COMMAND).scaled(origin, scale);
         let [mx, my] = ui.io().mouse_pos;
-        let hovered = mx >= rect[0] && mx < rect[2] && my >= rect[1] && my < rect[3];
+        let hovered = rect.contains(mx, my);
         controls.update_magic_sword(visible, hovered, input, permitted && !blocked_by_wheel)
     }
 
@@ -2126,12 +3677,9 @@ impl BattleUiSkin {
         ]
         .map(f32::floor);
         let [x, y] = ui.io().mouse_pos;
-        let hovered = COMMANDS.map(|(_, rect)| {
-            x >= origin[0] + rect[0] * scale
-                && x < origin[0] + rect[2] * scale
-                && y >= origin[1] + rect[1] * scale
-                && y < origin[1] + rect[3] * scale
-        });
+        let wheel = controls.wheel.get_or_insert_with(CommandWheel::new);
+        let hovered =
+            std::array::from_fn(|id| wheel.bounds(id as u32).scaled(origin, scale).contains(x, y));
         controls.update(enabled, hovered, input, true)
     }
 
@@ -2141,77 +3689,35 @@ impl BattleUiSkin {
         ui: &imgui::Ui,
         enabled: [bool; 9],
         scale: f32,
-        controls: &CommandButtons,
+        controls: &mut CommandButtons,
+        source: usize,
+        sword_visible: bool,
+        inspection: Option<&mut UiInspectionCollector>,
     ) {
         let origin = ui.cursor_screen_pos();
-        let hovered = Self::command_hovered(ui, scale);
-        self.image(
-            ui,
-            &self.background,
-            [
-                origin[0],
-                origin[1],
-                origin[0] + 256. * scale,
-                origin[1] + 256. * scale,
-            ],
-            [256., 256.],
-            u32::MAX,
-        );
-        for (index, ((name, rect), enabled)) in COMMANDS.iter().zip(enabled).enumerate() {
-            ui.set_cursor_screen_pos([origin[0] + rect[0] * scale, origin[1] + rect[1] * scale]);
+        let wheel = controls.wheel.get_or_insert_with(CommandWheel::new);
+        let hovered = Self::command_hovered(ui, scale, wheel);
+        wheel.position_sword(origin, ui.window_pos(), scale);
+        let sword =
+            (sword_visible && self.magic_sword.is_some()).then_some(controls.magic_sword_state);
+        let prepared = wheel.prepare(origin, scale, source, enabled, controls.states, sword);
+        prepared.present(self, ui, inspection);
+        for (index, enabled) in enabled.into_iter().enumerate() {
+            let node = wheel
+                .tree
+                .node(index as u32)
+                .expect("native command wheel node");
+            let rect = node.rect.scaled(origin, scale);
+            ui.set_cursor_screen_pos([rect.x, rect.y]);
             let _disabled = ui.begin_disabled(!enabled);
             ui.invisible_button(
-                format!("##battle-command-{name}"),
-                [(rect[2] - rect[0]) * scale, (rect[3] - rect[1]) * scale],
+                format!("##battle-command-{}", node.name),
+                [rect.width, rect.height],
             );
-            let state = controls.states[index];
-            // Native 43ad40 paints disabled suffix3 over the normal suffix0.
-            for state in [Some(state), (!enabled).then_some(3)].into_iter().flatten() {
-                self.image(
-                    ui,
-                    &self.buttons[index][state],
-                    [
-                        origin[0] + rect[0] * scale,
-                        origin[1] + rect[1] * scale,
-                        origin[0] + rect[2] * scale,
-                        origin[1] + rect[3] * scale,
-                    ],
-                    [rect[2] - rect[0], rect[3] - rect[1]],
-                    u32::MAX,
-                );
-            }
             if hovered[index] && !enabled {
                 ui.tooltip_text("Unavailable: unsupported command or actor is not ready.");
             }
         }
-    }
-
-    /// Native 0x5196c0 (`0x10d`, `control/mj{0,1,2}`): PAL3-only 84x84 Magic Sword release button
-    /// shown when Jingtian (slot 0) has Magic Sword equipped and `charge > 199.9f` (`0x4dc284`).
-    pub(super) fn magic_sword_button(&self, ui: &imgui::Ui, scale: f32, state: usize) {
-        let Some(sprites) = self.magic_sword.as_ref() else {
-            return;
-        };
-        let origin = ui.window_pos();
-        let rect = [
-            origin[0] + MAGIC_SWORD_RECT[0] * scale,
-            origin[1] + MAGIC_SWORD_RECT[1] * scale,
-            origin[0] + MAGIC_SWORD_RECT[2] * scale,
-            origin[1] + MAGIC_SWORD_RECT[3] * scale,
-        ];
-        ui.get_window_draw_list()
-            .with_clip_rect([0., 0.], ui.io().display_size, || {
-                self.image(
-                    ui,
-                    &sprites[state.min(2)],
-                    rect,
-                    [
-                        MAGIC_SWORD_RECT[2] - MAGIC_SWORD_RECT[0],
-                        MAGIC_SWORD_RECT[3] - MAGIC_SWORD_RECT[1],
-                    ],
-                    u32::MAX,
-                );
-            });
     }
 }
 

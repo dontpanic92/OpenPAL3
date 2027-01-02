@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use crate::openpal3::loaders::stats::StatsData;
 use imgui::{Condition, ProgressBar, Ui};
+use radiance::ui::{UiInspectionCollector, UiInspector, UiRect, UiScreenId};
 
 use super::{
     battle::{AttackError, PlayerAiStrategy},
@@ -120,7 +121,12 @@ pub struct BattleUi {
     pending: Option<BattleUiCommand>,
     skin: Option<Rc<BattleUiSkin>>,
     party: Option<PartyHud>,
+    party_view: Option<super::ui_skin::PartyHudView>,
     pub(super) timeline: TimelineHud,
+    timeline_track: Option<super::ui_skin::TimelineTrack>,
+    five_spirit_hud: Option<super::ui_skin::FiveSpiritHud>,
+    scene_label_views: [Option<super::ui_skin::SceneLabelView>; ACTOR_SLOTS],
+    feedback_view: Option<super::ui_skin::FloatingFeedbackView>,
     models: [String; ACTOR_SLOTS],
     now: f32,
     audio: Vec<super::audio_playback::AudioCue>,
@@ -131,6 +137,7 @@ pub struct BattleUi {
     item: Option<u32>,
     skill: Option<u32>,
     spell_tabs: [usize; 5],
+    spell_panel: Option<super::ui_skin::CombatListPanel>,
     spell_description: String,
     spell_scroll: [SpellScroll; 6],
     spell_first: [usize; 6],
@@ -141,27 +148,33 @@ pub struct BattleUi {
     cancel_keys: spell_selection::SpellKeys,
     right_mouse: spell_selection::SpellMouse,
     command_buttons: super::ui_skin::CommandButtons,
+    combat_inspection_frame: u64,
     command_enabled: [bool; 9],
     flee_supported: bool,
     selecting_ai: bool,
     ai_toggles: [bool; 6],
     ai_snapshot: [bool; 6],
     ai_ok_pressed: bool,
+    ai_selector: Option<super::ui_skin::AiSelector>,
     selecting_lineup: bool,
     lineup_drag_role: Option<usize>,
     lineup_drag_offset: [f32; 2],
     lineup_selected_role: Option<usize>,
+    lineup_selector: Option<super::ui_skin::LineupSelector>,
     selecting_protect: bool,
     protect_choice: Option<usize>,
     protect_snapshot: Option<usize>,
     protect_ok_pressed: bool,
+    protect_selector: Option<super::ui_skin::ProtectSelector>,
     selecting_skill: bool,
     skill_scroll: SpellScroll,
+    skill_panel: Option<super::ui_skin::CombatListPanel>,
     skill_hover: Option<usize>,
     skill_description: String,
     inventory: Option<crate::openpal3::states::inventory::InventoryState>,
     selecting_item: bool,
     item_tab: usize,
+    item_panel: Option<super::ui_skin::CombatListPanel>,
     item_scroll: [SpellScroll; 3],
     item_hover: [Option<usize>; 3],
     item_description: String,
@@ -172,8 +185,10 @@ pub struct BattleUi {
     source_cancel_return_sound: bool,
     command_consumed: bool,
     spell_names: super::spell_name::SpellNameBanners,
+    spell_banner_view: Option<super::ui_skin::SpellBannerView>,
     speech_bubble: Option<BattleSpeechBubble>,
-    imbibe_orbs: Vec<super::ui_skin::ImbibeOrb>,
+    speech_bubble_view: Option<super::ui_skin::SpeechBubbleView>,
+    imbibe_orbs: Option<super::ui_skin::ImbibeOverlay>,
     pal3a_quick_repeat: [bool; 5],
     pal3a_quick_attack: [bool; 5],
     pal3a_quick_defend: [bool; 5],
@@ -198,8 +213,12 @@ impl BattleUi {
         jitter_x: i32,
         duration: f32,
     ) {
+        let text = text.into();
+        self.speech_bubble_view
+            .get_or_insert_with(super::ui_skin::SpeechBubbleView::new)
+            .bind_message(&text);
         self.speech_bubble = Some(BattleSpeechBubble {
-            text: text.into(),
+            text,
             anchor_ndc,
             jitter_x: jitter_x.clamp(0, 31),
             start_time: self.now,
@@ -273,7 +292,11 @@ impl BattleUi {
         self.speech_bubble.as_ref()
     }
 
-    pub(super) fn draw_speech_bubble(&mut self, ui: &imgui::Ui) {
+    pub(super) fn draw_speech_bubble(
+        &mut self,
+        ui: &imgui::Ui,
+        inspection: Option<&mut UiInspectionCollector>,
+    ) {
         let Some(bubble) = self.speech_bubble.as_ref() else {
             return;
         };
@@ -293,7 +316,15 @@ impl BattleUi {
             ((1. - f64::from(bubble.anchor_ndc[1])) * f64::from(height) * 0.5) as f32,
         ];
         if let Some(skin) = &self.skin {
-            skin.dialog_bubble(ui, anchor_screen, bubble.jitter_x, &bubble.text, alpha);
+            skin.dialog_bubble(
+                ui,
+                anchor_screen,
+                bubble.jitter_x,
+                &bubble.text,
+                alpha,
+                self.speech_bubble_view.as_ref().unwrap(),
+                inspection,
+            );
         }
     }
 
@@ -306,6 +337,7 @@ impl BattleUi {
             let slot = ELEMENT_TO_WHEEL_SLOT[elem_idx];
             for _ in 0..count.max(0) {
                 self.imbibe_orbs
+                    .get_or_insert_with(super::ui_skin::ImbibeOverlay::new)
                     .push(super::ui_skin::ImbibeOrb::spawn(slot, start, orb_index));
                 orb_index += 1;
             }
@@ -313,66 +345,33 @@ impl BattleUi {
     }
 
     pub(super) fn update_imbibe_orbs(&mut self, delta_sec: f32) {
-        self.imbibe_orbs.retain_mut(|orb| !orb.step(delta_sec));
+        if let Some(orbs) = &mut self.imbibe_orbs {
+            orbs.advance(delta_sec);
+        }
     }
 
-    pub(super) fn draw_imbibe_orbs(&self, ui: &imgui::Ui) {
-        if let Some(skin) = &self.skin {
-            skin.draw_imbibe_orbs(ui, &self.imbibe_orbs);
+    pub(super) fn draw_imbibe_orbs(
+        &mut self,
+        ui: &imgui::Ui,
+        inspection: Option<&mut UiInspectionCollector>,
+    ) {
+        if let (Some(skin), Some(orbs)) = (&self.skin, &mut self.imbibe_orbs) {
+            skin.draw_imbibe_orbs(ui, orbs, inspection);
         }
     }
 
     pub(super) fn draw_feedbacks(
-        &self,
+        &mut self,
         ui: &imgui::Ui,
         draws: &[super::resource_feedback::FloatingFeedback],
+        inspection: Option<&mut UiInspectionCollector>,
     ) {
         if draws.is_empty() {
             return;
         }
-        let [width, height] = ui.io().display_size;
-        let scale = (width / 800.).min(height / 600.);
-        if !scale.is_finite() || scale <= 0. || !width.is_finite() || !height.is_finite() {
-            return;
-        }
-        let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::LARGE)
-            .map(|font| ui.push_font(font));
-        let font_size = (24. * scale).max(1.);
-        for draw in draws {
-            if !draw.position[0].is_finite() || !draw.position[1].is_finite() {
-                continue;
-            }
-            let alpha = (draw.color >> 24) & 0xff;
-            if alpha == 0 {
-                continue;
-            }
-            // Native gbColorQuad is 0xAARRGGBB; ImGui ImU32 is 0xAABBGGRR.
-            let r = (draw.color >> 16) & 0xff;
-            let g = (draw.color >> 8) & 0xff;
-            let b = draw.color & 0xff;
-            let color = (alpha << 24) | (b << 16) | (g << 8) | r;
-            let x = (f64::from(draw.position[0]) + 1.) * f64::from(width) * 0.5;
-            let y = (1. - f64::from(draw.position[1])) * f64::from(height) * 0.5;
-            if !x.is_finite() || !y.is_finite() {
-                continue;
-            }
-            unsafe {
-                imgui::sys::ImDrawList_AddText_FontPtr(
-                    imgui::sys::igGetBackgroundDrawList_Nil(),
-                    imgui::sys::igGetFont(),
-                    font_size,
-                    imgui::sys::ImVec2 {
-                        x: x as f32,
-                        y: y as f32,
-                    },
-                    color,
-                    draw.text.as_ptr().cast(),
-                    draw.text.as_ptr().add(draw.text.len()).cast(),
-                    0.,
-                    std::ptr::null(),
-                );
-            }
-        }
+        self.feedback_view
+            .get_or_insert_with(super::ui_skin::FloatingFeedbackView::new)
+            .draw(ui, draws, inspection);
     }
 
     pub(super) fn set_flee_supported(&mut self, supported: bool) {
@@ -393,10 +392,20 @@ impl BattleUi {
         self.spell_names.visible_captions()
     }
 
-    pub(super) fn draw_spell_names(&self, ui: &imgui::Ui, data: Option<&StatsData>) {
+    pub(super) fn draw_spell_names(
+        &mut self,
+        ui: &imgui::Ui,
+        data: Option<&StatsData>,
+        inspection: Option<&mut UiInspectionCollector>,
+    ) {
         let captions = self.spell_names.visible_captions();
         if let Some(skin) = &self.skin {
-            skin.spell_name_captions(ui, &captions);
+            skin.spell_name_captions(
+                ui,
+                &captions,
+                self.spell_banner_view.as_mut().unwrap(),
+                inspection,
+            );
             return;
         }
         if captions.iter().all(Option::is_none) {
@@ -460,11 +469,24 @@ impl BattleUi {
     ) -> anyhow::Result<()> {
         skin.validate_timeline_models(commands.battle(), models)?;
         self.party = Some(PartyHud::new(commands.battle())?);
+        self.party_view = Some(super::ui_skin::PartyHudView::new(commands.battle().game()));
+        self.spell_banner_view = Some(super::ui_skin::SpellBannerView::new(
+            commands.battle().game(),
+        ));
         self.models.clone_from(models);
         self.timeline = TimelineHud::default();
+        self.timeline_track = None;
+        self.five_spirit_hud = None;
+        self.scene_label_views = Default::default();
         self.now = 0.;
         self.command_source = None;
         self.skin = Some(skin);
+        self.spell_panel = None;
+        self.skill_panel = None;
+        self.item_panel = None;
+        self.ai_selector = None;
+        self.lineup_selector = None;
+        self.protect_selector = None;
         Ok(())
     }
 
@@ -910,25 +932,28 @@ impl BattleUi {
     }
 
     pub(super) fn draw_scene_label(
-        &self,
+        &mut self,
         ui: &Ui,
         commands: &BattleCommands,
         camera: &radiance::scene::Camera,
         slot: usize,
         anchor: radiance::math::Vec3,
+        inspection: Option<&mut UiInspectionCollector>,
     ) {
         if let Some((text, position)) =
             self.scene_label(commands, camera, ui.io().display_size, slot, anchor)
         {
-            super::target_label::draw(ui, &text, position);
-            if slot >= 5 {
-                if let Some(actor) = commands.battle().actor(slot) {
-                    self.skin
-                        .as_ref()
-                        .unwrap()
-                        .enemy_statuses(ui, actor, position);
-                }
-            }
+            let view = self.scene_label_views[slot]
+                .get_or_insert_with(super::ui_skin::SceneLabelView::new);
+            let enemy = if slot >= 5 {
+                commands.battle().actor(slot)
+            } else {
+                None
+            };
+            self.skin
+                .as_ref()
+                .unwrap()
+                .scene_label(ui, slot, &text, position, enemy, view, inspection);
         }
     }
 
@@ -2764,8 +2789,7 @@ impl BattleUi {
         defend_supported: bool,
         scene_hits: Option<[bool; ACTOR_SLOTS]>,
     ) -> bool {
-        let cancelling = self.source_cancel_frames.is_some();
-        self.draw_controls(
+        let (cancelled, inspection) = self.draw_with_hud_inspection(
             ui,
             commands,
             names,
@@ -2773,27 +2797,87 @@ impl BattleUi {
             defend_supported,
             scene_hits,
         );
+        if let Some(inspection) = inspection {
+            UiInspector::draw_passive(ui, &inspection.finish());
+        }
+        cancelled
+    }
+
+    pub(super) fn draw_with_hud_inspection(
+        &mut self,
+        ui: &Ui,
+        commands: &BattleCommands,
+        names: &[String; ACTOR_SLOTS],
+        actor_idle: [bool; ACTOR_SLOTS],
+        defend_supported: bool,
+        scene_hits: Option<[bool; ACTOR_SLOTS]>,
+    ) -> (bool, Option<UiInspectionCollector>) {
+        let cancelling = self.source_cancel_frames.is_some();
+        let mut hud_inspection = if self.skin.is_some() {
+            self.begin_combat_inspection(ui, UiScreenId(11))
+        } else {
+            None
+        };
+        if let Some(inspection) = &mut hud_inspection {
+            // World HUD overlays are submitted after controls, but paint on the background draw list.
+            inspection.ensure_layer(
+                super::ui_skin::WORLD_HUD_LAYER,
+                super::ui_skin::WORLD_HUD_LAYER_NAME,
+                false,
+            );
+        }
+        let inspection_before_controls = self.combat_inspection_frame;
+        self.draw_controls(
+            ui,
+            commands,
+            names,
+            actor_idle,
+            defend_supported,
+            scene_hits,
+            hud_inspection.as_mut(),
+        );
+        // Keep the active selector's snapshot when it already owns the passive inspector.
+        if self.combat_inspection_frame != inspection_before_controls {
+            hud_inspection = None;
+        }
         let wheel_action = if let Some(skin) = &self.skin {
             let selected = self.selected_scene_labels(commands);
             let markers = self.timeline.markers(commands.battle(), selected, self.now);
-            skin.timeline(ui, &self.models, &markers);
             let battle = commands.battle();
-            let stages = std::array::from_fn(|slot| battle.five_wheel_stage(slot));
-            let interactive = self.source.is_some_and(|slot| {
-                self.pending.is_none()
-                    && self.source_cancel_frames.is_none()
-                    && battle.can_use_five_wheel(slot)
-            });
-            let clicked = ui.is_mouse_clicked(imgui::MouseButton::Left);
-            let action = skin.five_wheel(
-                ui,
-                stages,
-                battle.five_wheel_transform_level(),
-                interactive,
-                clicked,
-            );
-            skin.five_lineup_badge(ui, battle.five_lineup_element(), battle.five_lineup_owner());
-            action
+            let track = self
+                .timeline_track
+                .get_or_insert_with(|| super::ui_skin::TimelineTrack::new(battle.game()));
+            skin.timeline(ui, &self.models, &markers, track, hud_inspection.as_mut());
+            if battle.game() == crate::GameType::PAL3A {
+                let view = self
+                    .five_spirit_hud
+                    .get_or_insert_with(super::ui_skin::FiveSpiritHud::new);
+                let stages = std::array::from_fn(|slot| battle.five_wheel_stage(slot));
+                let source = self.source.filter(|&slot| {
+                    self.pending.is_none()
+                        && self.source_cancel_frames.is_none()
+                        && battle.can_use_five_wheel(slot)
+                });
+                let action = skin.five_wheel(
+                    ui,
+                    stages,
+                    battle.five_wheel_transform_level(),
+                    source,
+                    ui.is_mouse_clicked(imgui::MouseButton::Left),
+                    view,
+                    hud_inspection.as_mut(),
+                );
+                skin.five_lineup_badge(
+                    ui,
+                    battle.five_lineup_element(),
+                    battle.five_lineup_owner(),
+                    view,
+                    hud_inspection.as_mut(),
+                );
+                action
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -2807,7 +2891,7 @@ impl BattleUi {
                 }
             }
         }
-        cancelling && self.source.is_none()
+        (cancelling && self.source.is_none(), hud_inspection)
     }
 
     fn draw_controls(
@@ -2818,6 +2902,7 @@ impl BattleUi {
         actor_idle: [bool; ACTOR_SLOTS],
         defend_supported: bool,
         scene_hits: Option<[bool; ACTOR_SLOTS]>,
+        hud_inspection: Option<&mut UiInspectionCollector>,
     ) {
         let spell_keys = self.spell_keys.update([
             ui.is_key_down(imgui::Key::UpArrow),
@@ -2886,7 +2971,7 @@ impl BattleUi {
         let scale = (width / 800.).min(height / 600.);
         let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::LARGE)
             .map(|font| ui.push_font(font));
-        self.draw_party_panel(ui, commands, names, actor_idle, height);
+        self.draw_party_panel(ui, commands, names, actor_idle, height, hud_inspection);
         if skip_controls {
             if self.skin.is_some() {
                 if self.selecting_spell {
@@ -3135,6 +3220,7 @@ impl BattleUi {
         names: &[String; ACTOR_SLOTS],
         actor_idle: [bool; ACTOR_SLOTS],
         height: f32,
+        inspection: Option<&mut UiInspectionCollector>,
     ) {
         if let Some(skin) = self.skin.clone() {
             let enabled = std::array::from_fn(|slot| {
@@ -3142,9 +3228,14 @@ impl BattleUi {
                     && actor_idle[slot]
                     && commands.ready_actors().any(|source| source == slot)
             });
-            if let Some(role) =
-                skin.party(ui, self.party.as_ref().unwrap(), commands.battle(), enabled)
-            {
+            if let Some(role) = skin.party(
+                ui,
+                self.party.as_ref().unwrap(),
+                commands.battle(),
+                enabled,
+                self.party_view.as_mut().unwrap(),
+                inspection,
+            ) {
                 self.select_source(commands, role);
             }
             return;
@@ -3226,7 +3317,7 @@ impl BattleUi {
                 if canceled {
                     self.close_lineup();
                 } else {
-                    self.draw_native_lineup_window(ui, &skin, commands, scale, spell_mouse);
+                    self.draw_native_lineup_window(ui, &skin, commands, scale);
                 }
                 return true;
             }
@@ -3329,6 +3420,7 @@ impl BattleUi {
         let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
         let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
         let [left, top, right, bottom] = super::ui_skin::COMMAND_PANEL;
+        let mut inspection = None;
         ui.window("PAL3 native battle commands")
             .title_bar(false)
             .collapsible(false)
@@ -3471,12 +3563,21 @@ impl BattleUi {
                         )
                     )
                 {
-                    skin.commands(ui, enabled, scale, &self.command_buttons);
-                    if magic_sword_visible {
-                        skin.magic_sword_button(ui, scale, self.command_buttons.magic_sword_state);
-                    }
+                    inspection = self.begin_combat_inspection(ui, UiScreenId(4));
+                    skin.commands(
+                        ui,
+                        enabled,
+                        scale,
+                        &mut self.command_buttons,
+                        source,
+                        magic_sword_visible,
+                        inspection.as_mut(),
+                    );
                 }
             });
+        if let Some(inspection) = inspection {
+            UiInspector::draw_passive(ui, &inspection.finish());
+        }
         if self.selecting_spell {
             // This root was shown by the selector after global input dispatch.
             self.draw_spell_menu(ui, commands, [false; 3], None, false);
@@ -3493,13 +3594,7 @@ impl BattleUi {
                 spell_selection::SpellMouseInput::default(),
             );
         } else if self.selecting_lineup {
-            self.draw_native_lineup_window(
-                ui,
-                skin,
-                commands,
-                scale,
-                spell_selection::SpellMouseInput::default(),
-            );
+            self.draw_native_lineup_window(ui, skin, commands, scale);
         } else if self.selecting_protect {
             self.draw_native_protect_window(
                 ui,
@@ -3906,6 +4001,7 @@ impl BattleUi {
         let origin = [canvas[0] + panel[0] * scale, canvas[1] + panel[1] * scale];
         let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
         let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+        let mut inspection = None;
         ui.window("PAL3 battle skills")
             .title_bar(false)
             .collapsible(false)
@@ -3962,6 +4058,9 @@ impl BattleUi {
                 }
                 let first = self.skill_scroll.first;
                 let scroll_pieces = self.skill_scroll.pieces();
+                if self.skin.is_some() {
+                    inspection = self.begin_combat_inspection(ui, UiScreenId(9));
+                }
                 self.render_skill_menu_rows(
                     ui,
                     commands,
@@ -3973,8 +4072,12 @@ impl BattleUi {
                     list,
                     mouse,
                     scale,
+                    inspection.as_mut(),
                 );
             });
+        if let Some(inspection) = inspection {
+            UiInspector::draw_passive(ui, &inspection.finish());
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4083,7 +4186,7 @@ impl BattleUi {
 
     #[allow(clippy::too_many_arguments)]
     fn render_skill_menu_rows(
-        &self,
+        &mut self,
         ui: &Ui,
         commands: &BattleCommands,
         source: usize,
@@ -4094,28 +4197,50 @@ impl BattleUi {
         list: [f32; 4],
         mouse: [i32; 2],
         scale: f32,
+        inspection: Option<&mut UiInspectionCollector>,
     ) {
+        let game = commands.battle().game();
+        let remaining = rows.get(first..).unwrap_or_default();
+        let visible = &remaining[..remaining.len().min(spell_selection::visible_rows(list))];
+        let executable: Vec<_> = visible
+            .iter()
+            .map(|row| row.enabled && self.skill_availability(commands, row.definition.id).is_ok())
+            .collect();
         if let Some(skin) = &self.skin {
-            skin.skill_panel(ui, scale);
+            let selected = self
+                .skill_hover
+                .and_then(|row| row.checked_sub(first))
+                .filter(|&row| visible.get(row).is_some_and(|row| row.enabled));
+            let panel = self
+                .skill_panel
+                .get_or_insert_with(|| super::ui_skin::CombatListPanel::for_skills(game));
+            skin.skill_panel(
+                ui,
+                scale,
+                source,
+                visible,
+                &executable,
+                selected,
+                scroll_pieces,
+                panel,
+                inspection,
+            );
         }
         let actor_qi = commands
             .battle()
             .actor(source)
             .map_or(0, |actor| actor.vitals.current.qi);
-        let visible_rows = spell_selection::visible_rows(list);
         let content_width = (list[2] - list[0] - 16.).max(0.);
         let list_height = (list[3] - list[1]).round() as i32;
         ui.get_window_draw_list().with_clip_rect(
             [root[0] + list[0] * scale, root[1] + list[1] * scale],
             [root[0] + list[2] * scale, root[1] + list[3] * scale],
             || {
-                for (visible, row) in rows.iter().skip(first).take(visible_rows).enumerate() {
+                for (index, (row, executable)) in visible.iter().zip(executable).enumerate() {
                     ui.set_cursor_pos([
                         list[0] * scale,
-                        (list[1] + 4. + visible as f32 * 19.) * scale,
+                        (list[1] + 4. + index as f32 * 19.) * scale,
                     ]);
-                    let executable =
-                        row.enabled && self.skill_availability(commands, row.definition.id).is_ok();
                     let _disabled = ui.begin_disabled(!executable);
                     ui.invisible_button(
                         format!("##skill-{}", row.definition.id),
@@ -4125,23 +4250,8 @@ impl BattleUi {
                         .is_item_hovered_with_flags(imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED)
                         && (0..content_width as i32).contains(&mouse[0])
                         && (4..list_height).contains(&mouse[1]);
-                    let color = if executable {
-                        [230. / 255., 224. / 255., 198. / 255., 1.]
-                    } else {
-                        [64. / 255., 64. / 255., 60. / 255., 200. / 255.]
-                    };
-                    for (text, position) in row.columns().iter().zip(
-                        spell_selection::skill_row_text_positions_for_game(
-                            commands.battle().game(),
-                            visible,
-                        ),
-                    ) {
-                        draw_spell_text(
-                            text,
-                            [root[0] + position[0] * scale, root[1] + position[1] * scale],
-                            scale,
-                            color,
-                        );
+                    if self.skin.is_none() {
+                        draw_skill_row_text(row, game, index, root, scale, executable);
                     }
                     if hovered {
                         ui.tooltip(|| {
@@ -4160,16 +4270,6 @@ impl BattleUi {
                 }
             },
         );
-        if let Some(skin) = &self.skin {
-            if let Some(row) = self.skill_hover.filter(|&row| {
-                row >= first
-                    && row < first + visible_rows
-                    && rows.get(row).is_some_and(|r| r.enabled)
-            }) {
-                skin.list_selection(ui, scale, list, row - first);
-            }
-            skin.list_scroll(ui, scale, list, scroll_pieces);
-        }
         for glyph in spell_selection::skill_description_glyphs_for_game(
             commands.battle().game(),
             &self.skill_description,
@@ -4198,10 +4298,10 @@ impl BattleUi {
         input: Option<spell_selection::SpellMouseInput>,
         canceled: bool,
     ) {
-        if self.source.is_none() {
+        let Some(source) = self.source else {
             self.close_item();
             return;
-        }
+        };
         let Some(data) = self.spell_data.as_ref().cloned() else {
             self.close_item();
             return;
@@ -4217,6 +4317,7 @@ impl BattleUi {
         let origin = [canvas[0] + panel[0] * scale, canvas[1] + panel[1] * scale];
         let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
         let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+        let mut inspection = None;
         ui.window("PAL3 battle items")
             .title_bar(false)
             .collapsible(false)
@@ -4246,26 +4347,32 @@ impl BattleUi {
                 } else {
                     [-1., -1.]
                 };
+                let hovered_tab = if self.skin.is_some() {
+                    self.item_panel
+                        .get_or_insert_with(|| {
+                            super::ui_skin::CombatListPanel::for_items(commands.battle().game())
+                        })
+                        .tab_at(local_mouse)
+                } else {
+                    spell_selection::ITEM_TAB_RECTS.iter().position(|rect| {
+                        local_mouse[0] >= rect[0]
+                            && local_mouse[0] < rect[2]
+                            && local_mouse[1] >= rect[1]
+                            && local_mouse[1] < rect[3]
+                    })
+                };
                 if let Some(input) = input {
                     self.cycle_pal3a_item_tab(ui, commands);
-                    if input.clicked {
-                        for (index, rect) in spell_selection::ITEM_TAB_RECTS.iter().enumerate() {
-                            if local_mouse[0] >= rect[0]
-                                && local_mouse[0] < rect[2]
-                                && local_mouse[1] >= rect[1]
-                                && local_mouse[1] < rect[3]
-                            {
-                                if self.item_tab != index {
-                                    self.item_tab = index;
-                                    self.item_description.clear();
-                                    if self.skin.is_some() {
-                                        self.audio.push(super::audio_playback::AudioCue {
-                                            name: "wa001".into(),
-                                        });
-                                    }
-                                }
-                                break;
-                            }
+                    if input.clicked
+                        && let Some(index) = hovered_tab
+                        && self.item_tab != index
+                    {
+                        self.item_tab = index;
+                        self.item_description.clear();
+                        if self.skin.is_some() {
+                            self.audio.push(super::audio_playback::AudioCue {
+                                name: "wa001".into(),
+                            });
                         }
                     }
                 }
@@ -4315,9 +4422,13 @@ impl BattleUi {
                 }
                 let first = self.item_scroll[self.item_tab].first;
                 let scroll_pieces = self.item_scroll[self.item_tab].pieces();
+                if self.skin.is_some() {
+                    inspection = self.begin_combat_inspection(ui, UiScreenId(10));
+                }
                 self.render_item_menu_rows(
                     ui,
                     commands,
+                    source,
                     &rows,
                     first,
                     &scroll_pieces,
@@ -4325,8 +4436,13 @@ impl BattleUi {
                     list,
                     mouse,
                     scale,
+                    hovered_tab,
+                    inspection.as_mut(),
                 );
             });
+        if let Some(inspection) = inspection {
+            UiInspector::draw_passive(ui, &inspection.finish());
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4439,9 +4555,10 @@ impl BattleUi {
 
     #[allow(clippy::too_many_arguments)]
     fn render_item_menu_rows(
-        &self,
+        &mut self,
         ui: &Ui,
         commands: &BattleCommands,
+        source: usize,
         rows: &[spell_selection::ItemRow],
         first: usize,
         scroll_pieces: &[(usize, [i32; 4])],
@@ -4449,23 +4566,46 @@ impl BattleUi {
         list: [f32; 4],
         mouse: [i32; 2],
         scale: f32,
+        hovered_tab: Option<usize>,
+        inspection: Option<&mut UiInspectionCollector>,
     ) {
+        let remaining = rows.get(first..).unwrap_or_default();
+        let visible = &remaining[..remaining.len().min(spell_selection::visible_rows(list))];
+        let executable: Vec<_> = visible
+            .iter()
+            .map(|row| row.enabled && self.item_availability(commands, row.definition.id).is_ok())
+            .collect();
         if let Some(skin) = &self.skin {
-            skin.item_panel(ui, scale, self.item_tab);
+            let selected = self.item_hover[self.item_tab]
+                .and_then(|row| row.checked_sub(first))
+                .filter(|&row| visible.get(row).is_some_and(|row| row.enabled));
+            let panel = self.item_panel.get_or_insert_with(|| {
+                super::ui_skin::CombatListPanel::for_items(commands.battle().game())
+            });
+            skin.item_panel(
+                ui,
+                scale,
+                source,
+                self.item_tab,
+                visible,
+                &executable,
+                selected,
+                scroll_pieces,
+                panel,
+                hovered_tab,
+                inspection,
+            );
         }
-        let visible_rows = spell_selection::visible_rows(list);
         let content_width = (list[2] - list[0] - 16.).max(0.);
         let list_height = (list[3] - list[1]).round() as i32;
         ui.get_window_draw_list().with_clip_rect(
             [root[0] + list[0] * scale, root[1] + list[1] * scale],
             [root[0] + list[2] * scale, root[1] + list[3] * scale],
             || {
-                for (visible, row) in rows.iter().skip(first).take(visible_rows).enumerate() {
-                    let executable =
-                        row.enabled && self.item_availability(commands, row.definition.id).is_ok();
+                for (index, (row, executable)) in visible.iter().zip(executable).enumerate() {
                     ui.set_cursor_pos([
                         list[0] * scale,
-                        (list[1] + 4. + visible as f32 * 19.) * scale,
+                        (list[1] + 4. + index as f32 * 19.) * scale,
                     ]);
                     let _disabled = ui.begin_disabled(!executable);
                     ui.invisible_button(
@@ -4476,22 +4616,8 @@ impl BattleUi {
                         .is_item_hovered_with_flags(imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED)
                         && (0..content_width as i32).contains(&mouse[0])
                         && (4..list_height).contains(&mouse[1]);
-                    let color = if executable {
-                        [1.; 4]
-                    } else {
-                        [64. / 255., 64. / 255., 60. / 255., 200. / 255.]
-                    };
-                    for (text, position) in row
-                        .columns()
-                        .iter()
-                        .zip(spell_selection::item_row_text_positions(visible))
-                    {
-                        draw_spell_text(
-                            text,
-                            [root[0] + position[0] * scale, root[1] + position[1] * scale],
-                            scale,
-                            color,
-                        );
+                    if self.skin.is_none() {
+                        draw_item_row_text(row, index, root, scale, executable);
                     }
                     if hovered {
                         ui.tooltip(|| {
@@ -4508,16 +4634,6 @@ impl BattleUi {
                 }
             },
         );
-        if let Some(skin) = &self.skin {
-            if let Some(row) = self.item_hover[self.item_tab].filter(|&row| {
-                row >= first
-                    && row < first + visible_rows
-                    && rows.get(row).is_some_and(|r| r.enabled)
-            }) {
-                skin.list_selection(ui, scale, list, row - first);
-            }
-            skin.list_scroll(ui, scale, list, scroll_pieces);
-        }
         for glyph in spell_selection::item_description_glyphs_for_game(
             commands.battle().game(),
             &self.item_description,
@@ -4547,6 +4663,7 @@ impl BattleUi {
         let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
         let [left, top, right, bottom] = super::ui_skin::AI_WINDOW_PANEL;
         let mut action = None;
+        let mut inspection = self.begin_combat_inspection(ui, UiScreenId(7));
         ui.window("PAL3 native battle AI")
             .title_bar(false)
             .collapsible(false)
@@ -4574,8 +4691,13 @@ impl BattleUi {
                     scale,
                     input,
                     &mut self.ai_ok_pressed,
+                    &mut self.ai_selector,
+                    inspection.as_mut(),
                 );
             });
+        if let Some(inspection) = inspection {
+            UiInspector::draw_passive(ui, &inspection.finish());
+        }
         match action {
             Some(super::ui_skin::AiWindowAction::Toggle(index)) => self.toggle_ai_option(index),
             Some(super::ui_skin::AiWindowAction::Confirm) => {
@@ -4591,19 +4713,23 @@ impl BattleUi {
         skin: &BattleUiSkin,
         commands: &BattleCommands,
         scale: f32,
-        input: spell_selection::SpellMouseInput,
     ) {
         let [width, height] = ui.io().display_size;
         let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
         let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
         let [left, top, right, bottom] = super::ui_skin::LINEUP_WINDOW_PANEL;
-        let formations = std::array::from_fn(|role| {
+        let members = std::array::from_fn(|role| {
             commands
                 .battle()
                 .actor(role)
-                .map(|actor| (actor.formation, commands.battle().can_role_move(role)))
+                .map(|actor| super::ui_skin::LineupMember {
+                    formation: actor.formation,
+                    movable: commands.battle().can_role_move(role),
+                    role_id: actor.role_id,
+                })
         });
         let mut swap = None;
+        let mut inspection = self.begin_combat_inspection(ui, UiScreenId(6));
         ui.window("PAL3 native battle lineup")
             .title_bar(false)
             .collapsible(false)
@@ -4626,14 +4752,18 @@ impl BattleUi {
             .build(|| {
                 swap = skin.lineup_window(
                     ui,
-                    formations,
+                    members,
                     scale,
-                    input,
                     &mut self.lineup_drag_role,
                     &mut self.lineup_drag_offset,
                     &mut self.lineup_selected_role,
+                    &mut self.lineup_selector,
+                    inspection.as_mut(),
                 );
             });
+        if let Some(inspection) = inspection {
+            UiInspector::draw_passive(ui, &inspection.finish());
+        }
         if let Some((role, formation)) = swap {
             self.request_lineup_swap(commands, role, formation);
         }
@@ -4652,6 +4782,7 @@ impl BattleUi {
         let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
         let [left, top, right, bottom] = super::ui_skin::PROTECT_WINDOW_PANEL;
         let mut action = None;
+        let mut inspection = self.begin_combat_inspection(ui, UiScreenId(5));
         ui.window("PAL3 native battle protect")
             .title_bar(false)
             .collapsible(false)
@@ -4679,8 +4810,13 @@ impl BattleUi {
                     scale,
                     input,
                     &mut self.protect_ok_pressed,
+                    &mut self.protect_selector,
+                    inspection.as_mut(),
                 );
             });
+        if let Some(inspection) = inspection {
+            UiInspector::draw_passive(ui, &inspection.finish());
+        }
         match action {
             Some(super::ui_skin::ProtectWindowAction::Toggle(role)) => {
                 self.toggle_protect_role(commands, role);
@@ -4690,6 +4826,25 @@ impl BattleUi {
             }
             None => {}
         }
+    }
+
+    fn begin_combat_inspection(
+        &mut self,
+        ui: &Ui,
+        screen: UiScreenId,
+    ) -> Option<UiInspectionCollector> {
+        std::env::var_os("YAOBOW_UI_INSPECTOR")
+            .filter(|value| value == "1")
+            .map(|_| {
+                self.combat_inspection_frame += 1;
+                let [width, height] = ui.io().display_size;
+                UiInspectionCollector::new(
+                    screen,
+                    self.combat_inspection_frame,
+                    UiRect::new(0., 0., width, height),
+                    ui.io().display_framebuffer_scale,
+                )
+            })
     }
 
     fn notify_spell_scroll(
@@ -4732,6 +4887,12 @@ impl BattleUi {
         let origin = [canvas[0] + panel[0] * scale, canvas[1] + panel[1] * scale];
         let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
         let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+        if self.skin.is_some() {
+            self.spell_panel.get_or_insert_with(|| {
+                super::ui_skin::CombatListPanel::for_spells(commands.battle().game())
+            });
+        }
+        let mut inspection = None;
         ui.window("PAL3 battle spells")
             .title_bar(false)
             .collapsible(false)
@@ -4747,6 +4908,7 @@ impl BattleUi {
             )
             .build(|| {
                 let disabled_tab = commands.battle().disabled_spell_tab();
+                let mut hovered_tab = None;
                 if let Some(input) = input {
                     // Native PAL3A `CCBMagicWindow::Update` (`0x5116ce..0x51173d`):
                     // Tab/Right increments active magic tab mod 6; Left decrements mod 6.
@@ -4772,10 +4934,9 @@ impl BattleUi {
                             self.select_spell_tab(commands, &groups, prev);
                         }
                     }
-                    if let Some(skin) = &self.skin {
-                        if let Some(tab) =
-                            skin.spell_tabs_input(ui, scale, input.clicked, disabled_tab)
-                        {
+                    if let Some(panel) = &self.spell_panel {
+                        hovered_tab = panel.hovered_tab(ui, scale, disabled_tab);
+                        if let Some(tab) = hovered_tab.filter(|_| input.clicked) {
                             self.audio.push(super::audio_playback::AudioCue {
                                 name: "wa001".into(),
                             });
@@ -4833,14 +4994,47 @@ impl BattleUi {
                         &mut canceled,
                     );
                 }
-                if let Some(skin) = &self.skin {
-                    if canceled || !self.selecting_spell {
-                        return;
-                    }
-                    skin.spell_panel(ui, scale, tab, disabled_tab);
+                if self.skin.is_some() && (canceled || !self.selecting_spell) {
+                    return;
                 }
-                self.render_spell_menu_rows(ui, commands, tab, rows, root, list, mouse, scale);
+                let scroll_pieces = self.spell_scroll[tab].pieces();
+                if self.skin.is_some() {
+                    inspection = self.begin_combat_inspection(ui, UiScreenId(8));
+                    let remaining = rows.get(self.spell_first[tab]..).unwrap_or_default();
+                    let visible =
+                        &remaining[..remaining.len().min(spell_selection::visible_rows(list))];
+                    self.skin.as_ref().unwrap().spell_panel(
+                        ui,
+                        scale,
+                        source,
+                        tab,
+                        disabled_tab,
+                        hovered_tab,
+                        self.spell_panel.as_mut().expect("native spell panel"),
+                        super::ui_skin::SpellPanelContent {
+                            visible,
+                            enabled: &self.spell_enabled,
+                            selected: self.spell_hover[tab],
+                            scroll: &scroll_pieces,
+                        },
+                        inspection.as_mut(),
+                    );
+                }
+                self.render_spell_menu_rows(
+                    ui,
+                    commands,
+                    tab,
+                    rows,
+                    root,
+                    list,
+                    mouse,
+                    scale,
+                    &scroll_pieces,
+                );
             });
+        if let Some(inspection) = inspection {
+            UiInspector::draw_passive(ui, &inspection.finish());
+        }
         if canceled {
             self.back();
         }
@@ -4970,7 +5164,7 @@ impl BattleUi {
 
     #[allow(clippy::too_many_arguments)]
     fn render_spell_menu_rows(
-        &mut self,
+        &self,
         ui: &Ui,
         commands: &BattleCommands,
         tab: usize,
@@ -4979,6 +5173,7 @@ impl BattleUi {
         list: [f32; 4],
         mouse: [i32; 2],
         scale: f32,
+        scroll_pieces: &[(usize, [i32; 4])],
     ) {
         let first = self.spell_first[tab];
         let visible_rows = spell_selection::visible_rows(list);
@@ -5004,22 +5199,8 @@ impl BattleUi {
                         .is_item_hovered_with_flags(imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED)
                         && (0..content_width as i32).contains(&mouse[0])
                         && (4..list_height).contains(&mouse[1]);
-                    let color = if enabled {
-                        [5. / 255., 5. / 255., 0., 1.]
-                    } else {
-                        [64. / 255., 64. / 255., 60. / 255., 200. / 255.]
-                    };
-                    for (text, position) in row
-                        .columns()
-                        .iter()
-                        .zip(spell_selection::row_text_positions(index))
-                    {
-                        draw_spell_text(
-                            text,
-                            [root[0] + position[0] * scale, root[1] + position[1] * scale],
-                            scale,
-                            color,
-                        );
+                    if self.skin.is_none() {
+                        draw_spell_row_text(row, index, root, scale, enabled);
                     }
                     if hovered && !enabled {
                         ui.tooltip(|| {
@@ -5032,19 +5213,8 @@ impl BattleUi {
                 }
             },
         );
-        let pieces = self.spell_scroll[tab].pieces();
-        if let Some(skin) = &self.skin {
-            if let Some(row) = self.spell_hover[tab].filter(|&row| {
-                row < visible_rows
-                    && rows
-                        .get(first + row)
-                        .is_some_and(|row| self.spell_row_enabled(row.definition.id))
-            }) {
-                skin.list_selection(ui, scale, list, row);
-            }
-            skin.list_scroll(ui, scale, list, &pieces);
-        } else {
-            for (image, rect) in pieces {
+        if self.skin.is_none() {
+            for &(image, rect) in scroll_pieces {
                 let screen = |point: [i32; 2]| {
                     [
                         root[0] + (list[0] + point[0] as f32) * scale,
@@ -5079,6 +5249,87 @@ impl BattleUi {
                 [0., 0., 0., 144. / 255.],
             );
         }
+    }
+}
+
+pub(super) fn draw_item_row_text(
+    row: &spell_selection::ItemRow,
+    index: usize,
+    root: [f32; 2],
+    scale: f32,
+    executable: bool,
+) {
+    let color = if executable {
+        [1.; 4]
+    } else {
+        [64. / 255., 64. / 255., 60. / 255., 200. / 255.]
+    };
+    for (text, position) in row
+        .columns()
+        .iter()
+        .zip(spell_selection::item_row_text_positions(index))
+    {
+        draw_spell_text(
+            text,
+            [root[0] + position[0] * scale, root[1] + position[1] * scale],
+            scale,
+            color,
+        );
+    }
+}
+
+pub(super) fn draw_skill_row_text(
+    row: &spell_selection::SkillRow<'_>,
+    game: crate::GameType,
+    index: usize,
+    root: [f32; 2],
+    scale: f32,
+    executable: bool,
+) {
+    let color = if executable {
+        [230. / 255., 224. / 255., 198. / 255., 1.]
+    } else {
+        [64. / 255., 64. / 255., 60. / 255., 200. / 255.]
+    };
+    for (text, position) in
+        row.columns()
+            .iter()
+            .zip(spell_selection::skill_row_text_positions_for_game(
+                game, index,
+            ))
+    {
+        draw_spell_text(
+            text,
+            [root[0] + position[0] * scale, root[1] + position[1] * scale],
+            scale,
+            color,
+        );
+    }
+}
+
+pub(super) fn draw_spell_row_text(
+    row: &spell_selection::SpellRow<'_>,
+    index: usize,
+    root: [f32; 2],
+    scale: f32,
+    enabled: bool,
+) {
+    let color = if enabled {
+        [5. / 255., 5. / 255., 0., 1.]
+    } else {
+        [64. / 255., 64. / 255., 60. / 255., 200. / 255.]
+    };
+    for (text, position) in row
+        .columns()
+        .iter()
+        .zip(spell_selection::row_text_positions(index))
+    {
+        draw_spell_text(
+            text,
+            [root[0] + position[0] * scale, root[1] + position[1] * scale],
+            scale,
+            color,
+        );
     }
 }
 

@@ -1,6 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use anyhow::{Context, Result, bail};
+use radiance::ui::{UiInspectionCollector, UiInspector, UiRect, UiScreenId};
 use radiance_scripting::{TextureResolver, services::sprite::SpriteUploader};
 
 use crate::openpal3::{
@@ -51,6 +52,7 @@ impl ResultArtwork {
             ending: self.ending.clone(),
             gains: self.gains.clone(),
             rewards: self.rewards.clone(),
+            inspection_frame: 0,
         }
     }
 
@@ -69,6 +71,7 @@ pub(super) struct EndingUiOverlays {
     ending: EndingOverlay,
     gains: GainNoticeOverlay,
     rewards: RewardNoticeOverlay,
+    inspection_frame: u64,
 }
 
 impl EndingUiOverlays {
@@ -108,7 +111,11 @@ impl EndingUiOverlays {
         }
     }
 
-    pub(super) fn draw(&self, ui: &imgui::Ui, victory: Option<&VictoryPresentation>) -> Result<()> {
+    pub(super) fn draw(
+        &mut self,
+        ui: &imgui::Ui,
+        victory: Option<&VictoryPresentation>,
+    ) -> Result<()> {
         let [width, height] = ui.io().display_size;
         if !width.is_finite() || !height.is_finite() {
             bail!("Invalid result UI viewport");
@@ -116,14 +123,32 @@ impl EndingUiOverlays {
         let scale = (width / 800.).min(height / 600.);
         if scale > 0. {
             let origin = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
+            let mut inspection = (std::env::var_os("YAOBOW_UI_INSPECTOR").as_deref()
+                == Some(std::ffi::OsStr::new("1")))
+            .then(|| {
+                self.inspection_frame += 1;
+                UiInspectionCollector::new(
+                    UiScreenId(12),
+                    self.inspection_frame,
+                    UiRect::new(0., 0., width, height),
+                    ui.io().display_framebuffer_scale,
+                )
+            });
             let mut textures = self.artwork.textures.borrow_mut();
-            self.ending.draw(ui, &mut *textures, origin, scale)?;
+            self.ending
+                .draw(ui, &mut *textures, origin, scale, inspection.as_mut())?;
             if let Some(group) = victory {
                 self.artwork
                     .experience
                     .draw(group.panel(), ui, &mut *textures, origin, scale)?;
                 self.gains.draw(ui, &mut *textures, origin, scale)?;
                 self.rewards.draw(ui, &mut *textures, origin, scale)?;
+            }
+            if let Some(inspection) = inspection {
+                let frame = inspection.finish();
+                if !frame.layers.is_empty() {
+                    UiInspector::draw_passive(ui, &frame);
+                }
             }
         }
         Ok(())

@@ -46,6 +46,7 @@ fn shipped_spell_name_banners_match_native_shared_widgets_and_artwork() {
             let scale = (size[0] / 800.).min(size[1] / 600.);
             let origin = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
             let mut banners = SpellNameBanners::default();
+            let mut view = SpellBannerView::new(GameType::PAL3);
             let mut callbacks = Vec::new();
             for frame in case["frames"].as_array().unwrap() {
                 let now = frame["now"].as_f64().unwrap() as f32;
@@ -66,7 +67,7 @@ fn shipped_spell_name_banners_match_native_shared_widgets_and_artwork() {
                         step,
                     );
                 }
-                skin.spell_names(context.frame(), banners.visible());
+                skin.spell_names(context.frame(), banners.visible(), &mut view);
                 let draw = context.render();
                 if draw.total_vtx_count == 0 {
                     assert!(
@@ -179,6 +180,7 @@ fn shipped_spell_tabs_paint_the_new_selection_on_the_activation_frame() {
                 ((size[1] - 600. * scale) / 2. + 278. * scale).floor(),
             ];
             let mut selected = if case["selected"] == true { 3 } else { 0 };
+            let mut panel = CombatListPanel::for_spells(GameType::PAL3);
             let mut mouse = super::super::spell_selection::SpellMouse::default();
             for _ in 0..2 {
                 let ui = context.frame();
@@ -216,13 +218,19 @@ fn shipped_spell_tabs_paint_the_new_selection_on_the_activation_frame() {
                     .size([249. * scale, 206. * scale], imgui::Condition::Always)
                     .build(|| {
                         if case["visible"] == true {
-                            clicked = skin.spell_tabs_input(
+                            let hovered = panel.hovered_tab(ui, scale, None);
+                            clicked = hovered.filter(|_| logical_click && step["enabled"] == true);
+                            skin.spell_panel(
                                 ui,
                                 scale,
-                                logical_click && step["enabled"] == true,
+                                0,
+                                clicked.unwrap_or(selected),
+                                None,
+                                hovered,
+                                &mut panel,
+                                SpellPanelContent::default(),
                                 None,
                             );
-                            skin.spell_panel(ui, scale, clicked.unwrap_or(selected), None);
                         }
                     });
                 if let Some(tab) = clicked {
@@ -267,6 +275,709 @@ fn shipped_spell_tabs_paint_the_new_selection_on_the_activation_frame() {
                 assert_eq!(painted, expected, "frame {frame} at {size:?}");
             }
         }
+    }
+}
+
+fn check_magic_sword_art_and_hover(skin: &BattleUiSkin) {
+    let texture = |sprite: &ComRc<ISprite>| imgui::TextureId::from(sprite.com_id() as usize);
+    let sword = skin.magic_sword.as_ref().unwrap();
+    let mut context = crate::test_imgui::context();
+    context.set_ini_filename(None);
+    context.io_mut().display_size = [800., 600.];
+    context.fonts().build_rgba32_texture();
+    let mut controls = CommandButtons::default();
+    let mut mouse = super::super::spell_selection::SpellMouse::default();
+    for (frame, (point, lineup_enabled, visible, expected)) in [
+        ([40., 430.], true, true, 0),
+        ([40., 430.], true, true, 0),
+        ([40., 430.], true, true, 0),
+        ([40., 430.], false, true, 1),
+        ([3., 485.], true, true, 1),
+        ([3., 485.], true, false, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        context.io_mut().add_mouse_pos_event(point);
+        let ui = context.frame();
+        let padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
+        let border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+        ui.window("native sword paint")
+            .title_bar(false)
+            .movable(false)
+            .resizable(false)
+            .scroll_bar(false)
+            .position([10., 225.], imgui::Condition::Always)
+            .size([256.; 2], imgui::Condition::Always)
+            .build(|| {
+                let enabled = std::array::from_fn(|id| id == 4 && lineup_enabled);
+                let input = mouse.update(false, (ui.time() * 1000.) as u32);
+                assert!(!skin.magic_sword_input(
+                    ui,
+                    visible,
+                    enabled,
+                    1.,
+                    &mut controls,
+                    input,
+                    true,
+                ));
+                assert_eq!(controls.magic_sword_state, expected, "frame {frame}");
+                skin.commands(ui, enabled, 1., &mut controls, 0, visible, None);
+            });
+        drop(border);
+        drop(padding);
+        let draw = context.render();
+        if frame >= 2 {
+            let clips: Vec<_> = draw
+                .draw_lists()
+                .flat_map(|list| list.commands())
+                .filter_map(|command| match command {
+                    imgui::DrawCmd::Elements { cmd_params, .. }
+                        if sword
+                            .iter()
+                            .any(|sprite| texture(sprite) == cmd_params.texture_id) =>
+                    {
+                        assert_eq!(cmd_params.texture_id, texture(&sword[expected]));
+                        Some(cmd_params.clip_rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            if visible {
+                assert_eq!(clips, [[0., 0., 800., 600.]], "frame {frame}");
+            } else {
+                assert!(clips.is_empty(), "frame {frame}");
+            }
+        }
+    }
+}
+
+#[test]
+fn retained_ui_acceptance_pal3_combat_wheel_inspects_geometry_and_rebinds_by_actor() {
+    use radiance::ui::{UiInspectionHighlight, UiInspectionPass, UiInspectionSpace, UiScreenId};
+
+    let mut wheel = CommandWheel::new();
+    let snapshot = |wheel: &mut CommandWheel, source, enabled, sword| {
+        wheel.position_sword([100., 200.], [96., 194.], 2.);
+        let prepared = wheel.prepare([100., 200.], 2., source, enabled, [0; 9], sword);
+        let mut capture =
+            UiInspectionCollector::new(UiScreenId(4), 1, UiRect::new(0., 0., 800., 800.), [1.; 2]);
+        capture.layer(UiLayerId(1), "Battle commands", false, |layer| {
+            layer.capture_tree(
+                UiTreeId(1),
+                &prepared.wheel.tree,
+                &prepared.frame,
+                UiInspectionPass::Painted,
+            );
+        });
+        capture.finish()
+    };
+    let mut enabled = [true; 9];
+    enabled[0] = false;
+    let first = snapshot(&mut wheel, 0, enabled, Some(2));
+    let attack = first.pick([252., 558.], UiInspectionSpace::Screen).unwrap();
+    let node = first.node(attack).unwrap();
+    assert_eq!(node.name, "attack");
+    assert_eq!(node.bounds, UiRect::new(206., 512., 92., 92.));
+    assert!(!node.enabled);
+    let mut highlight = UiInspectionHighlight::default();
+    assert!(highlight.select(&first, attack));
+    let sword = first.pick([80., 580.], UiInspectionSpace::Screen).unwrap();
+    let sword_node = first.node(sword).unwrap();
+    assert_eq!(sword_node.name, "Magic Sword");
+    assert_eq!(sword_node.bounds, UiRect::new(70., 564., 168., 168.));
+    assert!(sword_node.captured);
+    let second = snapshot(&mut wheel, 1, [true; 9], None);
+    assert!(
+        second
+            .pick([80., 580.], UiInspectionSpace::Screen)
+            .is_none()
+    );
+    highlight.update(&second);
+    assert!(highlight.target().is_none());
+    assert_eq!(
+        second
+            .pick([252., 558.], UiInspectionSpace::Screen)
+            .unwrap()
+            .binding,
+        Some(1)
+    );
+}
+
+#[test]
+fn retained_ui_acceptance_pal3_spell_rows_clip_and_rebind_after_scroll() {
+    use fileformats::pal3::gdb::MagicDefinition;
+    use radiance::ui::{UiInspectionHighlight, UiInspectionPass, UiInspectionSpace, UiScreenId};
+
+    let definitions: [MagicDefinition; 6] = std::array::from_fn(|i| MagicDefinition {
+        id: 300 + i as u32,
+        name: format!("Spell {i}"),
+        ..Default::default()
+    });
+    let rows = definitions
+        .each_ref()
+        .map(|definition| super::super::spell_selection::SpellRow {
+            definition,
+            rank: 1,
+            uses: 0,
+        });
+    let enabled = [300, 302];
+    for (game, count, last_height) in [(GameType::PAL3, 5, 34.), (GameType::PAL3A, 6, 38.)] {
+        let mut panel = CombatListPanel::for_spells(game);
+        let mut inspect = |visible: &[_], selected| {
+            panel.bind_content(
+                1,
+                0,
+                &SpellPanelContent {
+                    visible,
+                    enabled: &enabled,
+                    selected,
+                    scroll: &[],
+                },
+            );
+            let frame = panel.prepare([100., 200.], 2., 1, 0, None, None);
+            let mut capture = UiInspectionCollector::new(
+                UiScreenId(8),
+                1,
+                UiRect::new(0., 0., 800., 800.),
+                [1.; 2],
+            );
+            capture.layer(UiLayerId(1), "Battle spells", true, |layer| {
+                layer.capture_tree(UiTreeId(1), &panel.tree, &frame, UiInspectionPass::Painted);
+            });
+            capture.finish()
+        };
+        let first = inspect(&rows[..count], Some(0));
+        let top_point = [190., 370.];
+        let target = first.pick(top_point, UiInspectionSpace::Screen).unwrap();
+        let first_row = first.node(target).unwrap();
+        assert_eq!(first_row.name, "Spell 0");
+        assert!(first_row.selected);
+        let mut highlight = UiInspectionHighlight::default();
+        assert!(highlight.select(&first, target));
+        let last_y = 364. + (count - 1) as f32 * 38.;
+        let last_point = [190., last_y + 2.];
+        let last = first.pick(last_point, UiInspectionSpace::Screen).unwrap();
+        let last_row = first.node(last).unwrap();
+        assert_eq!(last_row.bounds.height, last_height);
+        assert!(!last_row.enabled);
+
+        let after_scroll = inspect(&rows[2..], Some(0));
+        highlight.update(&after_scroll);
+        assert!(highlight.target().is_none());
+        let row = after_scroll
+            .pick(top_point, UiInspectionSpace::Screen)
+            .unwrap();
+        assert_ne!(row.binding, target.binding);
+        assert_eq!(after_scroll.node(row).unwrap().name, "Spell 2");
+        let background = after_scroll
+            .pick(last_point, UiInspectionSpace::Screen)
+            .unwrap();
+        assert_eq!(after_scroll.node(background).unwrap().name, "Spell panel");
+    }
+}
+
+#[test]
+fn retained_ui_acceptance_pal3_spell_scrollbar_tracks_native_thumb_geometry() {
+    use super::super::spell_scroll::{ScrollLayout, SpellScroll};
+    use radiance::ui::{UiInspectionPass, UiInspectionSpace, UiScreenId};
+
+    for (game, moved_top) in [(GameType::PAL3, 26.), (GameType::PAL3A, 29.)] {
+        let list = super::super::spell_selection::list_for_game(game);
+        let layout = ScrollLayout::for_list(game, list, 30);
+        let mut scrollbar = SpellScroll::new_with_layout(layout, layout.visible_rows + 4, 0);
+        let mut panel = CombatListPanel::for_spells(game);
+        let mut inspect = |tab, pieces: &[_]| {
+            panel.bind_content(
+                1,
+                tab,
+                &SpellPanelContent {
+                    scroll: pieces,
+                    ..Default::default()
+                },
+            );
+            let frame = panel.prepare([100., 200.], 2., 1, tab, None, None);
+            let mut capture = UiInspectionCollector::new(
+                UiScreenId(8),
+                1,
+                UiRect::new(0., 0., 800., 800.),
+                [1.; 2],
+            );
+            capture.layer(UiLayerId(1), "Battle spells", true, |layer| {
+                layer.capture_tree(UiTreeId(1), &panel.tree, &frame, UiInspectionPass::Painted);
+            });
+            capture.finish()
+        };
+        let x = 100. + (list[2] - 8.) * 2.;
+        let y = 200. + list[1] * 2.;
+        let initial_point = [x, y + 32.];
+        let initial = inspect(0, &scrollbar.pieces());
+        let thumb = initial
+            .pick(initial_point, UiInspectionSpace::Screen)
+            .unwrap();
+        let node = initial.node(thumb).unwrap();
+        assert_eq!(node.name, "Scroll thumb");
+        assert_eq!(node.bounds.y, y + 28.);
+        assert_eq!(node.bounds.height, 60.);
+
+        assert_eq!(
+            scrollbar
+                .update_with_layout(
+                    layout,
+                    layout.visible_rows + 4,
+                    [layout.width - 8, layout.height - 8],
+                    0,
+                    true,
+                    true,
+                    0.,
+                )
+                .notification,
+            Some(1)
+        );
+        let moved = inspect(0, &scrollbar.pieces());
+        let moved_thumb = moved
+            .pick([x, y + moved_top * 2. + 2.], UiInspectionSpace::Screen)
+            .unwrap();
+        assert_eq!(moved_thumb, thumb);
+        assert_eq!(
+            moved.node(moved_thumb).unwrap().bounds.y,
+            y + moved_top * 2.
+        );
+        assert_ne!(
+            moved.pick(initial_point, UiInspectionSpace::Screen),
+            Some(thumb)
+        );
+
+        let short = inspect(1, &SpellScroll::new_with_layout(layout, 1, 0).pieces());
+        let up = short.pick([x, y + 4.], UiInspectionSpace::Screen).unwrap();
+        assert_eq!(short.node(up).unwrap().name, "Scroll up");
+        assert_ne!(
+            short.pick(initial_point, UiInspectionSpace::Screen),
+            Some(thumb)
+        );
+    }
+}
+
+#[test]
+fn retained_ui_acceptance_pal3_skills_distinguish_selection_from_executability() {
+    use radiance::ui::{UiInspectionPass, UiInspectionSpace, UiScreenId};
+
+    for (game, first_y, width) in [(GameType::PAL3, 428., 372.), (GameType::PAL3A, 392., 384.)] {
+        let mut panel = CombatListPanel::for_skills(game);
+        panel.bind_list(
+            2,
+            0,
+            [(4308, "Skill", false), (4309, "Other skill", true)].into_iter(),
+            Some(0),
+            &[],
+        );
+        let frame = panel.tree.artwork_frame([100., 200.], 2., None, None);
+        let mut capture =
+            UiInspectionCollector::new(UiScreenId(9), 1, UiRect::new(0., 0., 800., 800.), [1.; 2]);
+        capture.layer(UiLayerId(1), "Battle skills", true, |layer| {
+            layer.capture_tree(UiTreeId(1), &panel.tree, &frame, UiInspectionPass::Painted);
+        });
+        let inspection = capture.finish();
+        let first = inspection
+            .pick([180., first_y + 2.], UiInspectionSpace::Screen)
+            .unwrap();
+        assert_eq!(first.binding, Some((2 << 32) | 4308));
+        let node = inspection.node(first).unwrap();
+        assert_eq!(node.bounds, UiRect::new(178., first_y, width, 38.));
+        assert!(node.selected);
+        assert!(!node.enabled);
+        let second = inspection
+            .pick([180., first_y + 40.], UiInspectionSpace::Screen)
+            .unwrap();
+        let node = inspection.node(second).unwrap();
+        assert!(node.enabled);
+        assert!(!node.selected);
+    }
+}
+
+#[test]
+fn retained_ui_acceptance_pal3_items_rebind_on_category_change() {
+    use radiance::ui::{UiInspectionHighlight, UiInspectionPass, UiInspectionSpace, UiScreenId};
+
+    for game in [GameType::PAL3, GameType::PAL3A] {
+        let mut panel = CombatListPanel::for_items(game);
+        assert_eq!(panel.tab_at([71.9, 27.]), Some(0));
+        assert_eq!(panel.tab_at([72., 27.]), Some(1));
+        assert_eq!(panel.tab_at([72., 59.]), None);
+        let [left, top, ..] = panel.list;
+        let mut snapshot = |tab, item, name, executable| {
+            panel.bind_list(2, tab, [(item, name, executable)].into_iter(), Some(0), &[]);
+            let frame = panel.prepare([100., 200.], 2., 2, tab, None, Some(tab));
+            let mut capture = UiInspectionCollector::new(
+                UiScreenId(10),
+                1,
+                UiRect::new(0., 0., 800., 800.),
+                [1.; 2],
+            );
+            capture.layer(UiLayerId(1), "Battle items", true, |layer| {
+                layer.capture_tree(UiTreeId(1), &panel.tree, &frame, UiInspectionPass::Painted);
+            });
+            capture.finish()
+        };
+        let pick_row = |snapshot: &radiance::ui::UiInspectionFrame| {
+            snapshot
+                .pick(
+                    [102. + left * 2., 210. + top * 2.],
+                    UiInspectionSpace::Screen,
+                )
+                .unwrap()
+        };
+        let recovery = snapshot(0, 1001, "Medicine", true);
+        let medicine = pick_row(&recovery);
+        assert_eq!(medicine.binding, Some((2 << 32) | 1001));
+        let mut highlight = UiInspectionHighlight::default();
+        assert!(highlight.select(&recovery, medicine));
+        let attack = snapshot(1, 2001, "Throwing item", false);
+        let item = pick_row(&attack);
+        assert_eq!(item.binding, Some((2 << 32) | 2001));
+        assert!(!attack.node(item).unwrap().enabled);
+        assert!(attack.node(item).unwrap().selected);
+        highlight.update(&attack);
+        assert!(highlight.target().is_none());
+        let tab = attack
+            .pick([250., 260.], UiInspectionSpace::Screen)
+            .unwrap();
+        assert_eq!(attack.node(tab).unwrap().name, "attack");
+        assert!(attack.node(tab).unwrap().selected);
+    }
+}
+
+#[test]
+fn retained_ui_acceptance_pal3_spell_tabs_inspect_the_current_actor_and_element() {
+    use radiance::ui::{UiInspectionHighlight, UiInspectionPass, UiInspectionSpace, UiScreenId};
+
+    for (game, panel_height) in [(GameType::PAL3, 206.), (GameType::PAL3A, 226.)] {
+        let mut panel = CombatListPanel::for_spells(game);
+        let mut snapshot = |source, selected, disabled| {
+            let frame = panel.prepare([100., 200.], 2., source, selected, disabled, Some(selected));
+            let mut capture = UiInspectionCollector::new(
+                UiScreenId(8),
+                1,
+                UiRect::new(0., 0., 800., 800.),
+                [1.; 2],
+            );
+            capture.layer(UiLayerId(1), "Battle spells", true, |layer| {
+                layer.capture_tree(UiTreeId(1), &panel.tree, &frame, UiInspectionPass::Painted);
+            });
+            capture.finish()
+        };
+        let first = snapshot(0, 0, None);
+        let water_point = [190., 260.];
+        let water = first.pick(water_point, UiInspectionSpace::Screen).unwrap();
+        let water_node = first.node(water).unwrap();
+        assert_eq!(water_node.bounds, UiRect::new(180., 254., 64., 64.));
+        assert!(water_node.selected);
+        let background = first.pick([110., 590.], UiInspectionSpace::Screen).unwrap();
+        assert_eq!(
+            first.node(background).unwrap().bounds.height,
+            panel_height * 2.
+        );
+        let mut highlight = UiInspectionHighlight::default();
+        assert!(highlight.select(&first, water));
+
+        let current = snapshot(2, 1, Some(0));
+        let water = current
+            .pick(water_point, UiInspectionSpace::Screen)
+            .unwrap();
+        assert_eq!(water.binding, Some(2));
+        assert!(!current.node(water).unwrap().enabled);
+        assert!(!current.node(water).unwrap().selected);
+        highlight.update(&current);
+        assert!(highlight.target().is_none());
+        let fire = current
+            .pick([250., 260.], UiInspectionSpace::Screen)
+            .unwrap();
+        assert!(current.node(fire).unwrap().selected);
+        assert!(current.node(fire).unwrap().hovered);
+    }
+}
+
+#[test]
+fn retained_ui_acceptance_pal3_ai_tactics_preserves_click_priority_and_release() {
+    use radiance::ui::{UiInspectionPass, UiInspectionSpace, UiScreenId};
+
+    let press = super::super::spell_selection::SpellMouseInput {
+        clicked: true,
+        held: true,
+        ..Default::default()
+    };
+    let release = Default::default();
+    let origin = [100., 200.];
+    let screen = |[x, y]: [f32; 2]| [100. + x * 2., 200. + y * 2.];
+    for (game, width) in [(GameType::PAL3, 76.), (GameType::PAL3A, 98.)] {
+        let mut selector = AiSelector::new(game);
+        let mut pressed = false;
+        let mut prepare = |role_slot, point, input| {
+            let [x, y] = screen(point);
+            let (frame, action) = selector.prepare(
+                origin,
+                2.,
+                role_slot,
+                [true, false, false, false, false, false],
+                |rect| rect.contains(x, y),
+                input,
+                &mut pressed,
+            );
+            let mut capture = UiInspectionCollector::new(
+                UiScreenId(7),
+                1,
+                UiRect::new(0., 0., 800., 800.),
+                [1.; 2],
+            );
+            capture.layer(UiLayerId(1), "Battle AI tactics", true, |layer| {
+                layer.capture_tree(
+                    UiTreeId(1),
+                    &selector.tree,
+                    &frame,
+                    UiInspectionPass::Painted,
+                );
+            });
+            (capture.finish(), action)
+        };
+        let (snapshot, action) = prepare(0, [79., 52.], press);
+        assert_eq!(action, Some(AiWindowAction::Toggle(0)));
+        let attack = snapshot
+            .pick(screen([20., 52.]), UiInspectionSpace::Screen)
+            .unwrap();
+        assert!(snapshot.node(attack).unwrap().selected);
+        assert_eq!(attack.binding, Some(0));
+        let nameplate = snapshot
+            .pick(screen([59., 32.]), UiInspectionSpace::Screen)
+            .unwrap();
+        assert_eq!(
+            snapshot.node(nameplate).unwrap().bounds,
+            UiRect::new(214., 262., width, 32.)
+        );
+        let ok = [60., 140.];
+        let (snapshot, action) = prepare(2, ok, press);
+        assert_eq!(action, None);
+        let target = snapshot
+            .pick(screen(ok), UiInspectionSpace::Screen)
+            .unwrap();
+        assert_eq!(target.binding, Some(2));
+        assert!(snapshot.node(target).unwrap().captured);
+        assert_eq!(prepare(2, [0., 0.], release).1, None);
+        assert_eq!(prepare(2, ok, release).1, None);
+        assert_eq!(prepare(2, ok, press).1, None);
+        let (snapshot, action) = prepare(2, ok, release);
+        assert_eq!(action, Some(AiWindowAction::Confirm));
+        let target = snapshot
+            .pick(screen(ok), UiInspectionSpace::Screen)
+            .unwrap();
+        assert!(!snapshot.node(target).unwrap().captured);
+        assert_eq!(prepare(2, ok, release).1, None);
+    }
+}
+
+#[test]
+fn retained_ui_acceptance_pal3_lineup_replays_drag_and_uses_native_drop_overlap() {
+    use radiance::ui::{UiInspectionPass, UiInspectionSpace, UiScreenId};
+
+    let members = [
+        Some(LineupMember {
+            formation: 1,
+            movable: true,
+            role_id: Some(81),
+        }),
+        Some(LineupMember {
+            formation: 2,
+            movable: false,
+            role_id: Some(82),
+        }),
+        None,
+        None,
+        None,
+    ];
+    let origin = [100., 200.];
+    let screen = |[x, y]: [f32; 2]| [100. + x * 2., 200. + y * 2.];
+    for (game, first_x) in [(GameType::PAL3, 104.), (GameType::PAL3A, 101.)] {
+        let mut selector = LineupSelector::new(game);
+        let (mut drag, mut offset, mut selected) = (None, [0.; 2], None);
+        let mut prepare = |local, pressed, down| {
+            let (frame, swap) = selector.prepare(
+                origin,
+                2.,
+                members,
+                screen(local),
+                pressed,
+                down,
+                &mut drag,
+                &mut offset,
+                &mut selected,
+            );
+            let mut capture = UiInspectionCollector::new(
+                UiScreenId(6),
+                1,
+                UiRect::new(0., 0., 800., 800.),
+                [1.; 2],
+            );
+            capture.layer(UiLayerId(1), "Battle lineup", true, |layer| {
+                layer.capture_tree(
+                    UiTreeId(1),
+                    &selector.tree,
+                    &frame,
+                    UiInspectionPass::Painted,
+                );
+            });
+            (capture.finish(), swap)
+        };
+        let locked = [60., 155.];
+        let (frame, swap) = prepare(locked, true, true);
+        assert_eq!(swap, None);
+        let target = frame
+            .pick(screen(locked), UiInspectionSpace::Screen)
+            .unwrap();
+        assert_eq!(target.binding, Some(82));
+        assert!(!frame.node(target).unwrap().enabled);
+
+        let start = [first_x + 30., 218.];
+        assert_eq!(prepare(start, true, true).1, None);
+        let drop = [first_x + 30., 185.];
+        let (frame, swap) = prepare(drop, false, true);
+        assert_eq!(swap, None);
+        let target = frame.pick(screen(drop), UiInspectionSpace::Screen).unwrap();
+        assert_eq!(target.binding, Some(81));
+        let ghost = frame.node(target).unwrap();
+        assert!(ghost.captured);
+        assert_eq!(ghost.bounds.x, screen([first_x - 8., 0.])[0]);
+        assert_eq!(ghost.bounds.width, 112.);
+
+        // The pointer is between formations 1 and 6; the unscaled portrait overlaps both.
+        let (frame, swap) = prepare(drop, false, false);
+        assert_eq!(swap, Some((0, 6)));
+        let target = frame
+            .pick(screen(start), UiInspectionSpace::Screen)
+            .unwrap();
+        let portrait = frame.node(target).unwrap();
+        assert_eq!(target.binding, Some(81));
+        assert_eq!(
+            portrait.bounds,
+            UiRect::new(screen([first_x, 188.])[0], 576., 80., 76.)
+        );
+        assert!(!portrait.captured);
+        assert_eq!(prepare(drop, false, false).1, None);
+
+        assert_eq!(prepare(start, true, true).1, None);
+        assert_eq!(prepare(start, false, false).1, None);
+        assert_eq!(prepare([150., 100.], true, true).1, Some((0, 3)));
+    }
+}
+
+#[test]
+fn retained_ui_acceptance_pal3_protect_preserves_layout_and_native_activation() {
+    use radiance::ui::{UiInspectionPass, UiInspectionSpace, UiScreenId};
+
+    let rows = [
+        (
+            1,
+            ProtectRow {
+                binding: Some(81),
+                alive: true,
+                selected: true,
+                favor: 0.6,
+            },
+        ),
+        (
+            2,
+            ProtectRow {
+                binding: Some(82),
+                ..ProtectRow::default()
+            },
+        ),
+    ];
+    let press = super::super::spell_selection::SpellMouseInput {
+        clicked: true,
+        held: true,
+        ..Default::default()
+    };
+    for (game, first_y, disabled_y) in [(GameType::PAL3, 314., 388.), (GameType::PAL3A, 388., 464.)]
+    {
+        let mut selector = ProtectSelector::new(game, rows.len());
+        let mut held = false;
+        let prepare = |selector: &mut ProtectSelector, point: [f32; 2], input, held: &mut bool| {
+            let (frame, action) = selector.prepare(
+                [100., 200.],
+                2.,
+                &rows,
+                |rect| rect.contains(point[0], point[1]),
+                input,
+                held,
+            );
+            let mut capture = UiInspectionCollector::new(
+                UiScreenId(5),
+                1,
+                UiRect::new(0., 0., 800., 800.),
+                [1.; 2],
+            );
+            capture.layer(UiLayerId(1), "Battle protect", true, |layer| {
+                layer.capture_tree(
+                    UiTreeId(1),
+                    &selector.tree,
+                    &frame,
+                    UiInspectionPass::Painted,
+                );
+            });
+            (capture.finish(), action)
+        };
+        let (snapshot, action) = prepare(&mut selector, [176., first_y + 2.], press, &mut held);
+        assert_eq!(action, Some(ProtectWindowAction::Toggle(1)));
+        let target = snapshot
+            .pick([176., first_y + 2.], UiInspectionSpace::Screen)
+            .unwrap();
+        assert_eq!(target.binding, Some(81));
+        let node = snapshot.node(target).unwrap();
+        assert_eq!(node.bounds, UiRect::new(174., first_y, 64., 64.));
+        assert!(
+            node.selected,
+            "the toggle frame paints the outgoing selection"
+        );
+        let (snapshot, action) = prepare(&mut selector, [176., disabled_y + 2.], press, &mut held);
+        assert_eq!(action, None);
+        assert!(
+            !snapshot
+                .node(
+                    snapshot
+                        .pick([176., disabled_y + 2.], UiInspectionSpace::Screen)
+                        .unwrap()
+                )
+                .unwrap()
+                .enabled
+        );
+        let ok = [240., 550.];
+        let (snapshot, action) = prepare(&mut selector, ok, press, &mut held);
+        assert_eq!(action, None);
+        assert!(
+            snapshot
+                .node(snapshot.pick(ok, UiInspectionSpace::Screen).unwrap())
+                .unwrap()
+                .captured
+        );
+        let (snapshot, action) = prepare(&mut selector, ok, Default::default(), &mut held);
+        assert_eq!(action, Some(ProtectWindowAction::Confirm));
+        assert!(
+            !snapshot
+                .node(snapshot.pick(ok, UiInspectionSpace::Screen).unwrap())
+                .unwrap()
+                .captured
+        );
+        assert_eq!(
+            prepare(&mut selector, ok, Default::default(), &mut held).1,
+            None
+        );
+        assert_eq!(prepare(&mut selector, ok, press, &mut held).1, None);
+        assert_eq!(
+            prepare(&mut selector, [500., 550.], Default::default(), &mut held).1,
+            None
+        );
+        assert_eq!(
+            prepare(&mut selector, ok, Default::default(), &mut held).1,
+            None
+        );
     }
 }
 
@@ -500,7 +1211,7 @@ fn check_original_wheel_art(skin: &BattleUiSkin, native: &serde_json::Value, siz
                             input,
                             frame["input_enabled"].as_bool().unwrap_or(true),
                         );
-                        skin.commands(ui, enabled, scale, &controls);
+                        skin.commands(ui, enabled, scale, &mut controls, 0, false, None);
                     }
                 });
             drop(_border);
@@ -579,6 +1290,7 @@ fn shipped_command_buttons_layer_disabled_art_over_idle_without_changing_clicks(
     let artwork: Vec<_> = std::iter::once(texture(&skin.background))
         .chain(skin.buttons.iter().flatten().map(texture))
         .collect();
+    check_magic_sword_art_and_hover(&skin);
     for path in [
         std::env::var("PAL3_COMMAND_BUTTON_INPUT_ORACLE"),
         std::env::var("PAL3_WHEEL_GLOBAL_MODAL_ORACLE"),
@@ -653,7 +1365,10 @@ fn shipped_command_buttons_layer_disabled_art_over_idle_without_changing_clicks(
                         ui,
                         std::array::from_fn(|index| index == 0 && enabled),
                         scale,
-                        &controls,
+                        &mut controls,
+                        0,
+                        false,
+                        None,
                     );
                 });
             drop(_border);
@@ -743,6 +1458,7 @@ fn shipped_enemy_statuses_use_full_viewport_pixels_packed_steps_and_no_party_pul
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
         context.fonts().build_rgba32_texture();
+        let mut scene_label = SceneLabelView::new();
         for mask in [127, 127, 64, 10, 0] {
             actor.cannot_evade = mask & 1 != 0;
             actor.double_damage = mask & 2 != 0;
@@ -753,7 +1469,15 @@ fn shipped_enemy_statuses_use_full_viewport_pixels_packed_steps_and_no_party_pul
             actor.poison_immune = mask & 32 != 0;
             context.io_mut().delta_time = 10.;
             let baseline = [137, 211];
-            skin.enemy_statuses(context.frame(), &actor, baseline);
+            skin.scene_label(
+                context.frame(),
+                5,
+                "",
+                baseline,
+                Some(&actor),
+                &mut scene_label,
+                None,
+            );
             let draw = context.render();
             let rects = super::super::target_label::status_rects(&actor, baseline);
             assert_eq!(
@@ -830,13 +1554,47 @@ fn shipped_enemy_statuses_use_full_viewport_pixels_packed_steps_and_no_party_pul
                 3 => panel.cancel(),
                 _ => {}
             }
+            let slot = if stage == 0 { 0 } else { 5 };
+            let mut inspection = UiInspectionCollector::new(
+                radiance::ui::UiScreenId(11),
+                stage as u64,
+                UiRect::new(0., 0., size[0], size[1]),
+                [1.; 2],
+            );
             panel.draw_scene_label(
                 context.frame(),
                 &commands,
                 &camera,
-                if stage == 0 { 0 } else { 5 },
+                slot,
                 radiance::math::Vec3::new(0., 90., -400.),
+                Some(&mut inspection),
             );
+            let snapshot = inspection.finish();
+            if stage <= 1 {
+                let tree = &snapshot.layers[0].trees[0];
+                assert_eq!(tree.id, UiTreeId(slot as u64 + 1));
+                let painted: Vec<_> = tree
+                    .nodes
+                    .iter()
+                    .filter(|node| node.paint_order.is_some())
+                    .collect();
+                assert_eq!(painted.len(), if stage == 1 { 3 } else { 1 });
+                assert!(!painted[0].name.is_empty());
+                if stage == 1 {
+                    assert_eq!(
+                        (painted[1].name.as_str(), painted[2].name.as_str()),
+                        ("bound", "immunity")
+                    );
+                    assert_eq!(painted[1].bounds.width, 19.);
+                    assert_eq!(
+                        painted[1].bounds.y,
+                        painted[0].bounds.y + painted[0].bounds.height
+                    );
+                    assert_eq!(painted[2].bounds.x - painted[1].bounds.x, 20.);
+                }
+            } else {
+                assert!(snapshot.layers.is_empty(), "{size:?} stage{stage}");
+            }
             let draw = context.render();
             let mut icons = 0;
             if draw.total_vtx_count != 0 {
@@ -860,6 +1618,285 @@ fn shipped_enemy_statuses_use_full_viewport_pixels_packed_steps_and_no_party_pul
             assert!(commands.ready_actors().any(|slot| slot == 0));
             assert_eq!(commands.battle().actor(5).unwrap().vitals.current.hp, 100);
         }
+    }
+}
+
+#[test]
+fn retained_ui_acceptance_pal3_feedback_tracks_group_generation_and_background_order() {
+    use super::super::group_scheduler::GroupId;
+    use radiance::ui::{UiInspectionHighlight, UiInspectionSpace, UiScreenId};
+
+    let mut ctx = crate::test_imgui::context();
+    ctx.io_mut().display_size = [1200., 600.];
+    ctx.fonts().build_rgba32_texture();
+    let mut view = FloatingFeedbackView::new();
+    let mut render = |draws: &[FloatingFeedback]| {
+        let ui = ctx.frame();
+        let mut capture = UiInspectionCollector::new(
+            UiScreenId(11),
+            1,
+            UiRect::new(0., 0., 1200., 600.),
+            [1.; 2],
+        );
+        view.draw(ui, draws, Some(&mut capture));
+        let vertices: Vec<_> = ctx
+            .render()
+            .draw_lists()
+            .flat_map(|list| {
+                list.vtx_buffer()
+                    .iter()
+                    .map(|vertex| (vertex.pos, vertex.col))
+            })
+            .collect();
+        (capture.finish(), vertices)
+    };
+    let mut draws = [
+        FloatingFeedback {
+            group: GroupId {
+                slot: 2,
+                generation: 1,
+            },
+            slot: 5,
+            text: "-24".into(),
+            position: [0.5, 0.],
+            color: 0xef123456,
+        },
+        FloatingFeedback {
+            group: GroupId {
+                slot: 3,
+                generation: 2,
+            },
+            slot: 5,
+            text: "MISS".into(),
+            position: [0.5, 0.],
+            color: 0x8032ffff,
+        },
+        FloatingFeedback {
+            group: GroupId {
+                slot: 4,
+                generation: 3,
+            },
+            slot: 5,
+            text: "-30".into(),
+            position: [0.5, 0.],
+            color: 0x003232ff,
+        },
+    ];
+    let (initial, vertices) = render(&draws);
+    assert_eq!(initial.layers[0].trees.len(), 2);
+    let colors: Vec<_> = vertices
+        .chunk_by(|a, b| a.1 == b.1)
+        .map(|run| run[0].1)
+        .collect();
+    assert_eq!(colors, [[0x12, 0x34, 0x56, 0xef], [0x32, 0xff, 0xff, 0x80]]);
+    assert!(
+        vertices
+            .iter()
+            .all(|(pos, _)| pos[0] >= 900. && pos[1] >= 300.)
+    );
+    assert_eq!(render(&draws).1, vertices);
+
+    let target = initial
+        .pick([901., 301.], UiInspectionSpace::Screen)
+        .unwrap_or_else(|| panic!("missing feedback at projected anchor: {:?}", initial.layers));
+    assert_eq!(
+        initial.node(target).unwrap().name,
+        "Floating feedback: MISS"
+    );
+    let mut highlight = UiInspectionHighlight::default();
+    assert!(highlight.select(&initial, target));
+    draws[1].position = [0.5, 0.25];
+    let (moved, _) = render(&draws[1..]);
+    let bounds = highlight.update(&moved).unwrap().bounds;
+    assert_eq!([bounds.x, bounds.y, bounds.height], [900., 225., 24.]);
+
+    draws[1].group.generation = 4;
+    let (reused, _) = render(&draws[1..]);
+    assert!(
+        reused
+            .pick([901., 226.], UiInspectionSpace::Screen)
+            .is_some()
+    );
+    assert!(highlight.update(&reused).is_none());
+}
+
+#[test]
+fn retained_ui_acceptance_pal3_speech_rebinds_repeated_lines_at_projected_anchor() {
+    use radiance::ui::{UiInspectionHighlight, UiInspectionPass, UiInspectionSpace, UiScreenId};
+
+    let mut speech = SpeechBubbleView::new();
+    let snapshot = |speech: &SpeechBubbleView, anchor, scale| {
+        let frame = speech.prepare(anchor, 12, scale).unwrap();
+        let mut capture = UiInspectionCollector::new(
+            UiScreenId(11),
+            1,
+            UiRect::new(0., 0., 1200., 900.),
+            [1.; 2],
+        );
+        capture.layer(WORLD_HUD_LAYER, WORLD_HUD_LAYER_NAME, false, |layer| {
+            layer.capture_tree(UiTreeId(0), &speech.tree, &frame, UiInspectionPass::Painted);
+        });
+        capture.finish()
+    };
+    speech.bind_message("Guard");
+    let initial = snapshot(&speech, [700., 360.], 1.5);
+    let target = initial
+        .pick([450., 200.], UiInspectionSpace::Screen)
+        .unwrap();
+    assert_eq!(
+        initial.node(target).unwrap().bounds,
+        UiRect::new(442., 192., 384., 192.)
+    );
+    let mut highlight = UiInspectionHighlight::default();
+    assert!(highlight.select(&initial, target));
+    let resized = snapshot(&speech, [600., 240.], 1.);
+    assert_eq!(
+        resized.node(target).unwrap().bounds,
+        UiRect::new(428., 128., 256., 128.)
+    );
+    highlight.update(&resized);
+    assert_eq!(highlight.target(), Some(target));
+
+    speech.bind_message("Guard");
+    let replacement = snapshot(&speech, [600., 240.], 1.);
+    let current = replacement
+        .pick([450., 200.], UiInspectionSpace::Screen)
+        .unwrap();
+    assert_eq!(
+        replacement.node(current).unwrap().name,
+        "Speech bubble: Guard"
+    );
+    highlight.update(&replacement);
+    assert!(highlight.target().is_none());
+}
+
+#[test]
+fn retained_ui_acceptance_pal3_spell_banners_preserve_shared_caption_ownership() {
+    use radiance::ui::{UiInspectionHighlight, UiInspectionPass, UiInspectionSpace, UiScreenId};
+    use spell_name::{SpellNameBanners, SpellNameStep};
+
+    for (game, left) in [(GameType::PAL3, 300.), (GameType::PAL3A, 319.)] {
+        let mut view = SpellBannerView::new(game);
+        let mut banners = SpellNameBanners::default();
+        let show = SpellNameStep {
+            show: true,
+            ..Default::default()
+        };
+        let hide = SpellNameStep {
+            hide: true,
+            finished: true,
+            ..Default::default()
+        };
+        let mut snapshot = |banners: &SpellNameBanners| {
+            let captions = banners.visible_captions();
+            let names = captions.each_ref().map(|caption| match caption {
+                Some(BannerCaption::Text(text)) => Some(text.as_str()),
+                _ => None,
+            });
+            let frame = view.prepare([100., 0.], 1.5, &captions, names);
+            let mut capture = UiInspectionCollector::new(
+                UiScreenId(11),
+                1,
+                UiRect::new(0., 0., 1300., 900.),
+                [1.; 2],
+            );
+            capture.layer(UiLayerId(6), "Spell name banners", false, |layer| {
+                layer.capture_tree(UiTreeId(1), &view.tree, &frame, UiInspectionPass::Painted);
+            });
+            capture.finish()
+        };
+        let point = [650., 60.];
+        banners.apply(0, 0, show);
+        banners.apply_text(5, "Enemy Art", show);
+        let both = snapshot(&banners);
+        let front = both.pick(point, UiInspectionSpace::Screen).unwrap();
+        assert_eq!(
+            both.node(front).unwrap().name,
+            "Enemy spell banner: Enemy Art"
+        );
+
+        banners.apply_text(5, "Enemy Art", hide);
+        let blank = snapshot(&banners);
+        let party = blank.pick(point, UiInspectionSpace::Screen).unwrap();
+        assert_eq!(blank.node(party).unwrap().name, "Party spell banner");
+        assert_eq!(
+            blank.node(party).unwrap().bounds,
+            UiRect::new(100. + left * 1.5, 45., 241.5, 85.5)
+        );
+        let mut highlight = UiInspectionHighlight::default();
+        assert!(highlight.select(&blank, party));
+
+        banners.apply_text(3, "Guard", show);
+        let replaced = snapshot(&banners);
+        highlight.update(&replaced);
+        assert!(highlight.target().is_none());
+        let guard = replaced.pick(point, UiInspectionSpace::Screen).unwrap();
+        assert_eq!(
+            replaced.node(guard).unwrap().name,
+            "Party spell banner: Guard"
+        );
+        banners.apply_text(3, "Guard", hide);
+        assert_eq!(
+            snapshot(&banners).pick(point, UiInspectionSpace::Screen),
+            Some(guard)
+        );
+        banners.apply(0, 0, hide);
+        assert!(
+            snapshot(&banners)
+                .pick(point, UiInspectionSpace::Screen)
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn retained_ui_acceptance_pal3_timeline_tracks_marker_identity_across_motion_and_raise() {
+    use radiance::ui::{UiInspectionHighlight, UiInspectionPass, UiInspectionSpace, UiScreenId};
+
+    for (game, track_left, top) in [(GameType::PAL3, 483., 8), (GameType::PAL3A, 410., 12)] {
+        let mut track = TimelineTrack::new(game);
+        let mut snapshot = |markers: &[(usize, [i32; 4])]| {
+            let frame = track.prepare([100., 20.], 1.5, markers.iter().copied());
+            let mut capture = UiInspectionCollector::new(
+                UiScreenId(11),
+                1,
+                UiRect::new(0., 0., 1300., 900.),
+                [1.; 2],
+            );
+            capture.layer(UiLayerId(1), "Battle timeline", true, |layer| {
+                layer.capture_tree(UiTreeId(1), &track.tree, &frame, UiInspectionPass::Painted);
+            });
+            capture.finish()
+        };
+        let left = [460, top, 524, top + 64];
+        let right = [490, top, 554, top + 64];
+        let overlap = [850., 50.];
+        let initial = snapshot(&[(0, left), (5, left)]);
+        let enemy = initial.pick(overlap, UiInspectionSpace::Screen).unwrap();
+        assert_eq!(initial.node(enemy).unwrap().name, "Enemy marker 1");
+        let mut highlight = UiInspectionHighlight::default();
+        assert!(highlight.select(&initial, enemy));
+
+        let raised = snapshot(&[(5, right), (0, left)]);
+        let party = raised.pick(overlap, UiInspectionSpace::Screen).unwrap();
+        assert_eq!(raised.node(party).unwrap().name, "Party marker 1");
+        highlight.update(&raised);
+        assert_eq!(highlight.target(), Some(enemy));
+        assert_eq!(
+            raised.node(enemy).unwrap().bounds,
+            UiRect::new(835., 20. + top as f32 * 1.5, 96., 96.)
+        );
+
+        let departed = snapshot(&[(0, left)]);
+        highlight.update(&departed);
+        assert!(highlight.target().is_none());
+        let background = departed
+            .pick([1000., 50.], UiInspectionSpace::Screen)
+            .unwrap();
+        assert_eq!(
+            departed.node(background).unwrap().bounds.x,
+            100. + track_left * 1.5
+        );
     }
 }
 
@@ -941,6 +1978,7 @@ fn shipped_timeline_draws_native_models_phases_colors_order_and_crop() {
         let scale = (size[0] / 800.).min(size[1] / 600.);
         let origin = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
         let mut hud = TimelineHud::default();
+        let mut track = TimelineTrack::new(GameType::PAL3);
         let mut battle = BattleState::new(
             std::array::from_fn(|_| Some(actor())),
             Opening::PartyReady,
@@ -983,7 +2021,7 @@ fn shipped_timeline_draws_native_models_phases_colors_order_and_crop() {
             }
             let markers = hud.markers(&battle, selected, 4.125);
             context.io_mut().delta_time = 10.;
-            skin.timeline(context.frame(), &models, &markers);
+            skin.timeline(context.frame(), &models, &markers, &mut track, None);
             let draw = context.render();
             let mut packets = Vec::new();
             for list in draw.draw_lists() {
@@ -1077,6 +2115,84 @@ fn shipped_timeline_draws_native_models_phases_colors_order_and_crop() {
 }
 
 #[test]
+fn retained_ui_acceptance_pal3_party_cards_follow_packed_roles_and_statuses() {
+    use crate::openpal3::{
+        combat::{battle::PhysicalActor, timeline::Opening},
+        states::stats::{Attributes, Resources},
+    };
+    use radiance::ui::{UiInspectionHighlight, UiInspectionPass, UiInspectionSpace, UiScreenId};
+
+    for game in [GameType::PAL3, GameType::PAL3A] {
+        let mut view = PartyHudView::new(game);
+        let mut snapshot = |role, attack_buff, ready| {
+            let battle = BattleState::new(
+                std::array::from_fn(|slot| {
+                    (slot == role).then(|| {
+                        let mut actor =
+                            PhysicalActor::new(1, Attributes::default(), Resources::default());
+                        actor.stat_modifiers.active[0] = attack_buff;
+                        actor
+                    })
+                }),
+                Opening::PartyReady,
+                1,
+                0,
+            );
+            let hud = PartyHud::new(&battle).unwrap();
+            let frame = view.prepare(
+                [100., 0.],
+                1.,
+                &hud,
+                &battle,
+                [ready; 5],
+                game == GameType::PAL3,
+            );
+            let mut capture = UiInspectionCollector::new(
+                UiScreenId(11),
+                1,
+                UiRect::new(0., 0., 1000., 600.),
+                [1.; 2],
+            );
+            capture.layer(UiLayerId(2), "Party resources", false, |layer| {
+                layer.capture_tree(UiTreeId(1), &view.tree, &frame, UiInspectionPass::Painted);
+            });
+            capture.finish()
+        };
+        let before = snapshot(1, true, true);
+        let portrait = before
+            .pick([175., 543.], UiInspectionSpace::Screen)
+            .unwrap();
+        let node = before.node(portrait).unwrap();
+        assert_eq!(node.name, "Portrait");
+        assert_eq!(
+            node.bounds.height,
+            if game == GameType::PAL3 { 82. } else { 93. }
+        );
+        assert_eq!(portrait.binding, Some(1));
+        assert!(node.enabled);
+        let status = before
+            .pick([117., 577.], UiInspectionSpace::Screen)
+            .unwrap();
+        assert_eq!(before.node(status).unwrap().name, "attackinc");
+        let mut highlight = UiInspectionHighlight::default();
+        assert!(highlight.select(&before, portrait));
+
+        let after = snapshot(4, false, false);
+        let new_portrait = after.pick([175., 543.], UiInspectionSpace::Screen).unwrap();
+        assert_eq!(new_portrait.binding, Some(4));
+        assert!(!after.node(new_portrait).unwrap().enabled);
+        assert_eq!(
+            after
+                .pick([117., 577.], UiInspectionSpace::Screen)
+                .map(|p| after.node(p).unwrap().name.as_str()),
+            Some("Party card")
+        );
+        highlight.update(&after);
+        assert!(highlight.target().is_none());
+    }
+}
+
+#[test]
 #[ignore = "requires original assets via PAL3_ASSET_PATH"]
 fn shipped_status_icons_draw_packed_cropped_and_paused_at_four_viewports() {
     use crate::openpal3::{
@@ -1162,6 +2278,7 @@ fn shipped_status_icons_draw_packed_cropped_and_paused_at_four_viewports() {
     );
     for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
         let mut hud = PartyHud::new(&battle).unwrap();
+        let mut view = PartyHudView::new(GameType::PAL3);
         let mut context = crate::test_imgui::context();
         context.set_ini_filename(None);
         context.io_mut().display_size = size;
@@ -1172,7 +2289,10 @@ fn shipped_status_icons_draw_packed_cropped_and_paused_at_four_viewports() {
             let battle = if visible { &battle } else { &cleared };
             hud.advance(battle, 0., now).unwrap();
             context.io_mut().delta_time = 10.;
-            assert_eq!(skin.party(context.frame(), &hud, battle, [false; 5]), None);
+            assert_eq!(
+                skin.party(context.frame(), &hud, battle, [false; 5], &mut view, None),
+                None
+            );
             let draw = context.render();
             for (index, sprite) in skin.hud.statuses.iter().enumerate() {
                 let rect = party_hud::status_rect(1, index);
@@ -1323,7 +2443,7 @@ fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_res
     // Verify ImGui rendering of PAL3A party HUD, command wheel, spell panel, and spell banners.
     let mut actors = std::array::from_fn(|_| None);
     for slot in [0usize, 1, 2, 3, 5] {
-        actors[slot] = Some(PhysicalActor::new(
+        let mut actor = PhysicalActor::new(
             20,
             Attributes {
                 hp: 500,
@@ -1337,7 +2457,9 @@ fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_res
                 qi: 60,
                 mp: 150,
             },
-        ));
+        );
+        actor.favor = if slot == 1 { 60 } else { 0 };
+        actors[slot] = Some(actor);
     }
     let battle = BattleState::new(actors, Opening::PartyReady, 1, 0);
     let mut hud = PartyHud::new(&battle).unwrap();
@@ -1357,42 +2479,82 @@ fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_res
     context.io_mut().display_size = [800.0, 600.0];
     context.fonts().build_rgba32_texture();
     let ui = context.frame();
-    let _ = skin.party(ui, &hud, &battle, [true; 5]);
-    let controls = CommandButtons::default();
+    let mut party_view = PartyHudView::new(GameType::PAL3A);
+    let _ = skin.party(ui, &hud, &battle, [true; 5], &mut party_view, None);
+    let mut controls = CommandButtons::default();
     ui.window("PAL3A wheel check")
         .position([10.0, 225.0], imgui::Condition::Always)
         .size([256.0, 256.0], imgui::Condition::Always)
         .build(|| {
-            skin.commands(ui, [true; 9], 1.0, &controls);
+            skin.commands(ui, [true; 9], 1.0, &mut controls, 0, false, None);
         });
     ui.window("PAL3A spells check")
         .position([280.0, 225.0], imgui::Condition::Always)
         .size([249.0, 206.0], imgui::Condition::Always)
         .build(|| {
-            skin.spell_panel(ui, 1.0, 1, Some(0));
+            skin.spell_panel(
+                ui,
+                1.,
+                0,
+                1,
+                Some(0),
+                None,
+                &mut CombatListPanel::for_spells(GameType::PAL3A),
+                SpellPanelContent::default(),
+                None,
+            );
         });
     ui.window("PAL3A skills check")
         .position([535.0, 237.0], imgui::Condition::Always)
         .size([256.0, 256.0], imgui::Condition::Always)
         .build(|| {
-            skin.skill_panel(ui, 1.0);
-            skin.list_selection(
+            let definition = fileformats::pal3::gdb::MagicDefinition {
+                id: 4308,
+                name: "Skill".into(),
+                ..Default::default()
+            };
+            let rows = [super::super::spell_selection::SkillRow {
+                definition: &definition,
+                qi_cost: 20,
+                enabled: true,
+            }];
+            skin.skill_panel(
                 ui,
-                1.0,
-                super::super::spell_selection::skill_list_for_game(skin.game),
+                1.,
                 0,
+                &rows,
+                &[false],
+                Some(0),
+                &[],
+                &mut CombatListPanel::for_skills(GameType::PAL3A),
+                None,
             );
         });
     ui.window("PAL3A items check")
         .position([6.0, 278.0], imgui::Condition::Always)
         .size([249.0, 206.0], imgui::Condition::Always)
         .build(|| {
-            skin.item_panel(ui, 1.0, 0);
-            skin.list_selection(
+            let rows = [super::super::spell_selection::ItemRow {
+                definition: fileformats::pal3::gdb::ItemDefinition {
+                    id: 1001,
+                    name: "Item".into(),
+                    ..Default::default()
+                },
+                count: 2,
+                enabled: true,
+            }];
+            skin.item_panel(
                 ui,
                 1.0,
-                super::super::spell_selection::item_list_for_game(skin.game),
                 0,
+                0,
+                &rows,
+                &[false],
+                Some(0),
+                &[(0, [192, 3, 208, 19])],
+                &mut CombatListPanel::for_items(GameType::PAL3A),
+                None,
+                None,
             );
         });
     // Exercise PAL3A native combat modal windows, timeline, enemy status strip, and dialog bubble.
@@ -1414,38 +2576,56 @@ fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_res
                 1.0,
                 spell_mouse,
                 &mut ok_pressed,
+                &mut None,
+                None,
             );
         });
     let mut drag_role = None;
     let mut drag_offset = [0.0; 2];
     let mut selected_role = None;
-    let formations = [
-        Some((1, true)),
-        Some((2, true)),
-        Some((3, true)),
-        Some((4, true)),
-        Some((5, true)),
-    ];
+    let members = std::array::from_fn(|role| {
+        Some(LineupMember {
+            formation: role as i32 + 1,
+            movable: role != 1,
+            role_id: Some(role as u32),
+        })
+    });
     ui.window("PAL3A lineup check")
         .position([240.0, 180.0], imgui::Condition::Always)
         .size([320.0, 240.0], imgui::Condition::Always)
         .build(|| {
             skin.lineup_window(
                 ui,
-                formations,
+                members,
                 1.0,
-                spell_mouse,
                 &mut drag_role,
                 &mut drag_offset,
                 &mut selected_role,
+                &mut None,
+                None,
             );
         });
     let mut protect_ok = false;
+    let mut protect_inspection = UiInspectionCollector::new(
+        radiance::ui::UiScreenId(5),
+        1,
+        UiRect::new(0., 0., 800., 600.),
+        [1.; 2],
+    );
     ui.window("PAL3A protect check")
         .position([285.0, 200.0], imgui::Condition::Always)
         .size([230.0, 200.0], imgui::Condition::Always)
         .build(|| {
-            skin.protect_window(ui, &battle, Some(1), 1.0, spell_mouse, &mut protect_ok);
+            skin.protect_window(
+                ui,
+                &battle,
+                Some(1),
+                1.0,
+                spell_mouse,
+                &mut protect_ok,
+                &mut None,
+                Some(&mut protect_inspection),
+            );
         });
     let models: [String; ACTOR_SLOTS] = std::array::from_fn(|slot| match slot {
         0 => "101".to_string(),
@@ -1455,22 +2635,242 @@ fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_res
         4 => "105".to_string(),
         _ => String::new(),
     });
-    skin.timeline(ui, &models, &[]);
-    skin.five_wheel(ui, [0, 1, 2, 3, 3], 1, true, false);
-    skin.draw_imbibe_orbs(
-        ui,
-        &[
-            ImbibeOrb::spawn(0, [200.0, 220.0], 0),
-            ImbibeOrb::spawn(4, [200.0, 220.0], 1),
-        ],
+    let mut track = TimelineTrack::new(GameType::PAL3A);
+    let markers = [
+        TimelineMarker {
+            slot: 4,
+            rect: [387, 12, 451, 76],
+            tint: u32::MAX,
+        },
+        TimelineMarker {
+            slot: 2,
+            rect: [387, 12, 451, 76],
+            tint: 0xffc8c8c8,
+        },
+    ];
+    let mut timeline_inspection = UiInspectionCollector::new(
+        radiance::ui::UiScreenId(11),
+        1,
+        UiRect::new(0., 0., 800., 600.),
+        [1.; 2],
     );
-    skin.five_lineup_badge(ui, 1, 1);
-    skin.five_lineup_badge(ui, 3, 2);
-    skin.enemy_statuses(ui, battle.actor(0).unwrap(), [400, 220]);
-    skin.dialog_bubble(ui, [400.0, 200.0], 0, "测试对话", 255);
-    skin.spell_names(ui, [Some(301), None]);
+    skin.timeline(
+        ui,
+        &models,
+        &markers,
+        &mut track,
+        Some(&mut timeline_inspection),
+    );
+    let timeline_inspection = timeline_inspection.finish();
+    let front = timeline_inspection
+        .pick([400., 30.], radiance::ui::UiInspectionSpace::Screen)
+        .unwrap();
+    assert_eq!(
+        timeline_inspection.node(front).unwrap().name,
+        "Party marker 3"
+    );
+    let mut five_spirit = FiveSpiritHud::new();
+    skin.five_wheel(
+        ui,
+        [0, 1, 2, 3, 3],
+        1,
+        Some(0),
+        false,
+        &mut five_spirit,
+        None,
+    );
+    let mut orb_overlay = ImbibeOverlay::new();
+    orb_overlay.push(ImbibeOrb::spawn(0, [200.0, 220.0], 0));
+    orb_overlay.push(ImbibeOrb::spawn(4, [200.0, 220.0], 1));
+    skin.draw_imbibe_orbs(ui, &mut orb_overlay, None);
+    skin.five_lineup_badge(ui, 1, 1, &mut five_spirit, None);
+    skin.five_lineup_badge(ui, 3, 2, &mut five_spirit, None);
+    skin.scene_label(
+        ui,
+        5,
+        "",
+        [400, 220],
+        battle.actor(0),
+        &mut SceneLabelView::new(),
+        None,
+    );
+    let mut speech = SpeechBubbleView::new();
+    speech.bind_message("测试对话");
+    skin.dialog_bubble(ui, [400.0, 200.0], 0, "测试对话", 255, &speech, None);
+    skin.spell_names(
+        ui,
+        [Some(301), None],
+        &mut SpellBannerView::new(GameType::PAL3A),
+    );
     let draw = context.render();
     assert!(draw.total_vtx_count > 0);
+    let timeline_art = [
+        (&skin.timeline.background, [410., 14.], [255; 4]),
+        (&skin.timeline.markers["105"], [387., 12.], [255; 4]),
+        (
+            &skin.timeline.markers["103"],
+            [387., 12.],
+            [200, 200, 200, 255],
+        ),
+    ]
+    .map(|(sprite, pos, color)| (sprite.com_id() as usize, pos, color));
+    let painted_timeline = draw.draw_lists().flat_map(|list| {
+        list.commands().filter_map(|command| {
+            let imgui::DrawCmd::Elements { cmd_params, .. } = command else {
+                return None;
+            };
+            let id = cmd_params.texture_id.id();
+            if !timeline_art.iter().any(|&(texture, _, _)| id == texture) {
+                return None;
+            }
+            let first = list.vtx_buffer()
+                [cmd_params.vtx_offset + list.idx_buffer()[cmd_params.idx_offset] as usize];
+            Some((id, first.pos, first.col))
+        })
+    });
+    assert!(painted_timeline.eq(timeline_art));
+    assert!(
+        draw.draw_lists().any(|list| {
+            let vertices = list.vtx_buffer();
+            let glyph = vertices
+                .iter()
+                .position(|v| v.pos[0] > 535. && v.col == [64, 64, 60, 200]);
+            let highlight = vertices
+                .iter()
+                .position(|v| v.pos[0] > 535. && v.col == [168, 168, 168, 200]);
+            matches!((glyph, highlight), (Some(glyph), Some(highlight)) if glyph < highlight)
+        }),
+        "PAL3A native skill selection must cover the unavailable row's glyphs"
+    );
+    let spell_art = &skin.spells;
+    let spell_textures: Vec<_> = spell_art
+        .tabs
+        .iter()
+        .flatten()
+        .chain(spell_art.disabled_tabs.iter().flatten())
+        .map(|sprite| imgui::TextureId::from(sprite.com_id() as usize))
+        .collect();
+    let spell_expected = std::array::from_fn::<_, 6, _>(|tab| {
+        let sprite = if tab == 0 {
+            spell_art.disabled_tabs[0].as_ref().unwrap()
+        } else {
+            &spell_art.tabs[tab][usize::from(tab == 1)]
+        };
+        imgui::TextureId::from(sprite.com_id() as usize)
+    });
+    let spell_painted: Vec<_> = draw
+        .draw_lists()
+        .flat_map(|list| list.commands())
+        .filter_map(|command| match command {
+            imgui::DrawCmd::Elements { cmd_params, .. }
+                if spell_textures.contains(&cmd_params.texture_id) =>
+            {
+                Some(cmd_params.texture_id)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(spell_painted, spell_expected);
+    let item_art = [
+        &spell_art.item_panel,
+        &spell_art.item_tabs[0][1],
+        &spell_art.item_tabs[1][0],
+        &spell_art.item_tabs[2][0],
+        &spell_art.selection,
+        &spell_art.scroll[0],
+    ]
+    .map(|sprite| imgui::TextureId::from(sprite.com_id() as usize));
+    assert!(draw.draw_lists().any(|list| {
+        let mut item_commands = list.commands().filter_map(|command| match command {
+            imgui::DrawCmd::Elements { cmd_params, .. }
+                if item_art.contains(&cmd_params.texture_id) =>
+            {
+                Some(cmd_params)
+            }
+            _ => None,
+        });
+        if !item_commands.by_ref().map(|params| params.texture_id).eq(item_art) {
+            return false;
+        }
+        let vertices = list.vtx_buffer();
+        let name = vertices.iter().position(|v| v.col == [64, 64, 60, 200] && v.pos[0] < 100.);
+        let count = vertices.iter().position(|v| v.col == [64, 64, 60, 200] && v.pos[0] > 180.);
+        let highlight = vertices.iter().position(|v| v.col == [168, 168, 168, 200]);
+        matches!((name, count, highlight), (Some(name), Some(count), Some(highlight)) if name < count && count < highlight)
+    }), "PAL3A item tabs, name/count, selection, and scrollbar must retain native paint order");
+    let ai = &skin.ai_window;
+    let ai_expected = [
+        &ai.background,
+        &ai.names[0],
+        &ai.toggles[0][1],
+        &ai.toggles[1][0],
+        &ai.toggles[2][1],
+        &ai.toggles[3][0],
+        &ai.toggles[4][0],
+        &ai.toggles[5][0],
+        &ai.ok[0],
+    ]
+    .map(|sprite| imgui::TextureId::from(sprite.com_id() as usize));
+    let ai_painted: Vec<_> = draw
+        .draw_lists()
+        .flat_map(|list| list.commands())
+        .filter_map(|command| match command {
+            imgui::DrawCmd::Elements { cmd_params, .. }
+                if ai_expected.contains(&cmd_params.texture_id) =>
+            {
+                Some(cmd_params.texture_id)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ai_painted, ai_expected);
+    let lineup = &skin.lineup_window;
+    let expected_lineup = std::array::from_fn::<_, 6, _>(|index| {
+        let sprite = if index == 0 {
+            &lineup.background
+        } else {
+            &lineup.roles[index - 1][usize::from(index == 2)]
+        };
+        imgui::TextureId::from(sprite.com_id() as usize)
+    });
+    let painted_lineup: Vec<_> = draw
+        .draw_lists()
+        .flat_map(|list| list.commands())
+        .filter_map(|command| match command {
+            imgui::DrawCmd::Elements { cmd_params, .. }
+                if expected_lineup.contains(&cmd_params.texture_id) =>
+            {
+                Some(cmd_params.texture_id)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(painted_lineup, expected_lineup);
+    let protect = &skin.protect_window;
+    let expected = [
+        &protect.background,
+        &protect.bar_back,
+        &protect.bar_fill,
+        &protect.bar_ball,
+        &protect.roles[0].1[1],
+        &protect.bar_back,
+        &protect.roles[1].1[0],
+        &protect.ok[0],
+    ]
+    .map(|sprite| imgui::TextureId::from(sprite.com_id() as usize));
+    let painted: Vec<_> = draw
+        .draw_lists()
+        .flat_map(|list| list.commands())
+        .filter_map(|command| match command {
+            imgui::DrawCmd::Elements { cmd_params, .. }
+                if expected.contains(&cmd_params.texture_id) =>
+            {
+                Some(cmd_params.texture_id)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(painted, expected);
 
     // Verify all four PAL3A combat ending overlays load from shipped assets.
     assert!(
@@ -1494,15 +2894,52 @@ fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_res
     // Verify PAL3A Five-Spirit Wheel, Five-Lineup badge, and ImbibeNimbus orbs render in proper
     // windows / foreground draw list with aspect-preserving 800x600 origin on widescreen viewports.
     context.io_mut().display_size = [1200.0, 600.0];
+    context.io_mut().add_mouse_pos_event([955., 60.]);
     let ui = context.frame();
-    skin.five_wheel(ui, [0, 1, 2, 3, 3], 1, true, false);
-    skin.five_lineup_badge(ui, 1, 1);
-    skin.draw_imbibe_orbs(ui, &[ImbibeOrb::spawn(0, [200.0, 220.0], 0)]);
+    let mut inspection = UiInspectionCollector::new(
+        radiance::ui::UiScreenId(11),
+        1,
+        UiRect::new(0., 0., 1200., 600.),
+        [1.; 2],
+    );
+    assert_eq!(
+        skin.five_wheel(
+            ui,
+            [0, 1, 2, 3, 3],
+            1,
+            Some(0),
+            true,
+            &mut five_spirit,
+            Some(&mut inspection)
+        ),
+        Some(FiveWheelAction::Transform),
+    );
+    skin.five_lineup_badge(ui, 1, 1, &mut five_spirit, Some(&mut inspection));
+    let mut orb_overlay = ImbibeOverlay::new();
+    orb_overlay.push(ImbibeOrb::spawn(0, [200., 220.], 0));
+    skin.draw_imbibe_orbs(ui, &mut orb_overlay, Some(&mut inspection));
+    let inspection = inspection.finish();
+    let badge = inspection
+        .pick([950., 120.], radiance::ui::UiInspectionSpace::Screen)
+        .unwrap();
+    assert_eq!(inspection.node(badge).unwrap().name, "Arena element");
+    assert_eq!(badge.binding, Some(0x101));
+    let orb = inspection
+        .pick([410., 230.], radiance::ui::UiInspectionSpace::Screen)
+        .unwrap();
+    assert_eq!(
+        inspection.node(orb).unwrap().bounds,
+        UiRect::new(400., 220., 32., 32.)
+    );
+    assert_eq!(orb.binding, Some(0));
     let draw = context.render();
     let wheel = skin.five_wheel.as_ref().unwrap();
     let badges = skin.five_lineup_badges.as_ref().unwrap();
     let expected_textures = [
         wheel.panel.com_id() as usize,
+        wheel.petals_enabled[3][1].com_id() as usize,
+        wheel.petals_enabled[4][1].com_id() as usize,
+        wheel.transform_enabled[1].com_id() as usize,
         wheel.imbibe_orbs[0].com_id() as usize,
         badges[0][0].com_id() as usize,
     ];
@@ -1529,6 +2966,126 @@ fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_res
             }
         }
         assert!(found, "missing draw command for PAL3A texture {expected}");
+    }
+    // At 1200x600, the portrait is painted through y=596 but only accepts input before y=585.
+    for (y, ready, expected) in [
+        (585., true, None),
+        (584., false, None),
+        (584., true, Some(0)),
+    ] {
+        context.io_mut().add_mouse_pos_event([265., y]);
+        for (down, selected) in [(false, None), (true, None), (false, expected)] {
+            context
+                .io_mut()
+                .add_mouse_button_event(imgui::MouseButton::Left, down);
+            assert_eq!(
+                skin.party(
+                    context.frame(),
+                    &hud,
+                    &battle,
+                    [ready; 5],
+                    &mut party_view,
+                    None
+                ),
+                selected,
+                "PAL3A portrait at y={y}, ready={ready}, down={down}",
+            );
+            context.render();
+        }
+    }
+    let ui = context.frame();
+    skin.spell_name_captions(
+        ui,
+        &[
+            Some(BannerCaption::Text("Guard".into())),
+            Some(BannerCaption::Spell(0)),
+        ],
+        &mut SpellBannerView::new(GameType::PAL3A),
+        None,
+    );
+    let draw = context.render();
+    let [party, enemy] = skin
+        .spell_names
+        .each_ref()
+        .map(|sprite| sprite.com_id() as usize);
+    assert!(
+        draw.draw_lists().any(|list| {
+            let commands: Vec<_> = list
+                .commands()
+                .filter_map(|command| match command {
+                    imgui::DrawCmd::Elements { count, cmd_params } => {
+                        Some((cmd_params.texture_id.id(), count))
+                    }
+                    _ => None,
+                })
+                .collect();
+            matches!(commands.as_slice(), [(first, 6), (font, 30), (last, 6)]
+                if *first == party && *last == enemy && *font != party && *font != enemy)
+        }),
+        "PAL3A party art and glyphs must paint before the active empty enemy banner"
+    );
+    context.io_mut().display_size = [1200., 900.];
+    let text = "Hold your ground! Hold your ground! Hold your ground!";
+    speech.bind_message(text);
+    for alpha in [128, 0] {
+        let mut inspector = UiInspectionCollector::new(
+            radiance::ui::UiScreenId(11),
+            1,
+            UiRect::new(0., 0., 1200., 900.),
+            [1.; 2],
+        );
+        skin.dialog_bubble(
+            context.frame(),
+            [700., 360.],
+            12,
+            text,
+            alpha,
+            &speech,
+            Some(&mut inspector),
+        );
+        let draw = context.render();
+        let snapshot = inspector.finish();
+        if alpha == 0 {
+            assert!(snapshot.layers.is_empty());
+            continue;
+        }
+        let bubble = snapshot
+            .pick([450., 200.], radiance::ui::UiInspectionSpace::Screen)
+            .unwrap();
+        assert_eq!(
+            snapshot.node(bubble).unwrap().bounds,
+            UiRect::new(442., 192., 384., 192.)
+        );
+        let texture = skin.dialog_bubble.com_id() as usize;
+        assert!(
+            draw.draw_lists().any(|list| {
+                let Some(imgui::DrawCmd::Elements {
+                    count: 6,
+                    cmd_params,
+                }) = list.commands().next()
+                else {
+                    return false;
+                };
+                if cmd_params.texture_id.id() != texture {
+                    return false;
+                }
+                let vertices = list.vtx_buffer();
+                let glyphs = &vertices[4..];
+                vertices[0].pos == [442., 192.]
+                    && vertices[2].pos == [826., 384.]
+                    && vertices.iter().all(|v| v.col == [0x32, 0xff, 0xff, 128])
+                    && glyphs
+                        .iter()
+                        .map(|v| v.pos[1])
+                        .fold(f32::NEG_INFINITY, f32::max)
+                        - glyphs
+                            .iter()
+                            .map(|v| v.pos[1])
+                            .fold(f32::INFINITY, f32::min)
+                        > 24.
+            }),
+            "PAL3A bubble art and wrapped text must share the native tint and fade"
+        );
     }
 }
 
@@ -1687,6 +3244,29 @@ fn pal3a_five_lineup_element_counter_and_disabled_spell_tab_parity() {
 
     // Native PAL3A `0x5ebeb4..0x5ebec4` badge rect.
     assert_eq!(FIVE_LINEUP_BADGE_RECT, [744., 81., 789., 141.]);
+}
+
+#[test]
+fn retained_ui_acceptance_pal3a_five_wheel_preserves_inclusive_overlap_priority() {
+    let mut view = FiveSpiritHud::new();
+    let stages = [0, 1, 2, 3, 3];
+    let held = view.prepare_wheel([0.; 2], 1., stages, 1, Some(2), [755., 60.], true);
+    assert_eq!(held.hovered_action, Some(FiveWheelAction::Transform));
+    assert_eq!(held.states, [0, 1, 2, 2, 2, 2]);
+    let transform = view.wheel.node(6).unwrap();
+    assert!(held.tree.root_control_state(transform).pressed);
+    assert_eq!(transform.binding_key(), Some(2));
+
+    let without_transform = view.prepare_wheel([0.; 2], 1., stages, 0, Some(2), [755., 60.], false);
+    assert_eq!(
+        without_transform.hovered_action,
+        Some(FiveWheelAction::Petal(4))
+    );
+    assert_eq!(without_transform.states[3..5], [1, 1]);
+    let inactive = view.prepare_wheel([0.; 2], 1., stages, 1, None, [755., 60.], true);
+    assert_eq!(inactive.hovered_action, None);
+    assert_eq!(inactive.states, [0, 1, 2, 2, 2, 0]);
+    assert!(view.wheel.roots()[1..].iter().all(|node| !node.enabled));
 }
 
 #[test]
@@ -1911,6 +3491,60 @@ fn shipped_pal3a_loads_native_3d_target_pointer_cvd() {
     assert!(enemy_outer.visible());
     arena.set_enemy_five_lineup_alpha(0);
     assert!(!enemy_outer.visible());
+}
+
+#[test]
+fn retained_ui_acceptance_pal3a_absorption_orbs_keep_identity_until_arrival() {
+    use radiance::ui::{UiInspectionHighlight, UiInspectionPass, UiInspectionSpace, UiScreenId};
+
+    let mut overlay = ImbibeOverlay::new();
+    overlay.push(ImbibeOrb::spawn(0, [745., 15.], 0));
+    overlay.push(ImbibeOrb::spawn(0, [180., 220.], 1));
+    let snapshot = |overlay: &mut ImbibeOverlay| {
+        let mut capture = UiInspectionCollector::new(
+            UiScreenId(11),
+            1,
+            UiRect::new(0., 0., 1500., 900.),
+            [1.; 2],
+        );
+        capture.layer(UiLayerId(5), "Absorption orbs", false, |layer| {
+            for flight in &mut overlay.flights {
+                let frame = flight.prepare([100., 0.], 1.5);
+                layer.capture_tree(flight.id, &flight.tree, &frame, UiInspectionPass::Painted);
+            }
+        });
+        capture.finish()
+    };
+    let before = snapshot(&mut overlay);
+    let first = before
+        .pick([1220., 30.], UiInspectionSpace::Screen)
+        .unwrap();
+    let second = before
+        .pick([375., 335.], UiInspectionSpace::Screen)
+        .unwrap();
+    assert_ne!(first.tree, second.tree);
+    assert_eq!(first.binding, second.binding);
+    let bounds = before.node(second).unwrap().bounds;
+    assert_eq!(bounds, UiRect::new(370., 330., 48., 48.));
+    assert_eq!(snapshot(&mut overlay).node(second).unwrap().bounds, bounds);
+
+    let mut highlight = UiInspectionHighlight::default();
+    assert!(highlight.select(&before, second));
+    overlay.advance(1. / 60.);
+    let after = snapshot(&mut overlay);
+    assert!(after.node(first).is_none());
+    assert!(after.node(second).unwrap().bounds.x > bounds.x);
+    highlight.update(&after);
+    assert_eq!(highlight.target(), Some(second));
+
+    overlay.push(ImbibeOrb::spawn(0, [745., 15.], 0));
+    let next = snapshot(&mut overlay);
+    assert_ne!(
+        next.pick([1220., 30.], UiInspectionSpace::Screen)
+            .unwrap()
+            .tree,
+        first.tree
+    );
 }
 
 #[test]
