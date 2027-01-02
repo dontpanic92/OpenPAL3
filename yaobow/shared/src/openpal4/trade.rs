@@ -1146,35 +1146,36 @@ impl TradeWindow {
     pub(super) fn paint_screen(
         &mut self,
         ui: &ComRc<IUiHost>,
-        imgui: &imgui::Ui,
+        manager: &radiance::radiance::UiManager,
         session: &Rc<RefCell<Pal4Session>>,
         globals: &[u32],
         request_texture: impl Fn(i32, f32, f32, f32) -> i32,
     ) -> Option<TradeCommand> {
-        use imgui::MouseButton::Left;
+        use radiance::ui::UiKey;
+        let frame_input = manager.frame_input();
         let pointer = UiPointer {
-            released: imgui.is_mouse_released(Left),
-            double_clicked: imgui.is_mouse_double_clicked(Left),
+            released: frame_input.pointer.released,
+            double_clicked: frame_input.pointer.double_clicked,
             ..UiPointer::sample_host(ui)
         };
         let key = [
-            (Key::Escape, imgui::Key::Escape),
-            (Key::Enter, imgui::Key::Enter),
-            (Key::Enter, imgui::Key::KeypadEnter),
-            (Key::Up, imgui::Key::UpArrow),
-            (Key::Down, imgui::Key::DownArrow),
-            (Key::Left, imgui::Key::LeftArrow),
-            (Key::Right, imgui::Key::RightArrow),
+            (Key::Escape, UiKey::Escape),
+            (Key::Enter, UiKey::Enter),
+            (Key::Enter, UiKey::KeypadEnter),
+            (Key::Up, UiKey::UpArrow),
+            (Key::Down, UiKey::DownArrow),
+            (Key::Left, UiKey::LeftArrow),
+            (Key::Right, UiKey::RightArrow),
         ]
         .into_iter()
-        .find_map(|(key, raw)| imgui.is_key_pressed_no_repeat(raw).then_some(key));
+        .find_map(|(key, raw)| manager.is_key_pressed(raw, false).then_some(key));
         self.paint_input(
             ui,
             session,
             globals,
             pointer,
             key,
-            imgui.io().delta_time,
+            manager.delta_time(),
             request_texture,
         )
     }
@@ -2063,32 +2064,44 @@ mod tests {
         let y = bounds.y + bounds.height / 2.;
         *fixture.recording.mouse_pos.borrow_mut() = (x, y);
 
-        let mut imgui = crate::test_imgui::context();
-        imgui.set_ini_filename(None);
-        imgui.io_mut().display_size = [2560., 1782.];
-        imgui.fonts().build_rgba32_texture();
+        let fixture = RefCell::new(fixture);
+        let manager = radiance::radiance::UiManager::new_headless();
+        manager.prepare_headless_frame([2560., 1782.]);
         for down in [true, false] {
-            imgui.io_mut().add_mouse_pos_event([2. * x, 2. * y]);
-            imgui
-                .io_mut()
-                .add_mouse_button_event(imgui::MouseButton::Left, down);
-            fixture.recording.set_mouse_down(down);
-            fixture.recording.mouse_clicked_buttons.borrow_mut()[0] = down;
-            let command = fixture.window.paint_screen(
-                &fixture.ui,
-                imgui.frame(),
-                &fixture.session,
-                &fixture.globals,
-                |_, _, _, _| 0,
-            );
-            imgui.render();
-            if let Some(command) = command {
+            manager
+                .mouse_input()
+                .borrow_mut()
+                .enqueue(radiance::ui::MouseInput::Button {
+                    button: imgui::MouseButton::Left,
+                    down,
+                    position: Some([2. * x, 2. * y]),
+                })
+                .unwrap();
+            {
+                let fixture = fixture.borrow();
+                fixture.recording.set_mouse_down(down);
+                fixture.recording.mouse_clicked_buttons.borrow_mut()[0] = down;
+            }
+            let command = RefCell::new(None);
+            let _frame = manager.update(1. / 60., |_| {
+                let mut fixture = fixture.borrow_mut();
+                let ui = fixture.ui.clone();
+                let session = fixture.session.clone();
+                let globals = fixture.globals.clone();
+                *command.borrow_mut() =
+                    fixture
+                        .window
+                        .paint_screen(&ui, &manager, &session, &globals, |_, _, _, _| 0);
+            });
+            if let Some(command) = command.into_inner() {
                 assert!(!down, "Trade must activate on release");
-                fixture
-                    .window
-                    .commit(command, &fixture.session, &fixture.globals);
+                let mut fixture = fixture.borrow_mut();
+                let session = fixture.session.clone();
+                let globals = fixture.globals.clone();
+                fixture.window.commit(command, &session, &globals);
             }
         }
+        let fixture = fixture.into_inner();
         assert_eq!(
             fixture.window.flow.list,
             Some(TradeList::Buy(ShopGoodsKind::Equipment))

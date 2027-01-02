@@ -1663,14 +1663,16 @@ impl AdventureDirectorProps {
             || input.get_key_state(Key::Tab).pressed();
         drop(input);
         let assets = self.sce_vm.state().asset_mgr().clone();
-        let ui = self.ui.ui();
+        let frame_input = self.ui.frame_input();
+        let mouse_pos = [frame_input.pointer.x, frame_input.pointer.y];
         let to_virtual = |pos: [f32; 2]| {
-            crate::openpal3::ui_art::FittedViewport::new(ui.io().display_size)
+            crate::openpal3::ui_art::FittedViewport::new(frame_input.viewport.size)
                 .map_or(pos, |vp| vp.screen_to_virtual(pos))
         };
-        let click = ui
-            .is_mouse_clicked(imgui::MouseButton::Left)
-            .then(|| to_virtual(ui.io().mouse_pos));
+        let click = self
+            .ui
+            .is_mouse_clicked(radiance::ui::UiMouseButton::Left)
+            .then(|| to_virtual(mouse_pos));
         let arena = self.encampment.as_mut().unwrap();
         if reset {
             arena.reset();
@@ -1684,18 +1686,17 @@ impl AdventureDirectorProps {
                 Some(status.inner::<Pal3StatusRenderer>().atlas()),
             );
         }
-        if let Some(textures) = self.ui.texture_resolver() {
-            if let Err(error) = arena.draw(ui, &mut *textures.borrow_mut()) {
-                log::warn!("Cannot draw PAL3 Encampment: {error:#}");
-            }
+        if let Err(error) = arena.draw(&self.ui) {
+            log::warn!("Cannot draw PAL3 Encampment: {error:#}");
         }
         if result {
             let input = ResultInput {
                 enter,
                 press: click,
-                release: ui
-                    .is_mouse_released(imgui::MouseButton::Left)
-                    .then(|| to_virtual(ui.io().mouse_pos)),
+                release: self
+                    .ui
+                    .is_mouse_released(radiance::ui::UiMouseButton::Left)
+                    .then(|| to_virtual(mouse_pos)),
             };
             let exit = arena.update_result(
                 dt,
@@ -1736,14 +1737,13 @@ impl AdventureDirectorProps {
         let scene = arena.scene();
         scene.set_active(advance && !arena.shop_open);
         let counters = arena.round_counters();
-        let ui = self.ui.ui();
         let escape = self
             .input_engine
             .borrow()
             .get_key_state(Key::Escape)
             .pressed();
         if let Some(result) = arena.result() {
-            let input = ghost_hunt_result::ResultInput::from_imgui(ui, escape);
+            let input = ghost_hunt_result::ResultInput::from_ui(&self.ui, escape);
             let status = self.sce_vm.state().status_renderer();
             let status = status.inner::<Pal3StatusRenderer>();
             let dialog_bg = status.dialog_background();
@@ -1828,7 +1828,7 @@ impl AdventureDirectorProps {
             }
             return;
         }
-        let rotate_key = ui.is_key_pressed_no_repeat(imgui::Key::R);
+        let rotate_key = self.ui.is_key_pressed_no_repeat(radiance::ui::UiKey::R);
         let status = self.sce_vm.state().status_renderer();
         let status = status.inner::<Pal3StatusRenderer>();
         let stats = self.sce_vm.state().asset_mgr().stats_data();
@@ -1855,7 +1855,7 @@ impl AdventureDirectorProps {
         let selected_trap = hud.selected_trap;
         let facing = hud.trap_facing;
         let exit = hud.exit;
-        let pointer_blocked = hud.pointer_captured || ui.io().want_capture_mouse;
+        let pointer_blocked = hud.pointer_captured || self.ui.want_capture_mouse();
         let style = MinimapStyle::GhostHunt;
         status.prepare_minimap(style);
         let (scn, view) = arena.minimap_view();
@@ -1865,9 +1865,14 @@ impl AdventureDirectorProps {
                 status.render_minimap(ui_host, scn, None, view, style, pointer_blocked, delta_sec)
             })
             .unwrap_or(false);
-        let scene_click =
-            !pointer_blocked && !minimap_click && ui.is_mouse_clicked(imgui::MouseButton::Left);
-        let (size, mouse) = (ui.io().display_size, ui.io().mouse_pos);
+        let scene_click = !pointer_blocked
+            && !minimap_click
+            && self.ui.is_mouse_clicked(radiance::ui::UiMouseButton::Left);
+        let frame_input = self.ui.frame_input();
+        let (size, mouse) = (
+            frame_input.viewport.size,
+            [frame_input.pointer.x, frame_input.pointer.y],
+        );
         if !advance {
             return;
         }
@@ -1988,7 +1993,7 @@ impl AdventureDirectorProps {
         let owns_control = self.combat_trial.update(
             self.sce_vm.global_state_mut(),
             &self.scene_manager,
-            self.ui.ui(),
+            &self.ui,
             delta_sec,
         );
         if self.combat_trial.is_game_over() {
@@ -2213,82 +2218,79 @@ impl AdventureDirectorProps {
 
         let mut close_won: Option<bool> = None;
         let mut accepted_story_intro = false;
-        let ui = self.ui.ui();
-        let textures = self.ui.texture_resolver();
-        let layout = AppraisalLayout::fit(ui.io().display_size);
+        let frame_input = self.ui.frame_input();
+        let layout = AppraisalLayout::fit(frame_input.viewport.size);
         if layout.scale <= 0. {
             self.appraisal = Some(session);
             return true;
         }
-        ui.get_background_draw_list()
-            .add_rect(
-                [0., 0.],
-                ui.io().display_size,
-                [0., 0., 0., appraisal_art::BACKDROP_DIM_ALPHA],
-            )
-            .filled(true)
-            .build();
-        let art = self.appraisal_art.as_ref().zip(textures.as_ref());
-        let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
-        ui.window("鉴宝小游戏")
-            .title_bar(false)
-            .draw_background(false)
-            .movable(false)
-            .resizable(false)
-            .scroll_bar(false)
-            .scrollable(false)
-            .save_settings(false)
-            .position(layout.origin, imgui::Condition::Always)
-            .size(layout.size([800., 600.]), imgui::Condition::Always)
-            .build(|| {
-                let base_font_size = ui.current_font_size();
-                ui.set_window_font_scale(layout.retail_font_scale(base_font_size));
+        self.ui.draw_rect_filled_on_layer(
+            radiance::ui::UiDrawLayer::Background,
+            [0., 0.],
+            frame_input.viewport.size,
+            [0., 0., 0., appraisal_art::BACKDROP_DIM_ALPHA],
+            0.,
+        );
+        let art = self.appraisal_art.as_ref();
+        self.ui.with_immediate_window(
+            "鉴宝小游戏",
+            radiance::ui::ImmediateWindowOptions {
+                title_bar: false,
+                draw_background: false,
+                movable: false,
+                resizable: false,
+                scroll_bar: false,
+                save_settings: false,
+                window_padding: Some([0., 0.]),
+                position: Some(layout.origin),
+                size: Some(layout.size([800., 600.])),
+                ..Default::default()
+            },
+            |imm| {
+                let base_font_size = imm.current_font_size();
+                imm.set_window_font_scale(layout.retail_font_scale(base_font_size));
                 match session.phase() {
                     AppraisalPhase::IntroPrompt => {
-                        if let Some((art, textures)) = art {
-                            art.draw_intro_backdrop(ui, &mut *textures.borrow_mut(), layout);
+                        if let Some(art) = art {
+                            art.draw_intro_backdrop(imm, layout);
                         } else {
-                            layout.panel(ui, appraisal_art::INTRO_DIALOG_RECT);
+                            layout.panel(imm, appraisal_art::INTRO_DIALOG_RECT);
                         }
                         let [tx, ty, tw, _] = appraisal_art::INTRO_TEXT_RECT;
-                        layout.place(ui, [tx + 8., ty + 18.]);
-                        {
-                            let _color = ui.push_style_color(
-                                imgui::StyleColor::Text,
-                                appraisal_art::STUDY_ZOOM_TITLE_COLOR,
-                            );
-                            let _wrap =
-                                ui.push_text_wrap_pos_with_pos((tx + tw - 8.) * layout.scale);
-                            ui.text_wrapped(session.intro_prompt_text());
-                        }
-                        let yes = art
-                            .map(|(art, textures)| art.yes_textures(&mut *textures.borrow_mut()))
-                            .unwrap_or([None; 3]);
-                        let no = art
-                            .map(|(art, textures)| art.no_textures(&mut *textures.borrow_mut()))
-                            .unwrap_or([None; 3]);
-                        if layout.button(ui, "开始鉴定", yes, false, appraisal_art::INTRO_YES_RECT)
+                        layout.place(imm, [tx + 8., ty + 18.]);
+                        imm.with_style_color(
+                            radiance::ui::UiStyleColor::Text,
+                            appraisal_art::STUDY_ZOOM_TITLE_COLOR,
+                            || {
+                                imm.with_text_wrap_pos((tx + tw - 8.) * layout.scale, || {
+                                    imm.text_wrapped(session.intro_prompt_text());
+                                });
+                            },
+                        );
+                        let yes = art.map(|art| art.yes_textures()).unwrap_or([None; 3]);
+                        let no = art.map(|art| art.no_textures()).unwrap_or([None; 3]);
+                        if layout.button(imm, "开始鉴定", yes, false, appraisal_art::INTRO_YES_RECT)
                         {
                             session.answer_intro(true);
                             accepted_story_intro = true;
                         }
-                        if layout.button(ui, "取消", no, false, appraisal_art::INTRO_NO_RECT) {
+                        if layout.button(imm, "取消", no, false, appraisal_art::INTRO_NO_RECT) {
                             session.answer_intro(false);
                             close_won = Some(false);
                         }
                     }
                     AppraisalPhase::Exhibit => {
-                        if let Some((art, textures)) = art {
-                            art.draw_backdrop(ui, &mut *textures.borrow_mut(), layout, true);
+                        if let Some(art) = art {
+                            art.draw_backdrop(imm, layout, true);
                         } else {
-                            layout.panel(ui, [86., 34., 626., 566.]);
+                            layout.panel(imm, [86., 34., 626., 566.]);
                         }
                         #[cfg(any(vulkan, wgpu_web))]
                         let study_zoomed = self.appraisal_preview.is_study_zoomed();
                         #[cfg(not(any(vulkan, wgpu_web)))]
                         let study_zoomed = false;
-                        if study_zoomed && let Some((art, textures)) = art {
-                            art.draw_study_zoom_backdrop(ui, &mut *textures.borrow_mut(), layout);
+                        if study_zoomed && let Some(art) = art {
+                            art.draw_study_zoom_backdrop(imm, layout);
                         }
                         let sel = session.selected_exhibit();
                         #[cfg(any(vulkan, wgpu_web))]
@@ -2298,7 +2300,7 @@ impl AdventureDirectorProps {
                                 .rendering_engine()
                                 .is_some_and(|renderer| {
                                     self.appraisal_preview.draw_study(
-                                        ui,
+                                        imm,
                                         self.sce_vm.state().asset_mgr(),
                                         &mut *renderer.borrow_mut(),
                                         sel,
@@ -2309,7 +2311,7 @@ impl AdventureDirectorProps {
                         let has_model = false;
                         let note_open = session.study_note.is_some();
                         let hovered_slot = (!study_zoomed && !note_open)
-                            .then(|| appraisal_art::study_hover_slot(layout, ui.io().mouse_pos))
+                            .then(|| appraisal_art::study_hover_slot(layout, imm.mouse_pos()))
                             .flatten();
                         let remark_slot = if study_zoomed {
                             Some(sel)
@@ -2322,77 +2324,80 @@ impl AdventureDirectorProps {
                             let (r_name, _, _) = session.antique_info(slot);
                             let note = session.exhibit_note(slot);
                             let [rx, ry, rw, _] = appraisal_art::STUDY_REMARK_RECT;
-                            layout.place(ui, [rx, ry]);
-                            let _color = ui.push_style_color(
-                                imgui::StyleColor::Text,
+                            layout.place(imm, [rx, ry]);
+                            imm.with_style_color(
+                                radiance::ui::UiStyleColor::Text,
                                 appraisal_art::STUDY_REMARK_COLOR,
+                                || {
+                                    imm.with_text_wrap_pos((rx + rw) * layout.scale, || {
+                                        if note.is_empty() {
+                                            imm.text_wrapped(r_name);
+                                        } else {
+                                            imm.text_wrapped(format!("{r_name}\n{note}"));
+                                        }
+                                    });
+                                },
                             );
-                            let _wrap = ui.push_text_wrap_pos_with_pos((rx + rw) * layout.scale);
-                            if note.is_empty() {
-                                ui.text_wrapped(r_name);
-                            } else {
-                                ui.text_wrapped(format!("{r_name}\n{note}"));
-                            }
                         }
                         if study_zoomed {
                             let (z_name, _, _) = session.antique_info(sel);
                             layout.draw_centered_cyan_title(
-                                ui,
+                                imm,
                                 appraisal_art::STUDY_ZOOM_TITLE_RECT,
                                 z_name,
                             );
                         }
                         if !has_model {
                             for idx in 0..APPRAISAL_PAIRS.len() {
-                                layout.place(ui, [107., 172. + 48. * idx as f32]);
+                                layout.place(imm, [107., 172. + 48. * idx as f32]);
                                 let (name, _, _) = session.antique_info(idx);
                                 let label = format!("{}. {name}", idx + 1);
-                                if ui
-                                    .selectable_config(&label)
-                                    .selected(session.selected_exhibit() == idx)
-                                    .size(layout.size([164., 32.]))
-                                    .build()
-                                {
+                                if imm.selectable_with_size(
+                                    &label,
+                                    session.selected_exhibit() == idx,
+                                    layout.size([164., 32.]),
+                                ) {
                                     session.select_exhibit(idx);
                                 }
                             }
                             let (name, g_desc, _) = session.antique_info(sel);
-                            layout.place(ui, [310., 180.]);
-                            ui.text(format!("真品：{name}"));
-                            let _wrap = ui.push_text_wrap_pos_with_pos(680. * layout.scale);
-                            ui.text_wrapped(g_desc);
+                            layout.place(imm, [310., 180.]);
+                            imm.text(&format!("真品：{name}"));
+                            imm.with_text_wrap_pos(680. * layout.scale, || {
+                                imm.text_wrapped(g_desc);
+                            });
                         }
                         if let Some(note) = &session.study_note {
                             let (panel, show_text) = note.panel_in(appraisal_art::STUDY_NOTE_FRAME);
-                            let framed = art.is_some_and(|(art, textures)| {
-                                art.draw_note_frame(ui, &mut *textures.borrow_mut(), layout, panel)
-                            });
+                            let framed =
+                                art.is_some_and(|art| art.draw_note_frame(imm, layout, panel));
                             if !framed {
-                                layout.panel(ui, panel);
+                                layout.panel(imm, panel);
                             }
                             if show_text {
                                 let [nx, ny, nw, _] = appraisal_art::STUDY_NOTE_FRAME;
-                                layout.place(ui, [nx + 12., ny + 14.]);
-                                let _color = ui.push_style_color(
-                                    imgui::StyleColor::Text,
+                                layout.place(imm, [nx + 12., ny + 14.]);
+                                imm.with_style_color(
+                                    radiance::ui::UiStyleColor::Text,
                                     appraisal_art::STUDY_ZOOM_TITLE_COLOR,
+                                    || {
+                                        imm.with_text_wrap_pos(
+                                            (nx + nw - 12.) * layout.scale,
+                                            || {
+                                                imm.text_wrapped(session.study_note_text());
+                                            },
+                                        );
+                                    },
                                 );
-                                let _wrap =
-                                    ui.push_text_wrap_pos_with_pos((nx + nw - 12.) * layout.scale);
-                                ui.text_wrapped(session.study_note_text());
                             }
-                            if verdict_acknowledged(ui, study_note_armed) {
+                            if verdict_acknowledged(&self.ui, study_note_armed) {
                                 session.study_note = None;
                             }
                         } else {
-                            let start = art
-                                .map(|(art, textures)| {
-                                    art.start_textures(&mut *textures.borrow_mut())
-                                })
-                                .unwrap_or([None; 3]);
+                            let start = art.map(|art| art.start_textures()).unwrap_or([None; 3]);
                             let do_clicked = (study_zoomed || !has_model)
                                 && layout.button(
-                                    ui,
+                                    imm,
                                     "开始鉴宝",
                                     start,
                                     false,
@@ -2403,7 +2408,7 @@ impl AdventureDirectorProps {
                             } else {
                                 #[cfg(any(vulkan, wgpu_web))]
                                 if let Some(slot) =
-                                    self.appraisal_preview.study_pointer_input(ui, layout)
+                                    self.appraisal_preview.study_pointer_input(imm, layout)
                                 {
                                     session.select_exhibit(slot);
                                 }
@@ -2413,13 +2418,16 @@ impl AdventureDirectorProps {
                     AppraisalPhase::Doing | AppraisalPhase::Verdict { .. } => {
                         #[cfg(any(vulkan, wgpu_web))]
                         let mut draw_exhibits =
-                            |ui: &imgui::Ui, ids: &[u32; 2], zoom, targeting| {
+                            |imm: &radiance::ui::ImmediateUi<'_>,
+                             ids: &[u32; 2],
+                             zoom,
+                             targeting| {
                                 let Some(renderer) = self.sce_vm.global_state().rendering_engine()
                                 else {
                                     return (false, None);
                                 };
                                 let drawn = self.appraisal_preview.draw(
-                                    ui,
+                                    imm,
                                     self.sce_vm.state().asset_mgr(),
                                     &mut *renderer.borrow_mut(),
                                     ids,
@@ -2427,7 +2435,7 @@ impl AdventureDirectorProps {
                                     zoom,
                                 );
                                 let target = self.appraisal_preview.comparison_target_click(
-                                    ui,
+                                    imm,
                                     layout,
                                     targeting && drawn,
                                 );
@@ -2435,56 +2443,51 @@ impl AdventureDirectorProps {
                             };
                         #[cfg(not(any(vulkan, wgpu_web)))]
                         let draw_exhibits =
-                            |_: &imgui::Ui, _: &[u32; 2], _: Option<(bool, u32)>, _: bool| {
-                                (false, None)
-                            };
+                            |_: &radiance::ui::ImmediateUi<'_>,
+                             _: &[u32; 2],
+                             _: Option<(bool, u32)>,
+                             _: bool| { (false, None) };
                         let armed = session.armed_magnifier();
                         let modal_open = verdict_open || session.magnified_side().is_some();
                         let queue_locked = modal_open || armed.is_some();
-                        if let Some((art, textures)) = art {
-                            let mut textures = textures.borrow_mut();
-                            art.draw_backdrop(ui, &mut *textures, layout, false);
-                            art.draw_timer(ui, &mut *textures, layout, session.remaining_sec());
+                        if let Some(art) = art {
+                            art.draw_backdrop(imm, layout, false);
+                            art.draw_timer(imm, layout, session.remaining_sec());
                         } else {
-                            layout.panel(ui, [90., 32., 624., 566.]);
+                            layout.panel(imm, [90., 32., 624., 566.]);
                         }
                         for (idx, completed) in session.completed().into_iter().enumerate() {
                             let selected = idx == session.current_round();
-                            let _disabled = ui.begin_disabled(queue_locked || completed);
-                            let ids = art
-                                .map(|(art, textures)| {
-                                    art.queue_textures(&mut *textures.borrow_mut(), completed)
-                                })
-                                .unwrap_or([None; 3]);
-                            let label = if ids[0].is_some() {
-                                format!("{}##{}", session.antique_info(idx).0, idx)
-                            } else if selected {
-                                format!("[{}]", idx + 1)
-                            } else {
-                                (idx + 1).to_string()
-                            };
-                            if layout.button(
-                                ui,
-                                &label,
-                                ids,
-                                selected && !completed,
-                                [120. + 40. * idx as f32, 162., 40., 46.],
-                            ) {
-                                session.select_round(idx, rand::random());
-                            }
+                            imm.with_disabled(queue_locked || completed, || {
+                                let ids = art
+                                    .map(|art| art.queue_textures(completed))
+                                    .unwrap_or([None; 3]);
+                                let label = if ids[0].is_some() {
+                                    format!("{}##{}", session.antique_info(idx).0, idx)
+                                } else if selected {
+                                    format!("[{}]", idx + 1)
+                                } else {
+                                    (idx + 1).to_string()
+                                };
+                                if layout.button(
+                                    imm,
+                                    &label,
+                                    ids,
+                                    selected && !completed,
+                                    [120. + 40. * idx as f32, 162., 40., 46.],
+                                ) {
+                                    session.select_round(idx, rand::random());
+                                }
+                            });
                         }
                         let round = session.current_round();
-                        layout.draw_timer_digits(ui, session.remaining_sec(), |digit| {
-                            art.and_then(|(art, textures)| {
-                                art.digit_texture(&mut *textures.borrow_mut(), digit)
-                            })
+                        layout.draw_timer_digits(imm, session.remaining_sec(), |digit| {
+                            art.and_then(|art| art.digit_texture(digit))
                         });
                         for slot in 0..APPRAISAL_MAX_MAGNIFIERS {
                             let available = slot < session.magnifiers_left();
                             let ids = art
-                                .map(|(art, textures)| {
-                                    art.stock_textures(&mut *textures.borrow_mut(), available)
-                                })
+                                .map(|art| art.stock_textures(available))
                                 .unwrap_or([None; 3]);
                             let rect = [
                                 appraisal_art::MAGNIFIER_SLOT_X0
@@ -2497,13 +2500,14 @@ impl AdventureDirectorProps {
                             if armed == Some(slot) {
                                 continue;
                             }
-                            let _disabled = ui.begin_disabled(queue_locked || !available);
-                            if layout.button(ui, &label, ids, false, rect) {
-                                session.arm_magnifier(slot);
-                            }
+                            imm.with_disabled(queue_locked || !available, || {
+                                if layout.button(imm, &label, ids, false, rect) {
+                                    session.arm_magnifier(slot);
+                                }
+                            });
                         }
                         layout.draw_centered_cyan_title(
-                            ui,
+                            imm,
                             appraisal_art::DO_TITLE_RECT,
                             session.antique_info(round).0,
                         );
@@ -2515,13 +2519,13 @@ impl AdventureDirectorProps {
                             [genuine, fake]
                         };
                         let targeting = armed.is_some() && !modal_open;
-                        let (has_models, target) = draw_exhibits(ui, &ids, None, targeting);
+                        let (has_models, target) = draw_exhibits(imm, &ids, None, targeting);
                         if !has_models {
                             for (index, [x, y, ..]) in
                                 AppraisalLayout::COMPARISON_EXHIBITS.into_iter().enumerate()
                             {
-                                layout.place(ui, [x + 24., y + 24.]);
-                                ui.text(if index == 0 {
+                                layout.place(imm, [x + 24., y + 24.]);
+                                imm.text(if index == 0 {
                                     "左侧展品"
                                 } else {
                                     "右侧展品"
@@ -2532,114 +2536,127 @@ impl AdventureDirectorProps {
                             if let Some(right) = target {
                                 session.use_magnifier(right);
                             }
-                            if ui.is_key_pressed(imgui::Key::Escape)
-                                || ui.is_mouse_clicked(imgui::MouseButton::Right)
-                                || ui.is_mouse_released(imgui::MouseButton::Left)
+                            if self.ui.is_key_pressed(radiance::ui::UiKey::Escape, true)
+                                || self.ui.is_mouse_clicked(radiance::ui::UiMouseButton::Right)
+                                || self.ui.is_mouse_released(radiance::ui::UiMouseButton::Left)
                             {
                                 session.cancel_magnifier_selection();
                             }
                             if session.armed_magnifier().is_some() {
-                                let [x, y] = ui.io().mouse_pos;
+                                let [x, y] = imm.mouse_pos();
                                 let [w, h] = layout.size([45., 64.]);
-                                let list = ui.get_foreground_draw_list();
-                                if let Some(sprite) = art.and_then(|(art, textures)| {
-                                    art.stock_textures(&mut *textures.borrow_mut(), true)[0]
-                                }) {
-                                    let (uv_min, uv_max) = sprite.uvs_for_rect([45., 64.]);
-                                    list.add_image(
-                                        sprite.id,
-                                        [x - w / 2., y - h / 2.],
-                                        [x + w / 2., y + h / 2.],
-                                    )
-                                    .uv_min(uv_min)
-                                    .uv_max(uv_max)
-                                    .build();
+                                if let Some(sprite) =
+                                    art.and_then(|art| art.stock_textures(true)[0])
+                                {
+                                    self.ui.with_surface(
+                                        radiance::ui::UiDrawLayer::Foreground,
+                                        |surface| {
+                                            surface.draw_sprite(
+                                                sprite.ui_sprite_for_rect([45., 64.]),
+                                                radiance::ui::UiRect::new(
+                                                    x - w / 2.,
+                                                    y - h / 2.,
+                                                    w,
+                                                    h,
+                                                ),
+                                            );
+                                        },
+                                    );
                                 } else {
-                                    list.add_text([x + 12., y + 12.], [1.; 4], "选择展品");
+                                    self.ui.draw_layer_text(
+                                        radiance::ui::UiDrawLayer::Foreground,
+                                        [x + 12., y + 12.],
+                                        imm.current_font_size(),
+                                        0.0,
+                                        [1.; 4],
+                                        "选择展品",
+                                    );
                                 }
                             }
                         }
-                        let disabled = ui.begin_disabled(queue_locked);
-                        let confirm = art
-                            .map(|(art, textures)| art.yes_textures(&mut *textures.borrow_mut()))
-                            .unwrap_or([None; 3]);
-                        let side = art
-                            .map(|(art, textures)| art.side_textures(&mut *textures.borrow_mut()))
-                            .unwrap_or([None; 3]);
-                        let sel = session.selected_right();
-                        for (right, x, label) in
-                            [(false, 213., "选择左侧"), (true, 507., "选择右侧")]
-                        {
-                            if layout.button(
-                                ui,
-                                label,
-                                side,
-                                sel == Some(right),
-                                [x, 548., 94., 20.],
-                            ) {
-                                session.set_selected_right(right);
+                        imm.with_disabled(queue_locked, || {
+                            let confirm = art.map(|art| art.yes_textures()).unwrap_or([None; 3]);
+                            let side = art.map(|art| art.side_textures()).unwrap_or([None; 3]);
+                            let sel = session.selected_right();
+                            for (right, x, label) in
+                                [(false, 213., "选择左侧"), (true, 507., "选择右侧")]
+                            {
+                                if layout.button(
+                                    imm,
+                                    label,
+                                    side,
+                                    sel == Some(right),
+                                    [x, 548., 94., 20.],
+                                ) {
+                                    session.set_selected_right(right);
+                                }
                             }
-                        }
-                        if let Some(pick_right) = session.selected_right()
-                            && layout.button(ui, "确认鉴定", confirm, false, [358., 573., 90., 25.])
-                        {
-                            session.submit_choice(pick_right);
-                        }
-                        disabled.end();
+                            if let Some(pick_right) = session.selected_right()
+                                && layout.button(
+                                    imm,
+                                    "确认鉴定",
+                                    confirm,
+                                    false,
+                                    [358., 573., 90., 25.],
+                                )
+                            {
+                                session.submit_choice(pick_right);
+                            }
+                        });
                         if let AppraisalPhase::Verdict { correct } = session.phase() {
                             let (panel, show_label) = session.verdict_note.panel();
-                            let framed = art.is_some_and(|(art, textures)| {
-                                art.draw_note_frame(ui, &mut *textures.borrow_mut(), layout, panel)
-                            });
+                            let framed =
+                                art.is_some_and(|art| art.draw_note_frame(imm, layout, panel));
                             if !framed {
-                                layout.panel(ui, panel);
+                                layout.panel(imm, panel);
                             }
                             if show_label {
-                                layout.draw_verdict_text(ui, session.verdict_text(correct));
+                                layout.draw_verdict_text(imm, session.verdict_text(correct));
                             }
                             if !correct {
                                 let [rx, ry, rw, _] = appraisal_art::DO_REMARK_RECT;
-                                layout.place(ui, [rx, ry]);
-                                let _color = ui.push_style_color(
-                                    imgui::StyleColor::Text,
+                                layout.place(imm, [rx, ry]);
+                                imm.with_style_color(
+                                    radiance::ui::UiStyleColor::Text,
                                     appraisal_art::STUDY_REMARK_COLOR,
+                                    || {
+                                        imm.with_text_wrap_pos((rx + rw) * layout.scale, || {
+                                            imm.text_wrapped(session.exhibit_note(round));
+                                        });
+                                    },
                                 );
-                                let _wrap =
-                                    ui.push_text_wrap_pos_with_pos((rx + rw) * layout.scale);
-                                ui.text_wrapped(session.exhibit_note(round));
                             }
-                            if verdict_acknowledged(ui, verdict_armed) {
+                            if verdict_acknowledged(&self.ui, verdict_armed) {
                                 session.acknowledge_verdict(rand::random());
                             }
                         }
                         if let Some(right) = session.magnified_side() {
                             let rect = [90., 136., 626., 467.];
-                            let backdrop = art.and_then(|(art, textures)| {
-                                art.magnifier_texture(&mut *textures.borrow_mut())
-                            });
+                            let backdrop = art.and_then(|art| art.magnifier_texture());
                             if let Some(backdrop) = backdrop {
-                                layout.sprite(ui, backdrop, rect);
+                                layout.sprite(imm, backdrop, rect);
                             } else {
-                                layout.panel(ui, rect);
+                                layout.panel(imm, rect);
                             }
                             layout.draw_centered_cyan_title(
-                                ui,
+                                imm,
                                 appraisal_art::DO_ZOOM_TITLE_RECT,
                                 session.antique_info(round).0,
                             );
                             let magnified = Some((right, session.magnifiers_left()));
-                            if !draw_exhibits(ui, &ids, magnified, false).0 {
+                            if !draw_exhibits(imm, &ids, magnified, false).0 {
                                 let (_, g_desc, f_desc) = session.antique_info(round);
-                                layout.place(ui, [203., 210.]);
-                                let _wrap = ui.push_text_wrap_pos_with_pos(603. * layout.scale);
-                                ui.text_wrapped(if right == right_is_genuine {
-                                    g_desc
-                                } else {
-                                    f_desc
+                                layout.place(imm, [203., 210.]);
+                                imm.with_text_wrap_pos(603. * layout.scale, || {
+                                    imm.text_wrapped(if right == right_is_genuine {
+                                        g_desc
+                                    } else {
+                                        f_desc
+                                    });
                                 });
                             }
-                            if ui.is_mouse_clicked(imgui::MouseButton::Right)
-                                || ui.is_key_pressed(imgui::Key::Escape)
+                            if self.ui.is_mouse_clicked(radiance::ui::UiMouseButton::Right)
+                                || self.ui.is_key_pressed(radiance::ui::UiKey::Escape, true)
                             {
                                 session.close_magnifier();
                             }
@@ -2654,26 +2671,28 @@ impl AdventureDirectorProps {
                         };
                         let rect = [278., top, 256., bottom - top];
                         let (panel, show_text) = session.result_note.panel(rect);
-                        let framed = art.is_some_and(|(art, textures)| {
-                            art.draw_note_frame(ui, &mut *textures.borrow_mut(), layout, panel)
-                        });
+                        let framed = art.is_some_and(|art| art.draw_note_frame(imm, layout, panel));
                         if !framed {
-                            layout.panel(ui, panel);
+                            layout.panel(imm, panel);
                         }
                         if show_text {
-                            layout.draw_result_text(ui, rect, &session.result_text());
-                            layout.place(ui, [rect[0], rect[1]]);
-                            if ui.invisible_button(
-                                "##appraisal_result_close",
-                                layout.size([rect[2], rect[3]]),
-                            ) {
+                            layout.draw_result_text(imm, rect, &session.result_text());
+                            layout.place(imm, [rect[0], rect[1]]);
+                            if imm
+                                .invisible_button(
+                                    "##appraisal_result_close",
+                                    layout.size([rect[2], rect[3]]),
+                                )
+                                .clicked
+                            {
                                 close_won = Some(won);
                             }
                         }
                     }
                 }
-                ui.set_window_font_scale(1.);
-            });
+                imm.set_window_font_scale(1.);
+            },
+        );
 
         if accepted_story_intro {
             {
@@ -2832,7 +2851,6 @@ impl AdventureDirectorProps {
             }
         }
 
-        let ui = self.ui.ui();
         let running = session.phase() == SkiingPhase::Running;
         let mut close_now = presentation.update_result(
             delta_sec,
@@ -2851,23 +2869,15 @@ impl AdventureDirectorProps {
         let frozen_time = presentation.frozen_hud_time();
         let show_course = course.is_some() && running;
         let has_hud = (show_course || frozen_time.is_some())
-            && course
-                .as_mut()
-                .zip(self.ui.texture_resolver())
-                .is_some_and(|(course, textures)| {
-                    course.draw_hud(
-                        ui,
-                        &mut *textures.borrow_mut(),
-                        &session,
-                        presentation.countdown_started(),
-                        frozen_time,
-                    )
-                });
-        if let Some(textures) = self.ui.texture_resolver() {
-            presentation.draw(ui, Some(&mut *textures.borrow_mut()));
-        } else {
-            presentation.draw(ui, None);
-        }
+            && course.as_mut().is_some_and(|course| {
+                course.draw_hud(
+                    &self.ui,
+                    &session,
+                    presentation.countdown_started(),
+                    frozen_time,
+                )
+            });
+        presentation.draw(&self.ui);
         if !advance_race {
             self.sce_vm
                 .state_mut()
@@ -2887,7 +2897,7 @@ impl AdventureDirectorProps {
                 close_now = true;
             }
         } else if running {
-            let [disp_w, disp_h] = ui.io().display_size;
+            let [disp_w, disp_h] = self.ui.frame_input().viewport.size;
             let win_w = 560.0_f32.min((disp_w - 40.0).max(320.0));
             let win_h = 360.0_f32.min((disp_h - 40.0).max(260.0));
             let (position, size) = if show_course {
@@ -2902,79 +2912,82 @@ impl AdventureDirectorProps {
                     [win_w, win_h],
                 )
             };
-            ui.window("冰风谷滑雪")
-                .position(position, imgui::Condition::Always)
-                .size(size, imgui::Condition::Always)
-                .collapsible(false)
-                .resizable(false)
-                .build(|| {
+            self.ui.with_immediate_window(
+                "冰风谷滑雪",
+                radiance::ui::ImmediateWindowOptions {
+                    position: Some(position),
+                    size: Some(size),
+                    collapsible: false,
+                    resizable: false,
+                    ..Default::default()
+                },
+                |imm| {
                     if show_course {
-                        ui.text(format!(
+                        imm.text(&format!(
                             "剩余时间: {:02} 秒 | 宝物: {}/{}",
                             session.remaining_whole_sec(),
                             session.collected_count(),
                             session.treasures().len()
                         ));
-                        ui.text("左键/Space 跳跃 · 半程后右键/W 加速");
-                        close_now = ui.button("放弃滑行");
+                        imm.text("左键/Space 跳跃 · 半程后右键/W 加速");
+                        close_now = imm.button("skiing-abort-hud", "放弃滑行");
                         return;
                     }
-                    ui.text(format!(
+                    imm.text(&format!(
                         "剩余时间: {:02} 秒 | 进度: {:3.0}% | 速度: {:.0} | 雪球距离: {:.0}",
                         session.remaining_whole_sec(),
                         session.progress() * 100.0,
                         session.player_speed(),
                         session.snowball_gap(),
                     ));
-                    ui.text(format!(
+                    imm.text(&format!(
                         "已拾宝物: {}/{} | 操作: A/D 左右转向, W/S 加速减速, Space 跳跃",
                         session.collected_count(),
                         session.treasures().len(),
                     ));
-                    ui.separator();
+                    imm.separator();
 
-                    imgui::ProgressBar::new(session.progress())
-                        .size([-1.0, 18.0])
-                        .overlay_text(format!(
-                            "{:.0} / {:.0}",
-                            session.player_distance(),
-                            SKIING_COURSE_LENGTH
-                        ))
-                        .build(ui);
-                    ui.text(format!(
+                    let overlay = format!(
+                        "{:.0} / {:.0}",
+                        session.player_distance(),
+                        SKIING_COURSE_LENGTH
+                    );
+                    imm.progress_bar(session.progress(), [-1.0, 18.0], Some(&overlay));
+                    imm.text(&format!(
                         "当前滑道位置: {:.2} (-1左 ~ +1右) | 跳跃高度: {:.2}",
                         session.player_lane(),
                         session.jump_height()
                     ));
-                    ui.separator();
-                    ui.text("前方障碍 / 宝物:");
+                    imm.separator();
+                    imm.text("前方障碍 / 宝物:");
                     let d = session.player_distance();
                     for obs in session.obstacles() {
                         let rel = obs.distance - d;
                         if !obs.hit && rel > -10.0 && rel < 220.0 {
-                            ui.text_colored(
+                            imm.text_colored(
                                 [1.0, 0.45, 0.35, 1.0],
-                                format!("  [障碍] 距离 {:4.0} | 滑道 {:+.2}", rel, obs.lane),
+                                &format!("  [障碍] 距离 {:4.0} | 滑道 {:+.2}", rel, obs.lane),
                             );
                         }
                     }
                     for tr in session.treasures() {
                         let rel = tr.distance - d;
                         if !tr.collected && !tr.already_owned && rel > -10.0 && rel < 260.0 {
-                            ui.text_colored(
+                            imm.text_colored(
                                 [1.0, 0.88, 0.3, 1.0],
-                                format!(
+                                &format!(
                                     "  [宝物] {} 距离 {:4.0} | 滑道 {:+.2}",
                                     tr.name, rel, tr.lane
                                 ),
                             );
                         }
                     }
-                    ui.separator();
-                    if ui.button("放弃滑行") {
+                    imm.separator();
+                    if imm.button("skiing-abort", "放弃滑行") {
                         close_now = true;
                     }
-                });
+                },
+            );
         }
 
         let (notices, cues) =
@@ -3405,15 +3418,15 @@ impl AdventureDirectorProps {
         scene: &ScnScene,
         game: crate::GameType,
     ) -> Option<([f32; 2], [f32; 2])> {
-        let io = self.ui.ui().io();
-        let size = io.display_size;
-        let mouse = io.mouse_pos;
+        let frame_input = self.ui.frame_input();
+        let size = frame_input.viewport.size;
+        let mouse = [frame_input.pointer.x, frame_input.pointer.y];
         let style = if game == crate::GameType::PAL3 {
             MinimapStyle::Pal3
         } else {
             MinimapStyle::Pal3a
         };
-        (!io.want_capture_mouse
+        (!self.ui.want_capture_mouse()
             && (0..2).all(|axis| {
                 size[axis].is_finite() && mouse[axis] >= 0. && mouse[axis] < size[axis]
             })
@@ -3843,17 +3856,7 @@ impl AdventureDirectorProps {
             renderer
                 .inner::<Pal3StatusRenderer>()
                 .field_cursor
-                .draw_menu(
-                    self.ui.ui(),
-                    self.ui.dpi_scale(),
-                    #[cfg(windows)]
-                    Some(self.sce_vm.state().asset_mgr().vfs()),
-                    |id| {
-                        self.ui
-                            .texture_resolver()
-                            .and_then(|cache| cache.borrow_mut().resolve(id))
-                    },
-                );
+                .draw_menu(&self.ui, self.ui.dpi_scale());
         }
         let freeze = renderer.is_game_over()
             || (adv_enabled && renderer.is_menu_open())
@@ -4019,20 +4022,19 @@ impl AdventureDirectorProps {
                 && !self.sce_vm.state().context().is_running()
                 && let Some((entity, _)) = &player
             {
-                let ui = self.ui.ui();
                 let input = self.input_engine.borrow();
                 if let Some((size, mouse)) = self.field_pointer_position(scene, game)
                     && field_interact_was_available
                     && adventure_jump_input(
-                        ui.is_mouse_clicked(imgui::MouseButton::Right),
+                        self.ui.is_mouse_clicked(radiance::ui::UiMouseButton::Right),
                         input
                             .get_mouse_button_state(radiance::input::MouseButton::Right)
                             .pressed(),
-                        ui.io().want_capture_mouse,
+                        self.ui.want_capture_mouse(),
                     )
                 {
                     scene.begin_mouse_jump(entity.clone(), size, mouse);
-                } else if !ui.io().want_capture_keyboard
+                } else if !self.ui.want_capture_keyboard()
                     && input.get_key_state(FIELD_JUMP_KEY).pressed()
                 {
                     scene.begin_keyboard_jump(entity.clone());
@@ -4107,20 +4109,19 @@ impl AdventureDirectorProps {
         {
             let scene = scene_rc.inner::<ScnScene>();
             let controller = owner.inner::<RoleController>();
-            let ui = self.ui.ui();
-            let clicked = ui.is_mouse_clicked(imgui::MouseButton::Left);
-            let down = ui.is_mouse_down(imgui::MouseButton::Left);
+            let clicked = self.ui.is_mouse_clicked(radiance::ui::UiMouseButton::Left);
+            let down = self.ui.is_mouse_down(radiance::ui::UiMouseButton::Left);
             field_mouse
                 .clicks
-                .poll(down, clicked, (ui.time() * 1000.) as u64 as u32);
+                .poll(down, clicked, (self.ui.time() * 1000.) as u64 as u32);
             let retarget = field_mouse.clicks.retarget(delta_sec);
             let status = self.sce_vm.state().status_renderer();
             let status = status.inner::<Pal3StatusRenderer>();
-            let io = ui.io();
+            let frame_input = self.ui.frame_input();
             let hud_owned = status.hud_owns_left_pointer(
                 game == crate::GameType::PAL3A,
-                io.display_size,
-                io.mouse_pos,
+                frame_input.viewport.size,
+                [frame_input.pointer.x, frame_input.pointer.y],
                 clicked,
             );
             let pointer = self.field_pointer_position(scene, game);
@@ -4132,19 +4133,9 @@ impl AdventureDirectorProps {
                 && !hud_owned
                 && let Some(hit) = scene.field_pointer_with_steering(controller, pointer, retarget)
             {
-                status.field_cursor.draw(
-                    ui,
-                    pointer.1,
-                    hit.cursor,
-                    self.ui.dpi_scale(),
-                    #[cfg(windows)]
-                    Some(self.sce_vm.state().asset_mgr().vfs()),
-                    |id| {
-                        self.ui
-                            .texture_resolver()
-                            .and_then(|cache| cache.borrow_mut().resolve(id))
-                    },
-                );
+                status
+                    .field_cursor
+                    .draw(&self.ui, pointer.1, hit.cursor, self.ui.dpi_scale());
                 let goal = match hit.target {
                     FieldPointerTarget::Npc(action) if clicked => {
                         self.dispatch_field_interaction(&scene_rc, player, action);
@@ -4244,8 +4235,7 @@ impl AdventureDirectorProps {
             let scn = scene_rc.inner::<crate::openpal3::scene::ScnScene>();
             let markers = scn.active_monster_sight_markers();
             if !markers.is_empty() {
-                let ui = self.ui.ui();
-                let [display_w, display_h] = ui.io().display_size;
+                let [display_w, display_h] = self.ui.frame_input().viewport.size;
                 if display_w.is_finite()
                     && display_h.is_finite()
                     && display_w > 0.0
@@ -4255,7 +4245,6 @@ impl AdventureDirectorProps {
                     let world = camera.transform().matrix();
                     let cam_pos = camera.transform().position();
                     let proj = camera.projection_matrix();
-                    let draw_list = ui.get_background_draw_list();
                     let color = [200.0 / 255.0, 200.0 / 255.0, 200.0 / 255.0, 128.0 / 255.0];
                     for (anchor, count) in markers {
                         let v = radiance::math::Vec3::new(anchor[0], anchor[1], anchor[2]);
@@ -4280,7 +4269,14 @@ impl AdventureDirectorProps {
                                 (ndc_x + 1.0) * 0.5 * display_w,
                                 (1.0 - ndc_y) * 0.5 * display_h,
                             ];
-                            draw_list.add_text(screen, color, format!("{count}"));
+                            self.ui.draw_layer_text(
+                                radiance::ui::UiDrawLayer::Background,
+                                screen,
+                                13.0,
+                                0.0,
+                                color,
+                                &format!("{count}"),
+                            );
                         }
                     }
                 }
@@ -4368,7 +4364,7 @@ impl AdventureDirectorProps {
                 // steps; WASD is reserved for movement (see MovementInput::sample).
                 let keyboard = i8::from(input.get_key_state(Key::Q).is_down())
                     - i8::from(input.get_key_state(Key::E).is_down());
-                if !self.ui.ui().io().want_capture_mouse {
+                if !self.ui.want_capture_mouse() {
                     scn.turn_player_camera_with_wheel(position, input.get_mouse_wheel());
                     // Right mouse button drag rotates the field camera on
                     // OHOS only; on desktop right click triggers the original
@@ -4395,7 +4391,7 @@ impl AdventureDirectorProps {
             (!game.is_pal3_family()
                 || (field_interact_was_available
                     && !self.sce_vm.is_busy()
-                    && !self.ui.ui().io().want_capture_keyboard))
+                    && !self.ui.want_capture_keyboard()))
                 && field_interact_pressed(game, |key| input.get_key_state(key).pressed())
         };
         if interact_pressed {

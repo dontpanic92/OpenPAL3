@@ -3,8 +3,8 @@ use crate::{
     scripting::sce::{SceCommand, SceState},
 };
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::ISceneManager;
+use radiance::radiance::UiManager;
 
 use super::ScalarOperand;
 
@@ -15,7 +15,7 @@ impl SceCommand for SceCommandHyMode {
     fn update(
         &mut self,
         manager: ComRc<ISceneManager>,
-        _: &Ui,
+        _: &UiManager,
         state: &mut SceState,
         _: f32,
     ) -> bool {

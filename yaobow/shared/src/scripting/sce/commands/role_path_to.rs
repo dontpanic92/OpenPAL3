@@ -5,10 +5,10 @@ use crate::openpal3::scene::{RoleController, ScnScene};
 use crate::scripting::sce::{SceCommand, SceState};
 
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::IEntityExt;
 use radiance::comdef::ISceneManager;
 use radiance::math::Vec3;
+use radiance::radiance::UiManager;
 
 #[derive(Debug, Clone)]
 pub(crate) struct SceCommandRolePathWithClip {
@@ -62,7 +62,13 @@ impl SceCommand for SceCommandRolePathWithClip {
         self.native.attach(owner);
     }
 
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+    fn update(
+        &mut self,
+        _: ComRc<ISceneManager>,
+        _: &UiManager,
+        state: &mut SceState,
+        _: f32,
+    ) -> bool {
         if state.fast_forward() {
             if let Some(owner) = self.native.owner() {
                 owner
@@ -116,7 +122,7 @@ impl SceCommand for SceCommandRolePathTo {
     fn update(
         &mut self,
         scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         delta_sec: f32,
     ) -> bool {

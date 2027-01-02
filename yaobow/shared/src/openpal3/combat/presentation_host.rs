@@ -14,6 +14,8 @@ use radiance::{
     comdef::{IEntityExt, ISceneExt},
     components::mesh::AnimatedMeshComponent,
     math::Vec3,
+    radiance::UiManager,
+    ui::ImmediateWindowOptions,
 };
 
 use super::{
@@ -1622,8 +1624,15 @@ impl BattlePresentationHost {
         Ok(())
     }
 
-    pub fn draw_ui(&mut self, ui: &imgui::Ui, names: &[String; ACTOR_SLOTS]) {
+    #[cfg(not(test))]
+    pub fn draw_ui(&mut self, ui: &UiManager, names: &[String; ACTOR_SLOTS]) {
         self.draw_controls(ui, names, true);
+    }
+
+    #[cfg(test)]
+    pub fn draw_ui<const N: usize>(&mut self, ui: &UiManager, names: &[String; N]) {
+        let names = std::array::from_fn(|slot| names.get(slot).cloned().unwrap_or_default());
+        self.draw_controls(ui, &names, true);
     }
 
     pub fn play_ui_audio(
@@ -1660,13 +1669,17 @@ impl BattlePresentationHost {
         runtime.submit_scene_quads(rendering_engine, &camera)
     }
 
-    pub(crate) fn draw_trial_ui(&mut self, ui: &imgui::Ui, names: &[String; ACTOR_SLOTS]) {
+    pub(crate) fn draw_trial_ui(&mut self, ui: &UiManager, names: &[String; ACTOR_SLOTS]) {
         if self.trial_casting.is_some() && self.ui.skin().is_none() {
-            ui.window("PAL3 spell trial")
-                .always_auto_resize(true)
-                .build(|| {
-                    ui.text("Experimental spell presentation");
-                    ui.text("Spell audio is active; GPU VFX and tint are not rendered.");
+            ui.with_immediate_window(
+                "PAL3 spell trial",
+                ImmediateWindowOptions {
+                    auto_resize: true,
+                    ..Default::default()
+                },
+                |imm| {
+                    imm.text("Experimental spell presentation");
+                    imm.text("Spell audio is active; GPU VFX and tint are not rendered.");
                     for (slot, name) in names.iter().enumerate() {
                         if let Some(actor) = self.commands.battle().actor(slot) {
                             for (index, poison) in ["wind", "thunder", "water", "fire", "earth"]
@@ -1674,17 +1687,18 @@ impl BattlePresentationHost {
                                 .enumerate()
                             {
                                 if actor.poison.active[index] {
-                                    ui.text(format!("{name}: {poison} poison"));
+                                    imm.text(format!("{name}: {poison} poison"));
                                 }
                             }
                         }
                     }
-                });
+                },
+            );
         }
         self.draw_controls(ui, names, true);
     }
 
-    fn draw_controls(&mut self, ui: &imgui::Ui, names: &[String; ACTOR_SLOTS], allow_defend: bool) {
+    fn draw_controls(&mut self, ui: &UiManager, names: &[String; ACTOR_SLOTS], allow_defend: bool) {
         if !self.entry_finished || self.blocked.is_some() || !self.arena.scene.is_active() {
             self.cancel_selection();
             return;
@@ -1695,10 +1709,7 @@ impl BattlePresentationHost {
             self.ui.draw_feedbacks(ui, &self.feedback_draws, None);
             self.ui.draw_imbibe_orbs(ui, None);
             if let (Some(ending), Some(overlays)) = (&self.ending, &mut self.ending_ui) {
-                let textures = overlays.textures().clone();
-                let mut textures = textures.borrow_mut();
-                let host = radiance::imgui::ImguiFrameHost::new(ui, None, Some(&mut *textures), 1.);
-                let result = overlays.draw(&host, ending.victory_presentation());
+                let result = overlays.draw(ui, ending.victory_presentation());
                 let _ = self.guard_result(result);
             }
             return;
@@ -1714,8 +1725,9 @@ impl BattlePresentationHost {
                 .is_some_and(|source| self.guard_supported(source));
         self.ui.set_flee_supported(self.flee_supported);
         let scene_hits = self.ui.selecting_scene_target().then(|| {
+            let input = ui.frame_input();
             self.arena
-                .target_hits(ui.io().display_size, ui.io().mouse_pos)
+                .target_hits(input.viewport.size, [input.pointer.x, input.pointer.y])
         });
         let (source_cancelled, mut hud_inspection) = self.ui.draw_with_hud_inspection(
             ui,
@@ -1753,7 +1765,7 @@ impl BattlePresentationHost {
                 );
             }
         }
-        let [display_w, display_h] = ui.io().display_size;
+        let [display_w, display_h] = ui.frame_input().viewport.size;
         if display_w.is_finite() && display_h.is_finite() && display_w >= 1. && display_h >= 1. {
             self.feedback_viewport = [display_w as u32, display_h as u32];
         }
@@ -1805,7 +1817,7 @@ impl BattlePresentationHost {
             }
         }
         if let Some(inspection) = hud_inspection {
-            radiance::ui::UiInspector::draw_passive(ui, &inspection.finish());
+            ui.draw_passive_inspector(&inspection.finish());
         }
     }
 

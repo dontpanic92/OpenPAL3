@@ -1929,7 +1929,7 @@ impl IUiLayerImpl for OpenPAL4Director {
             let vm = self.vm.borrow();
             let session = vm.vm_context.session();
             if let Some(window) = session.poetry() {
-                window.draw(vm.vm_context.ui.ui());
+                window.draw(&vm.vm_context.ui);
             }
             if session.menu_tab().is_none() {
                 vm.vm_context.draw_obstacle_damage_labels(&ui);
@@ -1937,7 +1937,7 @@ impl IUiLayerImpl for OpenPAL4Director {
             if session.world_map_open() {
                 self.rendered_clean_frame.set(false);
                 super::native_dialog::draw_world_map(
-                    vm.vm_context.ui.ui(),
+                    &vm.vm_context.ui,
                     &vm.vm_context.loader,
                     &session,
                 );
@@ -1998,7 +1998,7 @@ impl IUiLayerImpl for OpenPAL4Director {
                     let callback = window
                         .paint_screen(
                             &ui,
-                            ui_manager.ui(),
+                            &ui_manager,
                             &session,
                             &globals,
                             |id, width, height, yaw| {
@@ -2032,7 +2032,7 @@ impl IUiLayerImpl for OpenPAL4Director {
                 .filter(|board| !board.closed())
             {
                 self.rendered_clean_frame.set(false);
-                board.draw(&ui, ui_manager.ui());
+                board.draw(&ui, &ui_manager);
             }
         }
         if self.vm.borrow().vm_context.session().menu_tab().is_some() {
@@ -2046,7 +2046,7 @@ impl IUiLayerImpl for OpenPAL4Director {
         }
         {
             let vm = self.vm.borrow();
-            vm.vm_context.get_actdrop().draw(vm.vm_context.ui.ui());
+            vm.vm_context.get_actdrop().draw(&vm.vm_context.ui);
         }
         #[cfg(feature = "agent")]
         if super::agent_ui_inspection::local_inspector_enabled() {

@@ -113,8 +113,7 @@ impl IDirectorImpl for Pal5TransitionDirector {
             .engine()
             .borrow()
             .ui_manager()
-            .ui()
-            .set_mouse_cursor(Some(imgui::MouseCursor::Arrow));
+            .set_mouse_cursor(Some(radiance::ui::UiCursor::Arrow));
     }
 }
 
@@ -151,7 +150,6 @@ impl IUiLayerImpl for Pal5TransitionDirector {
             .engine()
             .borrow()
             .ui_manager()
-            .ui()
             .set_mouse_cursor(None);
         self.painted.set(true);
     }

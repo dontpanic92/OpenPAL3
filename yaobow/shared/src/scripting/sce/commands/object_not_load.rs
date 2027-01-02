@@ -1,8 +1,8 @@
 use super::ScalarOperand;
 use crate::scripting::sce::{SceCommand, SceState};
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::ISceneManager;
+use radiance::radiance::UiManager;
 
 #[derive(Clone, Debug)]
 pub(crate) struct SceCommandObjNotLoad {
@@ -19,7 +19,7 @@ impl SceCommand for SceCommandObjNotLoad {
     fn update(
         &mut self,
         _manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta: f32,
     ) -> bool {

@@ -3,8 +3,8 @@ use crate::{
     scripting::sce::{SceCommand, SceState},
 };
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::{ISceneManager, IUiHost};
+use radiance::radiance::UiManager;
 use radiance_scripting::{UiManagerImmediateExt, comdef::services::ISprite};
 
 use super::ScalarOperand;
@@ -176,7 +176,13 @@ impl SceCommand for SceCommandPortraitChoice {
         }
     }
 
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+    fn update(
+        &mut self,
+        _: ComRc<ISceneManager>,
+        _: &UiManager,
+        state: &mut SceState,
+        _: f32,
+    ) -> bool {
         let Some(view) = &mut self.view else {
             return true;
         };
@@ -198,7 +204,13 @@ impl SceCommand for SceCommandPortraitChoice {
 pub(crate) struct SceCommandGetPortraitChoice(pub ScalarOperand);
 
 impl SceCommand for SceCommandGetPortraitChoice {
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+    fn update(
+        &mut self,
+        _: ComRc<ISceneManager>,
+        _: &UiManager,
+        state: &mut SceState,
+        _: f32,
+    ) -> bool {
         let ScalarOperand::Variable(destination) = self.0 else {
             return true;
         };

@@ -16,12 +16,12 @@ use packfs::pkg::pkg_fs::PkgFs;
 use radiance::comdef::{
     IApplication, IApplicationExt, IDirector, IDirectorImpl, ISceneManager, IUiHost, IUiLayerImpl,
 };
-use radiance::imgui::additive::{OverlayBlend, OverlayMask};
 use radiance::input::{InputEngine, Key};
 use radiance::math::Vec3;
 use radiance::radiance::UiManager;
 use radiance::rendering::{ComponentFactory, VideoPlayer};
 use radiance::scene::{CoreScene, SceneCaptureClock};
+use radiance::ui::{UiCursor, UiOverlayBlend as OverlayBlend, UiOverlayMask as OverlayMask};
 use radiance::video::VideoStreamState;
 use radiance_scripting::comdef::services::ISprite;
 use radiance_scripting::services::{
@@ -187,7 +187,7 @@ pub struct Pal5StartMenuDirector {
     vfs: Rc<MiniFs>,
     component_factory: Rc<dyn ComponentFactory>,
     video_player: RefCell<Box<VideoPlayer>>,
-    movie_texture: RefCell<Option<imgui::TextureId>>,
+    movie_texture: RefCell<Option<radiance::ui::VideoFrameHandle>>,
     movie_bgm_paused: Cell<bool>,
     asset_path: String,
     game: GameType,
@@ -1567,9 +1567,7 @@ impl IDirectorImpl for Pal5StartMenuDirector {
         if let Some(world) = &self.world {
             world.stop_presentation();
         }
-        self.ui
-            .ui()
-            .set_mouse_cursor(Some(imgui::MouseCursor::Arrow));
+        self.ui.set_mouse_cursor(Some(UiCursor::Arrow));
         if self.scene_pushed.replace(false) {
             self.scene_manager.pop_scene();
         }
@@ -1598,27 +1596,21 @@ impl IUiLayerImpl for Pal5StartMenuDirector {
                 let source_size = self.video_player.borrow().get_source_size();
                 if let Some(source_size) = source_size {
                     let texture = *self.movie_texture.borrow();
-                    let ui = self.ui.ui();
                     let mut player = self.video_player.borrow_mut();
                     let next = if self.game == GameType::PAL5Q {
-                        let viewport = ui.io().display_size;
-                        shared::utils::show_video_window(
-                            ui,
-                            &mut player,
-                            texture,
-                            viewport,
-                            viewport,
-                        )
+                        let viewport = self.ui.frame_input().viewport.size;
+                        self.ui
+                            .show_video_window(&mut player, texture, viewport, viewport)
                     } else {
-                        shared::utils::play_movie(ui, &mut player, texture, source_size, false)
+                        self.ui.play_movie(&mut player, texture, source_size, false)
                     };
                     *self.movie_texture.borrow_mut() = next;
                 }
                 let cursor = match self.screen.get() {
                     MenuScreen::Root => None,
-                    MenuScreen::Panel(_) => Some(imgui::MouseCursor::Arrow),
+                    MenuScreen::Panel(_) => Some(UiCursor::Arrow),
                 };
-                self.ui.ui().set_mouse_cursor(cursor);
+                self.ui.set_mouse_cursor(cursor);
                 return;
             }
         }
@@ -1647,15 +1639,18 @@ impl IUiLayerImpl for Pal5StartMenuDirector {
                     false,
                 );
             } else {
-                let frame = self.ui.ui();
-                frame
-                    .get_foreground_draw_list()
-                    .add_rect([0.0, 0.0], frame.io().display_size, [0.0, 0.0, 0.0, alpha])
-                    .filled(true)
-                    .build();
+                let [w, h] = self.ui.frame_input().viewport.size;
+                self.ui
+                    .with_surface(radiance::ui::UiDrawLayer::Foreground, |surface| {
+                        surface.draw_rect_filled(
+                            radiance::ui::UiRect::new(0.0, 0.0, w, h),
+                            [0.0, 0.0, 0.0, alpha],
+                            0.0,
+                        );
+                    });
             }
         }
-        self.ui.ui().set_mouse_cursor(None);
+        self.ui.set_mouse_cursor(None);
     }
 }
 

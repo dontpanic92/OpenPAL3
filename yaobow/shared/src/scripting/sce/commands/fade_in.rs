@@ -3,8 +3,8 @@ use crate::scripting::sce::{
     fade::{FadeKind, FadeWait},
 };
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::ISceneManager;
+use radiance::radiance::UiManager;
 
 pub const SCE_COMMAND_FADE_IN_TIMEOUT: f32 = 3.;
 
@@ -18,7 +18,7 @@ impl SceCommand for SceCommandFadeIn {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         delta_sec: f32,
     ) -> bool {

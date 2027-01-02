@@ -3,7 +3,6 @@ use std::rc::Rc;
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use fileformats::pal3::scene_names::SceneNames;
-use imgui::Ui;
 use radiance::{comdef::IUiHost, radiance::UiManager};
 use radiance_scripting::{
     UiManagerImmediateExt, comdef::services::ISprite, services::sprite::SpriteUploader,
@@ -621,28 +620,31 @@ impl MarkerDialog {
         now > self.opened_at + 0.6
     }
 
-    fn draw(&self, ui: &Ui, game: GameType) -> Option<MarkerAnswer> {
-        use imgui::{Key, MouseButton};
+    fn draw(&self, ui: &UiManager, game: GameType) -> Option<MarkerAnswer> {
+        use radiance::ui::{ImmediateWindowOptions, UiKey as Key, UiMouseButton as MouseButton};
 
-        let [w, h] = ui.io().display_size;
+        let [w, h] = ui.frame_input().viewport.size;
         let ready = self.accepts_input(ui.time());
         let key = |key| ui.is_key_pressed_no_repeat(key);
-        ui.window("##pal3-world-map-marker")
-            .position([w * 0.5, h * 0.5], imgui::Condition::Always)
-            .position_pivot([0.5, 0.5])
-            .title_bar(false)
-            .movable(false)
-            .focused(true)
-            .always_auto_resize(true)
-            .save_settings(false)
-            .build(|| {
-                ui.text(&self.text);
+        ui.with_immediate_window(
+            "##pal3-world-map-marker",
+            ImmediateWindowOptions {
+                position: Some([w * 0.5, h * 0.5]),
+                pivot: Some([0.5, 0.5]),
+                title_bar: false,
+                movable: false,
+                focused: true,
+                auto_resize: true,
+                save_settings: false,
+                ..Default::default()
+            },
+            |imm| {
+                imm.text(&self.text);
                 match self.prompt {
-                    MarkerPrompt::Confirm(_) => {
-                        let _disabled = ui.begin_disabled(!ready);
-                        let yes = ui.button("是");
-                        ui.same_line();
-                        let no = ui.button("否");
+                    MarkerPrompt::Confirm(_) => imm.with_disabled(!ready, || {
+                        let yes = imm.button("yes", "是");
+                        imm.same_line();
+                        let no = imm.button("no", "否");
                         if ready
                             && (yes
                                 || key(Key::Enter)
@@ -654,7 +656,7 @@ impl MarkerDialog {
                         } else {
                             None
                         }
-                    }
+                    }),
                     MarkerPrompt::Unavailable => (ready
                         && (ui.is_mouse_clicked(MouseButton::Left)
                             || [
@@ -697,8 +699,9 @@ impl MarkerDialog {
                                     .any(key)))))
                     .then_some(MarkerAnswer::Acknowledge),
                 }
-            })
-            .flatten()
+            },
+        )
+        .flatten()
     }
 }
 
@@ -885,7 +888,7 @@ impl WorldMapState {
         ui.with_ui_host(|host| {
             let canvas = [sprite.width() as f32, sprite.height() as f32];
             let (view, dpi) = if self.game == GameType::PAL3 {
-                let Some(view) = self.pal3_view(ui.ui().io().display_size) else {
+                let Some(view) = self.pal3_view(ui.frame_input().viewport.size) else {
                     return;
                 };
                 let dpi = ui.dpi_scale();
@@ -1077,7 +1080,7 @@ impl WorldMapState {
 
     pub(super) fn advance(
         &mut self,
-        ui: &Ui,
+        ui: &UiManager,
         assets: &AssetManager,
         delta: f32,
         option: impl Fn(i32) -> Option<i32>,
@@ -1087,20 +1090,21 @@ impl WorldMapState {
             return Some(choice);
         }
         let mut choice = None;
-        let size = ui.io().display_size;
+        let frame_input = ui.frame_input();
+        let size = frame_input.viewport.size;
         let x = if size[0] >= 760. {
             size[0] - 370.
         } else {
             ((size[0] - 360.).max(0.)) * 0.5
         };
         let y = ((size[1] - 420.).max(0.)) * 0.5;
-        let mouse = ui.io().mouse_pos;
+        let mouse = [frame_input.pointer.x, frame_input.pointer.y];
         let over_list =
             mouse[0] >= x && mouse[0] < x + 360. && mouse[1] >= y && mouse[1] < y + 420.;
-        let left = imgui::MouseButton::Left;
+        let left = radiance::ui::UiMouseButton::Left;
         if self.marker_dialog.is_none()
             && self.spirit_travel.is_none()
-            && !ui.io().app_focus_lost
+            && !ui.app_focus_lost()
             && !over_list
             && let Some(sprite) = &self.artwork
         {
@@ -1134,34 +1138,41 @@ impl WorldMapState {
             self.pressed_marker = None;
         }
         let mut selected = None;
-        ui.window("大地图")
-            .position([x, y], imgui::Condition::Always)
-            .size([360., 420.], imgui::Condition::Always)
-            .build(|| {
-                let _disabled =
-                    ui.begin_disabled(self.marker_dialog.is_some() || self.spirit_travel.is_some());
-                let mut available = false;
-                for destination in &self.destinations {
-                    let access = Access::from_option(option(destination.id));
-                    if access == Access::Hidden {
-                        continue;
-                    }
-                    let can_travel = access == Access::Travel;
-                    available |= can_travel;
-                    if ui.button(format!(
-                        "{}##world-map-{}",
-                        destination.name, destination.id
-                    )) {
-                        selected = Some(destination.id);
-                    }
-                }
-                if !available {
-                    ui.text("暂无可用地点");
-                }
-                if ui.button("返回") {
-                    choice = Some(WorldMapChoice::Cancel);
-                }
-            });
+        ui.with_immediate_window(
+            "大地图",
+            radiance::ui::ImmediateWindowOptions {
+                position: Some([x, y]),
+                size: Some([360., 420.]),
+                ..Default::default()
+            },
+            |imm| {
+                imm.with_disabled(
+                    self.marker_dialog.is_some() || self.spirit_travel.is_some(),
+                    || {
+                        let mut available = false;
+                        for destination in &self.destinations {
+                            let access = Access::from_option(option(destination.id));
+                            if access == Access::Hidden {
+                                continue;
+                            }
+                            let can_travel = access == Access::Travel;
+                            available |= can_travel;
+                            if imm
+                                .button(&format!("world-map-{}", destination.id), &destination.name)
+                            {
+                                selected = Some(destination.id);
+                            }
+                        }
+                        if !available {
+                            imm.text("暂无可用地点");
+                        }
+                        if imm.button("world-map-cancel", "返回") {
+                            choice = Some(WorldMapChoice::Cancel);
+                        }
+                    },
+                );
+            },
+        );
         if let Some(id) = selected {
             self.open_marker_dialog(id, option(id), ui.time(), assets);
         }
@@ -1547,26 +1558,25 @@ mod tests {
 
     #[test]
     fn marker_dialog_keyboard_and_mouse_inputs_follow_the_native_styles() {
-        let mut imgui = crate::test_imgui::context();
-        imgui.set_ini_filename(None);
-        imgui.io_mut().display_size = [800., 600.];
-        imgui.fonts().build_rgba32_texture();
-        let mut frame = |game, prompt, key, button, expected| {
-            let io = imgui.io_mut();
-            io.add_mouse_pos_event([10., 10.]);
-            for candidate in [imgui::Key::Enter, imgui::Key::Escape, imgui::Key::Space] {
-                io.add_key_event(candidate, key == Some(candidate));
-            }
-            for candidate in [imgui::MouseButton::Left, imgui::MouseButton::Right] {
-                io.add_mouse_button_event(candidate, button == Some(candidate));
-            }
-            let answer = MarkerDialog {
-                prompt,
-                text: "Marker".into(),
-                opened_at: -1.0,
-            }
-            .draw(imgui.frame(), game);
-            imgui.render();
+        let ui_mgr = crate::test_imgui::ui_manager();
+        let frame = |game, prompt, key, button, expected| {
+            ui_mgr.with_io(|io| {
+                io.add_mouse_pos_event([10., 10.]);
+                for candidate in [imgui::Key::Enter, imgui::Key::Escape, imgui::Key::Space] {
+                    io.add_key_event(candidate, key == Some(candidate));
+                }
+                for candidate in [imgui::MouseButton::Left, imgui::MouseButton::Right] {
+                    io.add_mouse_button_event(candidate, button == Some(candidate));
+                }
+            });
+            let answer = ui_mgr.frame(0.016, |ui| {
+                MarkerDialog {
+                    prompt,
+                    text: "Marker".into(),
+                    opened_at: -1.0,
+                }
+                .draw(ui, game)
+            });
             assert_eq!(answer, expected);
         };
         let confirm = MarkerPrompt::Confirm(3);
@@ -1712,27 +1722,25 @@ mod tests {
         assert!(map.artwork.is_some());
         assert!(map.spirit_frames.iter().flatten().all(Option::is_some));
 
-        let mut imgui = crate::test_imgui::context();
-        imgui.set_ini_filename(None);
-        imgui.io_mut().display_size = [800., 600.];
-        imgui.io_mut().delta_time = 0.1;
-        imgui.fonts().build_rgba32_texture();
+        let ui_mgr = crate::test_imgui::ui_manager();
 
         let marker = [164., 299.];
         let other_marker = [130., 271.];
         let edge = [0., 300.];
         let list = [448., 126.];
-        let mut frame = |map: &mut WorldMapState, point, down, visible| {
-            let io = imgui.io_mut();
-            io.add_mouse_pos_event(point);
-            io.add_mouse_button_event(imgui::MouseButton::Left, down);
+        let frame = |map: &mut WorldMapState, point, down, visible| {
+            ui_mgr.with_io(|io| {
+                io.add_mouse_pos_event(point);
+                io.add_mouse_button_event(imgui::MouseButton::Left, down);
+            });
             assert_eq!(
-                map.advance(imgui.frame(), &assets, 0.1, |id| {
-                    (id == 1 || (id == 0 && visible)).then_some(2)
+                ui_mgr.frame(0.1, |ui| {
+                    map.advance(ui, &assets, 0.1, |id| {
+                        (id == 1 || (id == 0 && visible)).then_some(2)
+                    })
                 }),
                 None
             );
-            imgui.render();
             assert!(map.marker_dialog.is_none());
             assert_eq!(map.scroll, [0.; 2]);
         };
@@ -1769,11 +1777,14 @@ mod tests {
                 (held_position, true),
                 (point, false),
             ] {
-                let io = imgui.io_mut();
-                io.add_mouse_pos_event(position);
-                io.add_mouse_button_event(imgui::MouseButton::Left, down);
-                assert_eq!(map.advance(imgui.frame(), &assets, 0.1, option), None);
-                imgui.render();
+                ui_mgr.with_io(|io| {
+                    io.add_mouse_pos_event(position);
+                    io.add_mouse_button_event(imgui::MouseButton::Left, down);
+                });
+                assert_eq!(
+                    ui_mgr.frame(0.1, |ui| map.advance(ui, &assets, 0.1, option)),
+                    None
+                );
                 if down {
                     assert!(map.marker_dialog.is_none(), "must wait for release");
                 }
@@ -1783,16 +1794,17 @@ mod tests {
                 Some(prompt)
             );
             for _ in 0..7 {
-                assert_eq!(map.advance(imgui.frame(), &assets, 0.1, option), None);
-                imgui.render();
+                assert_eq!(
+                    ui_mgr.frame(0.1, |ui| map.advance(ui, &assets, 0.1, option)),
+                    None
+                );
             }
-            imgui.io_mut().add_key_event(imgui::Key::Escape, true);
+            ui_mgr.with_io(|io| io.add_key_event(imgui::Key::Escape, true));
             assert_eq!(
-                map.advance(imgui.frame(), &assets, 0.1, option),
+                ui_mgr.frame(0.1, |ui| map.advance(ui, &assets, 0.1, option)),
                 (access == 2).then_some(WorldMapChoice::ConfirmationAnswered),
             );
-            imgui.render();
-            imgui.io_mut().add_key_event(imgui::Key::Escape, false);
+            ui_mgr.with_io(|io| io.add_key_event(imgui::Key::Escape, false));
             assert!(map.marker_dialog.is_none());
             assert!(map.spirit_travel.is_none());
         }
@@ -1817,16 +1829,17 @@ mod tests {
         map.prepare_artwork(&assets);
         let options = |id| (id == 1).then_some(2);
 
-        let mut imgui = crate::test_imgui::context();
-        imgui.set_ini_filename(None);
-        imgui.fonts().build_rgba32_texture();
-        let mut frame = |map: &mut WorldMapState, size, point, down, delta| {
-            let io = imgui.io_mut();
-            io.display_size = size;
-            io.add_mouse_pos_event(point);
-            io.add_mouse_button_event(imgui::MouseButton::Left, down);
-            assert_eq!(map.advance(imgui.frame(), &assets, delta, options), None);
-            imgui.render();
+        let ui_mgr = crate::test_imgui::ui_manager();
+        let frame = |map: &mut WorldMapState, size, point, down, delta| {
+            ui_mgr.with_io(|io| {
+                io.display_size = size;
+                io.add_mouse_pos_event(point);
+                io.add_mouse_button_event(imgui::MouseButton::Left, down);
+            });
+            assert_eq!(
+                ui_mgr.frame(delta, |ui| map.advance(ui, &assets, delta, options)),
+                None
+            );
         };
 
         let size = [1170., 600.];

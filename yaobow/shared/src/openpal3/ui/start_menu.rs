@@ -421,14 +421,8 @@ impl IUiLayerImpl for Pal3StartMenuDirector {
             && let Some((cursor, _assets)) = &self.cursor
         {
             let dpi_scale = UiSurface::dpi_scale(&ui);
-            radiance_scripting::services::ui_host::with_ui_frame(|ui, textures| {
-                cursor.draw_menu(
-                    ui,
-                    dpi_scale,
-                    #[cfg(windows)]
-                    Some(_assets.vfs()),
-                    |id| textures.resolve(id),
-                );
+            radiance_scripting::services::ui_host::with_ui_frame_host(|host| {
+                cursor.draw_menu_in_frame(host, dpi_scale);
             });
         }
         if let Some(atlas) = &self.atlas {

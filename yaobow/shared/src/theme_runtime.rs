@@ -18,11 +18,11 @@ const YAOBOW_THEME_TOML: &str = include_str!("../themes/yaobow.toml");
 /// Register the Yaobow imgui theme with `radiance`. Safe to call multiple
 /// times; subsequent calls update the entry in place.
 pub fn register_yaobow_theme() {
-    radiance::imgui::register_theme(YAOBOW_THEME_KEY, YAOBOW_THEME_TOML);
+    radiance::ui::register_theme(YAOBOW_THEME_KEY, YAOBOW_THEME_TOML);
 }
 
 /// Apply the runtime's persisted theme (or the `"yaobow"` default when
-/// unconfigured) to the live imgui context.
+/// unconfigured) to the live UI manager.
 pub fn apply_runtime_theme(app: &ComRc<IApplication>) {
     register_yaobow_theme();
     let cfg = YaobowConfig::load();
@@ -32,11 +32,7 @@ pub fn apply_runtime_theme(app: &ComRc<IApplication>) {
     } else {
         name
     };
-    app.engine()
-        .borrow()
-        .ui_manager()
-        .imgui_context()
-        .apply_theme(target);
+    app.engine().borrow().ui_manager().apply_theme(target);
 }
 
 #[cfg(test)]
@@ -58,6 +54,6 @@ mod tests {
     #[test]
     fn register_yaobow_theme_makes_it_available() {
         register_yaobow_theme();
-        assert!(radiance::imgui::available_themes().any(|name| name == YAOBOW_THEME_KEY));
+        assert!(radiance::ui::available_themes().any(|name| name == YAOBOW_THEME_KEY));
     }
 }

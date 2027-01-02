@@ -3,7 +3,7 @@ use std::{cell::RefCell, fmt::Debug, rc::Rc};
 use crate::scripting::sce::{SceCommand, SceState};
 
 use crosscom::ComRc;
-use imgui::Ui;
+use radiance::radiance::UiManager;
 use radiance::{
     audio::{AudioMemorySource, AudioSourceState, Codec},
     comdef::ISceneManager,
@@ -57,7 +57,7 @@ impl SceCommand for SceCommandPlaySound {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {

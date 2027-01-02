@@ -332,10 +332,44 @@ impl UiManagerImmediateExt for radiance::radiance::UiManager {
     }
 }
 
-pub fn with_ui_frame<R>(body: impl FnOnce(&imgui::Ui, &mut dyn TextureResolver) -> R) -> Option<R> {
-    with_frame("with_ui_frame", |frame| {
-        body(frame.ui, &mut **frame.textures.borrow_mut())
+/// Run `body` against the active frame's backend-independent [`UiFrameHost`].
+pub fn with_ui_frame_host<R>(body: impl FnOnce(&dyn radiance::ui::UiFrameHost) -> R) -> Option<R> {
+    with_frame("with_ui_frame_host", |frame| {
+        let mut textures = frame.textures.borrow_mut();
+        let host = radiance::imgui::ImguiFrameHost::new(
+            frame.ui,
+            frame.imgui_context.as_deref(),
+            Some(&mut **textures),
+            frame.dpi_scale,
+        );
+        body(&host)
     })
+}
+
+/// Whether the active UI frame currently claims pointer input.
+pub fn ui_frame_want_capture_mouse() -> bool {
+    with_frame("ui_frame_want_capture_mouse", |frame| {
+        frame.ui.io().want_capture_mouse
+    })
+    .unwrap_or(false)
+}
+
+/// Draw a [`radiance::ui::UiInspector`] overlay in `space` on the active UI frame.
+pub fn draw_ui_inspector_in_space(
+    inspector: &mut radiance::ui::UiInspector,
+    snapshot: Option<&radiance::ui::UiInspectionFrame>,
+    space: radiance::ui::UiInspectionSpace,
+) {
+    let _ = with_frame("draw_ui_inspector_in_space", |frame| {
+        inspector.draw_in_space(frame.ui, snapshot, space);
+    });
+}
+
+/// Draw a passive [`radiance::ui::UiInspector`] overlay on the active UI frame.
+pub fn draw_ui_inspector_passive(snapshot: &radiance::ui::UiInspectionFrame) {
+    let _ = with_frame("draw_ui_inspector_passive", |frame| {
+        radiance::ui::UiInspector::draw_passive(frame.ui, snapshot);
+    });
 }
 
 /// Scale from UI host coordinates to framebuffer pixels in the active ImGui frame.

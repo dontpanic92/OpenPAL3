@@ -52,12 +52,15 @@ impl IUiLayerImpl for OpenPal3DebugLayer {
         else {
             return;
         };
-        let ui = self.ui.ui();
-        ui.window("Debug").build(|| {
-            let mut vm = director.inner::<AdventureDirector>().sce_vm_mut();
-            let state = vm.global_state_mut();
-            ui.checkbox("Skip Combat", state.debug_skip_combat_mut());
-            ui.checkbox("Fast Forward", state.debug_fast_forward_mut());
-        });
+        self.ui.with_immediate_window(
+            "Debug",
+            radiance::ui::ImmediateWindowOptions::default(),
+            |imm| {
+                let mut vm = director.inner::<AdventureDirector>().sce_vm_mut();
+                let state = vm.global_state_mut();
+                imm.checkbox("Skip Combat", state.debug_skip_combat_mut());
+                imm.checkbox("Fast Forward", state.debug_fast_forward_mut());
+            },
+        );
     }
 }

@@ -4,8 +4,7 @@ use crate::{
     scripting::sce::{SceCommand, SceState},
 };
 use crosscom::ComRc;
-use imgui::Ui;
-use radiance::comdef::ISceneManager;
+use radiance::{comdef::ISceneManager, radiance::UiManager, ui::ImmediateWindowOptions};
 
 #[derive(Debug, Clone)]
 pub struct SceCommandLkGhost {
@@ -39,14 +38,25 @@ impl SceCommand for SceCommandLkGhost {
         }
     }
 
-    fn update(&mut self, _: ComRc<ISceneManager>, ui: &Ui, _: &mut SceState, _: f32) -> bool {
+    fn update(
+        &mut self,
+        _: ComRc<ISceneManager>,
+        ui: &UiManager,
+        _: &mut SceState,
+        _: f32,
+    ) -> bool {
         if let Some(error) = &self.error {
-            ui.window("PAL3 ghost form stopped")
-                .size([480., 160.], imgui::Condition::FirstUseEver)
-                .build(|| {
-                    ui.text_wrapped(error);
-                    ui.text_wrapped("Reload a save or restart. The story has not advanced.");
-                });
+            ui.with_immediate_window(
+                "PAL3 ghost form stopped",
+                ImmediateWindowOptions {
+                    size: Some([480., 160.]),
+                    ..Default::default()
+                },
+                |imm| {
+                    imm.text_wrapped(error);
+                    imm.text_wrapped("Reload a save or restart. The story has not advanced.");
+                },
+            );
             false
         } else {
             true

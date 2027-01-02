@@ -1,7 +1,7 @@
 use crate::scripting::sce::{SceCommand, SceState};
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::ISceneManager;
+use radiance::radiance::UiManager;
 
 use super::ScalarOperand;
 
@@ -9,7 +9,13 @@ use super::ScalarOperand;
 pub(crate) struct SceCommandSwordSkill(pub(crate) ScalarOperand);
 
 impl SceCommand for SceCommandSwordSkill {
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+    fn update(
+        &mut self,
+        _: ComRc<ISceneManager>,
+        _: &UiManager,
+        state: &mut SceState,
+        _: f32,
+    ) -> bool {
         if state.asset_mgr().game() != crate::GameType::PAL3 {
             return true;
         }

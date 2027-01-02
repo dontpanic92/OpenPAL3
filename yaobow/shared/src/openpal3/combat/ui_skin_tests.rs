@@ -1,5 +1,19 @@
 use super::*;
 
+fn ui_frame<R>(manager: &UiManager, body: impl FnOnce(&UiManager) -> R) -> R {
+    let mut result = None;
+    let frame = manager.update(1. / 60., |_| result = Some(body(manager)));
+    drop(frame);
+    result.unwrap()
+}
+
+fn raw_ui_frame<R>(manager: &UiManager, body: impl FnOnce(&imgui::Ui) -> R) -> R {
+    let mut result = None;
+    let frame = manager.update(1. / 60., |ui| result = Some(body(ui)));
+    drop(frame);
+    result.unwrap()
+}
+
 #[test]
 #[ignore = "requires PAL3_ASSET_PATH and PAL3_SPELL_NAME_ORACLE"]
 fn shipped_spell_name_banners_match_native_shared_widgets_and_artwork() {
@@ -39,10 +53,11 @@ fn shipped_spell_name_banners_match_native_shared_widgets_and_artwork() {
         .map(|sprite| imgui::TextureId::from(sprite.com_id() as usize));
     for case in native["cases"].as_array().unwrap() {
         for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
-            let mut context = crate::test_imgui::context();
-            context.set_ini_filename(None);
-            context.io_mut().display_size = size;
-            context.fonts().build_rgba32_texture();
+            let ui_manager = crate::test_imgui::ui_manager();
+            let context = ui_manager.imgui_context();
+            context.context_mut().set_ini_filename(None);
+            context.context_mut().io_mut().display_size = size;
+            context.context_mut().fonts().build_rgba32_texture();
             let scale = (size[0] / 800.).min(size[1] / 600.);
             let origin = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
             let mut banners = SpellNameBanners::default();
@@ -67,8 +82,11 @@ fn shipped_spell_name_banners_match_native_shared_widgets_and_artwork() {
                         step,
                     );
                 }
-                skin.spell_names(context.frame(), banners.visible(), &mut view);
-                let draw = context.render();
+                ui_frame(&ui_manager, |manager| {
+                    skin.spell_names(manager, banners.visible(), &mut view)
+                });
+                let mut raw_context = context.context_mut();
+                let draw = raw_context.render();
                 if draw.total_vtx_count == 0 {
                     assert!(
                         frame["widgets"]
@@ -169,11 +187,15 @@ fn shipped_spell_tabs_paint_the_new_selection_on_the_activation_frame() {
     let textures: Vec<_> = skin.spells.tabs.iter().flatten().map(texture).collect();
     for case in native["tabs"].as_array().unwrap() {
         for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
-            let mut context = crate::test_imgui::context();
-            context.set_ini_filename(None);
-            context.io_mut().display_size = size;
-            context.io_mut().config_input_trickle_event_queue = false;
-            context.fonts().build_rgba32_texture();
+            let ui_manager = crate::test_imgui::ui_manager();
+            let context = ui_manager.imgui_context();
+            context.context_mut().set_ini_filename(None);
+            context.context_mut().io_mut().display_size = size;
+            context
+                .context_mut()
+                .io_mut()
+                .config_input_trickle_event_queue = false;
+            context.context_mut().fonts().build_rgba32_texture();
             let scale = (size[0] / 800.).min(size[1] / 600.);
             let origin = [
                 ((size[0] - 800. * scale) / 2. + 2. * scale).floor(),
@@ -183,62 +205,72 @@ fn shipped_spell_tabs_paint_the_new_selection_on_the_activation_frame() {
             let mut panel = CombatListPanel::for_spells(GameType::PAL3);
             let mut mouse = super::super::spell_selection::SpellMouse::default();
             for _ in 0..2 {
-                let ui = context.frame();
-                ui.window("native spell tab frame")
-                    .position(origin, imgui::Condition::Always)
-                    .size([249. * scale, 206. * scale], imgui::Condition::Always)
-                    .build(|| {});
-                context.render();
+                raw_ui_frame(&ui_manager, |ui| {
+                    ui.window("native spell tab frame")
+                        .position(origin, imgui::Condition::Always)
+                        .size([249. * scale, 206. * scale], imgui::Condition::Always)
+                        .build(|| {});
+                });
+                context.context_mut().render();
             }
             for (frame, step) in case["steps"].as_array().unwrap().iter().enumerate() {
-                context.io_mut().add_mouse_pos_event([
+                context.context_mut().io_mut().add_mouse_pos_event([
                     origin[0] + (136. + step["mouse"][0].as_f64().unwrap() as f32) * scale,
                     origin[1] + (27. + step["mouse"][1].as_f64().unwrap() as f32) * scale,
                 ]);
                 context
+                    .context_mut()
                     .io_mut()
                     .add_mouse_button_event(imgui::MouseButton::Left, step["down"] == true);
-                let ui = context.frame();
-                let logical_click = mouse
-                    .update(
-                        ui.is_mouse_down(imgui::MouseButton::Left),
-                        step["now"].as_u64().unwrap() as u32,
-                    )
-                    .clicked;
-                assert_eq!(logical_click, step["logical"][3] == 1);
-                let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
-                let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
-                let mut clicked = None;
-                ui.window("native spell tab frame")
-                    .title_bar(false)
-                    .resizable(false)
-                    .movable(false)
-                    .scrollable(false)
-                    .position(origin, imgui::Condition::Always)
-                    .size([249. * scale, 206. * scale], imgui::Condition::Always)
-                    .build(|| {
-                        if case["visible"] == true {
-                            let hovered = panel.hovered_tab(ui, scale, None);
-                            clicked = hovered.filter(|_| logical_click && step["enabled"] == true);
-                            skin.spell_panel(
-                                ui,
-                                scale,
-                                0,
-                                clicked.unwrap_or(selected),
-                                None,
-                                hovered,
-                                &mut panel,
-                                SpellPanelContent::default(),
-                                None,
-                            );
-                        }
-                    });
-                if let Some(tab) = clicked {
-                    selected = tab;
-                }
-                drop(_border);
-                drop(_padding);
-                let draw = context.render();
+                let clicked = raw_ui_frame(&ui_manager, |ui| {
+                    let logical_click = mouse
+                        .update(
+                            ui.is_mouse_down(imgui::MouseButton::Left),
+                            step["now"].as_u64().unwrap() as u32,
+                        )
+                        .clicked;
+                    assert_eq!(logical_click, step["logical"][3] == 1);
+                    let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
+                    let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+                    let mut clicked = None;
+                    ui.window("native spell tab frame")
+                        .title_bar(false)
+                        .resizable(false)
+                        .movable(false)
+                        .scrollable(false)
+                        .position(origin, imgui::Condition::Always)
+                        .size([249. * scale, 206. * scale], imgui::Condition::Always)
+                        .build(|| {
+                            if case["visible"] == true {
+                                let hovered = ImmediateUi::with_raw_ui_for_test(ui, |ui| {
+                                    panel.hovered_tab(ui, scale, None)
+                                });
+                                clicked =
+                                    hovered.filter(|_| logical_click && step["enabled"] == true);
+                                ImmediateUi::with_raw_ui_for_test(ui, |ui| {
+                                    skin.spell_panel(
+                                        ui,
+                                        scale,
+                                        0,
+                                        clicked.unwrap_or(selected),
+                                        None,
+                                        hovered,
+                                        &mut panel,
+                                        SpellPanelContent::default(),
+                                        None,
+                                    )
+                                });
+                            }
+                        });
+                    if let Some(tab) = clicked {
+                        selected = tab;
+                    }
+                    drop(_border);
+                    drop(_padding);
+                    clicked
+                });
+                let mut raw_context = context.context_mut();
+                let draw = raw_context.render();
                 let notified = step["events"]
                     .as_array()
                     .unwrap()
@@ -281,10 +313,11 @@ fn shipped_spell_tabs_paint_the_new_selection_on_the_activation_frame() {
 fn check_magic_sword_art_and_hover(skin: &BattleUiSkin) {
     let texture = |sprite: &ComRc<ISprite>| imgui::TextureId::from(sprite.com_id() as usize);
     let sword = skin.magic_sword.as_ref().unwrap();
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context.context_mut().fonts().build_rgba32_texture();
     let mut controls = CommandButtons::default();
     let mut mouse = super::super::spell_selection::SpellMouse::default();
     for (frame, (point, lineup_enabled, visible, expected)) in [
@@ -298,35 +331,40 @@ fn check_magic_sword_art_and_hover(skin: &BattleUiSkin) {
     .into_iter()
     .enumerate()
     {
-        context.io_mut().add_mouse_pos_event(point);
-        let ui = context.frame();
-        let padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
-        let border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
-        ui.window("native sword paint")
-            .title_bar(false)
-            .movable(false)
-            .resizable(false)
-            .scroll_bar(false)
-            .position([10., 225.], imgui::Condition::Always)
-            .size([256.; 2], imgui::Condition::Always)
-            .build(|| {
-                let enabled = std::array::from_fn(|id| id == 4 && lineup_enabled);
-                let input = mouse.update(false, (ui.time() * 1000.) as u32);
-                assert!(!skin.magic_sword_input(
-                    ui,
-                    visible,
-                    enabled,
-                    1.,
-                    &mut controls,
-                    input,
-                    true,
-                ));
-                assert_eq!(controls.magic_sword_state, expected, "frame {frame}");
-                skin.commands(ui, enabled, 1., &mut controls, 0, visible, None);
-            });
-        drop(border);
-        drop(padding);
-        let draw = context.render();
+        context.context_mut().io_mut().add_mouse_pos_event(point);
+        raw_ui_frame(&ui_manager, |ui| {
+            let padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
+            let border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+            ui.window("native sword paint")
+                .title_bar(false)
+                .movable(false)
+                .resizable(false)
+                .scroll_bar(false)
+                .position([10., 225.], imgui::Condition::Always)
+                .size([256.; 2], imgui::Condition::Always)
+                .build(|| {
+                    let enabled = std::array::from_fn(|id| id == 4 && lineup_enabled);
+                    let input = mouse.update(false, (ui.time() * 1000.) as u32);
+                    assert!(!ImmediateUi::with_raw_ui_for_test(ui, |ui| skin
+                        .magic_sword_input(
+                            ui,
+                            visible,
+                            enabled,
+                            1.,
+                            &mut controls,
+                            input,
+                            true,
+                        )));
+                    assert_eq!(controls.magic_sword_state, expected, "frame {frame}");
+                    ImmediateUi::with_raw_ui_for_test(ui, |ui| {
+                        skin.commands(ui, enabled, 1., &mut controls, 0, visible, None)
+                    });
+                });
+            drop(border);
+            drop(padding);
+        });
+        let mut raw_context = context.context_mut();
+        let draw = raw_context.render();
         if frame >= 2 {
             let clips: Vec<_> = draw
                 .draw_lists()
@@ -1162,18 +1200,19 @@ fn check_original_wheel_art(skin: &BattleUiSkin, native: &serde_json::Value, siz
     for case in native["wheel_cases"].as_array().unwrap() {
         let mut controls = CommandButtons::default();
         let mut mouse = super::super::spell_selection::SpellMouse::default();
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context.context_mut().fonts().build_rgba32_texture();
         let scale = (size[0] / 800.).min(size[1] / 600.);
         let origin = [
             ((size[0] - 800. * scale) / 2. + COMMAND_PANEL[0] * scale).floor(),
             ((size[1] - 600. * scale) / 2. + COMMAND_PANEL[1] * scale).floor(),
         ];
         for _ in 0..2 {
-            context.frame();
-            context.render();
+            ui_frame(&ui_manager, |_| ());
+            context.context_mut().render();
         }
         let enabled = std::array::from_fn(|i| case["enabled"][i].as_bool().unwrap());
         for frame in case["steps"].as_array().unwrap() {
@@ -1182,41 +1221,49 @@ fn check_original_wheel_art(skin: &BattleUiSkin, native: &serde_json::Value, siz
             let point = frame["mouse"].as_array().map_or([76., 179.], |v| {
                 [v[0].as_f64().unwrap() as f32, v[1].as_f64().unwrap() as f32]
             });
-            context.io_mut().add_mouse_pos_event([
+            context.context_mut().io_mut().add_mouse_pos_event([
                 (origin[0] + point[0] * scale).ceil(),
                 (origin[1] + point[1] * scale).ceil(),
             ]);
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_button_event(imgui::MouseButton::Left, down);
-            let ui = context.frame();
-            let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
-            let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
-            let mut chosen = None;
-            ui.window("native wheel replay")
-                .title_bar(false)
-                .movable(false)
-                .resizable(false)
-                .scroll_bar(false)
-                .scrollable(false)
-                .position(origin, imgui::Condition::Always)
-                .size([256. * scale; 2], imgui::Condition::Always)
-                .build(|| {
-                    if frame["visible"].as_bool().unwrap_or(true) {
-                        chosen = skin.command_input(
-                            ui,
-                            enabled,
-                            scale,
-                            &mut controls,
-                            input,
-                            frame["input_enabled"].as_bool().unwrap_or(true),
-                        );
-                        skin.commands(ui, enabled, scale, &mut controls, 0, false, None);
-                    }
-                });
-            drop(_border);
-            drop(_padding);
-            let draw = context.render();
+            let chosen = raw_ui_frame(&ui_manager, |ui| {
+                let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
+                let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+                let mut chosen = None;
+                ui.window("native wheel replay")
+                    .title_bar(false)
+                    .movable(false)
+                    .resizable(false)
+                    .scroll_bar(false)
+                    .scrollable(false)
+                    .position(origin, imgui::Condition::Always)
+                    .size([256. * scale; 2], imgui::Condition::Always)
+                    .build(|| {
+                        if frame["visible"].as_bool().unwrap_or(true) {
+                            chosen = ImmediateUi::with_raw_ui_for_test(ui, |ui| {
+                                skin.command_input(
+                                    ui,
+                                    enabled,
+                                    scale,
+                                    &mut controls,
+                                    input,
+                                    frame["input_enabled"].as_bool().unwrap_or(true),
+                                )
+                            });
+                            ImmediateUi::with_raw_ui_for_test(ui, |ui| {
+                                skin.commands(ui, enabled, scale, &mut controls, 0, false, None)
+                            });
+                        }
+                    });
+                drop(_border);
+                drop(_padding);
+                chosen
+            });
+            let mut raw_context = context.context_mut();
+            let draw = raw_context.render();
             assert_eq!(chosen.is_some(), frame["mailbox"][3] == 1, "{frame}");
             assert_eq!(
                 controls.states,
@@ -1304,10 +1351,11 @@ fn shipped_command_buttons_layer_disabled_art_over_idle_without_changing_clicks(
         }
     }
     for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context.context_mut().fonts().build_rgba32_texture();
         let scale = (size[0] / 800.).min(size[1] / 600.);
         let origin = [
             ((size[0] - 800. * scale) / 2. + COMMAND_PANEL[0] * scale).floor(),
@@ -1335,45 +1383,53 @@ fn shipped_command_buttons_layer_disabled_art_over_idle_without_changing_clicks(
         .into_iter()
         .enumerate()
         {
-            context.io_mut().add_mouse_pos_event(point);
+            context.context_mut().io_mut().add_mouse_pos_event(point);
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_button_event(imgui::MouseButton::Left, down);
-            let ui = context.frame();
-            let input = mouse.update(down, (ui.time() * 1000.) as u32);
-            let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
-            let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
-            let mut chosen = None;
-            ui.window("native button paint")
-                .title_bar(false)
-                .movable(false)
-                .resizable(false)
-                .scroll_bar(false)
-                .scrollable(false)
-                .position(origin, imgui::Condition::Always)
-                .size([256. * scale; 2], imgui::Condition::Always)
-                .build(|| {
-                    chosen = skin.command_input(
-                        ui,
-                        std::array::from_fn(|index| index == 0 && enabled),
-                        scale,
-                        &mut controls,
-                        input,
-                        true,
-                    );
-                    skin.commands(
-                        ui,
-                        std::array::from_fn(|index| index == 0 && enabled),
-                        scale,
-                        &mut controls,
-                        0,
-                        false,
-                        None,
-                    );
-                });
-            drop(_border);
-            drop(_padding);
-            let draw = context.render();
+            let chosen = raw_ui_frame(&ui_manager, |ui| {
+                let input = mouse.update(down, (ui.time() * 1000.) as u32);
+                let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
+                let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
+                let mut chosen = None;
+                ui.window("native button paint")
+                    .title_bar(false)
+                    .movable(false)
+                    .resizable(false)
+                    .scroll_bar(false)
+                    .scrollable(false)
+                    .position(origin, imgui::Condition::Always)
+                    .size([256. * scale; 2], imgui::Condition::Always)
+                    .build(|| {
+                        chosen = ImmediateUi::with_raw_ui_for_test(ui, |ui| {
+                            skin.command_input(
+                                ui,
+                                std::array::from_fn(|index| index == 0 && enabled),
+                                scale,
+                                &mut controls,
+                                input,
+                                true,
+                            )
+                        });
+                        ImmediateUi::with_raw_ui_for_test(ui, |ui| {
+                            skin.commands(
+                                ui,
+                                std::array::from_fn(|index| index == 0 && enabled),
+                                scale,
+                                &mut controls,
+                                0,
+                                false,
+                                None,
+                            )
+                        });
+                    });
+                drop(_border);
+                drop(_padding);
+                chosen
+            });
+            let mut raw_context = context.context_mut();
+            let draw = raw_context.render();
             assert_eq!(chosen, expected_click, "frame {frame} at {size:?}");
             if frame < 2 {
                 continue;
@@ -1454,10 +1510,11 @@ fn shipped_enemy_statuses_use_full_viewport_pixels_packed_steps_and_no_party_pul
     actor.poison.active = [true; 5];
     actor.counter = true;
     for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context.context_mut().fonts().build_rgba32_texture();
         let mut scene_label = SceneLabelView::new();
         for mask in [127, 127, 64, 10, 0] {
             actor.cannot_evade = mask & 1 != 0;
@@ -1467,18 +1524,21 @@ fn shipped_enemy_statuses_use_full_viewport_pixels_packed_steps_and_no_party_pul
             actor.magic_barrier = mask & 64 != 0;
             actor.vitals.invulnerable = mask & 16 != 0;
             actor.poison_immune = mask & 32 != 0;
-            context.io_mut().delta_time = 10.;
+            context.context_mut().io_mut().delta_time = 10.;
             let baseline = [137, 211];
-            skin.scene_label(
-                context.frame(),
-                5,
-                "",
-                baseline,
-                Some(&actor),
-                &mut scene_label,
-                None,
-            );
-            let draw = context.render();
+            ui_frame(&ui_manager, |manager| {
+                skin.scene_label(
+                    manager,
+                    5,
+                    "",
+                    baseline,
+                    Some(&actor),
+                    &mut scene_label,
+                    None,
+                )
+            });
+            let mut raw_context = context.context_mut();
+            let draw = raw_context.render();
             let rects = super::super::target_label::status_rects(&actor, baseline);
             assert_eq!(
                 draw.total_vtx_count,
@@ -1561,14 +1621,16 @@ fn shipped_enemy_statuses_use_full_viewport_pixels_packed_steps_and_no_party_pul
                 UiRect::new(0., 0., size[0], size[1]),
                 [1.; 2],
             );
-            panel.draw_scene_label(
-                context.frame(),
-                &commands,
-                &camera,
-                slot,
-                radiance::math::Vec3::new(0., 90., -400.),
-                Some(&mut inspection),
-            );
+            ui_frame(&ui_manager, |manager| {
+                panel.draw_scene_label(
+                    manager,
+                    &commands,
+                    &camera,
+                    slot,
+                    radiance::math::Vec3::new(0., 90., -400.),
+                    Some(&mut inspection),
+                )
+            });
             let snapshot = inspection.finish();
             if stage <= 1 {
                 let tree = &snapshot.layers[0].trees[0];
@@ -1595,7 +1657,8 @@ fn shipped_enemy_statuses_use_full_viewport_pixels_packed_steps_and_no_party_pul
             } else {
                 assert!(snapshot.layers.is_empty(), "{size:?} stage{stage}");
             }
-            let draw = context.render();
+            let mut raw_context = context.context_mut();
+            let draw = raw_context.render();
             let mut icons = 0;
             if draw.total_vtx_count != 0 {
                 for list in draw.draw_lists() {
@@ -1626,20 +1689,24 @@ fn retained_ui_acceptance_pal3_feedback_tracks_group_generation_and_background_o
     use super::super::group_scheduler::GroupId;
     use radiance::ui::{UiInspectionHighlight, UiInspectionSpace, UiScreenId};
 
-    let mut ctx = crate::test_imgui::context();
-    ctx.io_mut().display_size = [1200., 600.];
-    ctx.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let ctx = ui_manager.imgui_context();
+    ctx.context_mut().io_mut().display_size = [1200., 600.];
+    ctx.context_mut().fonts().build_rgba32_texture();
     let mut view = FloatingFeedbackView::new();
     let mut render = |draws: &[FloatingFeedback]| {
-        let ui = ctx.frame();
-        let mut capture = UiInspectionCollector::new(
-            UiScreenId(11),
-            1,
-            UiRect::new(0., 0., 1200., 600.),
-            [1.; 2],
-        );
-        view.draw(ui, draws, Some(&mut capture));
+        let capture = ui_frame(&ui_manager, |manager| {
+            let mut capture = UiInspectionCollector::new(
+                UiScreenId(11),
+                1,
+                UiRect::new(0., 0., 1200., 600.),
+                [1.; 2],
+            );
+            view.draw(manager, draws, Some(&mut capture));
+            capture
+        });
         let vertices: Vec<_> = ctx
+            .context_mut()
             .render()
             .draw_lists()
             .flat_map(|list| {
@@ -1971,10 +2038,11 @@ fn shipped_timeline_draws_native_models_phases_colors_order_and_crop() {
         .find(|sample| sample["time"].as_f64() == Some(4.125))
         .unwrap();
     for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context.context_mut().fonts().build_rgba32_texture();
         let scale = (size[0] / 800.).min(size[1] / 600.);
         let origin = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
         let mut hud = TimelineHud::default();
@@ -2020,9 +2088,12 @@ fn shipped_timeline_draws_native_models_phases_colors_order_and_crop() {
                 );
             }
             let markers = hud.markers(&battle, selected, 4.125);
-            context.io_mut().delta_time = 10.;
-            skin.timeline(context.frame(), &models, &markers, &mut track, None);
-            let draw = context.render();
+            context.context_mut().io_mut().delta_time = 10.;
+            ui_frame(&ui_manager, |manager| {
+                skin.timeline(manager, &models, &markers, &mut track, None)
+            });
+            let mut raw_context = context.context_mut();
+            let draw = raw_context.render();
             let mut packets = Vec::new();
             for list in draw.draw_lists() {
                 for command in list.commands() {
@@ -2279,21 +2350,24 @@ fn shipped_status_icons_draw_packed_cropped_and_paused_at_four_viewports() {
     for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
         let mut hud = PartyHud::new(&battle).unwrap();
         let mut view = PartyHudView::new(GameType::PAL3);
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context.context_mut().fonts().build_rgba32_texture();
         let scale = (size[0] / 800.).min(size[1] / 600.);
         let origin = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
         for (now, visible) in [(4., true), (4., true), (4.125, true), (4.125, false)] {
             let battle = if visible { &battle } else { &cleared };
             hud.advance(battle, 0., now).unwrap();
-            context.io_mut().delta_time = 10.;
+            context.context_mut().io_mut().delta_time = 10.;
             assert_eq!(
-                skin.party(context.frame(), &hud, battle, [false; 5], &mut view, None),
+                ui_frame(&ui_manager, |manager| skin
+                    .party(manager, &hud, battle, [false; 5], &mut view, None)),
                 None
             );
-            let draw = context.render();
+            let mut raw_context = context.context_mut();
+            let draw = raw_context.render();
             for (index, sprite) in skin.hud.statuses.iter().enumerate() {
                 let rect = party_hud::status_rect(1, index);
                 let positions = [
@@ -2474,235 +2548,261 @@ fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_res
         "PAL3A RewardLabels must load from lang.txt"
     );
 
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800.0, 600.0];
-    context.fonts().build_rgba32_texture();
-    let ui = context.frame();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800.0, 600.0];
+    context.context_mut().fonts().build_rgba32_texture();
     let mut party_view = PartyHudView::new(GameType::PAL3A);
-    let _ = skin.party(ui, &hud, &battle, [true; 5], &mut party_view, None);
-    let mut controls = CommandButtons::default();
-    ui.window("PAL3A wheel check")
-        .position([10.0, 225.0], imgui::Condition::Always)
-        .size([256.0, 256.0], imgui::Condition::Always)
-        .build(|| {
-            skin.commands(ui, [true; 9], 1.0, &mut controls, 0, false, None);
-        });
-    ui.window("PAL3A spells check")
-        .position([280.0, 225.0], imgui::Condition::Always)
-        .size([249.0, 206.0], imgui::Condition::Always)
-        .build(|| {
-            skin.spell_panel(
-                ui,
-                1.,
-                0,
-                1,
-                Some(0),
-                None,
-                &mut CombatListPanel::for_spells(GameType::PAL3A),
-                SpellPanelContent::default(),
-                None,
-            );
-        });
-    ui.window("PAL3A skills check")
-        .position([535.0, 237.0], imgui::Condition::Always)
-        .size([256.0, 256.0], imgui::Condition::Always)
-        .build(|| {
-            let definition = fileformats::pal3::gdb::MagicDefinition {
-                id: 4308,
-                name: "Skill".into(),
-                ..Default::default()
-            };
-            let rows = [super::super::spell_selection::SkillRow {
-                definition: &definition,
-                qi_cost: 20,
-                enabled: true,
-            }];
-            skin.skill_panel(
-                ui,
-                1.,
-                0,
-                &rows,
-                &[false],
-                Some(0),
-                &[],
-                &mut CombatListPanel::for_skills(GameType::PAL3A),
-                None,
-            );
-        });
-    ui.window("PAL3A items check")
-        .position([6.0, 278.0], imgui::Condition::Always)
-        .size([249.0, 206.0], imgui::Condition::Always)
-        .build(|| {
-            let rows = [super::super::spell_selection::ItemRow {
-                definition: fileformats::pal3::gdb::ItemDefinition {
-                    id: 1001,
-                    name: "Item".into(),
-                    ..Default::default()
-                },
-                count: 2,
-                enabled: true,
-            }];
-            skin.item_panel(
-                ui,
-                1.0,
-                0,
-                0,
-                &rows,
-                &[false],
-                Some(0),
-                &[(0, [192, 3, 208, 19])],
-                &mut CombatListPanel::for_items(GameType::PAL3A),
-                None,
-                None,
-            );
-        });
-    // Exercise PAL3A native combat modal windows, timeline, enemy status strip, and dialog bubble.
-    assert_eq!(
-        skin.protect_window.roles.len(),
-        2,
-        "PAL3A protect window must load exactly 2 heroine rows (yhwh, yhpx)"
-    );
-    let spell_mouse = super::super::spell_selection::SpellMouseInput::default();
-    let mut ok_pressed = false;
-    ui.window("PAL3A AI check")
-        .position([285.0, 175.0], imgui::Condition::Always)
-        .size([230.0, 250.0], imgui::Condition::Always)
-        .build(|| {
-            skin.ai_window(
-                ui,
-                0,
-                [true, false, true, false, false, false],
-                1.0,
-                spell_mouse,
-                &mut ok_pressed,
-                &mut None,
-                None,
-            );
-        });
-    let mut drag_role = None;
-    let mut drag_offset = [0.0; 2];
-    let mut selected_role = None;
-    let members = std::array::from_fn(|role| {
-        Some(LineupMember {
-            formation: role as i32 + 1,
-            movable: role != 1,
-            role_id: Some(role as u32),
-        })
-    });
-    ui.window("PAL3A lineup check")
-        .position([240.0, 180.0], imgui::Condition::Always)
-        .size([320.0, 240.0], imgui::Condition::Always)
-        .build(|| {
-            skin.lineup_window(
-                ui,
-                members,
-                1.0,
-                &mut drag_role,
-                &mut drag_offset,
-                &mut selected_role,
-                &mut None,
-                None,
-            );
-        });
-    let mut protect_ok = false;
-    let mut protect_inspection = UiInspectionCollector::new(
-        radiance::ui::UiScreenId(5),
-        1,
-        UiRect::new(0., 0., 800., 600.),
-        [1.; 2],
-    );
-    ui.window("PAL3A protect check")
-        .position([285.0, 200.0], imgui::Condition::Always)
-        .size([230.0, 200.0], imgui::Condition::Always)
-        .build(|| {
-            skin.protect_window(
-                ui,
-                &battle,
-                Some(1),
-                1.0,
-                spell_mouse,
-                &mut protect_ok,
-                &mut None,
-                Some(&mut protect_inspection),
-            );
-        });
-    let models: [String; ACTOR_SLOTS] = std::array::from_fn(|slot| match slot {
-        0 => "101".to_string(),
-        1 => "102".to_string(),
-        2 => "103".to_string(),
-        3 => "104".to_string(),
-        4 => "105".to_string(),
-        _ => String::new(),
-    });
-    let mut track = TimelineTrack::new(GameType::PAL3A);
-    let markers = [
-        TimelineMarker {
-            slot: 4,
-            rect: [387, 12, 451, 76],
-            tint: u32::MAX,
-        },
-        TimelineMarker {
-            slot: 2,
-            rect: [387, 12, 451, 76],
-            tint: 0xffc8c8c8,
-        },
-    ];
-    let mut timeline_inspection = UiInspectionCollector::new(
-        radiance::ui::UiScreenId(11),
-        1,
-        UiRect::new(0., 0., 800., 600.),
-        [1.; 2],
-    );
-    skin.timeline(
-        ui,
-        &models,
-        &markers,
-        &mut track,
-        Some(&mut timeline_inspection),
-    );
-    let timeline_inspection = timeline_inspection.finish();
-    let front = timeline_inspection
-        .pick([400., 30.], radiance::ui::UiInspectionSpace::Screen)
-        .unwrap();
-    assert_eq!(
-        timeline_inspection.node(front).unwrap().name,
-        "Party marker 3"
-    );
     let mut five_spirit = FiveSpiritHud::new();
-    skin.five_wheel(
-        ui,
-        [0, 1, 2, 3, 3],
-        1,
-        Some(0),
-        false,
-        &mut five_spirit,
-        None,
-    );
-    let mut orb_overlay = ImbibeOverlay::new();
-    orb_overlay.push(ImbibeOrb::spawn(0, [200.0, 220.0], 0));
-    orb_overlay.push(ImbibeOrb::spawn(4, [200.0, 220.0], 1));
-    skin.draw_imbibe_orbs(ui, &mut orb_overlay, None);
-    skin.five_lineup_badge(ui, 1, 1, &mut five_spirit, None);
-    skin.five_lineup_badge(ui, 3, 2, &mut five_spirit, None);
-    skin.scene_label(
-        ui,
-        5,
-        "",
-        [400, 220],
-        battle.actor(0),
-        &mut SceneLabelView::new(),
-        None,
-    );
     let mut speech = SpeechBubbleView::new();
-    speech.bind_message("测试对话");
-    skin.dialog_bubble(ui, [400.0, 200.0], 0, "测试对话", 255, &speech, None);
-    skin.spell_names(
-        ui,
-        [Some(301), None],
-        &mut SpellBannerView::new(GameType::PAL3A),
-    );
-    let draw = context.render();
+    let frame = ui_manager.update(1. / 60., |ui| {
+        let _ = skin.party(&ui_manager, &hud, &battle, [true; 5], &mut party_view, None);
+        let mut controls = CommandButtons::default();
+        ui.window("PAL3A wheel check")
+            .position([10.0, 225.0], imgui::Condition::Always)
+            .size([256.0, 256.0], imgui::Condition::Always)
+            .build(|| {
+                ImmediateUi::with_raw_ui_for_test(ui, |ui| {
+                    skin.commands(ui, [true; 9], 1.0, &mut controls, 0, false, None)
+                });
+            });
+        ui.window("PAL3A spells check")
+            .position([280.0, 225.0], imgui::Condition::Always)
+            .size([249.0, 206.0], imgui::Condition::Always)
+            .build(|| {
+                ImmediateUi::with_raw_ui_for_test(ui, |ui| {
+                    skin.spell_panel(
+                        ui,
+                        1.,
+                        0,
+                        1,
+                        Some(0),
+                        None,
+                        &mut CombatListPanel::for_spells(GameType::PAL3A),
+                        SpellPanelContent::default(),
+                        None,
+                    )
+                });
+            });
+        ui.window("PAL3A skills check")
+            .position([535.0, 237.0], imgui::Condition::Always)
+            .size([256.0, 256.0], imgui::Condition::Always)
+            .build(|| {
+                let definition = fileformats::pal3::gdb::MagicDefinition {
+                    id: 4308,
+                    name: "Skill".into(),
+                    ..Default::default()
+                };
+                let rows = [super::super::spell_selection::SkillRow {
+                    definition: &definition,
+                    qi_cost: 20,
+                    enabled: true,
+                }];
+                ImmediateUi::with_raw_ui_for_test(ui, |ui| {
+                    skin.skill_panel(
+                        ui,
+                        1.,
+                        0,
+                        &rows,
+                        &[false],
+                        Some(0),
+                        &[],
+                        &mut CombatListPanel::for_skills(GameType::PAL3A),
+                        None,
+                    )
+                });
+            });
+        ui.window("PAL3A items check")
+            .position([6.0, 278.0], imgui::Condition::Always)
+            .size([249.0, 206.0], imgui::Condition::Always)
+            .build(|| {
+                let rows = [super::super::spell_selection::ItemRow {
+                    definition: fileformats::pal3::gdb::ItemDefinition {
+                        id: 1001,
+                        name: "Item".into(),
+                        ..Default::default()
+                    },
+                    count: 2,
+                    enabled: true,
+                }];
+                ImmediateUi::with_raw_ui_for_test(ui, |ui| {
+                    skin.item_panel(
+                        ui,
+                        1.0,
+                        0,
+                        0,
+                        &rows,
+                        &[false],
+                        Some(0),
+                        &[(0, [192, 3, 208, 19])],
+                        &mut CombatListPanel::for_items(GameType::PAL3A),
+                        None,
+                        None,
+                    )
+                });
+            });
+        // Exercise PAL3A native combat modal windows, timeline, enemy status strip, and dialog bubble.
+        assert_eq!(
+            skin.protect_window.roles.len(),
+            2,
+            "PAL3A protect window must load exactly 2 heroine rows (yhwh, yhpx)"
+        );
+        let spell_mouse = super::super::spell_selection::SpellMouseInput::default();
+        let mut ok_pressed = false;
+        ui.window("PAL3A AI check")
+            .position([285.0, 175.0], imgui::Condition::Always)
+            .size([230.0, 250.0], imgui::Condition::Always)
+            .build(|| {
+                ImmediateUi::with_raw_ui_for_test(ui, |ui| {
+                    skin.ai_window(
+                        ui,
+                        0,
+                        [true, false, true, false, false, false],
+                        1.0,
+                        spell_mouse,
+                        &mut ok_pressed,
+                        &mut None,
+                        None,
+                    )
+                });
+            });
+        let mut drag_role = None;
+        let mut drag_offset = [0.0; 2];
+        let mut selected_role = None;
+        let members = std::array::from_fn(|role| {
+            Some(LineupMember {
+                formation: role as i32 + 1,
+                movable: role != 1,
+                role_id: Some(role as u32),
+            })
+        });
+        ui.window("PAL3A lineup check")
+            .position([240.0, 180.0], imgui::Condition::Always)
+            .size([320.0, 240.0], imgui::Condition::Always)
+            .build(|| {
+                ImmediateUi::with_raw_ui_for_test(ui, |ui| {
+                    skin.lineup_window(
+                        ui,
+                        members,
+                        1.0,
+                        &mut drag_role,
+                        &mut drag_offset,
+                        &mut selected_role,
+                        &mut None,
+                        None,
+                    )
+                });
+            });
+        let mut protect_ok = false;
+        let mut protect_inspection = UiInspectionCollector::new(
+            radiance::ui::UiScreenId(5),
+            1,
+            UiRect::new(0., 0., 800., 600.),
+            [1.; 2],
+        );
+        ui.window("PAL3A protect check")
+            .position([285.0, 200.0], imgui::Condition::Always)
+            .size([230.0, 200.0], imgui::Condition::Always)
+            .build(|| {
+                ImmediateUi::with_raw_ui_for_test(ui, |ui| {
+                    skin.protect_window(
+                        ui,
+                        &battle,
+                        Some(1),
+                        1.0,
+                        spell_mouse,
+                        &mut protect_ok,
+                        &mut None,
+                        Some(&mut protect_inspection),
+                    )
+                });
+            });
+        let models: [String; ACTOR_SLOTS] = std::array::from_fn(|slot| match slot {
+            0 => "101".to_string(),
+            1 => "102".to_string(),
+            2 => "103".to_string(),
+            3 => "104".to_string(),
+            4 => "105".to_string(),
+            _ => String::new(),
+        });
+        let mut track = TimelineTrack::new(GameType::PAL3A);
+        let markers = [
+            TimelineMarker {
+                slot: 4,
+                rect: [387, 12, 451, 76],
+                tint: u32::MAX,
+            },
+            TimelineMarker {
+                slot: 2,
+                rect: [387, 12, 451, 76],
+                tint: 0xffc8c8c8,
+            },
+        ];
+        let mut timeline_inspection = UiInspectionCollector::new(
+            radiance::ui::UiScreenId(11),
+            1,
+            UiRect::new(0., 0., 800., 600.),
+            [1.; 2],
+        );
+        skin.timeline(
+            &ui_manager,
+            &models,
+            &markers,
+            &mut track,
+            Some(&mut timeline_inspection),
+        );
+        let timeline_inspection = timeline_inspection.finish();
+        let front = timeline_inspection
+            .pick([400., 30.], radiance::ui::UiInspectionSpace::Screen)
+            .unwrap();
+        assert_eq!(
+            timeline_inspection.node(front).unwrap().name,
+            "Party marker 3"
+        );
+        skin.five_wheel(
+            &ui_manager,
+            [0, 1, 2, 3, 3],
+            1,
+            Some(0),
+            false,
+            &mut five_spirit,
+            None,
+        );
+        let mut orb_overlay = ImbibeOverlay::new();
+        orb_overlay.push(ImbibeOrb::spawn(0, [200.0, 220.0], 0));
+        orb_overlay.push(ImbibeOrb::spawn(4, [200.0, 220.0], 1));
+        skin.draw_imbibe_orbs(&ui_manager, &mut orb_overlay, None);
+        skin.five_lineup_badge(&ui_manager, 1, 1, &mut five_spirit, None);
+        skin.five_lineup_badge(&ui_manager, 3, 2, &mut five_spirit, None);
+        skin.scene_label(
+            &ui_manager,
+            5,
+            "",
+            [400, 220],
+            battle.actor(0),
+            &mut SceneLabelView::new(),
+            None,
+        );
+        speech.bind_message("测试对话");
+        skin.dialog_bubble(
+            &ui_manager,
+            [400.0, 200.0],
+            0,
+            "测试对话",
+            255,
+            &speech,
+            None,
+        );
+        skin.spell_names(
+            &ui_manager,
+            [Some(301), None],
+            &mut SpellBannerView::new(GameType::PAL3A),
+        );
+    });
+    drop(frame);
+    let mut raw_context = context.context_mut();
+    let draw = raw_context.render();
     assert!(draw.total_vtx_count > 0);
     let timeline_art = [
         (&skin.timeline.background, [410., 14.], [255; 4]),
@@ -2893,46 +2993,51 @@ fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_res
 
     // Verify PAL3A Five-Spirit Wheel, Five-Lineup badge, and ImbibeNimbus orbs render in proper
     // windows / foreground draw list with aspect-preserving 800x600 origin on widescreen viewports.
-    context.io_mut().display_size = [1200.0, 600.0];
-    context.io_mut().add_mouse_pos_event([955., 60.]);
-    let ui = context.frame();
-    let mut inspection = UiInspectionCollector::new(
-        radiance::ui::UiScreenId(11),
-        1,
-        UiRect::new(0., 0., 1200., 600.),
-        [1.; 2],
-    );
-    assert_eq!(
-        skin.five_wheel(
-            ui,
-            [0, 1, 2, 3, 3],
+    context.context_mut().io_mut().display_size = [1200.0, 600.0];
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event([955., 60.]);
+    ui_frame(&ui_manager, |manager| {
+        let mut inspection = UiInspectionCollector::new(
+            radiance::ui::UiScreenId(11),
             1,
-            Some(0),
-            true,
-            &mut five_spirit,
-            Some(&mut inspection)
-        ),
-        Some(FiveWheelAction::Transform),
-    );
-    skin.five_lineup_badge(ui, 1, 1, &mut five_spirit, Some(&mut inspection));
-    let mut orb_overlay = ImbibeOverlay::new();
-    orb_overlay.push(ImbibeOrb::spawn(0, [200., 220.], 0));
-    skin.draw_imbibe_orbs(ui, &mut orb_overlay, Some(&mut inspection));
-    let inspection = inspection.finish();
-    let badge = inspection
-        .pick([950., 120.], radiance::ui::UiInspectionSpace::Screen)
-        .unwrap();
-    assert_eq!(inspection.node(badge).unwrap().name, "Arena element");
-    assert_eq!(badge.binding, Some(0x101));
-    let orb = inspection
-        .pick([410., 230.], radiance::ui::UiInspectionSpace::Screen)
-        .unwrap();
-    assert_eq!(
-        inspection.node(orb).unwrap().bounds,
-        UiRect::new(400., 220., 32., 32.)
-    );
-    assert_eq!(orb.binding, Some(0));
-    let draw = context.render();
+            UiRect::new(0., 0., 1200., 600.),
+            [1.; 2],
+        );
+        assert_eq!(
+            skin.five_wheel(
+                manager,
+                [0, 1, 2, 3, 3],
+                1,
+                Some(0),
+                true,
+                &mut five_spirit,
+                Some(&mut inspection)
+            ),
+            Some(FiveWheelAction::Transform),
+        );
+        skin.five_lineup_badge(manager, 1, 1, &mut five_spirit, Some(&mut inspection));
+        let mut orb_overlay = ImbibeOverlay::new();
+        orb_overlay.push(ImbibeOrb::spawn(0, [200., 220.], 0));
+        skin.draw_imbibe_orbs(manager, &mut orb_overlay, Some(&mut inspection));
+        let inspection = inspection.finish();
+        let badge = inspection
+            .pick([950., 120.], radiance::ui::UiInspectionSpace::Screen)
+            .unwrap();
+        assert_eq!(inspection.node(badge).unwrap().name, "Arena element");
+        assert_eq!(badge.binding, Some(0x101));
+        let orb = inspection
+            .pick([410., 230.], radiance::ui::UiInspectionSpace::Screen)
+            .unwrap();
+        assert_eq!(
+            inspection.node(orb).unwrap().bounds,
+            UiRect::new(400., 220., 32., 32.)
+        );
+        assert_eq!(orb.binding, Some(0));
+    });
+    let mut raw_context = context.context_mut();
+    let draw = raw_context.render();
     let wheel = skin.five_wheel.as_ref().unwrap();
     let badges = skin.five_lineup_badges.as_ref().unwrap();
     let expected_textures = [
@@ -2973,37 +3078,43 @@ fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_res
         (584., false, None),
         (584., true, Some(0)),
     ] {
-        context.io_mut().add_mouse_pos_event([265., y]);
+        context
+            .context_mut()
+            .io_mut()
+            .add_mouse_pos_event([265., y]);
         for (down, selected) in [(false, None), (true, None), (false, expected)] {
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_button_event(imgui::MouseButton::Left, down);
             assert_eq!(
-                skin.party(
-                    context.frame(),
+                ui_frame(&ui_manager, |manager| skin.party(
+                    manager,
                     &hud,
                     &battle,
                     [ready; 5],
                     &mut party_view,
                     None
-                ),
+                )),
                 selected,
                 "PAL3A portrait at y={y}, ready={ready}, down={down}",
             );
-            context.render();
+            context.context_mut().render();
         }
     }
-    let ui = context.frame();
-    skin.spell_name_captions(
-        ui,
-        &[
-            Some(BannerCaption::Text("Guard".into())),
-            Some(BannerCaption::Spell(0)),
-        ],
-        &mut SpellBannerView::new(GameType::PAL3A),
-        None,
-    );
-    let draw = context.render();
+    ui_frame(&ui_manager, |manager| {
+        skin.spell_name_captions(
+            manager,
+            &[
+                Some(BannerCaption::Text("Guard".into())),
+                Some(BannerCaption::Spell(0)),
+            ],
+            &mut SpellBannerView::new(GameType::PAL3A),
+            None,
+        );
+    });
+    let mut raw_context = context.context_mut();
+    let draw = raw_context.render();
     let [party, enemy] = skin
         .spell_names
         .each_ref()
@@ -3024,7 +3135,7 @@ fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_res
         }),
         "PAL3A party art and glyphs must paint before the active empty enemy banner"
     );
-    context.io_mut().display_size = [1200., 900.];
+    context.context_mut().io_mut().display_size = [1200., 900.];
     let text = "Hold your ground! Hold your ground! Hold your ground!";
     speech.bind_message(text);
     for alpha in [128, 0] {
@@ -3034,16 +3145,19 @@ fn shipped_pal3a_combat_ui_skin_loads_and_renders_party_hud_wheel_spells_and_res
             UiRect::new(0., 0., 1200., 900.),
             [1.; 2],
         );
-        skin.dialog_bubble(
-            context.frame(),
-            [700., 360.],
-            12,
-            text,
-            alpha,
-            &speech,
-            Some(&mut inspector),
-        );
-        let draw = context.render();
+        ui_frame(&ui_manager, |manager| {
+            skin.dialog_bubble(
+                manager,
+                [700., 360.],
+                12,
+                text,
+                alpha,
+                &speech,
+                Some(&mut inspector),
+            )
+        });
+        let mut raw_context = context.context_mut();
+        let draw = raw_context.render();
         let snapshot = inspector.finish();
         if alpha == 0 {
             assert!(snapshot.layers.is_empty());

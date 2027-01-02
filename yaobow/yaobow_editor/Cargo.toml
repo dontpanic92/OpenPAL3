@@ -22,7 +22,6 @@ crosscom = { path = "../../crosscom/runtime/rust" }
 encoding_rs = { workspace = true }
 fileformats = { path = "../fileformats", default-features = false, features = ["all-formats"] }
 image = { workspace = true }
-imgui = { workspace = true }
 lazy_static = "1.2.0"
 log = { version = "0.4", features = ["max_level_debug", "release_max_level_debug"] }
 lru = { version = "0.16.3" }
@@ -48,6 +47,7 @@ serde_json = "1.0"
 [dev-dependencies]
 crosscom-protosept = { path = "../../crosscom/runtime/protosept" }
 env_logger = "0.10"
+imgui = { workspace = true }
 # Only used to hand-pack minimal synthetic `.glb` fixtures for
 # `services::import_service`'s tests (mirroring
 # `shared::importers::test_support`, which is private to `shared` and

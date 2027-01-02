@@ -92,6 +92,9 @@ pub trait UiFrameHost {
     /// Execute `body` with a `UiSurface` bound to `layer`.
     fn with_surface(&self, layer: UiDrawLayer, body: &mut dyn FnMut(&dyn UiSurface));
 
+    /// Override the backend mouse cursor for the current frame (`None` hides it).
+    fn set_mouse_cursor(&self, _cursor: Option<crate::ui::UiCursor>) {}
+
     /// Render an interactive retained UI inspector using the host backend.
     fn draw_inspector(
         &self,

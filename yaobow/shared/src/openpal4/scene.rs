@@ -6359,13 +6359,7 @@ mod tests {
         let session = Rc::new(RefCell::new(Pal4Session::new()));
         session.borrow_mut().state_mut().set_player_locked(false);
         let ui = Rc::new(UiManager::new(&mut platform));
-        {
-            let context = ui.imgui_context();
-            let mut context = context.context_mut();
-            context.io_mut().display_size = [800., 600.];
-            context.fonts().build_rgba32_texture();
-            context.set_ini_filename(None);
-        }
+        ui.prepare_headless_frame([800., 600.]);
         let director = ComRc::<IDirector>::from_object(OpenPAL4Director::new(
             factory,
             loader.clone(),

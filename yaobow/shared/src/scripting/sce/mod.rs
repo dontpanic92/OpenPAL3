@@ -6,7 +6,6 @@ use std::{
 };
 
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::{
     audio::AudioEngine,
     comdef::{IEntityExt, ISceneExt, ISceneManager, IUiHost},
@@ -75,7 +74,7 @@ pub trait SceCommand: dyn_clone::DynClone + SceCommandDebug {
     fn update(
         &mut self,
         scene_manager: ComRc<ISceneManager>,
-        ui: &Ui,
+        ui: &UiManager,
         state: &mut SceState,
         delta_sec: f32,
     ) -> bool;
@@ -488,11 +487,15 @@ fn damage_number_alpha(elapsed: f32) -> f32 {
     (1. - elapsed * 0.4).clamp(0., 1.)
 }
 
-fn draw_inn_curtain(ui: &Ui, alpha: f32) {
-    ui.get_background_draw_list()
-        .add_rect([0., 0.], ui.io().display_size, [0., 0., 0., alpha])
-        .filled(true)
-        .build();
+fn draw_inn_curtain(ui: &UiManager, alpha: f32) {
+    let size = ui.frame_input().viewport.size;
+    ui.draw_rect_filled_on_layer(
+        radiance::ui::UiDrawLayer::Background,
+        [0., 0.],
+        size,
+        [0., 0., 0., alpha],
+        0.,
+    );
 }
 
 impl SceState {
@@ -2205,7 +2208,7 @@ impl SceState {
             let state = self.global_state.persistent_state();
             let option = |id| state.big_map_option(id);
             map.prepare_artwork(&self.asset_mgr);
-            let choice = map.advance(self.ui.ui(), &self.asset_mgr, delta, option);
+            let choice = map.advance(&self.ui, &self.asset_mgr, delta, option);
             let arrival = match choice {
                 None | Some(WorldMapChoice::ConfirmationAnswered) => {
                     map.advance_spirit(delta, &option)
@@ -2246,23 +2249,19 @@ impl SceState {
             return false;
         };
         let data = self.asset_mgr.stats_data();
-        let ui = self.ui.ui();
-        draw_inn_curtain(ui, 129. / 255.);
+        draw_inn_curtain(&self.ui, 129. / 255.);
         if let Some(engine) = self.global_state.rendering_engine() {
-            session.render_carousel(ui, &self.asset_mgr, &mut *engine.borrow_mut());
+            session.render_carousel(&self.ui, &self.asset_mgr, &mut *engine.borrow_mut());
         }
-        if self.ui.texture_resolver().is_some_and(|textures| {
-            session.draw_art(
-                ui,
-                &data,
-                &self.global_state.persistent_state(),
-                &mut *textures.borrow_mut(),
-            )
-        }) {
+        if session.draw_art(&self.ui, &data, &self.global_state.persistent_state()) {
             self.compose_donate = None;
             return true;
         }
-        let frame = session.update(ui, &data, &mut self.global_state.persistent_state_mut());
+        let frame = session.update(
+            &self.ui,
+            &data,
+            &mut self.global_state.persistent_state_mut(),
+        );
         if let Some(cue) = frame.cue {
             self.play_compose_donate_cue(cue);
         }
@@ -2280,7 +2279,7 @@ impl SceState {
 
     pub(crate) fn draw_inn_transition(&self) -> bool {
         if self.compose_donate.is_some() {
-            draw_inn_curtain(self.ui.ui(), 129. / 255.);
+            draw_inn_curtain(&self.ui, 129. / 255.);
             return true;
         }
         let Some(rest) = &self.chat_rest else {
@@ -2289,7 +2288,7 @@ impl SceState {
         if self.asset_mgr.game() == crate::GameType::PAL3A
             && let Some(alpha) = rest.pal3a_curtain()
         {
-            draw_inn_curtain(self.ui.ui(), alpha);
+            draw_inn_curtain(&self.ui, alpha);
         }
         rest.transitioning()
     }
@@ -2303,20 +2302,19 @@ impl SceState {
             let renderer = &self.dialog_renderer;
             self.ui
                 .with_ui_host(|host| renderer.render_dialog(host.clone(), text, delta));
-            rest.advance_rest_dialogue(self.ui.ui(), pad.confirm, || renderer.advance_page());
+            rest.advance_rest_dialogue(&self.ui, pad.confirm, || renderer.advance_page());
             return;
         }
         let context = &self.context;
         let game = self.asset_mgr.game();
-        let ui = self.ui.ui();
+        let ui = &self.ui;
         let action = rest.render(|view, state| {
-            self.ui
-                .with_ui_host(|host| {
-                    self.status_renderer
-                        .inner::<Pal3StatusRenderer>()
-                        .render_inn(host, ui, game, view, state, pad)
-                })
-                .flatten()
+            ui.with_ui_host(|host| {
+                self.status_renderer
+                    .inner::<Pal3StatusRenderer>()
+                    .render_inn(host, ui, game, view, state, pad)
+            })
+            .flatten()
         });
         let event = {
             let state = self.global_state.persistent_state();
@@ -2776,13 +2774,14 @@ impl SceState {
             return;
         }
         self.ui.with_ui_host(|ui_host| {
-            let [width, height] = self.ui.ui().io().display_size;
-            self.ui
-                .ui()
-                .get_background_draw_list()
-                .add_rect([0., 0.], [width, height], [0., 0., 0., 1.])
-                .filled(true)
-                .build();
+            let [width, height] = self.ui.frame_input().viewport.size;
+            self.ui.draw_rect_filled_on_layer(
+                radiance::ui::UiDrawLayer::Background,
+                [0., 0.],
+                [width, height],
+                [0., 0., 0., 1.],
+                0.,
+            );
             renderer.render_status(
                 ui_host.clone(),
                 delta_sec,
@@ -3342,7 +3341,7 @@ impl SceState {
         self.ending_prompt.is_some()
     }
 
-    pub(crate) fn update_completion(&mut self, ui: &Ui, delta: f32) {
+    pub(crate) fn update_completion(&mut self, ui: &UiManager, delta: f32) {
         use crate::openpal3::completion::EndingPrompt;
 
         let keys = {
@@ -3364,7 +3363,7 @@ impl SceState {
         }
         let armed = prompt.advance(delta);
         let mut next = None;
-        ui.modal_popup("通关存档", || {
+        ui.with_modal_popup("通关存档", |imm| {
             let (message, yes, no) = match prompt {
                 EndingPrompt::Ask { text, .. } => (text.as_str(), "是", "否"),
                 EndingPrompt::Save { failed } => (
@@ -3379,10 +3378,10 @@ impl SceState {
                 EndingPrompt::ConfirmExit => ("不保存，返回标题画面？", "是", "否"),
                 EndingPrompt::ReturnToTitle => return,
             };
-            ui.text_wrapped(message);
-            let accept = ui.button(yes) || keys.0;
-            ui.same_line();
-            let decline = ui.button(no) || keys.1;
+            imm.text_wrapped(message);
+            let accept = imm.button("completion_yes", yes) || keys.0;
+            imm.same_line();
+            let decline = imm.button("completion_no", no) || keys.1;
             if !armed || !(accept || decline) {
                 return;
             }
@@ -3393,7 +3392,7 @@ impl SceState {
                     .write()
             }));
             if matches!(next, Some(EndingPrompt::ReturnToTitle)) {
-                ui.close_current_popup();
+                imm.close_current_popup();
             }
         });
         if let Some(next) = next {

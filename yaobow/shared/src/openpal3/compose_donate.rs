@@ -3,11 +3,12 @@ use std::{collections::HashMap, rc::Rc};
 use anyhow::{Context, Result, ensure};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use imgui::{Key, Ui};
-use radiance::rendering::RenderingEngine;
-use radiance_scripting::{
-    TextureResolver, comdef::services::ISprite, services::sprite::SpriteUploader,
+use radiance::{
+    radiance::UiManager,
+    rendering::RenderingEngine,
+    ui::{ImmediateWindowOptions, UiDrawLayer, UiKey, UiMouseButton, UiRect, UiSprite},
 };
+use radiance_scripting::{comdef::services::ISprite, services::sprite::SpriteUploader};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -368,10 +369,36 @@ fn slot_frame_rect(slot: usize) -> [f32; 4] {
     [x, 1., x + 77., 64.]
 }
 
-fn viewport_transform(ui: &Ui) -> Option<([f32; 2], f32)> {
-    let [w, h] = ui.io().display_size;
+fn viewport_transform(ui: &UiManager) -> Option<([f32; 2], f32)> {
+    let [w, h] = ui.frame_input().viewport.size;
     let scale = (w / 800.).min(h / 600.);
     (scale > 0.).then(|| ([(w - 800. * scale) * 0.5, (h - 600. * scale) * 0.5], scale))
+}
+
+fn with_window<R>(
+    ui: &UiManager,
+    id: &str,
+    position: [f32; 2],
+    size: [f32; 2],
+    no_inputs: bool,
+    body: impl FnOnce(&radiance::ui::ImmediateUi<'_>) -> R,
+) -> Option<R> {
+    ui.with_immediate_window(
+        id,
+        ImmediateWindowOptions {
+            position: Some(position),
+            size: Some(size),
+            title_bar: false,
+            draw_background: false,
+            scroll_bar: false,
+            movable: false,
+            resizable: false,
+            save_settings: false,
+            no_inputs,
+            ..Default::default()
+        },
+        body,
+    )
 }
 
 impl Session {
@@ -557,7 +584,7 @@ impl Session {
 
     pub(crate) fn render_carousel(
         &mut self,
-        ui: &Ui,
+        ui: &UiManager,
         assets: &AssetManager,
         renderer: &mut dyn RenderingEngine,
     ) {
@@ -570,7 +597,7 @@ impl Session {
                 assets,
                 renderer,
                 &self.carousel,
-                ui.io().delta_time,
+                ui.delta_time(),
                 origin,
                 scale,
             );
@@ -635,31 +662,35 @@ impl Session {
 
     pub(crate) fn draw_art(
         &mut self,
-        ui: &Ui,
+        ui: &UiManager,
         data: &StatsData,
         state: &PersistentState,
-        textures: &mut dyn TextureResolver,
     ) -> bool {
         let Some((origin, scale)) = viewport_transform(ui) else {
             return false;
         };
         let pos = |x, y| [origin[0] + x * scale, origin[1] + y * scale];
-        let draw = ui.get_background_draw_list();
-        let mut sprite = |art: Option<&ComRc<ISprite>>, left, top, right, bottom| {
+        let sprite = |art: Option<&ComRc<ISprite>>, left, top, right, bottom| {
             let Some(art) = art else { return false };
-            let Some(id) = textures.resolve(i64::from(art.com_id())) else {
-                return false;
-            };
-            draw.add_image(id, pos(left, top), pos(right, bottom))
-                .uv_min([art.u0(), art.v0()])
-                .uv_max([art.u1(), art.v1()])
-                .build();
-            true
+            ui.with_surface(UiDrawLayer::Background, |surface| {
+                let texture = radiance::ui::UiTextureId(art.com_id());
+                if !surface.has_texture(texture) {
+                    return false;
+                }
+                let min = pos(left, top);
+                let max = pos(right, bottom);
+                surface.draw_sprite(
+                    UiSprite::new(texture, [art.u0(), art.v0(), art.u1(), art.v1()]),
+                    UiRect::new(min[0], min[1], max[0] - min[0], max[1] - min[1]),
+                );
+                true
+            })
         };
         // Retail order (0x51fd9c..0x51fe18): top strip, 10 recipe icons + active hover frame,
         // exit button, portrait, bottom RoleDialog (bigbk), optional UIRoleSelect (selbk).
         sprite(self.strip.as_ref(), 0., 0., 800., 58.);
-        let [mx, my] = ui.io().mouse_pos;
+        let pointer = ui.frame_input().pointer;
+        let [mx, my] = [pointer.x, pointer.y];
         let turning = self.carousel.is_rotating() && self.carousel.selected_group() != self.group;
         let interactive = !self.modal_active() && self.result.is_none() && !turning;
         let mut hovered_slot = None;
@@ -714,20 +745,28 @@ impl Session {
             600.,
         );
         if !sprite(self.dialog_bg.as_ref(), 0., 450., 800., 600.) {
-            draw.add_rect(pos(0., 450.), pos(800., 600.), [0.06, 0.08, 0.14, 0.88])
-                .filled(true)
-                .build();
+            ui.draw_rect_filled_on_layer(
+                UiDrawLayer::Background,
+                pos(0., 450.),
+                pos(800., 600.),
+                [0.06, 0.08, 0.14, 0.88],
+                0.,
+            );
         }
         if self.pending.is_some() && !sprite(self.choice_bg.as_ref(), 193., 315., 607., 440.) {
-            draw.add_rect(pos(193., 315.), pos(607., 440.), [0.06, 0.08, 0.16, 0.92])
-                .filled(true)
-                .build();
+            ui.draw_rect_filled_on_layer(
+                UiDrawLayer::Background,
+                pos(193., 315.),
+                pos(607., 440.),
+                [0.06, 0.08, 0.16, 0.92],
+                0.,
+            );
         }
 
         let [left, top] = pos(740., 0.);
         let [right, bottom] = pos(800., 62.);
         let hovered = interactive && (left..right).contains(&mx) && (top..bottom).contains(&my);
-        let left_button = imgui::MouseButton::Left;
+        let left_button = UiMouseButton::Left;
         if ui.is_mouse_clicked(left_button) {
             self.exit_pressed = hovered;
         }
@@ -759,23 +798,31 @@ impl Session {
         // Retail MUIDialog backgrounds + Yes/No buttons for exit confirm (+0xa5c0) and favor gain (+0x9af0).
         if self.exit_confirm {
             if !sprite(self.modal_bg.as_ref(), 250., 200., 550., 300.) {
-                draw.add_rect(pos(250., 200.), pos(550., 300.), [0.06, 0.08, 0.16, 0.94])
-                    .filled(true)
-                    .build();
+                ui.draw_rect_filled_on_layer(
+                    UiDrawLayer::Background,
+                    pos(250., 200.),
+                    pos(550., 300.),
+                    [0.06, 0.08, 0.16, 0.94],
+                    0.,
+                );
             }
         } else if self.favor_popup.is_some()
             && !sprite(self.modal_bg.as_ref(), 300., 200., 518., 296.)
         {
-            draw.add_rect(pos(300., 200.), pos(518., 296.), [0.06, 0.08, 0.16, 0.94])
-                .filled(true)
-                .build();
+            ui.draw_rect_filled_on_layer(
+                UiDrawLayer::Background,
+                pos(300., 200.),
+                pos(518., 296.),
+                [0.06, 0.08, 0.16, 0.94],
+                0.,
+            );
         }
-        let mut draw_modal_btn = |sprites: &[Option<ComRc<ISprite>>; 3],
-                                  pressed: &mut bool,
-                                  l: f32,
-                                  t: f32,
-                                  r: f32,
-                                  b: f32|
+        let draw_modal_btn = |sprites: &[Option<ComRc<ISprite>>; 3],
+                              pressed: &mut bool,
+                              l: f32,
+                              t: f32,
+                              r: f32,
+                              b: f32|
          -> bool {
             let [sl, st] = pos(l, t);
             let [sr, sb] = pos(r, b);
@@ -796,7 +843,7 @@ impl Session {
                 } else {
                     [0.12, 0.16, 0.28, 0.92]
                 };
-                draw.add_rect([sl, st], [sr, sb], fill).filled(true).build();
+                ui.draw_rect_filled_on_layer(UiDrawLayer::Background, [sl, st], [sr, sb], fill, 0.);
             }
             if ui.is_mouse_down(left_button) {
                 false
@@ -848,7 +895,7 @@ impl Session {
 
     pub(crate) fn update(
         &mut self,
-        ui: &Ui,
+        ui: &UiManager,
         data: &StatsData,
         state: &mut PersistentState,
     ) -> Frame {
@@ -857,12 +904,12 @@ impl Session {
             return frame;
         };
         let pos = |x, y| [origin[0] + x * scale, origin[1] + y * scale];
-        let escape = ui.is_key_pressed_no_repeat(Key::Escape);
-        let enter = ui.is_key_pressed_no_repeat(Key::Enter);
-        let space = ui.is_key_pressed_no_repeat(Key::Space);
-        let left_click = ui.is_mouse_clicked(imgui::MouseButton::Left);
+        let escape = ui.is_key_pressed_no_repeat(UiKey::Escape);
+        let enter = ui.is_key_pressed_no_repeat(UiKey::Enter);
+        let space = ui.is_key_pressed_no_repeat(UiKey::Space);
+        let left_click = ui.is_mouse_clicked(UiMouseButton::Left);
 
-        self.carousel.advance(ui.io().delta_time);
+        self.carousel.advance(ui.delta_time());
         if self.carousel.selected_group() != self.group {
             if self.carousel.is_rotating() {
                 // Retail (0x520529 -> 0x520bff): hide strip and clear selection while turning.
@@ -891,53 +938,53 @@ impl Session {
             .selection
             .and_then(|s| s.recipe(state, data))
             .map(|(_, key)| key.name.as_str());
-        let borderless = imgui::WindowFlags::NO_TITLE_BAR
-            | imgui::WindowFlags::NO_RESIZE
-            | imgui::WindowFlags::NO_MOVE
-            | imgui::WindowFlags::NO_SAVED_SETTINGS
-            | imgui::WindowFlags::NO_SCROLLBAR
-            | imgui::WindowFlags::NO_BACKGROUND;
-        ui.window("##compose_donate_dialog")
-            .flags(borderless | imgui::WindowFlags::NO_INPUTS)
-            .position(pos(44., 466.), imgui::Condition::Always)
-            .size([540. * scale, 120. * scale], imgui::Condition::Always)
-            .build(|| {
-                ui.set_window_font_scale(super::ui_art::retail_font_scale(
+        with_window(
+            ui,
+            "##compose_donate_dialog",
+            pos(44., 466.),
+            [540. * scale, 120. * scale],
+            true,
+            |imm| {
+                imm.set_window_font_scale(super::ui_art::retail_font_scale(
                     scale,
-                    ui.current_font_size(),
+                    imm.current_font_size(),
                 ));
                 if let Some(item_name) = selected_name {
-                    ui.text(format!(
+                    imm.text(format!(
                         "{companion_name}  （好感度：{}）  [{item_name}]",
                         state.favor(self.group as i32)
                     ));
                 } else {
-                    ui.text(format!(
+                    imm.text(format!(
                         "{companion_name}  （好感度：{}）",
                         state.favor(self.group as i32)
                     ));
                 }
-                ui.separator();
-                ui.text_wrapped(&dialogue_text);
-                ui.set_window_font_scale(1.);
-            });
+                imm.separator();
+                imm.text_wrapped(&dialogue_text);
+                imm.set_window_font_scale(1.);
+            },
+        );
 
         // 2. Exit confirmation modal (+0xa5c0, rect (250, 200, 550, 300), retail MUIDialog).
         if self.exit_confirm {
             let confirmed = enter || space || std::mem::take(&mut self.modal_yes_clicked);
             let cancelled = escape || std::mem::take(&mut self.modal_no_clicked);
-            ui.window("##compose_donate_exit")
-                .flags(borderless | imgui::WindowFlags::NO_INPUTS)
-                .position(pos(266., 216.), imgui::Condition::Always)
-                .size([268. * scale, 48. * scale], imgui::Condition::Always)
-                .build(|| {
-                    ui.set_window_font_scale(super::ui_art::retail_font_scale(
+            with_window(
+                ui,
+                "##compose_donate_exit",
+                pos(266., 216.),
+                [268. * scale, 48. * scale],
+                true,
+                |imm| {
+                    imm.set_window_font_scale(super::ui_art::retail_font_scale(
                         scale,
-                        ui.current_font_size(),
+                        imm.current_font_size(),
                     ));
-                    ui.text_wrapped(&self.labels.exit_prompt);
-                    ui.set_window_font_scale(1.);
-                });
+                    imm.text_wrapped(&self.labels.exit_prompt);
+                    imm.set_window_font_scale(1.);
+                },
+            );
             if confirmed {
                 self.exit_confirm = false;
                 frame.close = true;
@@ -950,18 +997,21 @@ impl Session {
         // 3. Favor-gain modal (+0x9af0, rect (300, 200, 518, 296), "%s%s %d", retail MUIDialog).
         if let Some(popup) = self.favor_popup.clone() {
             let dismiss = enter || space || escape || std::mem::take(&mut self.modal_yes_clicked);
-            ui.window("##compose_donate_favor")
-                .flags(borderless | imgui::WindowFlags::NO_INPUTS)
-                .position(pos(314., 216.), imgui::Condition::Always)
-                .size([190. * scale, 44. * scale], imgui::Condition::Always)
-                .build(|| {
-                    ui.set_window_font_scale(super::ui_art::retail_font_scale(
+            with_window(
+                ui,
+                "##compose_donate_favor",
+                pos(314., 216.),
+                [190. * scale, 44. * scale],
+                true,
+                |imm| {
+                    imm.set_window_font_scale(super::ui_art::retail_font_scale(
                         scale,
-                        ui.current_font_size(),
+                        imm.current_font_size(),
                     ));
-                    ui.text_wrapped(&popup);
-                    ui.set_window_font_scale(1.);
-                });
+                    imm.text_wrapped(&popup);
+                    imm.set_window_font_scale(1.);
+                },
+            );
             if dismiss {
                 self.favor_popup = None;
                 self.result = None;
@@ -981,8 +1031,8 @@ impl Session {
         if let Some((selection, action)) = self.pending {
             let config = &self.config[self.group - 1];
             if let Some((_, key)) = selection.recipe(state, data) {
-                if ui.is_key_pressed_no_repeat(Key::UpArrow)
-                    || ui.is_key_pressed_no_repeat(Key::DownArrow)
+                if ui.is_key_pressed_no_repeat(UiKey::UpArrow)
+                    || ui.is_key_pressed_no_repeat(UiKey::DownArrow)
                 {
                     self.choice_index = 1 - self.choice_index;
                 }
@@ -991,26 +1041,26 @@ impl Session {
                     Action::Compose => &config.compose,
                 };
                 let mut decide = None;
-                ui.window("##compose_donate_choices")
-                    .flags(borderless)
-                    .position(pos(211., 331.), imgui::Condition::Always)
-                    .size([378. * scale, 96. * scale], imgui::Condition::Always)
-                    .build(|| {
-                        if ui
-                            .selectable_config(&prompt.yes)
-                            .selected(self.choice_index == 0)
-                            .build()
-                        {
+                with_window(
+                    ui,
+                    "##compose_donate_choices",
+                    pos(211., 331.),
+                    [378. * scale, 96. * scale],
+                    false,
+                    |imm| {
+                        if imm.selectable(
+                            "##compose_donate_yes",
+                            &prompt.yes,
+                            self.choice_index == 0,
+                        ) {
                             decide = Some(true);
                         }
-                        if ui
-                            .selectable_config(&prompt.no)
-                            .selected(self.choice_index == 1)
-                            .build()
+                        if imm.selectable("##compose_donate_no", &prompt.no, self.choice_index == 1)
                         {
                             decide = Some(false);
                         }
-                    });
+                    },
+                );
                 if decide.is_none() {
                     if escape {
                         decide = Some(false);
@@ -1067,14 +1117,14 @@ impl Session {
             .collect();
         let mut switched_group = None;
         if members.len() > 1 {
-            if ui.is_key_pressed_no_repeat(Key::Q) {
+            if ui.is_key_pressed_no_repeat(UiKey::Q) {
                 if let Some(idx) = members
                     .iter()
                     .position(|&g| g == self.carousel.selected_group())
                 {
                     switched_group = Some(members[(idx + members.len() - 1) % members.len()]);
                 }
-            } else if ui.is_key_pressed_no_repeat(Key::E) {
+            } else if ui.is_key_pressed_no_repeat(UiKey::E) {
                 if let Some(idx) = members
                     .iter()
                     .position(|&g| g == self.carousel.selected_group())
@@ -1084,35 +1134,41 @@ impl Session {
             }
         }
         if self.carousel_scene.is_none() {
-            ui.window("##compose_donate_companions")
-                .flags(borderless)
-                .position(pos(16., 68.), imgui::Condition::Always)
-                .size([512. * scale, 40. * scale], imgui::Condition::Always)
-                .build(|| {
+            with_window(
+                ui,
+                "##compose_donate_companions",
+                pos(16., 68.),
+                [512. * scale, 40. * scale],
+                false,
+                |imm| {
                     for &group in &members {
                         let label = if group == self.group {
                             format!("[{}]", self.labels.roles[group - 1])
                         } else {
                             self.labels.roles[group - 1].clone()
                         };
-                        if ui.button(&label) && group != self.group {
+                        if imm.button(&format!("##companion_{group}"), &label)
+                            && group != self.group
+                        {
                             switched_group = Some(group);
                         }
-                        ui.same_line();
+                        imm.same_line();
                     }
-                    if ui.button("离开") {
+                    if imm.button("##compose_donate_leave", "离开") {
                         self.exit_confirm = true;
                         frame.cue = Some("wa001");
                     }
-                });
+                },
+            );
         }
         // Retail right-drag on carousel tilts camera pitch in [-86°, -15°] (0x521cbb..0x521d37).
-        if ui.is_mouse_down(imgui::MouseButton::Right) {
-            let [mx, my] = ui.io().mouse_pos;
+        if ui.is_mouse_down(UiMouseButton::Right) {
+            let input = ui.frame_input();
+            let [mx, my] = [input.pointer.x, input.pointer.y];
             let [_, mid_t] = pos(0., 58.);
             let [_, mid_b] = pos(0., 450.);
             if (mid_t..mid_b).contains(&my) && (origin[0]..origin[0] + 800. * scale).contains(&mx) {
-                self.carousel.drag_pitch(ui.io().mouse_delta[1]);
+                self.carousel.drag_pitch(ui.mouse_delta()[1]);
             }
         }
         if let Some(group) = switched_group {
@@ -1139,7 +1195,8 @@ impl Session {
             })
             .collect();
         if !visible_slots.is_empty() {
-            if ui.is_key_pressed_no_repeat(Key::Tab) || ui.is_key_pressed_no_repeat(Key::RightArrow)
+            if ui.is_key_pressed_no_repeat(UiKey::Tab)
+                || ui.is_key_pressed_no_repeat(UiKey::RightArrow)
             {
                 self.focused_slot = Some(match self.focused_slot {
                     Some(cur) => visible_slots
@@ -1149,7 +1206,7 @@ impl Session {
                         .unwrap_or(visible_slots[0]),
                     None => visible_slots[0],
                 });
-            } else if ui.is_key_pressed_no_repeat(Key::LeftArrow) {
+            } else if ui.is_key_pressed_no_repeat(UiKey::LeftArrow) {
                 self.focused_slot = Some(match self.focused_slot {
                     Some(cur) => visible_slots
                         .iter()
@@ -1169,7 +1226,8 @@ impl Session {
 
         // Mouse click on top strip or 3D companion carousel.
         if left_click {
-            let [mx, my] = ui.io().mouse_pos;
+            let pointer = ui.frame_input().pointer;
+            let [mx, my] = [pointer.x, pointer.y];
             let [strip_l, strip_t] = pos(0., 0.);
             let [strip_r, strip_b] = pos(740., 58.);
             let [_, mid_b] = pos(0., 450.);
@@ -1216,6 +1274,26 @@ fn recipe_text(
 mod tests {
     use super::*;
     use image::GenericImageView;
+    use imgui::Key;
+
+    fn test_ui() -> UiManager {
+        let ui = UiManager::new_headless();
+        ui.prepare_headless_frame([800., 600.]);
+        ui
+    }
+
+    fn update_frame(
+        ui: &UiManager,
+        session: &mut Session,
+        data: &StatsData,
+        state: &mut PersistentState,
+    ) -> Frame {
+        let result = std::cell::RefCell::new(None);
+        ui.update(0., |_| {
+            *result.borrow_mut() = Some(session.update(ui, data, state));
+        });
+        result.into_inner().unwrap()
+    }
 
     #[test]
     #[ignore = "requires PAL3A_ASSET_PATH"]
@@ -1326,10 +1404,7 @@ mod tests {
             state.party_mut().set_in_team(group as i32, true);
         }
 
-        let mut imgui = crate::test_imgui::context();
-        imgui.set_ini_filename(None);
-        imgui.io_mut().display_size = [800., 600.];
-        imgui.fonts().build_rgba32_texture();
+        let imgui = test_ui();
         let mut session = Session::open(&vfs, &data, &mut state).unwrap();
         for group in 1..GROUPS {
             session.select_group(group, &data, &mut state);
@@ -1353,22 +1428,35 @@ mod tests {
                     session.selection = Some(selection);
                     assert_eq!(session.portrait(&data, &state), Portrait::Donate);
                     session.pending = Some((selection, Action::Donate));
-                    imgui.io_mut().add_key_event(Key::Enter, true);
-                    let frame = session.update(imgui.frame(), &data, &mut state);
-                    imgui.render();
+                    imgui
+                        .imgui_context()
+                        .context_mut()
+                        .io_mut()
+                        .add_key_event(Key::Enter, true);
+                    let frame = update_frame(&imgui, &mut session, &data, &mut state);
                     assert!(!frame.close);
                     assert_eq!(frame.cue, Some("wa010"));
-                    imgui.io_mut().add_key_event(Key::Enter, false);
-                    let idle = session.update(imgui.frame(), &data, &mut state);
-                    imgui.render();
+                    imgui
+                        .imgui_context()
+                        .context_mut()
+                        .io_mut()
+                        .add_key_event(Key::Enter, false);
+                    let idle = update_frame(&imgui, &mut session, &data, &mut state);
                     assert_eq!(idle.cue, None);
                     assert!(session.favor_popup.is_some());
                     assert_eq!(session.portrait(&data, &state), Portrait::MissingMaterial);
                     // Dismiss the retail favor-gain popup (+0x9af0) with Space.
-                    imgui.io_mut().add_key_event(Key::Space, true);
-                    session.update(imgui.frame(), &data, &mut state);
-                    imgui.render();
-                    imgui.io_mut().add_key_event(Key::Space, false);
+                    imgui
+                        .imgui_context()
+                        .context_mut()
+                        .io_mut()
+                        .add_key_event(Key::Space, true);
+                    update_frame(&imgui, &mut session, &data, &mut state);
+                    imgui
+                        .imgui_context()
+                        .context_mut()
+                        .io_mut()
+                        .add_key_event(Key::Space, false);
                     assert!(session.favor_popup.is_none());
                 } else {
                     selection
@@ -1412,9 +1500,12 @@ mod tests {
                 let materials = state.inventory().quantity(recipe.material);
                 if group == 4 && slot == 9 {
                     session.pending = Some((selection, Action::Compose));
-                    imgui.io_mut().add_key_event(Key::Escape, true);
-                    let cancelled = session.update(imgui.frame(), &data, &mut state);
-                    imgui.render();
+                    imgui
+                        .imgui_context()
+                        .context_mut()
+                        .io_mut()
+                        .add_key_event(Key::Escape, true);
+                    let cancelled = update_frame(&imgui, &mut session, &data, &mut state);
                     assert!(!cancelled.close);
                     assert_eq!(cancelled.cue, None);
                     assert!(session.pending.is_none());
@@ -1424,15 +1515,21 @@ mod tests {
                     state.award_status_titles(&data);
                     assert_eq!(state.inventory().quantity(6622), 0);
                     session.pending = Some((selection, Action::Compose));
-                    imgui.io_mut().add_key_event(Key::Escape, false);
-                    imgui.io_mut().add_key_event(Key::Enter, true);
-                    let confirmed = session.update(imgui.frame(), &data, &mut state);
-                    imgui.render();
+                    imgui
+                        .imgui_context()
+                        .context_mut()
+                        .io_mut()
+                        .add_key_event(Key::Escape, false);
+                    imgui
+                        .imgui_context()
+                        .context_mut()
+                        .io_mut()
+                        .add_key_event(Key::Enter, true);
+                    let confirmed = update_frame(&imgui, &mut session, &data, &mut state);
                     assert!(!confirmed.close);
                     assert_eq!(confirmed.cue, Some("wa010"));
                     assert_eq!(session.portrait(&data, &state), Portrait::Composed);
-                    let result = session.update(imgui.frame(), &data, &mut state);
-                    imgui.render();
+                    let result = update_frame(&imgui, &mut session, &data, &mut state);
                     assert_eq!(result.cue, None);
                 } else {
                     selection
@@ -1558,39 +1655,51 @@ mod tests {
             carousel: CarouselState::new(&state, 1),
             carousel_scene: None,
         };
-        let mut imgui = crate::test_imgui::context();
-        imgui.set_ini_filename(None);
-        imgui.io_mut().display_size = [800., 600.];
-        imgui.fonts().build_rgba32_texture();
+        let imgui = test_ui();
 
         // Escape opens retail exit confirmation modal (+0xa5c0) instead of closing immediately.
-        imgui.io_mut().add_key_event(Key::Escape, true);
-        let prompt = session.update(imgui.frame(), &data, &mut state);
-        imgui.render();
+        imgui
+            .imgui_context()
+            .context_mut()
+            .io_mut()
+            .add_key_event(Key::Escape, true);
+        let prompt = update_frame(&imgui, &mut session, &data, &mut state);
         assert!(!prompt.close);
         assert!(session.exit_confirm);
         assert_eq!(prompt.cue, Some("wa001"));
 
         // Releasing Escape and pressing Escape again cancels exit confirmation.
-        imgui.io_mut().add_key_event(Key::Escape, false);
-        session.update(imgui.frame(), &data, &mut state);
-        imgui.render();
-        imgui.io_mut().add_key_event(Key::Escape, true);
-        let cancel = session.update(imgui.frame(), &data, &mut state);
-        imgui.render();
+        imgui
+            .imgui_context()
+            .context_mut()
+            .io_mut()
+            .add_key_event(Key::Escape, false);
+        update_frame(&imgui, &mut session, &data, &mut state);
+        imgui
+            .imgui_context()
+            .context_mut()
+            .io_mut()
+            .add_key_event(Key::Escape, true);
+        let cancel = update_frame(&imgui, &mut session, &data, &mut state);
         assert!(!cancel.close);
         assert!(!session.exit_confirm);
 
         // Requesting exit via Sub_Exit then confirming with Enter closes the session.
-        imgui.io_mut().add_key_event(Key::Escape, false);
+        imgui
+            .imgui_context()
+            .context_mut()
+            .io_mut()
+            .add_key_event(Key::Escape, false);
         session.exit_requested = true;
-        let reopened = session.update(imgui.frame(), &data, &mut state);
-        imgui.render();
+        let reopened = update_frame(&imgui, &mut session, &data, &mut state);
         assert!(!reopened.close);
         assert!(session.exit_confirm);
-        imgui.io_mut().add_key_event(Key::Enter, true);
-        let closed = session.update(imgui.frame(), &data, &mut state);
-        imgui.render();
+        imgui
+            .imgui_context()
+            .context_mut()
+            .io_mut()
+            .add_key_event(Key::Enter, true);
+        let closed = update_frame(&imgui, &mut session, &data, &mut state);
         assert!(closed.close);
     }
 }

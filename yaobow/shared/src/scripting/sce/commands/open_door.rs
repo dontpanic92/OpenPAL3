@@ -4,8 +4,8 @@ use crate::{
     scripting::sce::{SceCommand, SceState},
 };
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::{IEntity, ISceneManager};
+use radiance::radiance::UiManager;
 
 #[derive(Clone)]
 pub(crate) struct SceCommandOpenDoor {
@@ -53,7 +53,7 @@ impl SceCommand for SceCommandOpenDoor {
     fn update(
         &mut self,
         _manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta: f32,
     ) -> bool {
@@ -92,7 +92,7 @@ impl SceCommand for SceCommandResetAnimatedDoor {
         }
     }
 
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, _: &mut SceState, _: f32) -> bool {
+    fn update(&mut self, _: ComRc<ISceneManager>, _: &UiManager, _: &mut SceState, _: f32) -> bool {
         true
     }
 }

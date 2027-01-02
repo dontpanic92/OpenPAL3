@@ -1,5 +1,5 @@
 use fileformats::swd5::gui::GuiWidget;
-use imgui::{DrawListMut, Ui};
+use radiance::ui::ImmediateUi;
 
 type Color = [f32; 4];
 
@@ -164,8 +164,7 @@ fn wrap(
 }
 
 pub(super) fn draw_label(
-    ui: &Ui,
-    draw: &DrawListMut<'_>,
+    imm: &ImmediateUi<'_>,
     widget: &GuiWidget,
     [x, y, w, h]: [f32; 4],
     scale: f32,
@@ -189,7 +188,7 @@ pub(super) fn draw_label(
         .and_then(|id| [12.0, 16.0, 18.0, 20.0, 22.0].get(id as usize).copied())
         .unwrap_or(widget.font_size)
         * scale;
-    let font_scale = size / ui.current_font_size();
+    let font_scale = size / imm.current_font_size();
     if !font_scale.is_finite() || font_scale <= 0.0 {
         return;
     }
@@ -202,13 +201,10 @@ pub(super) fn draw_label(
         base,
         max[0] - min[0],
         size + widget.line_spacing * scale,
-        |ch| unsafe {
-            let font = imgui::sys::igGetFont();
-            imgui::sys::ImFont_GetCharAdvance(font, ch as u32) * size / (*font).FontSize
-        },
+        |ch| imm.measure_char_advance(ch, size),
     );
-    ui.set_window_font_scale(font_scale);
-    draw.with_clip_rect_intersect(min, max, || {
+    imm.set_window_font_scale(font_scale);
+    imm.with_clip_rect(min, max, true, || {
         for run in runs {
             let pos = [min[0] + run.position[0], min[1] + run.position[1]];
             if pos[1] >= max[1] {
@@ -216,13 +212,13 @@ pub(super) fn draw_label(
             }
             if run.style.border[3] > 0.0 {
                 for [dx, dy] in [[-scale, 0.0], [scale, 0.0], [0.0, -scale], [0.0, scale]] {
-                    draw.add_text([pos[0] + dx, pos[1] + dy], run.style.border, &run.text);
+                    imm.draw_raw_text([pos[0] + dx, pos[1] + dy], run.style.border, &run.text);
                 }
             }
-            draw.add_text(pos, run.style.fill, &run.text);
+            imm.draw_raw_text(pos, run.style.fill, &run.text);
         }
     });
-    ui.set_window_font_scale(1.0);
+    imm.set_window_font_scale(1.0);
 }
 
 #[cfg(test)]
@@ -271,14 +267,15 @@ mod tests {
             .size([640.0, 480.0], imgui::Condition::Always)
             .flags(imgui::WindowFlags::NO_DECORATION | imgui::WindowFlags::NO_BACKGROUND)
             .build(|| {
-                draw_label(
-                    ui,
-                    &ui.get_window_draw_list(),
-                    widget,
-                    [100.0, 120.0, 160.0, 60.0],
-                    1.0,
-                    "A~[CF00]B~[R]C",
-                );
+                ImmediateUi::with_raw_ui_for_test(ui, |imm| {
+                    draw_label(
+                        imm,
+                        widget,
+                        [100.0, 120.0, 160.0, 60.0],
+                        1.0,
+                        "A~[CF00]B~[R]C",
+                    );
+                });
             });
         let data = ctx.render();
         let vertices: Vec<_> = data

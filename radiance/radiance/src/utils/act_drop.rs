@@ -1,4 +1,4 @@
-use imgui::Ui;
+use crate::radiance::UiManager;
 
 use super::interp_value::InterpValue;
 
@@ -36,7 +36,7 @@ impl ActDrop {
         self.color
     }
 
-    pub fn update(&mut self, ui: &Ui, delta_sec: f32) {
+    pub fn update(&mut self, ui: &UiManager, delta_sec: f32) {
         self.advance(delta_sec);
         self.draw(ui);
     }
@@ -45,12 +45,13 @@ impl ActDrop {
         self.darkness.update(delta_sec);
     }
 
-    pub fn draw(&self, ui: &Ui) {
+    pub fn draw(&self, manager: &UiManager) {
         let value = self.darkness.value();
         if value == 0. {
             return;
         }
 
+        let ui = manager.ui();
         let [width, height] = ui.io().display_size;
         let color = [self.color[0], self.color[1], self.color[2], value];
         let style = ui.push_style_color(imgui::StyleColor::WindowBg, color);

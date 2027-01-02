@@ -20,11 +20,11 @@ use radiance::{
     },
     input::{InputEngine, Key, MouseButton},
     math::Vec3,
+    radiance::UiManager,
     scene::{Camera, CoreEntity, CoreScene},
+    ui::{ImmediateWindowOptions, UiDrawLayer, UiRect, UiSprite},
 };
-use radiance_scripting::{
-    TextureResolver, comdef::services::ISprite, services::sprite::SpriteUploader,
-};
+use radiance_scripting::{comdef::services::ISprite, services::sprite::SpriteUploader};
 use rand::{RngCore, rngs::OsRng};
 
 use crate::scripting::sce::fade::{FadeController, FadeKind, FadeWait};
@@ -426,17 +426,20 @@ impl SkiingPresentation {
         false
     }
 
-    pub(super) fn draw(&mut self, ui: &imgui::Ui, textures: Option<&mut dyn TextureResolver>) {
-        let display = ui.io().display_size;
+    pub(super) fn draw(&mut self, ui: &UiManager) {
+        let display = ui.frame_input().viewport.size;
         if display[0] <= 0. || display[1] <= 0. {
             return;
         }
         let (panel, text, inset, fit_text) = if let Some(result) = &mut self.result {
             if let Some(alpha) = result.fade.frame(None, true, false) {
-                ui.get_background_draw_list()
-                    .add_rect([0., 0.], display, [0., 0., 0., alpha])
-                    .filled(true)
-                    .build();
+                ui.draw_rect_filled_on_layer(
+                    UiDrawLayer::Background,
+                    [0., 0.],
+                    display,
+                    [0., 0., 0., alpha],
+                    0.,
+                );
             }
             (
                 result
@@ -454,57 +457,59 @@ impl SkiingPresentation {
             return;
         };
         let [min, max] = hud_corners(display, [l, t, r, b]);
-        let draw = ui.get_background_draw_list();
-        let ids = self.art.as_ref().zip(textures).and_then(|(art, textures)| {
-            art.iter()
-                .map(|sprite| textures.resolve(i64::from(sprite.com_id())))
-                .collect::<Option<Vec<_>>>()
-        });
-        if let Some(ids) = ids {
-            for (id, [x, y, w, h]) in ids.into_iter().zip(note_rects([l, t, r - l, b - t])) {
+        if let Some(art) = self.art.as_ref() {
+            for (sprite, [x, y, w, h]) in art.iter().zip(note_rects([l, t, r - l, b - t])) {
                 let [min, max] = hud_corners(display, [x, y, x + w, y + h]);
-                draw.add_image(id, min, max).build();
+                ui.with_surface(UiDrawLayer::Background, |surface| {
+                    surface.draw_sprite(
+                        UiSprite {
+                            texture_id: sprite.com_id(),
+                            uv: [sprite.u0(), sprite.v0(), sprite.u1(), sprite.v1()],
+                        },
+                        UiRect::new(min[0], min[1], max[0] - min[0], max[1] - min[1]),
+                    );
+                });
             }
         } else {
-            draw.add_rect(min, max, [0.12, 0.16, 0.2, 0.95])
-                .filled(true)
-                .build();
+            ui.draw_rect_filled_on_layer(
+                UiDrawLayer::Background,
+                min,
+                max,
+                [0.12, 0.16, 0.2, 0.95],
+                0.,
+            );
         }
-        drop(draw);
         if show_text {
-            ui.window("##skiing-note-text")
-                .position(min, imgui::Condition::Always)
-                .size([max[0] - min[0], max[1] - min[1]], imgui::Condition::Always)
-                .title_bar(false)
-                .draw_background(false)
-                .scroll_bar(false)
-                .movable(false)
-                .resizable(false)
-                .save_settings(false)
-                .mouse_inputs(false)
-                .nav_inputs(false)
-                .focus_on_appearing(false)
-                .build(|| {
-                    let scale =
-                        super::ui_art::retail_font_scale(display[1] / 600., ui.current_font_size());
-                    ui.set_window_font_scale(scale);
-                    let [[x, y], [right, bottom]] = hud_corners(
-                        display,
-                        [l + inset[0], t + inset[1], r - inset[0], b - inset[1]],
+            let options = ImmediateWindowOptions {
+                position: Some(min),
+                size: Some([max[0] - min[0], max[1] - min[1]]),
+                title_bar: false,
+                draw_background: false,
+                scroll_bar: false,
+                movable: false,
+                resizable: false,
+                save_settings: false,
+                no_inputs: true,
+                no_focus_on_appearing: true,
+                ..Default::default()
+            };
+            ui.with_immediate_window("##skiing-note-text", options, |imm| {
+                let scale =
+                    super::ui_art::retail_font_scale(display[1] / 600., imm.current_font_size());
+                imm.set_window_font_scale(scale);
+                let [[x, y], [right, bottom]] = hud_corners(
+                    display,
+                    [l + inset[0], t + inset[1], r - inset[0], b - inset[1]],
+                );
+                if fit_text {
+                    let [w, h] = imm.calc_text_size(text);
+                    imm.set_window_font_scale(
+                        scale * ((right - x) / w).min((bottom - y) / h).min(1.),
                     );
-                    if fit_text {
-                        let [w, h] = ui.calc_text_size(text);
-                        ui.set_window_font_scale(
-                            scale * ((right - x) / w).min((bottom - y) / h).min(1.),
-                        );
-                    }
-                    ui.get_window_draw_list().add_text(
-                        [x, y],
-                        [31. / 255., 251. / 255., 1., 1.],
-                        text,
-                    );
-                    ui.set_window_font_scale(1.);
-                });
+                }
+                imm.draw_raw_text([x, y], [31. / 255., 251. / 255., 1., 1.], text);
+                imm.set_window_font_scale(1.);
+            });
         }
     }
 }
@@ -589,33 +594,30 @@ impl SkiingHud {
 
     fn draw(
         &mut self,
-        ui: &imgui::Ui,
-        textures: &mut dyn TextureResolver,
+        ui: &UiManager,
         session: &SkiingSession,
         countdown_started: bool,
         frozen_time: Option<f32>,
     ) -> Result<()> {
-        let display = ui.io().display_size;
+        let display = ui.frame_input().viewport.size;
         if display[0] <= 0. || display[1] <= 0. {
             return Ok(());
         }
-        let resolve = |textures: &mut dyn TextureResolver, sprite: &ISprite| {
-            textures
-                .resolve(i64::from(sprite.com_id()))
-                .context("resolving Skiing HUD sprite")
-        };
-        let timer = resolve(textures, &self.timer)?;
-        let draw = ui.get_background_draw_list();
-        let image = |texture, sprite: &ISprite, rect: [f32; 4]| {
+        let image = |sprite: &ISprite, rect: [f32; 4]| {
             let [min, max] = hud_corners(display, rect);
             let (uv_min, uv_max) =
                 super::ui_art::sprite_cropped_uvs(sprite, rect[2] - rect[0], rect[3] - rect[1]);
-            draw.add_image(texture, min, max)
-                .uv_min(uv_min)
-                .uv_max(uv_max)
-                .build();
+            ui.with_surface(UiDrawLayer::Background, |surface| {
+                surface.draw_sprite(
+                    UiSprite {
+                        texture_id: sprite.com_id(),
+                        uv: [uv_min[0], uv_min[1], uv_max[0], uv_max[1]],
+                    },
+                    UiRect::new(min[0], min[1], max[0] - min[0], max[1] - min[1]),
+                );
+            });
         };
-        image(timer, &self.timer, HUD_TIMER);
+        image(&self.timer, HUD_TIMER);
         if !countdown_started {
             return Ok(());
         }
@@ -626,16 +628,10 @@ impl SkiingHud {
             None
         };
         let digits = hud_digits(frozen_time.unwrap_or_else(|| session.remaining_sec()));
-        let tens = resolve(textures, &self.digits[digits[0]])?;
-        let ones = resolve(textures, &self.digits[digits[1]])?;
-        let warning = warning
-            .map(|frame| resolve(textures, &self.warning[frame]).map(|texture| (texture, frame)))
-            .transpose()?;
-
-        image(tens, &self.digits[digits[0]], HUD_DIGITS[0]);
-        image(ones, &self.digits[digits[1]], HUD_DIGITS[1]);
-        if let Some((texture, frame)) = warning {
-            image(texture, &self.warning[frame], HUD_WARNING);
+        image(&self.digits[digits[0]], HUD_DIGITS[0]);
+        image(&self.digits[digits[1]], HUD_DIGITS[1]);
+        if let Some(frame) = warning {
+            image(&self.warning[frame], HUD_WARNING);
         }
         Ok(())
     }
@@ -3341,8 +3337,7 @@ impl SkiingCourse {
 
     pub(super) fn draw_hud(
         &mut self,
-        ui: &imgui::Ui,
-        textures: &mut dyn TextureResolver,
+        ui: &UiManager,
         session: &SkiingSession,
         countdown_started: bool,
         frozen_time: Option<f32>,
@@ -3350,7 +3345,7 @@ impl SkiingCourse {
         let Some(hud) = &mut self.hud else {
             return false;
         };
-        match hud.draw(ui, textures, session, countdown_started, frozen_time) {
+        match hud.draw(ui, session, countdown_started, frozen_time) {
             Ok(()) => true,
             Err(error) => {
                 log::warn!("Cannot draw PAL3 Skiing HUD; using text: {error:#}");

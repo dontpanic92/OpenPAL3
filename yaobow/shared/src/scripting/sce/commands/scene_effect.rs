@@ -3,7 +3,7 @@ use crate::{
     scripting::sce::{SceCommand, SceState},
 };
 use crosscom::ComRc;
-use imgui::Ui;
+use radiance::radiance::UiManager;
 use radiance::{
     comdef::{IEntityExt, ISceneManager},
     math::Vec3,
@@ -18,7 +18,7 @@ impl SceCommand for SceCommandProtagonistSmoke {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _: &Ui,
+        _: &UiManager,
         _: &mut SceState,
         _: f32,
     ) -> bool {
@@ -51,7 +51,7 @@ impl SceCommand for SceCommandPaperSpirit {
     fn update(
         &mut self,
         scene_manager: ComRc<ISceneManager>,
-        _: &Ui,
+        _: &UiManager,
         state: &mut SceState,
         _: f32,
     ) -> bool {
@@ -84,7 +84,7 @@ impl SceCommand for SceCommandSkyEffect {
     fn update(
         &mut self,
         scene_manager: ComRc<ISceneManager>,
-        _: &Ui,
+        _: &UiManager,
         state: &mut SceState,
         _: f32,
     ) -> bool {
@@ -157,7 +157,7 @@ impl SceCommand for SceCommandSceneEffect {
     fn update(
         &mut self,
         scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {

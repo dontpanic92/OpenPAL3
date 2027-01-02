@@ -1,5 +1,4 @@
-use imgui::DrawListMut;
-use radiance::{rendering::Sprite, utils::interp_value::InterpValue};
+use radiance::{rendering::Sprite, ui::ImmediateUi, utils::interp_value::InterpValue};
 
 use super::{SWD5Context, ui::calc_43_box};
 use crate::openswd5::asset_loader::AssetLoader;
@@ -64,21 +63,19 @@ impl StoryPresentation {
         }
     }
 
-    pub(super) fn paint(&self, ui: &imgui::Ui, draw: &DrawListMut<'_>) {
+    pub(super) fn paint(&self, imm: &ImmediateUi<'_>) {
         let Some(backdrop) = &self.backdrop else {
             return;
         };
-        let (origin, size) = calc_43_box(ui);
+        let display = imm.display_size();
+        let (origin, size) = calc_43_box(display);
         let end = [origin[0] + size[0], origin[1] + size[1]];
         let scale = size[0] / STORY_WIDTH;
-        let display = ui.io().display_size;
-        draw.add_rect([0., 0.], display, [0., 0., 0., 1.])
-            .filled(true)
-            .build();
-        draw.with_clip_rect(origin, end, || {
-            paint_picture(draw, backdrop, origin, end, 1.);
+        imm.draw_rect_filled([0., 0.], display, [0., 0., 0., 1.]);
+        imm.with_clip_rect(origin, end, false, || {
+            paint_picture(imm, backdrop, origin, end, 1.);
             if let (Some(next), Some(fade)) = (&self.next_backdrop, &self.backdrop_fade) {
-                paint_picture(draw, next, origin, end, fade.value());
+                paint_picture(imm, next, origin, end, fade.value());
             }
             for picture in &self.pictures {
                 let min = [
@@ -89,23 +86,22 @@ impl StoryPresentation {
                     min[0] + picture.sprite.width() as f32 * scale,
                     min[1] + picture.sprite.height() as f32 * scale,
                 ];
-                paint_picture(draw, &picture.sprite, min, max, picture.alpha);
+                paint_picture(imm, &picture.sprite, min, max, picture.alpha);
             }
         });
     }
 }
 
-fn paint_picture(
-    draw: &DrawListMut<'_>,
-    sprite: &Sprite,
-    min: [f32; 2],
-    max: [f32; 2],
-    alpha: f32,
-) {
+fn paint_picture(imm: &ImmediateUi<'_>, sprite: &Sprite, min: [f32; 2], max: [f32; 2], alpha: f32) {
     if alpha > 0. {
-        draw.add_image(sprite.imgui_texture_id(), min, max)
-            .col([1., 1., 1., alpha])
-            .build();
+        imm.draw_sprite(
+            sprite,
+            min,
+            [max[0] - min[0], max[1] - min[1]],
+            [0., 0.],
+            [1., 1.],
+            [1., 1., 1., alpha],
+        );
     }
 }
 

@@ -6,8 +6,10 @@ use mini_fs::StoreExt;
 use radiance::{
     comdef::{IEntity, IScene},
     math::{Mat44, Transform, Vec3},
+    radiance::UiManager,
     rendering::{RenderTarget, RenderTargetError, RenderingEngine},
     scene::{Camera, CoreScene, IEntityExt, ISceneExt, SceneLighting},
+    ui::UiDrawLayer,
 };
 
 use super::{
@@ -435,7 +437,7 @@ impl CarouselScene {
 
     pub(crate) fn render(
         &mut self,
-        ui: &imgui::Ui,
+        ui: &UiManager,
         assets: &AssetManager,
         renderer: &mut dyn RenderingEngine,
         carousel: &CarouselState,
@@ -471,13 +473,7 @@ impl CarouselScene {
             }
             return;
         }
-        ui.get_background_draw_list()
-            .add_image(
-                imgui::TextureId::new(target.imgui_texture_id() as usize),
-                origin,
-                [origin[0] + size[0], origin[1] + size[1]],
-            )
-            .build();
+        ui.draw_render_target_on_layer(UiDrawLayer::Background, target.as_ref(), origin, size);
     }
 }
 

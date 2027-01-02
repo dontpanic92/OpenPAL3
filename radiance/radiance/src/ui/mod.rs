@@ -14,6 +14,7 @@ use std::sync::Arc;
 mod bound_list;
 pub mod glyph_atlas;
 pub mod glyph_rasterizer;
+pub mod immediate;
 mod inspection;
 mod inspector;
 mod list_box;
@@ -24,7 +25,35 @@ pub mod text;
 pub mod tree;
 pub mod widgets;
 
+pub use crate::imgui::{
+    GameFontSize as UiGameFontSize, MouseInput, SyntheticMouseInput,
+    additive::{OverlayBlend as UiOverlayBlend, OverlayMask as UiOverlayMask},
+    available_themes, register_theme,
+};
+pub use imgui::MouseButton as UiMouseButton;
+
+/// Enqueue a sprite overlay quad with backend-independent blend mode.
+pub fn draw_sprite_overlay(
+    sprite: &crate::rendering::Sprite,
+    rect: [f32; 4],
+    uv: [f32; 4],
+    color: [f32; 4],
+    rotation: f32,
+    blend: UiOverlayBlend,
+) {
+    crate::imgui::additive::add_image(crate::imgui::additive::OverlayImage {
+        texture: sprite.imgui_texture_id(),
+        rect,
+        uv,
+        color,
+        rotation,
+        blend,
+    });
+}
 pub use bound_list::{UiBoundList, UiBoundRow};
+pub use immediate::{
+    ImmediateButtonState, ImmediateFrameMetrics, ImmediateUi, ImmediateWindowOptions, UiStyleColor,
+};
 pub use inspection::{
     UiInspectionCollector, UiInspectionFrame, UiInspectionHighlight, UiInspectionPass,
     UiInspectionSpace, UiInspectionTarget, UiLayerId, UiLayerInspection, UiScreenId, UiTreeId,
@@ -56,6 +85,136 @@ pub use widgets::{
     draw_panel_text_lines, draw_scroll_text, render_list_box, scroll_text_lines,
     vertically_centered_caption_geometry,
 };
+
+/// Backend-independent keyboard keys queryable from [`UiManager`](crate::radiance::UiManager).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UiKey {
+    Escape,
+    Enter,
+    KeypadEnter,
+    UpArrow,
+    DownArrow,
+    LeftArrow,
+    RightArrow,
+    Space,
+    Tab,
+    Backspace,
+    F1,
+    F2,
+    F3,
+    F5,
+    F8,
+    A,
+    D,
+    E,
+    F,
+    K,
+    M,
+    N,
+    Q,
+    R,
+    S,
+    W,
+    Y,
+    Alpha1,
+    Alpha2,
+    Alpha3,
+    Alpha4,
+    Alpha5,
+    Alpha6,
+    Alpha7,
+    Alpha8,
+    Alpha9,
+    LeftShift,
+    RightShift,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+}
+
+impl UiKey {
+    pub(crate) fn to_imgui(self) -> imgui::Key {
+        match self {
+            Self::Escape => imgui::Key::Escape,
+            Self::Enter => imgui::Key::Enter,
+            Self::KeypadEnter => imgui::Key::KeypadEnter,
+            Self::UpArrow => imgui::Key::UpArrow,
+            Self::DownArrow => imgui::Key::DownArrow,
+            Self::LeftArrow => imgui::Key::LeftArrow,
+            Self::RightArrow => imgui::Key::RightArrow,
+            Self::Space => imgui::Key::Space,
+            Self::Tab => imgui::Key::Tab,
+            Self::Backspace => imgui::Key::Backspace,
+            Self::F1 => imgui::Key::F1,
+            Self::F2 => imgui::Key::F2,
+            Self::F3 => imgui::Key::F3,
+            Self::F5 => imgui::Key::F5,
+            Self::F8 => imgui::Key::F8,
+            Self::A => imgui::Key::A,
+            Self::D => imgui::Key::D,
+            Self::E => imgui::Key::E,
+            Self::F => imgui::Key::F,
+            Self::K => imgui::Key::K,
+            Self::M => imgui::Key::M,
+            Self::N => imgui::Key::N,
+            Self::Q => imgui::Key::Q,
+            Self::R => imgui::Key::R,
+            Self::S => imgui::Key::S,
+            Self::W => imgui::Key::W,
+            Self::Y => imgui::Key::Y,
+            Self::Alpha1 => imgui::Key::Alpha1,
+            Self::Alpha2 => imgui::Key::Alpha2,
+            Self::Alpha3 => imgui::Key::Alpha3,
+            Self::Alpha4 => imgui::Key::Alpha4,
+            Self::Alpha5 => imgui::Key::Alpha5,
+            Self::Alpha6 => imgui::Key::Alpha6,
+            Self::Alpha7 => imgui::Key::Alpha7,
+            Self::Alpha8 => imgui::Key::Alpha8,
+            Self::Alpha9 => imgui::Key::Alpha9,
+            Self::LeftShift => imgui::Key::LeftShift,
+            Self::RightShift => imgui::Key::RightShift,
+            Self::PageUp => imgui::Key::PageUp,
+            Self::PageDown => imgui::Key::PageDown,
+            Self::Home => imgui::Key::Home,
+            Self::End => imgui::Key::End,
+        }
+    }
+}
+
+/// Opaque handle to a backend-managed video frame texture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoFrameHandle(pub(crate) imgui::TextureId);
+
+/// Backend-independent mouse cursor shapes exposed by [`UiManager`](crate::radiance::UiManager).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiCursor {
+    Arrow,
+    TextInput,
+    ResizeAll,
+    ResizeNs,
+    ResizeEw,
+    ResizeNesw,
+    ResizeNwse,
+    Hand,
+    NotAllowed,
+}
+
+impl UiCursor {
+    pub(crate) fn to_imgui(self) -> imgui::MouseCursor {
+        match self {
+            Self::Arrow => imgui::MouseCursor::Arrow,
+            Self::TextInput => imgui::MouseCursor::TextInput,
+            Self::ResizeAll => imgui::MouseCursor::ResizeAll,
+            Self::ResizeNs => imgui::MouseCursor::ResizeNS,
+            Self::ResizeEw => imgui::MouseCursor::ResizeEW,
+            Self::ResizeNesw => imgui::MouseCursor::ResizeNESW,
+            Self::ResizeNwse => imgui::MouseCursor::ResizeNWSE,
+            Self::Hand => imgui::MouseCursor::Hand,
+            Self::NotAllowed => imgui::MouseCursor::NotAllowed,
+        }
+    }
+}
 
 /// Axis-aligned rectangle in logical or screen pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

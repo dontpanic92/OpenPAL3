@@ -1,5 +1,5 @@
 use crate::scripting::sce::{SceCommand, SceState};
-use imgui::Ui;
+use radiance::radiance::UiManager;
 
 /// Native PAL3 `SKEE_Entry` (`0x436f40`, opcodes `107` and `129`):
 /// stores `after_proc_id` in `0xdba254`, switches to state `11` (Skiing), and
@@ -24,7 +24,7 @@ impl SceCommand for SceCommandSkeeEntry {
     fn update(
         &mut self,
         _scene_manager: crosscom::ComRc<radiance::comdef::ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {

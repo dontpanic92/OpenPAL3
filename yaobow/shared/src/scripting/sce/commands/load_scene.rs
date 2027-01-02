@@ -3,8 +3,8 @@ use crate::{
     scripting::sce::{SceCommand, SceState},
 };
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::{IEntityExt, ISceneManager};
+use radiance::radiance::UiManager;
 use std::rc::Rc;
 
 #[derive(Debug, Clone)]
@@ -30,7 +30,7 @@ impl SceCommand for SceCommandLoadScene {
     fn update(
         &mut self,
         scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         delta_sec: f32,
     ) -> bool {

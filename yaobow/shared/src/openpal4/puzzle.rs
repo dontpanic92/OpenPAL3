@@ -3,7 +3,7 @@ use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use radiance::{
     comdef::IUiHost,
-    ui::{UiEvent, UiPointer, UiTree},
+    ui::{UiEvent, UiTree},
 };
 use serde::Deserialize;
 
@@ -769,21 +769,14 @@ impl PuzzleWindow {
         self.board.tick(delta);
     }
 
-    pub(super) fn draw(&mut self, ui: &ComRc<IUiHost>, imgui: &imgui::Ui) {
-        use imgui::{Key, MouseButton::Left};
+    pub(super) fn draw(&mut self, ui: &ComRc<IUiHost>, manager: &radiance::radiance::UiManager) {
+        use radiance::ui::UiKey;
         let (screen, scale) = Rect::viewport(ui).fit(800., 600.);
         if scale <= 0. {
             return;
         }
-        let [x, y] = imgui.io().mouse_pos;
-        let pointer = UiPointer {
-            x,
-            y,
-            clicked: imgui.is_mouse_clicked(Left),
-            down: imgui.is_mouse_down(Left),
-            released: imgui.is_mouse_released(Left),
-            ..Default::default()
-        };
+        let pointer = manager.frame_input().pointer;
+        let [x, y] = [pointer.x, pointer.y];
         let [dx, dy] = self.board.data.tile_offset;
         let [w, h] = self.board.data.tile_size;
         let origin = [self.bounds.x + dx, self.bounds.y + dy];
@@ -800,21 +793,21 @@ impl PuzzleWindow {
             ]);
         }
         for (key, axis, step) in [
-            (Key::LeftArrow, 0, -1),
-            (Key::RightArrow, 0, 1),
-            (Key::UpArrow, 1, -1),
-            (Key::DownArrow, 1, 1),
+            (UiKey::LeftArrow, 0, -1),
+            (UiKey::RightArrow, 0, 1),
+            (UiKey::UpArrow, 1, -1),
+            (UiKey::DownArrow, 1, 1),
         ] {
-            if imgui.is_key_pressed(key) {
+            if manager.is_key_pressed(key, true) {
                 self.board.arrow(axis, step);
             }
         }
-        if imgui.is_key_pressed_no_repeat(Key::Enter)
-            || imgui.is_key_pressed_no_repeat(Key::KeypadEnter)
+        if manager.is_key_pressed(UiKey::Enter, false)
+            || manager.is_key_pressed(UiKey::KeypadEnter, false)
         {
             self.board.enter();
         }
-        if imgui.is_key_pressed_no_repeat(Key::Escape) {
+        if manager.is_key_pressed(UiKey::Escape, false) {
             self.board.escape();
         }
         let counter = self

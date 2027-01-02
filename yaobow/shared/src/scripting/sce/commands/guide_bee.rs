@@ -1,6 +1,6 @@
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::{IEntityExt, ISceneManager};
+use radiance::radiance::UiManager;
 
 use crate::{
     openpal3::{directors::SceneManagerExtensions, scene::ScnScene},
@@ -38,7 +38,7 @@ impl SceCommand for SceCommandGuideBee {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         _state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {

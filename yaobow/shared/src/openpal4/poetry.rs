@@ -4,8 +4,7 @@ use std::{
 };
 
 use anyhow::Context;
-use imgui::Ui;
-use radiance::rendering::Sprite;
+use radiance::{radiance::UiManager, rendering::Sprite, ui::UiDrawLayer};
 
 use crate::loaders::cegui::{layout, ui_layout_handle::ImagesetIndex};
 
@@ -141,21 +140,22 @@ impl PoetryWindow {
         self.playback.advance(delta)
     }
 
-    pub(super) fn draw(&self, ui: &Ui) {
-        let canvas = Canvas::new(ui.io().display_size);
-        let draw = ui.get_foreground_draw_list();
+    pub(super) fn draw(&self, manager: &UiManager) {
+        let canvas = Canvas::new(manager.frame_input().viewport.size);
         for (glyph, alpha) in self.glyphs.iter().zip(self.playback.alpha) {
             if alpha > 0. {
                 let [x, y, w, h] = glyph.rect;
-                draw.add_image(
-                    glyph.atlas.imgui_texture_id(),
-                    canvas.point(x, y),
-                    canvas.point(x + w, y + h),
-                )
-                .uv_min(glyph.uv[0])
-                .uv_max(glyph.uv[1])
-                .col([1., 1., 1., alpha])
-                .build();
+                let min = canvas.point(x, y);
+                let max = canvas.point(x + w, y + h);
+                manager.draw_sprite_on_layer(
+                    UiDrawLayer::Foreground,
+                    &glyph.atlas,
+                    min,
+                    [max[0] - min[0], max[1] - min[1]],
+                    glyph.uv[0],
+                    glyph.uv[1],
+                    [1., 1., 1., alpha],
+                );
             }
         }
     }

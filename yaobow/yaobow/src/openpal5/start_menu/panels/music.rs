@@ -3,7 +3,7 @@ use radiance::ui::{
     ControlKind, UiInspectionCollector, UiInspectionSpace, UiInspector, UiLayerId, UiNode,
     UiPaintContext, UiScreenId, UiSurface, UiTreeFrame, UiTreeId,
 };
-use radiance_scripting::services::ui_host::{ui_framebuffer_scale, with_ui_frame};
+use radiance_scripting::services::ui_host::ui_framebuffer_scale;
 use std::{cell::Cell, collections::BTreeSet};
 
 use crate::openpal5::profile;
@@ -82,14 +82,15 @@ impl PreparedGallery<'_> {
             );
             self.paint_inspected(canvas, &mut capture, &painter);
             let snapshot = capture.finish();
-            with_ui_frame(|imgui, _| {
-                inspector.borrow_mut().draw_in_space(
-                    imgui,
+            radiance_scripting::services::ui_host::with_ui_frame_host(|host| {
+                host.draw_inspector(
+                    &mut inspector.borrow_mut(),
                     Some(&snapshot),
                     UiInspectionSpace::Local {
                         origin: [0.; 2],
                         scale: [ui.dpi_scale(); 2],
                     },
+                    None,
                 );
             });
         } else {
@@ -394,7 +395,7 @@ impl MusicGallery {
         let mut state = self.state.borrow_mut();
         let blocked = self.inspector.as_ref().is_some_and(|inspector| {
             inspector.borrow().blocks_pointer()
-                || with_ui_frame(|imgui, _| imgui.io().want_capture_mouse) == Some(true)
+                || radiance_scripting::services::ui_host::ui_frame_want_capture_mouse()
         });
         let input = menu.input.borrow();
         let key = |k| input.get_key_state(k).pressed();

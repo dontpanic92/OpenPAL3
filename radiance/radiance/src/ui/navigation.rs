@@ -156,6 +156,14 @@ impl UiLayeredPointer {
 }
 
 impl UiInputFrame {
+    pub fn from_manager(
+        host: &ComRc<IUiHost>,
+        manager: &crate::radiance::UiManager,
+        pad: UiPadInput,
+    ) -> Self {
+        Self::from_imgui(host, manager.ui(), pad)
+    }
+
     pub fn from_imgui(host: &ComRc<IUiHost>, ui: &imgui::Ui, pad: UiPadInput) -> Self {
         use imgui::{Key, MouseButton};
         Self {

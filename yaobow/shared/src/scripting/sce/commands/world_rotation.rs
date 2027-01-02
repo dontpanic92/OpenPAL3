@@ -4,7 +4,7 @@ use crate::{
     scripting::sce::{SceCommand, SceState},
 };
 use crosscom::ComRc;
-use imgui::Ui;
+use radiance::radiance::UiManager;
 use radiance::{comdef::ISceneManager, math::Vec3};
 
 #[derive(Clone, Debug)]
@@ -63,7 +63,7 @@ impl SceCommand for SceCommandWorldRotation {
     fn update(
         &mut self,
         manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         delta: f32,
     ) -> bool {

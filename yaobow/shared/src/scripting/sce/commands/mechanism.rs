@@ -6,8 +6,8 @@ use crate::{
     scripting::sce::{SceCommand, SceState, vm::SceProcContext},
 };
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::ISceneManager;
+use radiance::radiance::UiManager;
 
 use super::ScalarOperand;
 
@@ -26,7 +26,7 @@ impl SceCommand for SceCommandTrigger {
     fn update(
         &mut self,
         scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
@@ -59,7 +59,7 @@ impl SceCommand for SceCommandGetSwitch {
     fn update(
         &mut self,
         scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
@@ -131,7 +131,7 @@ impl SceCommand for SceCommandGetSavedObjectStatus {
     fn update(
         &mut self,
         scene_manager: ComRc<ISceneManager>,
-        _: &Ui,
+        _: &UiManager,
         state: &mut SceState,
         _: f32,
     ) -> bool {

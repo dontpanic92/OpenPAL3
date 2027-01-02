@@ -4,8 +4,8 @@ use crate::{
     scripting::sce::{SceCommand, SceState},
 };
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::ISceneManager;
+use radiance::radiance::UiManager;
 
 #[derive(Clone, Debug)]
 pub(crate) struct SceCommandClimb {
@@ -56,7 +56,7 @@ impl SceCommand for SceCommandClimb {
     fn update(
         &mut self,
         scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         _state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {

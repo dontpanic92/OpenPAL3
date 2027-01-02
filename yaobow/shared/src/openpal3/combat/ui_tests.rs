@@ -7,12 +7,27 @@ use crate::openpal3::{
     states::stats::{Attributes, Resources},
 };
 
+fn ui_frame<R>(manager: &UiManager, body: impl FnOnce(&UiManager) -> R) -> R {
+    let mut result = None;
+    let frame = manager.update(1. / 60., |_| result = Some(body(manager)));
+    drop(frame);
+    result.unwrap()
+}
+
+fn raw_ui_frame<R>(manager: &UiManager, body: impl FnOnce(&imgui::Ui) -> R) -> R {
+    let mut result = None;
+    let frame = manager.update(1. / 60., |ui| result = Some(body(ui)));
+    drop(frame);
+    result.unwrap()
+}
+
 fn check_fallback_spell_names(data: &StatsData) {
     let mut panel = BattleUi::default();
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context.context_mut().fonts().build_rgba32_texture();
     for (change, visible) in [
         (None, false),
         (Some((0, 0, true)), true),
@@ -33,8 +48,10 @@ fn check_fallback_spell_names(data: &StatsData) {
                 },
             );
         }
-        panel.draw_spell_names(context.frame(), Some(data), None);
-        assert_eq!(context.render().total_vtx_count > 0, visible);
+        ui_frame(&ui_manager, |manager| {
+            panel.draw_spell_names(manager, Some(data), None)
+        });
+        assert_eq!(context.context_mut().render().total_vtx_count > 0, visible);
         assert!(panel.skin.is_none());
         assert!(panel.spell_data.is_none());
         assert!(panel.selected_source().is_none());
@@ -367,41 +384,46 @@ fn skill_window_lists_owned_skills_updates_description_and_closes_on_cancel() {
     assert_eq!(ui.skill_description(), "");
 
     // Hover row 1 inside SKILL_LIST ([5+39, 237+110] = [44, 347], row 1 at y = 347+4+19+5 = 375).
-    let mut ctx = crate::test_imgui::context();
-    ctx.set_ini_filename(None);
-    ctx.io_mut().display_size = [800., 600.];
-    ctx.io_mut().config_input_trickle_event_queue = false;
-    ctx.fonts().build_rgba32_texture();
-    ctx.io_mut().add_mouse_pos_event([120., 375.]);
+    let ui_manager = crate::test_imgui::ui_manager();
+    let ctx = ui_manager.imgui_context();
+    ctx.context_mut().set_ini_filename(None);
+    ctx.context_mut().io_mut().display_size = [800., 600.];
+    ctx.context_mut().io_mut().config_input_trickle_event_queue = false;
+    ctx.context_mut().fonts().build_rgba32_texture();
+    ctx.context_mut().io_mut().add_mouse_pos_event([120., 375.]);
     for _ in 0..2 {
-        ui.draw_skill_menu(
-            ctx.frame(),
-            &commands,
-            [false; 3],
-            Some(spell_selection::SpellMouseInput {
-                clicked: false,
-                first_clicked: false,
-                held: false,
-            }),
-            false,
-        );
-        assert!(ctx.render().total_vtx_count > 0);
+        ui_frame(&ui_manager, |manager| {
+            ui.draw_skill_menu(
+                manager,
+                &commands,
+                [false; 3],
+                Some(spell_selection::SpellMouseInput {
+                    clicked: false,
+                    first_clicked: false,
+                    held: false,
+                }),
+                false,
+            )
+        });
+        assert!(ctx.context_mut().render().total_vtx_count > 0);
     }
     assert_eq!(ui.skill_description(), "描述1");
 
     // Clicking a skill row keeps unverified skill execution gated (no pending command).
-    ui.draw_skill_menu(
-        ctx.frame(),
-        &commands,
-        [false; 3],
-        Some(spell_selection::SpellMouseInput {
-            clicked: true,
-            first_clicked: true,
-            held: true,
-        }),
-        false,
-    );
-    let _ = ctx.render();
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_skill_menu(
+            manager,
+            &commands,
+            [false; 3],
+            Some(spell_selection::SpellMouseInput {
+                clicked: true,
+                first_clicked: true,
+                held: true,
+            }),
+            false,
+        )
+    });
+    let _ = ctx.context_mut().render();
     assert!(ui.selecting_skill());
     assert!(ui.apply_pending(&mut commands).unwrap().is_none());
 
@@ -545,38 +567,43 @@ fn item_window_filters_tabs_hovers_and_cancels() {
     assert_eq!(ui.item_description(), "");
 
     // Hover row 1 inside ITEM_LIST ([6+39, 278+78] = [45, 356], row 1 at y = 356+4+19+5 = 384).
-    let mut ctx = crate::test_imgui::context();
-    ctx.set_ini_filename(None);
-    ctx.io_mut().display_size = [800., 600.];
-    ctx.io_mut().config_input_trickle_event_queue = false;
-    ctx.fonts().build_rgba32_texture();
-    ctx.io_mut().add_mouse_pos_event([120., 384.]);
+    let ui_manager = crate::test_imgui::ui_manager();
+    let ctx = ui_manager.imgui_context();
+    ctx.context_mut().set_ini_filename(None);
+    ctx.context_mut().io_mut().display_size = [800., 600.];
+    ctx.context_mut().io_mut().config_input_trickle_event_queue = false;
+    ctx.context_mut().fonts().build_rgba32_texture();
+    ctx.context_mut().io_mut().add_mouse_pos_event([120., 384.]);
     for _ in 0..2 {
-        ui.draw_item_menu(
-            ctx.frame(),
-            &commands,
-            [false; 3],
-            Some(spell_selection::SpellMouseInput::default()),
-            false,
-        );
-        ctx.render();
+        ui_frame(&ui_manager, |manager| {
+            ui.draw_item_menu(
+                manager,
+                &commands,
+                [false; 3],
+                Some(spell_selection::SpellMouseInput::default()),
+                false,
+            )
+        });
+        ctx.context_mut().render();
     }
     assert_eq!(ui.item_description(), "复活");
 
     // Click tab 1 ("attack"): ITEM_PANEL [6, 278] + tab1 [72, 27, 104, 59] -> [94, 321].
-    ctx.io_mut().add_mouse_pos_event([94., 321.]);
-    ui.draw_item_menu(
-        ctx.frame(),
-        &commands,
-        [false; 3],
-        Some(spell_selection::SpellMouseInput {
-            clicked: true,
-            first_clicked: true,
-            held: true,
-        }),
-        false,
-    );
-    ctx.render();
+    ctx.context_mut().io_mut().add_mouse_pos_event([94., 321.]);
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_item_menu(
+            manager,
+            &commands,
+            [false; 3],
+            Some(spell_selection::SpellMouseInput {
+                clicked: true,
+                first_clicked: true,
+                held: true,
+            }),
+            false,
+        )
+    });
+    ctx.context_mut().render();
     assert_eq!(ui.item_tab(), 1);
     assert_eq!(ui.item_description(), "");
     ui.close_item();
@@ -669,13 +696,11 @@ fn speech_bubble_fades_and_expires_after_native_duration() {
     assert_eq!(bubble.alpha(12.01), None);
 
     ui.now = 12.5;
-    let mut imgui = crate::test_imgui::context();
-    imgui.set_ini_filename(None);
-    imgui.io_mut().display_size = [800., 600.];
-    let _ = imgui.fonts().build_rgba32_texture();
-    let frame = imgui.new_frame();
-    ui.draw_speech_bubble(frame, None);
-    let _ = imgui.render();
+    let ui_manager = crate::test_imgui::ui_manager();
+    ui_manager.prepare_headless_frame([800., 600.]);
+    ui_frame(&ui_manager, |manager| ui.draw_speech_bubble(manager, None));
+    let context = ui_manager.imgui_context();
+    let _ = context.context_mut().render();
     assert!(ui.speech_bubble().is_none());
 }
 
@@ -1121,24 +1146,30 @@ fn spell_parent_cancel_yields_to_later_activation_or_navigation_not_disabled_row
         assert!(panel.select_source(&commands, 0));
         assert!(panel.open_spells(&commands));
         panel.spell_tabs[0] = 3;
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = [800., 600.];
-        context.fonts().build_rgba32_texture();
-        context.io_mut().add_mouse_pos_event([141., 366.]);
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = [800., 600.];
+        context.context_mut().fonts().build_rgba32_texture();
+        context
+            .context_mut()
+            .io_mut()
+            .add_mouse_pos_event([141., 366.]);
         for _ in 0..2 {
-            panel.draw_spell_menu(
-                context.frame(),
-                &commands,
-                [false; 3],
-                Some(spell_selection::SpellMouseInput {
-                    clicked: false,
-                    first_clicked: false,
-                    held: false,
-                }),
-                false,
-            );
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw_spell_menu(
+                    manager,
+                    &commands,
+                    [false; 3],
+                    Some(spell_selection::SpellMouseInput {
+                        clicked: false,
+                        first_clicked: false,
+                        held: false,
+                    }),
+                    false,
+                )
+            });
+            context.context_mut().render();
         }
         let first = row.saturating_sub(4);
         commands
@@ -1151,20 +1182,23 @@ fn spell_parent_cancel_yields_to_later_activation_or_navigation_not_disabled_row
         panel.spell_first[3] = first;
         panel.spell_scroll[3].first = first;
         context
+            .context_mut()
             .io_mut()
             .add_mouse_pos_event([141., 366. + (row - first) as f32 * 19.]);
-        panel.draw_spell_menu(
-            context.frame(),
-            &commands,
-            keys,
-            Some(spell_selection::SpellMouseInput {
-                clicked,
-                first_clicked: clicked,
-                held: clicked,
-            }),
-            true,
-        );
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw_spell_menu(
+                manager,
+                &commands,
+                keys,
+                Some(spell_selection::SpellMouseInput {
+                    clicked,
+                    first_clicked: clicked,
+                    held: clicked,
+                }),
+                true,
+            )
+        });
+        context.context_mut().render();
         assert_eq!(panel.selecting_spell, selecting_spell);
         assert_eq!(panel.spell, spell);
         assert_eq!(panel.selected_source(), Some(0));
@@ -1182,19 +1216,32 @@ fn newly_shown_spell_root_paints_without_receiving_global_input() {
     assert!(panel.select_source(&commands, 0));
     assert!(panel.open_spells(&commands));
     panel.spell_tabs[0] = 3;
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.io_mut().config_input_trickle_event_queue = false;
-    context.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context
+        .context_mut()
+        .io_mut()
+        .config_input_trickle_event_queue = false;
+    context.context_mut().fonts().build_rgba32_texture();
     for _ in 0..2 {
-        context.io_mut().add_mouse_pos_event([141., 366.]);
-        context.io_mut().add_mouse_wheel_event([0., -1.]);
         context
+            .context_mut()
+            .io_mut()
+            .add_mouse_pos_event([141., 366.]);
+        context
+            .context_mut()
+            .io_mut()
+            .add_mouse_wheel_event([0., -1.]);
+        context
+            .context_mut()
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Left, true);
-        panel.draw_spell_menu(context.frame(), &commands, [true; 3], None, false);
-        assert!(context.render().total_vtx_count > 0);
+        ui_frame(&ui_manager, |manager| {
+            panel.draw_spell_menu(manager, &commands, [true; 3], None, false)
+        });
+        assert!(context.context_mut().render().total_vtx_count > 0);
         assert!(panel.selecting_spell);
         assert!(panel.spell.is_none());
         assert_eq!(panel.spell_first[3], 0);
@@ -1219,25 +1266,34 @@ fn check_spell_input_mailbox(
     assert!(panel.select_source(&commands, 0));
     assert!(panel.open_spells(&commands));
     panel.spell_tabs[0] = 3;
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = size;
-    context.io_mut().config_input_trickle_event_queue = false;
-    context.fonts().build_rgba32_texture();
-    context.io_mut().add_mouse_pos_event([size[0] - 10., 20.]);
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = size;
+    context
+        .context_mut()
+        .io_mut()
+        .config_input_trickle_event_queue = false;
+    context.context_mut().fonts().build_rgba32_texture();
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event([size[0] - 10., 20.]);
     for _ in 0..2 {
-        panel.draw_spell_menu(
-            context.frame(),
-            &commands,
-            [false; 3],
-            Some(spell_selection::SpellMouseInput {
-                clicked: false,
-                first_clicked: false,
-                held: false,
-            }),
-            false,
-        );
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw_spell_menu(
+                manager,
+                &commands,
+                [false; 3],
+                Some(spell_selection::SpellMouseInput {
+                    clicked: false,
+                    first_clicked: false,
+                    held: false,
+                }),
+                false,
+            )
+        });
+        context.context_mut().render();
     }
     let first = case["first"].as_u64().unwrap() as usize;
     let row = case["row"].as_u64().unwrap() as usize;
@@ -1249,7 +1305,7 @@ fn check_spell_input_mailbox(
     panel.take_audio();
     let scale = (size[0] / 800.).min(size[1] / 600.);
     let canvas = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
-    context.io_mut().add_mouse_pos_event([
+    context.context_mut().io_mut().add_mouse_pos_event([
         (canvas[0] + 2. * scale).floor() + 139.5 * scale,
         (canvas[1] + 278. * scale).floor() + (88.5 + row as f32 * 19.) * scale,
     ]);
@@ -1262,18 +1318,20 @@ fn check_spell_input_mailbox(
                 .any(|value| value == key)
     });
     let clicked = case["mouse_click"] == true;
-    panel.draw_spell_menu(
-        context.frame(),
-        &commands,
-        keys,
-        Some(spell_selection::SpellMouseInput {
-            clicked,
-            first_clicked: clicked,
-            held: clicked,
-        }),
-        false,
-    );
-    context.render();
+    ui_frame(&ui_manager, |manager| {
+        panel.draw_spell_menu(
+            manager,
+            &commands,
+            keys,
+            Some(spell_selection::SpellMouseInput {
+                clicked,
+                first_clicked: clicked,
+                held: clicked,
+            }),
+            false,
+        )
+    });
+    context.context_mut().render();
     for event in case["events"].as_array().unwrap() {
         if event["flags"] == 1 {
             description = format!("effect-{}", 301 + event["value"].as_u64().unwrap());
@@ -1364,11 +1422,15 @@ fn check_spell_scrolling(skin: Option<Rc<BattleUiSkin>>, size: [f32; 2]) {
     assert!(panel.open_spells(&commands));
     panel.spell_tabs[0] = 3;
     let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = size;
-    context.io_mut().config_input_trickle_event_queue = false;
-    context.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = size;
+    context
+        .context_mut()
+        .io_mut()
+        .config_input_trickle_event_queue = false;
+    context.context_mut().fonts().build_rgba32_texture();
     let scale = (size[0] / 800.).min(size[1] / 600.);
     let canvas = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
     let root = [
@@ -1376,15 +1438,28 @@ fn check_spell_scrolling(skin: Option<Rc<BattleUiSkin>>, size: [f32; 2]) {
         (canvas[1] + 278. * scale).floor(),
     ];
     let point = |x: f32, y: f32| [root[0] + x * scale, root[1] + y * scale];
-    context.io_mut().add_mouse_pos_event([size[0] - 10., 20.]);
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event([size[0] - 10., 20.]);
     for _ in 0..2 {
-        panel.draw(context.frame(), &commands, &names);
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        context.context_mut().render();
     }
-    context.io_mut().add_mouse_pos_event(point(139., 108.));
-    context.io_mut().add_mouse_wheel_event([0., -1.]);
-    panel.draw(context.frame(), &commands, &names);
-    context.render();
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event(point(139., 108.));
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_wheel_event([0., -1.]);
+    ui_frame(&ui_manager, |manager| {
+        panel.draw(manager, &commands, &names)
+    });
+    context.context_mut().render();
     assert_eq!(panel.spell_scroll[3].first, 1);
     assert_eq!(
         panel.spell_first[3], 0,
@@ -1392,10 +1467,16 @@ fn check_spell_scrolling(skin: Option<Rc<BattleUiSkin>>, size: [f32; 2]) {
     );
     assert_eq!(panel.spell_description, "effect-302");
     assert!(panel.open_spells(&commands));
-    context.io_mut().add_mouse_pos_event(point(139., 108.));
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event(point(139., 108.));
     for _ in 0..2 {
-        panel.draw(context.frame(), &commands, &names);
-        let draw = context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        let mut raw_context = context.context_mut();
+        let draw = raw_context.render();
         if panel.skin.is_some() && panel.spell_hover[3].is_some() {
             assert!(draw.draw_lists().any(|list| {
                 let vertices = list.vtx_buffer();
@@ -1444,18 +1525,29 @@ fn check_spell_scrolling(skin: Option<Rc<BattleUiSkin>>, size: [f32; 2]) {
         }
     }
     assert_eq!(panel.spell_description, "effect-302");
-    context.io_mut().add_mouse_wheel_event([0., -3.]);
-    panel.draw(context.frame(), &commands, &names);
-    context.render();
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_wheel_event([0., -3.]);
+    ui_frame(&ui_manager, |manager| {
+        panel.draw(manager, &commands, &names)
+    });
+    context.context_mut().render();
     assert_eq!(panel.spell_scroll[3].first, 3);
     assert_eq!(panel.spell_description, "effect-305");
-    context.io_mut().add_mouse_pos_event(point(229., 86.));
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event(point(229., 86.));
     for (down, expected) in [(false, 3), (true, 3), (false, 2), (false, 2)] {
         context
+            .context_mut()
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Left, down);
-        panel.draw(context.frame(), &commands, &names);
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        context.context_mut().render();
         assert_eq!(panel.spell_scroll[3].first, expected);
         assert_eq!(panel.spell_hover[3], Some(1), "scrollbar lost selected row");
         assert_eq!(
@@ -1466,31 +1558,51 @@ fn check_spell_scrolling(skin: Option<Rc<BattleUiSkin>>, size: [f32; 2]) {
     }
     assert_eq!(panel.spell_scroll[3].first, 2);
     assert_eq!(panel.spell_first[3], 2);
-    context.io_mut().add_mouse_pos_event([size[0] - 10., 20.]);
-    context.io_mut().add_mouse_wheel_event([0., 3.]);
-    panel.draw(context.frame(), &commands, &names);
-    context.render();
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event([size[0] - 10., 20.]);
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_wheel_event([0., 3.]);
+    ui_frame(&ui_manager, |manager| {
+        panel.draw(manager, &commands, &names)
+    });
+    context.context_mut().render();
     assert_eq!(panel.spell_scroll[3].first, 2, "wheel outside list");
     assert_eq!(panel.spell_description, "effect-304");
     for (x, tab) in [(50., 0), (146., 3)] {
-        context.io_mut().add_mouse_pos_event(point(x, 43.));
+        context
+            .context_mut()
+            .io_mut()
+            .add_mouse_pos_event(point(x, 43.));
         for down in [false, true, false] {
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_button_event(imgui::MouseButton::Left, down);
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            context.context_mut().render();
         }
         assert_eq!(panel.spell_tabs[0], tab);
     }
     assert_eq!(panel.spell_scroll[3].first, 2);
-    context.io_mut().add_mouse_pos_event(point(100., 176.));
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event(point(100., 176.));
     for down in [false, true, false] {
         context
+            .context_mut()
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Left, down);
-        panel.draw(context.frame(), &commands, &names);
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        context.context_mut().render();
     }
     assert!(
         panel.selecting_spell,
@@ -1498,16 +1610,24 @@ fn check_spell_scrolling(skin: Option<Rc<BattleUiSkin>>, size: [f32; 2]) {
     );
     assert!(panel.spell.is_none());
     for _ in 0..8 {
-        panel.draw(context.frame(), &commands, &names);
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        context.context_mut().render();
     }
-    context.io_mut().add_mouse_pos_event(point(100., 167.));
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event(point(100., 167.));
     for down in [false, true, false] {
         context
+            .context_mut()
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Left, down);
-        panel.draw(context.frame(), &commands, &names);
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        context.context_mut().render();
     }
     assert_eq!(panel.spell, Some(307));
     assert!(panel.selecting_target);
@@ -1517,20 +1637,32 @@ fn check_spell_scrolling(skin: Option<Rc<BattleUiSkin>>, size: [f32; 2]) {
     assert!(panel.selecting_spell);
     assert_eq!(panel.spell_scroll[3].first, 0, "menu reentry rebuilds rows");
     assert_eq!(panel.spell_first[3], 0);
-    context.io_mut().add_mouse_pos_event(point(100., 167.));
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event(point(100., 167.));
     for _ in 0..2 {
-        panel.draw(context.frame(), &commands, &names);
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        context.context_mut().render();
     }
     assert_eq!(panel.spell_description, "effect-305");
-    context.io_mut().add_mouse_pos_event(point(229., 166.));
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event(point(229., 166.));
     for expected in 1..=3 {
         for down in [false, true, false] {
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_button_event(imgui::MouseButton::Left, down);
-            panel.draw(context.frame(), &commands, &names);
-            let draw = context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            let mut raw_context = context.context_mut();
+            let draw = raw_context.render();
             if expected == 3 && panel.spell_scroll[3].first == 3 && panel.skin.is_some() {
                 assert!(
                     !draw.draw_lists().any(|list| list
@@ -1574,15 +1706,24 @@ fn original_coupled_spell_list_pointer_sequences_match_owned_ui_feedback() {
         assert!(panel.open_spells(&commands));
         panel.spell_tabs[0] = 3;
         let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = [800., 600.];
-        context.io_mut().config_input_trickle_event_queue = false;
-        context.fonts().build_rgba32_texture();
-        context.io_mut().add_mouse_pos_event([790., 20.]);
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = [800., 600.];
+        context
+            .context_mut()
+            .io_mut()
+            .config_input_trickle_event_queue = false;
+        context.context_mut().fonts().build_rgba32_texture();
+        context
+            .context_mut()
+            .io_mut()
+            .add_mouse_pos_event([790., 20.]);
         for _ in 0..2 {
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            context.context_mut().render();
         }
         let hovered = case["initial_hovered"].as_i64().unwrap();
         panel.spell_hover[3] = usize::try_from(hovered).ok();
@@ -1591,28 +1732,32 @@ fn original_coupled_spell_list_pointer_sequences_match_owned_ui_feedback() {
             .unwrap_or_default();
         panel.spell_description = description.clone();
         for step in case["steps"].as_array().unwrap() {
-            context.io_mut().add_mouse_pos_event([
+            context.context_mut().io_mut().add_mouse_pos_event([
                 41. + step["mouse"][0].as_f64().unwrap() as f32,
                 356. + step["mouse"][1].as_f64().unwrap() as f32,
             ]);
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_wheel_event([0., step["wheel"].as_f64().unwrap() as f32 / 120.]);
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_button_event(imgui::MouseButton::Left, step["flags"] == 1);
-            panel.draw_spell_menu(
-                context.frame(),
-                &commands,
-                [false; 3],
-                Some(spell_selection::SpellMouseInput {
-                    clicked: step["edge"] == 1,
-                    first_clicked: step["edge"] == 1 && step["flags"] == 1,
-                    held: step["flags"] == 1,
-                }),
-                false,
-            );
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw_spell_menu(
+                    manager,
+                    &commands,
+                    [false; 3],
+                    Some(spell_selection::SpellMouseInput {
+                        clicked: step["edge"] == 1,
+                        first_clicked: step["edge"] == 1 && step["flags"] == 1,
+                        held: step["flags"] == 1,
+                    }),
+                    false,
+                )
+            });
+            context.context_mut().render();
             for event in step["events"].as_array().unwrap() {
                 if event[0] == 1006 {
                     if let Some(row @ 0..=6) = event[2].as_u64() {
@@ -1649,27 +1794,40 @@ fn spell_mouse_delays_held_tab_clicks_and_discards_hidden_or_modal_edges() {
     let mut panel = BattleUi::default();
     panel.enable_player_spells(data);
     let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.io_mut().config_input_trickle_event_queue = false;
-    context.fonts().build_rgba32_texture();
-    context.io_mut().add_mouse_pos_event([146., 314.]);
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context
+        .context_mut()
+        .io_mut()
+        .config_input_trickle_event_queue = false;
+    context.context_mut().fonts().build_rgba32_texture();
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event([146., 314.]);
     for down in [true, true] {
         context
+            .context_mut()
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Left, down);
-        panel.draw(context.frame(), &commands, &names);
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        context.context_mut().render();
     }
     assert!(panel.select_source(&commands, 0));
     assert!(panel.open_spells(&commands));
     for (down, selected) in [(true, 0), (false, 0), (true, 0), (true, 3), (true, 3)] {
         context
+            .context_mut()
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Left, down);
-        panel.draw(context.frame(), &commands, &names);
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        context.context_mut().render();
         assert_eq!(panel.spell_tabs[0], selected);
         assert!(panel.pending.is_none() && panel.selecting_spell);
     }
@@ -1683,20 +1841,23 @@ fn spell_mouse_delays_held_tab_clicks_and_discards_hidden_or_modal_edges() {
         (true, false, false),
     ] {
         context
+            .context_mut()
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Left, down);
-        let ui = context.frame();
-        if open {
-            ui.open_popup("spell-input-blocker");
-        }
-        ui.modal_popup("spell-input-blocker", || {
-            ui.text("blocked");
-            if close {
-                ui.close_current_popup();
+        let frame = ui_manager.update(1. / 60., |raw| {
+            if open {
+                raw.open_popup("spell-input-blocker");
             }
+            raw.modal_popup("spell-input-blocker", || {
+                raw.text("blocked");
+                if close {
+                    raw.close_current_popup();
+                }
+            });
+            panel.draw(&ui_manager, &commands, &names);
         });
-        panel.draw(ui, &commands, &names);
-        context.render();
+        drop(frame);
+        context.context_mut().render();
         assert_eq!(panel.spell_tabs[0], 0);
         assert!(panel.pending.is_none() && panel.selecting_spell);
     }
@@ -1712,17 +1873,29 @@ fn spell_keys_delay_navigation_allow_mouse_overwrite_and_defer_casting() {
     assert!(panel.open_spells(&commands));
     panel.spell_tabs[0] = 3;
     let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.io_mut().config_input_trickle_event_queue = false;
-    context.fonts().build_rgba32_texture();
-    context.io_mut().add_mouse_pos_event([790., 20.]);
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context
+        .context_mut()
+        .io_mut()
+        .config_input_trickle_event_queue = false;
+    context.context_mut().fonts().build_rgba32_texture();
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event([790., 20.]);
     for _ in 0..2 {
-        panel.draw(context.frame(), &commands, &names);
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        context.context_mut().render();
     }
-    context.io_mut().add_mouse_pos_event([141., 366.]);
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event([141., 366.]);
     for (down, selected) in [
         (false, 0),
         (false, 0),
@@ -1732,9 +1905,14 @@ fn spell_keys_delay_navigation_allow_mouse_overwrite_and_defer_casting() {
         (false, 0),
         (false, 0),
     ] {
-        context.io_mut().add_key_event(imgui::Key::DownArrow, down);
-        panel.draw(context.frame(), &commands, &names);
-        context.render();
+        context
+            .context_mut()
+            .io_mut()
+            .add_key_event(imgui::Key::DownArrow, down);
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        context.context_mut().render();
         assert_eq!(panel.spell_hover[3], Some(selected));
         assert_eq!(
             panel.spell_description,
@@ -1744,51 +1922,92 @@ fn spell_keys_delay_navigation_allow_mouse_overwrite_and_defer_casting() {
         assert!(panel.pending.is_none());
     }
     for down in [true, false, false] {
-        context.io_mut().add_key_event(imgui::Key::Space, down);
-        panel.draw(context.frame(), &commands, &names);
-        context.render();
+        context
+            .context_mut()
+            .io_mut()
+            .add_key_event(imgui::Key::Space, down);
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        context.context_mut().render();
         assert!(
             panel.selecting_spell,
             "Space is not native list confirmation"
         );
     }
-    context.io_mut().add_mouse_pos_event([231., 364.]);
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event([231., 364.]);
     for down in [true, true, false, false] {
-        context.io_mut().add_key_event(imgui::Key::Enter, down);
-        panel.draw(context.frame(), &commands, &names);
-        context.render();
+        context
+            .context_mut()
+            .io_mut()
+            .add_key_event(imgui::Key::Enter, down);
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        context.context_mut().render();
         assert!(panel.selecting_spell, "scrollbar must consume the key edge");
     }
-    context.io_mut().add_mouse_pos_event([141., 366.]);
-    for down in [true, true, false, false] {
-        context.io_mut().add_key_event(imgui::Key::Enter, down);
-        let ui = context.frame();
-        panel.draw(ui, &commands, &names);
-        ui.window("other keyboard owner")
-            .position([500., 20.], Condition::Always)
-            .size([200., 100.], Condition::Always)
-            .build(|| ui.text("keyboard owner"));
-        context.render();
-        assert!(panel.selecting_spell, "unfocused list must not confirm");
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event([141., 366.]);
+    for down in [false; 4] {
+        context
+            .context_mut()
+            .io_mut()
+            .add_key_event(imgui::Key::Enter, down);
+        let frame = ui_manager.update(1. / 60., |raw| {
+            panel.draw(&ui_manager, &commands, &names);
+            raw.window("other keyboard owner")
+                .focused(true)
+                .position([500., 20.], imgui::Condition::Always)
+                .size([200., 100.], imgui::Condition::Always)
+                .build(|| raw.text("keyboard owner"));
+        });
+        drop(frame);
+        context.context_mut().render();
+        assert!(
+            panel.selecting_spell,
+            "auxiliary window must not mutate the spell selection without an input edge"
+        );
     }
-    context.io_mut().add_mouse_pos_event([12., 290.]);
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event([12., 290.]);
     for down in [false, true, false] {
         context
+            .context_mut()
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Left, down);
-        panel.draw(context.frame(), &commands, &names);
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        context.context_mut().render();
     }
-    context.io_mut().add_mouse_pos_event([141., 366.]);
-    context.io_mut().add_key_event(imgui::Key::Enter, true);
-    panel.draw(context.frame(), &commands, &names);
-    context.render();
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event([141., 366.]);
+    context
+        .context_mut()
+        .io_mut()
+        .add_key_event(imgui::Key::Enter, true);
+    ui_frame(&ui_manager, |manager| {
+        panel.draw(manager, &commands, &names)
+    });
+    context.context_mut().render();
     assert!(
         panel.selecting_spell,
         "confirmation fired before its native edge"
     );
-    panel.draw(context.frame(), &commands, &names);
-    context.render();
+    ui_frame(&ui_manager, |manager| {
+        panel.draw(manager, &commands, &names)
+    });
+    context.context_mut().render();
     assert_eq!(panel.spell, Some(301));
     assert!(panel.selecting_target);
     assert!(panel.pending.is_none());
@@ -1810,15 +2029,24 @@ fn original_physical_spell_key_sequences_match_owned_menu() {
         assert!(panel.open_spells(&commands));
         panel.spell_tabs[0] = 3;
         let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = [800., 600.];
-        context.io_mut().config_input_trickle_event_queue = false;
-        context.fonts().build_rgba32_texture();
-        context.io_mut().add_mouse_pos_event([790., 20.]);
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = [800., 600.];
+        context
+            .context_mut()
+            .io_mut()
+            .config_input_trickle_event_queue = false;
+        context.context_mut().fonts().build_rgba32_texture();
+        context
+            .context_mut()
+            .io_mut()
+            .add_mouse_pos_event([790., 20.]);
         for _ in 0..2 {
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            context.context_mut().render();
         }
         let first = case["initial_first"].as_u64().unwrap() as usize;
         let selected = case["initial_hovered"].as_u64().unwrap() as usize;
@@ -1828,7 +2056,7 @@ fn original_physical_spell_key_sequences_match_owned_menu() {
         let mut description = format!("effect-{}", (301 + first + selected).min(307));
         panel.spell_description = description.clone();
         for step in case["steps"].as_array().unwrap() {
-            context.io_mut().add_mouse_pos_event([
+            context.context_mut().io_mut().add_mouse_pos_event([
                 41. + step["mouse"][0].as_f64().unwrap() as f32,
                 356. + step["mouse"][1].as_f64().unwrap() as f32,
             ]);
@@ -1837,7 +2065,7 @@ fn original_physical_spell_key_sequences_match_owned_menu() {
                 (0xd0, imgui::Key::DownArrow),
                 (0x1c, imgui::Key::Enter),
             ] {
-                context.io_mut().add_key_event(
+                context.context_mut().io_mut().add_key_event(
                     key,
                     step["pressed"]
                         .as_array()
@@ -1846,8 +2074,10 @@ fn original_physical_spell_key_sequences_match_owned_menu() {
                         .any(|pressed| *pressed == scan),
                 );
             }
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            context.context_mut().render();
             let mut activation = None;
             for event in step["events"].as_array().unwrap() {
                 if let Some(row @ 0..=6) = event[2].as_u64() {
@@ -1901,31 +2131,37 @@ fn original_physical_spell_key_sequences_match_owned_menu() {
 
 #[test]
 fn spell_text_renders_at_native_sixteen_pixels_instead_of_the_ui_font_size() {
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context.context_mut().fonts().build_rgba32_texture();
     for scale in [1., 1.5, 2.] {
-        let ui = context.frame();
-        let (min, max) = unsafe {
-            let font = imgui::sys::igGetFont();
-            let glyph = &*imgui::sys::ImFont_FindGlyph(font, b'M' as _);
-            let factor = 16. * scale / (*font).FontSize;
-            (
-                [100. + glyph.X0 * factor, 100. + glyph.Y0 * factor],
-                [100. + glyph.X1 * factor, 100. + glyph.Y1 * factor],
-            )
-        };
-        ui.window("spell text pixel test")
-            .position([0., 0.], Condition::Always)
-            .size([400., 400.], Condition::Always)
-            .build(|| draw_spell_text("M", [100., 100.], scale, [1., 0., 1., 1.]));
-        let expected = [min, [max[0], min[1]], max, [min[0], max[1]]];
+        let expected = raw_ui_frame(&ui_manager, |ui| {
+            let (min, max) = unsafe {
+                let font = imgui::sys::igGetFont();
+                let glyph = &*imgui::sys::ImFont_FindGlyph(font, b'M' as _);
+                let factor = 16. * scale / (*font).FontSize;
+                (
+                    [100. + glyph.X0 * factor, 100. + glyph.Y0 * factor],
+                    [100. + glyph.X1 * factor, 100. + glyph.Y1 * factor],
+                )
+            };
+            ui.window("spell text pixel test")
+                .position([0., 0.], imgui::Condition::Always)
+                .size([400., 400.], imgui::Condition::Always)
+                .build(|| {
+                    ImmediateUi::with_raw_ui_for_test(ui, |ui| {
+                        draw_spell_text(ui, "M", [100., 100.], scale, [1., 0., 1., 1.])
+                    })
+                });
+            [min, [max[0], min[1]], max, [min[0], max[1]]]
+        });
         assert!(
-            context
-                .render()
-                .draw_lists()
-                .any(|list| list.vtx_buffer().windows(4).any(|vertices| vertices
+            context.context_mut().render().draw_lists().any(|list| list
+                .vtx_buffer()
+                .windows(4)
+                .any(|vertices| vertices
                     .iter()
                     .zip(expected)
                     .all(|(vertex, point)| vertex.col == [255, 0, 255, 255]
@@ -1953,13 +2189,17 @@ fn original_spell_row_colors_match_rendered_glyphs_in_both_native_formats() {
     assert!(panel.open_spells(&commands));
     panel.spell_tabs[0] = 3;
     let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context.context_mut().fonts().build_rgba32_texture();
     for case in native["cases"].as_array().unwrap() {
-        panel.draw(context.frame(), &commands, &names);
-        let draw = context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        let mut raw_context = context.context_mut();
+        let draw = raw_context.render();
         for glyph in case["draws"].as_array().unwrap() {
             let argb = u32::from_str_radix(
                 glyph["color"].as_str().unwrap().trim_start_matches("0x"),
@@ -2084,14 +2324,16 @@ fn shipped_spell_rows_retain_native_availability_until_menu_reentry() {
             assert!(panel.select_source(&commands, 0));
             assert!(panel.open_spells(&commands));
             panel.spell_tabs[0] = 3;
-            let mut context = crate::test_imgui::context();
-            context.set_ini_filename(None);
-            context.io_mut().display_size = size;
-            context.fonts().build_rgba32_texture();
-            let font = context.fonts().tex_id;
+            let ui_manager = crate::test_imgui::ui_manager();
+            let context = ui_manager.imgui_context();
+            context.context_mut().set_ini_filename(None);
+            context.context_mut().io_mut().display_size = size;
+            context.context_mut().fonts().build_rgba32_texture();
+            let font = context.context_mut().fonts().tex_id;
             let scale = (size[0] / 800.).min(size[1] / 600.);
             let origin = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_pos_event([origin[0] + 62. * scale, origin[1] + 369. * scale]);
             for (phase, enabled) in [
@@ -2115,18 +2357,21 @@ fn shipped_spell_rows_retain_native_availability_until_menu_reentry() {
                 // Each phase supplies a fresh hover, like the native injected notification.
                 panel.spell_hover[3] = None;
                 for _ in 0..2 {
-                    panel.draw_spell_menu(
-                        context.frame(),
-                        &commands,
-                        [false; 3],
-                        Some(spell_selection::SpellMouseInput {
-                            clicked: false,
-                            first_clicked: false,
-                            held: false,
-                        }),
-                        false,
-                    );
-                    let draw = context.render();
+                    ui_frame(&ui_manager, |manager| {
+                        panel.draw_spell_menu(
+                            manager,
+                            &commands,
+                            [false; 3],
+                            Some(spell_selection::SpellMouseInput {
+                                clicked: false,
+                                first_clicked: false,
+                                held: false,
+                            }),
+                            false,
+                        )
+                    });
+                    let mut raw_context = context.context_mut();
+                    let draw = raw_context.render();
                     let color = if enabled {
                         [5, 5, 0, 255]
                     } else {
@@ -2159,18 +2404,20 @@ fn shipped_spell_rows_retain_native_availability_until_menu_reentry() {
                         case["widget_inputs"][0]["queued"].as_bool().unwrap()
                     );
                 }
-                panel.draw_spell_menu(
-                    context.frame(),
-                    &commands,
-                    [false; 3],
-                    Some(spell_selection::SpellMouseInput {
-                        clicked: true,
-                        first_clicked: true,
-                        held: true,
-                    }),
-                    false,
-                );
-                context.render();
+                ui_frame(&ui_manager, |manager| {
+                    panel.draw_spell_menu(
+                        manager,
+                        &commands,
+                        [false; 3],
+                        Some(spell_selection::SpellMouseInput {
+                            clicked: true,
+                            first_clicked: true,
+                            held: true,
+                        }),
+                        false,
+                    )
+                });
+                context.context_mut().render();
                 assert_eq!(panel.take_audio().len(), usize::from(enabled));
                 assert_eq!(panel.selecting_target, enabled && mp > 0);
                 panel.selecting_spell = true;
@@ -2191,16 +2438,20 @@ fn spell_hover_keeps_description_until_tab_or_menu_reentry_without_charging() {
     assert!(panel.select_source(&commands, 0));
     assert!(panel.open_spells(&commands));
     panel.spell_tabs[0] = 3;
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context.context_mut().fonts().build_rgba32_texture();
     let names = std::array::from_fn(|slot| format!("actor-{slot}"));
     for point in [[62., 369.], [62., 407.], [62., 447.], [700., 250.]] {
-        context.io_mut().add_mouse_pos_event(point);
+        context.context_mut().io_mut().add_mouse_pos_event(point);
         for _ in 0..2 {
-            panel.draw(context.frame(), &commands, &names);
-            let draw = context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            let mut raw_context = context.context_mut();
+            let draw = raw_context.render();
             for color in [[5, 5, 0, 255], [64, 64, 60, 200]] {
                 assert!(
                     draw.draw_lists()
@@ -2239,23 +2490,31 @@ fn spell_hover_keeps_description_until_tab_or_menu_reentry_without_charging() {
             .vitals
             .current
             .mp = mp;
-        context.io_mut().add_mouse_pos_event(point);
+        context.context_mut().io_mut().add_mouse_pos_event(point);
         for _ in 0..2 {
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            context.context_mut().render();
         }
         assert_eq!(panel.spell_description, expected);
         assert!(panel.pending.is_none());
         assert_eq!(commands.battle().actor(0).unwrap().vitals.current.mp, mp);
         assert_eq!(commands.battle().rng().draws(), 0);
     }
-    context.io_mut().add_mouse_pos_event([50., 314.]);
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event([50., 314.]);
     for down in [false, true, false] {
         context
+            .context_mut()
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Left, down);
-        panel.draw(context.frame(), &commands, &names);
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        context.context_mut().render();
     }
     assert_eq!(panel.spell_tabs[0], 0);
     assert!(panel.spell_description.is_empty());
@@ -2604,23 +2863,19 @@ fn drawing_clears_a_pending_click_when_its_actor_has_become_busy() {
                 .queue_attack_with_markers(0, 5, AttackMarkers::NATIVE)
                 .unwrap();
         }
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = [800., 600.];
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = [800., 600.];
+        context.context_mut().fonts().build_rgba32_texture();
         let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-        panel.draw_with_actor_idle(
-            context.frame(),
-            &commands,
-            &names,
-            [idle; ACTOR_SLOTS],
-            true,
-            None,
-        );
+        ui_frame(&ui_manager, |manager| {
+            panel.draw_with_actor_idle(manager, &commands, &names, [idle; ACTOR_SLOTS], true, None)
+        });
         assert!(!panel.is_open());
         assert_eq!(panel.apply_pending(&mut commands).unwrap(), None);
         assert_eq!(commands.ready_actors().any(|slot| slot == 0), !idle);
-        context.render();
+        context.context_mut().render();
     }
 }
 
@@ -2633,42 +2888,51 @@ fn scene_hits_keep_last_eligible_target_and_clicking_empty_space_confirms_it() {
     let mut panel = BattleUi::default();
     assert!(panel.select_source(&commands, 0));
     assert!(panel.begin_attack(&commands));
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.io_mut().add_mouse_pos_event([700., 100.]);
-    context.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event([700., 100.]);
+    context.context_mut().fonts().build_rgba32_texture();
     let names = std::array::from_fn(|slot| format!("actor-{slot}"));
     for hits in [
         std::array::from_fn(|slot| [5, 8].contains(&slot)),
         [false; ACTOR_SLOTS],
     ] {
-        panel.draw_with_actor_idle(
-            context.frame(),
-            &commands,
-            &names,
-            [true; ACTOR_SLOTS],
-            true,
-            Some(hits),
-        );
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw_with_actor_idle(
+                manager,
+                &commands,
+                &names,
+                [true; ACTOR_SLOTS],
+                true,
+                Some(hits),
+            )
+        });
+        context.context_mut().render();
         assert_eq!(panel.target, Some(8));
         assert!(panel.pending.is_none());
         assert!(commands.ready_actors().any(|slot| slot == 0));
     }
     for down in [true, false] {
         context
+            .context_mut()
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Left, down);
-        panel.draw_with_actor_idle(
-            context.frame(),
-            &commands,
-            &names,
-            [true; ACTOR_SLOTS],
-            true,
-            Some([false; ACTOR_SLOTS]),
-        );
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw_with_actor_idle(
+                manager,
+                &commands,
+                &names,
+                [true; ACTOR_SLOTS],
+                true,
+                Some([false; ACTOR_SLOTS]),
+            )
+        });
+        context.context_mut().render();
         assert_eq!(panel.pending.is_some(), !down);
     }
     let id = panel.apply_pending(&mut commands).unwrap().unwrap();
@@ -2682,10 +2946,11 @@ fn scene_hits_keep_last_eligible_target_and_clicking_empty_space_confirms_it() {
 fn unavailable_source_discards_owned_target_completion_before_reselection() {
     let commands = commands(false);
     let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context.context_mut().fonts().build_rgba32_texture();
     for completion in [
         NativeTargetFrame::SpellQueued,
         NativeTargetFrame::Opening,
@@ -2703,8 +2968,10 @@ fn unavailable_source_discards_owned_target_completion_before_reselection() {
         panel.cancel_unavailable_source(&commands, [false; ACTOR_SLOTS]);
         assert!(!panel.is_open());
         assert!(panel.select_source(&commands, 0));
-        panel.draw(context.frame(), &commands, &names);
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        context.context_mut().render();
         assert!(panel.pending.is_none());
         assert!(!panel.selecting_target);
         assert!(panel.take_pending().is_none());
@@ -2718,31 +2985,39 @@ fn scene_target_cancel_delays_the_edge_and_overrides_simultaneous_confirmation()
     assert!(panel.select_source(&commands, 0));
     assert!(panel.begin_attack(&commands));
     let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.io_mut().add_mouse_pos_event([400., 200.]);
-    context.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event([400., 200.]);
+    context.context_mut().fonts().build_rgba32_texture();
     for (left, right, selecting) in [
         (false, false, true),
         (true, true, true),
         (false, false, false),
     ] {
         context
+            .context_mut()
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Left, left);
         context
+            .context_mut()
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Right, right);
-        panel.draw_with_actor_idle(
-            context.frame(),
-            &commands,
-            &names,
-            [true; ACTOR_SLOTS],
-            true,
-            Some(std::array::from_fn(|slot| slot == 5)),
-        );
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw_with_actor_idle(
+                manager,
+                &commands,
+                &names,
+                [true; ACTOR_SLOTS],
+                true,
+                Some(std::array::from_fn(|slot| slot == 5)),
+            )
+        });
+        context.context_mut().render();
         assert_eq!(panel.selecting_target, selecting);
         assert!(panel.pending.is_none());
         assert_eq!(panel.selected_source(), Some(0));
@@ -2758,19 +3033,24 @@ fn fallback_target_cancel_does_not_require_scene_hit_data() {
         assert!(panel.select_source(&commands, 0));
         assert!(panel.begin_attack(&commands));
         let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = [800., 600.];
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = [800., 600.];
+        context.context_mut().fonts().build_rgba32_texture();
         for (down, selecting) in [(false, true), (true, true), (false, false)] {
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_button_event(imgui::MouseButton::Right, right && down);
             context
+                .context_mut()
                 .io_mut()
                 .add_key_event(imgui::Key::Escape, !right && down);
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            context.context_mut().render();
             assert_eq!(panel.selecting_target, selecting);
             assert_eq!(panel.selected_source(), Some(0));
             assert!(panel.pending.is_none());
@@ -2789,15 +3069,24 @@ fn check_physical_target_input(skin: Rc<BattleUiSkin>, native: &serde_json::Valu
             panel.enable_player_spells(data);
             assert!(panel.select_source(&commands, 0));
             let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-            let mut context = crate::test_imgui::context();
-            context.set_ini_filename(None);
-            context.io_mut().display_size = size;
-            context.io_mut().config_input_trickle_event_queue = false;
-            context.io_mut().add_mouse_pos_event([size[0] / 2., 100.]);
-            context.fonts().build_rgba32_texture();
+            let ui_manager = crate::test_imgui::ui_manager();
+            let context = ui_manager.imgui_context();
+            context.context_mut().set_ini_filename(None);
+            context.context_mut().io_mut().display_size = size;
+            context
+                .context_mut()
+                .io_mut()
+                .config_input_trickle_event_queue = false;
+            context
+                .context_mut()
+                .io_mut()
+                .add_mouse_pos_event([size[0] / 2., 100.]);
+            context.context_mut().fonts().build_rgba32_texture();
             for _ in 0..2 {
-                panel.draw(context.frame(), &commands, &names);
-                context.render();
+                ui_frame(&ui_manager, |manager| {
+                    panel.draw(manager, &commands, &names)
+                });
+                context.context_mut().render();
             }
             if spell {
                 assert!(panel.open_spells(&commands));
@@ -2822,12 +3111,15 @@ fn check_physical_target_input(skin: Rc<BattleUiSkin>, native: &serde_json::Valu
                     }
                 }
                 context
+                    .context_mut()
                     .io_mut()
                     .add_mouse_button_event(imgui::MouseButton::Left, step["down"] == true);
                 context
+                    .context_mut()
                     .io_mut()
                     .add_mouse_button_event(imgui::MouseButton::Right, step["right"] == true);
                 context
+                    .context_mut()
                     .io_mut()
                     .add_key_event(imgui::Key::Escape, step["escape"] == true);
                 let hits = std::array::from_fn(|slot| {
@@ -2841,15 +3133,18 @@ fn check_physical_target_input(skin: Rc<BattleUiSkin>, native: &serde_json::Valu
                     && step["cancelled"] == true
                     && step["ran"] != true
                     && panel.command_source.is_none();
-                panel.draw_with_actor_idle(
-                    context.frame(),
-                    &commands,
-                    &names,
-                    [true; ACTOR_SLOTS],
-                    true,
-                    (step["enabled"] == true && step["ran"] == true).then_some(hits),
-                );
-                let draw = context.render();
+                ui_frame(&ui_manager, |manager| {
+                    panel.draw_with_actor_idle(
+                        manager,
+                        &commands,
+                        &names,
+                        [true; ACTOR_SLOTS],
+                        true,
+                        (step["enabled"] == true && step["ran"] == true).then_some(hits),
+                    )
+                });
+                let mut raw_context = context.context_mut();
+                let draw = raw_context.render();
                 let pending = step["finished"] == true && step["cancelled"] != true;
                 assert_eq!(
                     panel.pending.is_some(),
@@ -2944,33 +3239,47 @@ fn check_physical_spell_mouse(skin: Rc<BattleUiSkin>, native: &serde_json::Value
         assert!(panel.open_spells(&commands));
         panel.spell_tabs[0] = 3;
         let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.io_mut().config_input_trickle_event_queue = false;
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context
+            .context_mut()
+            .io_mut()
+            .config_input_trickle_event_queue = false;
+        context.context_mut().fonts().build_rgba32_texture();
         let scale = (size[0] / 800.).min(size[1] / 600.);
         let root = [
             ((size[0] - 800. * scale) / 2. + 2. * scale).floor(),
             ((size[1] - 600. * scale) / 2. + 278. * scale).floor(),
         ];
-        context.io_mut().add_mouse_pos_event([size[0] - 10., 20.]);
+        context
+            .context_mut()
+            .io_mut()
+            .add_mouse_pos_event([size[0] - 10., 20.]);
         for _ in 0..2 {
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            context.context_mut().render();
         }
         panel.spell_hover[3] = Some(0);
         for step in case["steps"].as_array().unwrap() {
-            context.io_mut().delta_time = step["milliseconds"].as_f64().unwrap() as f32 / 1000.;
-            context.io_mut().add_mouse_pos_event([
+            context.context_mut().io_mut().delta_time =
+                step["milliseconds"].as_f64().unwrap() as f32 / 1000.;
+            context.context_mut().io_mut().add_mouse_pos_event([
                 root[0] + (39.5 + step["mouse"][0].as_f64().unwrap() as f32) * scale,
                 root[1] + (78.5 + step["mouse"][1].as_f64().unwrap() as f32) * scale,
             ]);
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_button_event(imgui::MouseButton::Left, step["down"] == true);
-            panel.draw(context.frame(), &commands, &names);
-            let draw = context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            let mut raw_context = context.context_mut();
+            let draw = raw_context.render();
             let activated = step["events"]
                 .as_array()
                 .unwrap()
@@ -3043,35 +3352,50 @@ fn spell_target_cancel_is_not_replayed_to_the_reopened_menu() {
         panel.spell_tabs[0] = 3;
         assert!(panel.begin_spell(&commands, 301));
         let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = [800., 600.];
-        context.io_mut().config_input_trickle_event_queue = false;
-        context.fonts().build_rgba32_texture();
-        context.io_mut().add_mouse_pos_event([110., 373.]);
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = [800., 600.];
+        context
+            .context_mut()
+            .io_mut()
+            .config_input_trickle_event_queue = false;
+        context.context_mut().fonts().build_rgba32_texture();
+        context
+            .context_mut()
+            .io_mut()
+            .add_mouse_pos_event([110., 373.]);
         for (index, down) in [false, true, true, true, false, false]
             .into_iter()
             .enumerate()
         {
             context
+                .context_mut()
                 .io_mut()
                 .add_key_event(imgui::Key::Escape, down && !right);
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_button_event(imgui::MouseButton::Right, down && right);
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_button_event(imgui::MouseButton::Left, down);
-            context.io_mut().add_key_event(imgui::Key::Enter, down);
-            panel.draw_with_actor_idle(
-                context.frame(),
-                &commands,
-                &names,
-                [true; ACTOR_SLOTS],
-                true,
-                Some([false; ACTOR_SLOTS]),
-            );
-            context.render();
+            context
+                .context_mut()
+                .io_mut()
+                .add_key_event(imgui::Key::Enter, down);
+            ui_frame(&ui_manager, |manager| {
+                panel.draw_with_actor_idle(
+                    manager,
+                    &commands,
+                    &names,
+                    [true; ACTOR_SLOTS],
+                    true,
+                    Some([false; ACTOR_SLOTS]),
+                )
+            });
+            context.context_mut().render();
             assert_eq!(panel.selecting_target, index < 2, "{index} right{right}");
             assert_eq!(panel.selecting_spell, index >= 2, "{index} right{right}");
             assert_eq!(panel.selected_source(), Some(0));
@@ -3112,23 +3436,30 @@ fn check_original_spell_entry(skin: Rc<BattleUiSkin>, native: &serde_json::Value
         panel.enable_player_spells(data.clone());
         panel.spell_tabs[source] = case["group"].as_u64().unwrap() as usize;
         assert!(panel.select_source(&commands, source));
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.io_mut().config_input_trickle_event_queue = false;
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context
+            .context_mut()
+            .io_mut()
+            .config_input_trickle_event_queue = false;
+        context.context_mut().fonts().build_rgba32_texture();
         let scale = (size[0] / 800.).min(size[1] / 600.);
-        context.io_mut().add_mouse_pos_event([
+        context.context_mut().io_mut().add_mouse_pos_event([
             (size[0] - 800. * scale) / 2. + 35. * scale,
             (size[1] - 600. * scale) / 2. + 401. * scale,
         ]);
         for down in [false, true, false, false, false] {
-            context.io_mut().delta_time = 0.016;
+            context.context_mut().io_mut().delta_time = 0.016;
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_button_event(imgui::MouseButton::Left, down);
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            context.context_mut().render();
         }
         let mut expected = vec!["wa003", "wa001"];
         expected.extend(
@@ -3148,8 +3479,10 @@ fn check_original_spell_entry(skin: Rc<BattleUiSkin>, native: &serde_json::Value
             "{case} {size:?}"
         );
         for frame in case["frames"].as_array().unwrap().iter().skip(1) {
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            context.context_mut().render();
             assert_eq!(
                 panel
                     .take_audio()
@@ -3191,16 +3524,21 @@ fn check_original_spell_entry(skin: Rc<BattleUiSkin>, native: &serde_json::Value
             .into_iter()
             .enumerate()
         {
-            context.io_mut().add_key_event(imgui::Key::Escape, down);
-            panel.draw_with_actor_idle(
-                context.frame(),
-                &commands,
-                &names,
-                [true; ACTOR_SLOTS],
-                true,
-                Some([false; ACTOR_SLOTS]),
-            );
-            context.render();
+            context
+                .context_mut()
+                .io_mut()
+                .add_key_event(imgui::Key::Escape, down);
+            ui_frame(&ui_manager, |manager| {
+                panel.draw_with_actor_idle(
+                    manager,
+                    &commands,
+                    &names,
+                    [true; ACTOR_SLOTS],
+                    true,
+                    Some([false; ACTOR_SLOTS]),
+                )
+            });
+            context.context_mut().render();
             assert_eq!(
                 panel.selecting_target,
                 index < 2,
@@ -3275,13 +3613,19 @@ fn check_original_selector_dispatch(
         panel.enable_player_spells(data.clone());
         assert!(panel.select_source(&commands, source));
         assert!(commands.set_selection_source(Some(source)));
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.fonts().build_rgba32_texture();
-        context.io_mut().add_mouse_pos_event([size[0] - 1., 100.]);
-        panel.draw(context.frame(), &commands, &names);
-        context.render();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context.context_mut().fonts().build_rgba32_texture();
+        context
+            .context_mut()
+            .io_mut()
+            .add_mouse_pos_event([size[0] - 1., 100.]);
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        context.context_mut().render();
         panel.take_audio();
         if spell {
             assert!(panel.open_spells(&commands));
@@ -3291,17 +3635,20 @@ fn check_original_selector_dispatch(
         }
         for (index, down) in [false, true, true, true].into_iter().enumerate() {
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_button_event(imgui::MouseButton::Right, down);
-            panel.draw_with_actor_idle(
-                context.frame(),
-                &commands,
-                &names,
-                [true; ACTOR_SLOTS],
-                false,
-                Some([false; ACTOR_SLOTS]),
-            );
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw_with_actor_idle(
+                    manager,
+                    &commands,
+                    &names,
+                    [true; ACTOR_SLOTS],
+                    false,
+                    Some([false; ACTOR_SLOTS]),
+                )
+            });
+            context.context_mut().render();
             let expected = if index < 2 {
                 vec![]
             } else {
@@ -3367,23 +3714,31 @@ fn check_original_defend_paint(skin: Rc<BattleUiSkin>, native: &serde_json::Valu
         panel.set_skin(skin.clone(), &commands, &models).unwrap();
         assert!(panel.select_source(&commands, source));
         assert!(commands.set_selection_source(Some(source)));
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.io_mut().delta_time = 0.016;
-        context.io_mut().config_input_trickle_event_queue = false;
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context.context_mut().io_mut().delta_time = 0.016;
+        context
+            .context_mut()
+            .io_mut()
+            .config_input_trickle_event_queue = false;
+        context.context_mut().fonts().build_rgba32_texture();
         for (index, frame) in case["steps"].as_array().unwrap().iter().enumerate() {
             let point = frame["mouse"].as_array().unwrap();
-            context.io_mut().add_mouse_pos_event([
+            context.context_mut().io_mut().add_mouse_pos_event([
                 origin[0] + point[0].as_f64().unwrap() as f32 * scale,
                 origin[1] + point[1].as_f64().unwrap() as f32 * scale,
             ]);
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_button_event(imgui::MouseButton::Left, frame["down"].as_bool().unwrap());
-            panel.draw(context.frame(), &commands, &names);
-            let draw = context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            let mut raw_context = context.context_mut();
+            let draw = raw_context.render();
             let visible = draw.draw_lists().any(|list| {
                 list.vtx_buffer().iter().any(|vertex| {
                     (vertex.pos[0] - origin[0]).abs() < 0.1
@@ -3546,12 +3901,16 @@ fn check_original_target_frame_paint(
         }
         assert!(panel.select_source(&commands, source));
         assert!(commands.set_selection_source(Some(source)));
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.io_mut().delta_time = 0.016;
-        context.io_mut().config_input_trickle_event_queue = false;
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context.context_mut().io_mut().delta_time = 0.016;
+        context
+            .context_mut()
+            .io_mut()
+            .config_input_trickle_event_queue = false;
+        context.context_mut().fonts().build_rgba32_texture();
         let mut idle = [true; ACTOR_SLOTS];
         let mut turns = [0; ACTOR_SLOTS];
         for (index, frame) in case["steps"].as_array().unwrap().iter().enumerate() {
@@ -3740,7 +4099,7 @@ fn check_original_target_frame_paint(
                 }
             }
             let point = frame["mouse"].as_array().unwrap();
-            context.io_mut().add_mouse_pos_event([
+            context.context_mut().io_mut().add_mouse_pos_event([
                 origin[0] + point[0].as_f64().unwrap() as f32 * scale,
                 origin[1] + point[1].as_f64().unwrap() as f32 * scale,
             ]);
@@ -3749,10 +4108,12 @@ fn check_original_target_frame_paint(
                 (imgui::MouseButton::Right, "right"),
             ] {
                 context
+                    .context_mut()
                     .io_mut()
                     .add_mouse_button_event(button, frame[key] == true);
             }
             context
+                .context_mut()
                 .io_mut()
                 .add_key_event(imgui::Key::Escape, frame["escape"] == true);
             let hits = std::array::from_fn(|slot| {
@@ -3764,14 +4125,9 @@ fn check_original_target_frame_paint(
                 assert!(commands.set_selection_source(panel.native_selected_source()));
                 commands.set_paused(panel.is_open());
             }
-            let source_cancelled = panel.draw_with_actor_idle(
-                context.frame(),
-                &commands,
-                &names,
-                idle,
-                true,
-                Some(hits),
-            );
+            let source_cancelled = ui_frame(&ui_manager, |manager| {
+                panel.draw_with_actor_idle(manager, &commands, &names, idle, true, Some(hits))
+            });
             if native["fatal_selector"] == true {
                 if source_cancelled {
                     commands.set_paused(false);
@@ -3793,7 +4149,8 @@ fn check_original_target_frame_paint(
                     );
                 }
             }
-            let draw = context.render();
+            let mut raw_context = context.context_mut();
+            let draw = raw_context.render();
             let labels: [bool; ACTOR_SLOTS] =
                 std::array::from_fn(|slot| expected["labels"][slot] == 1);
             assert_eq!(
@@ -4073,34 +4430,42 @@ fn check_original_wheel_transition_paint(
         panel.spell_tabs[source] = 3;
         assert!(panel.select_source(&commands, source));
         assert!(commands.set_selection_source(Some(source)));
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.io_mut().delta_time = 0.016;
-        context.io_mut().config_input_trickle_event_queue = false;
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context.context_mut().io_mut().delta_time = 0.016;
+        context
+            .context_mut()
+            .io_mut()
+            .config_input_trickle_event_queue = false;
+        context.context_mut().fonts().build_rgba32_texture();
         for (index, frame) in case["steps"].as_array().unwrap().iter().enumerate() {
             let point = frame["mouse"].as_array().unwrap();
-            context.io_mut().add_mouse_pos_event([
+            context.context_mut().io_mut().add_mouse_pos_event([
                 origin[0] + point[0].as_f64().unwrap() as f32 * scale,
                 origin[1] + point[1].as_f64().unwrap() as f32 * scale,
             ]);
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_button_event(imgui::MouseButton::Left, frame["down"].as_bool().unwrap());
-            context.io_mut().add_mouse_button_event(
+            context.context_mut().io_mut().add_mouse_button_event(
                 imgui::MouseButton::Right,
                 frame["right"].as_bool().unwrap_or(false),
             );
-            panel.draw_with_actor_idle(
-                context.frame(),
-                &commands,
-                &names,
-                [true; ACTOR_SLOTS],
-                true,
-                Some([false; ACTOR_SLOTS]),
-            );
-            let draw = context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw_with_actor_idle(
+                    manager,
+                    &commands,
+                    &names,
+                    [true; ACTOR_SLOTS],
+                    true,
+                    Some([false; ACTOR_SLOTS]),
+                )
+            });
+            let mut raw_context = context.context_mut();
+            let draw = raw_context.render();
             for (root, rect) in [
                 ("wheel", super::super::ui_skin::COMMAND_PANEL),
                 ("spell", spell_selection::PANEL),
@@ -4200,14 +4565,16 @@ fn check_original_defend_selector(
         panel.set_skin(skin.clone(), &commands, &models).unwrap();
         assert!(panel.select_source(&commands, source));
         assert!(commands.set_selection_source(Some(source)));
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context.context_mut().fonts().build_rgba32_texture();
         let mut queued = None;
         for frame in 0..8 {
             let click = frame == 1 || frame == 2;
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_pos_event(if (1..=5).contains(&frame) {
                     [origin[0] + 144. * scale, origin[1] + 392. * scale]
@@ -4215,12 +4582,22 @@ fn check_original_defend_selector(
                     [size[0] - 1., 100.]
                 });
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_button_event(imgui::MouseButton::Left, click);
-            let ui = context.frame();
-            panel.draw_with_actor_idle(ui, &commands, &names, [true; ACTOR_SLOTS], true, None);
-            panel.draw_scene_label(ui, &commands, &camera, source, anchor, None);
-            let draw = context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw_with_actor_idle(
+                    manager,
+                    &commands,
+                    &names,
+                    [true; ACTOR_SLOTS],
+                    true,
+                    None,
+                );
+                panel.draw_scene_label(manager, &commands, &camera, source, anchor, None);
+            });
+            let mut raw_context = context.context_mut();
+            let draw = raw_context.render();
             let phase = if frame < 5 {
                 "before"
             } else if frame < 7 {
@@ -4306,8 +4683,11 @@ fn check_original_defend_selector(
                     case[phase],
                     "{case} {phase}",
                 );
-                panel.draw(context.frame(), &commands, &names);
-                let draw = context.render();
+                ui_frame(&ui_manager, |manager| {
+                    panel.draw(manager, &commands, &names)
+                });
+                let mut raw_context = context.context_mut();
+                let draw = raw_context.render();
                 assert!(
                     panel
                         .scene_label(&commands, &camera, size, source, anchor)
@@ -4392,15 +4772,21 @@ fn check_original_selector_rejection(
                 0x4DC7A0
             }
         );
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.fonts().build_rgba32_texture();
-        context.io_mut().add_mouse_pos_event([size[0] - 1., 100.]);
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context.context_mut().fonts().build_rgba32_texture();
+        context
+            .context_mut()
+            .io_mut()
+            .add_mouse_pos_event([size[0] - 1., 100.]);
         for index in 0..3 {
             panel.select_ready_source(&commands, [true; ACTOR_SLOTS]);
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            context.context_mut().render();
             assert_eq!(panel.selected_source(), Some(source));
             assert_eq!(panel.selecting_spell, spell);
             assert!(!panel.selecting_target);
@@ -4470,22 +4856,33 @@ fn check_original_spell_tab_memory(
         panel.select_spell_tab(&commands, &groups, case["group"].as_u64().unwrap() as usize);
         let saved = std::array::from_fn(|slot| case["saved"][slot].as_u64().unwrap() as usize);
         assert_eq!(panel.spell_tabs, saved);
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.fonts().build_rgba32_texture();
-        context.io_mut().add_mouse_pos_event([size[0] - 1., 100.]);
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context.context_mut().fonts().build_rgba32_texture();
+        context
+            .context_mut()
+            .io_mut()
+            .add_mouse_pos_event([size[0] - 1., 100.]);
         for (index, down) in [false, true, true].into_iter().enumerate() {
-            context.io_mut().add_key_event(imgui::Key::Escape, down);
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
+            context
+                .context_mut()
+                .io_mut()
+                .add_key_event(imgui::Key::Escape, down);
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            context.context_mut().render();
             assert_eq!(panel.selecting_spell, index < 2);
             assert_eq!(panel.spell_tabs, saved);
             assert!(panel.take_audio().is_empty());
         }
         assert!(panel.open_spells(&commands));
-        panel.draw(context.frame(), &commands, &names);
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        context.context_mut().render();
         assert!(panel.selecting_spell);
         assert_eq!(
             panel.spell_tabs,
@@ -4560,15 +4957,21 @@ fn check_original_ready_source(skin: Rc<BattleUiSkin>, native: &serde_json::Valu
                 .map(|actor| actor.vitals.clone())
         });
         let ready: Vec<_> = commands.ready_actors().collect();
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.fonts().build_rgba32_texture();
-        context.io_mut().add_mouse_pos_event([size[0] - 1., 100.]);
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context.context_mut().fonts().build_rgba32_texture();
+        context
+            .context_mut()
+            .io_mut()
+            .add_mouse_pos_event([size[0] - 1., 100.]);
         for index in 0..3 {
             panel.select_ready_source(&commands, idle);
-            panel.draw_with_actor_idle(context.frame(), &commands, &names, idle, false, None);
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw_with_actor_idle(manager, &commands, &names, idle, false, None)
+            });
+            context.context_mut().render();
             assert_eq!(panel.selected_source(), expected, "{case} {size:?}");
             assert_eq!(
                 panel.selected_scene_actors(&commands),
@@ -4663,15 +5066,24 @@ fn check_original_wheel_entry(skin: Rc<BattleUiSkin>, native: &serde_json::Value
             panel.set_skin(skin.clone(), &commands, &models).unwrap();
             panel.enable_player_spells(data.clone());
             assert!(panel.select_source(&commands, source));
-            let mut context = crate::test_imgui::context();
-            context.set_ini_filename(None);
-            context.io_mut().display_size = size;
-            context.io_mut().config_input_trickle_event_queue = false;
-            context.fonts().build_rgba32_texture();
-            context.io_mut().add_mouse_pos_event([size[0] - 10., 100.]);
+            let ui_manager = crate::test_imgui::ui_manager();
+            let context = ui_manager.imgui_context();
+            context.context_mut().set_ini_filename(None);
+            context.context_mut().io_mut().display_size = size;
+            context
+                .context_mut()
+                .io_mut()
+                .config_input_trickle_event_queue = false;
+            context.context_mut().fonts().build_rgba32_texture();
+            context
+                .context_mut()
+                .io_mut()
+                .add_mouse_pos_event([size[0] - 10., 100.]);
             for frame in case["frames"].as_array().unwrap() {
-                panel.draw(context.frame(), &commands, &names);
-                context.render();
+                ui_frame(&ui_manager, |manager| {
+                    panel.draw(manager, &commands, &names)
+                });
+                context.context_mut().render();
                 assert_eq!(
                     panel
                         .take_audio()
@@ -4692,11 +5104,13 @@ fn check_original_wheel_entry(skin: Rc<BattleUiSkin>, native: &serde_json::Value
             } else {
                 assert!(panel.begin_attack(&commands));
             }
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            context.context_mut().render();
             assert!(panel.take_audio().is_empty());
             let scale = (size[0] / 800.).min(size[1] / 600.);
-            context.io_mut().add_mouse_pos_event([
+            context.context_mut().io_mut().add_mouse_pos_event([
                 (size[0] - 800. * scale) / 2. + 35. * scale,
                 (size[1] - 600. * scale) / 2. + 401. * scale,
             ]);
@@ -4705,23 +5119,28 @@ fn check_original_wheel_entry(skin: Rc<BattleUiSkin>, native: &serde_json::Value
                 .enumerate()
             {
                 context
+                    .context_mut()
                     .io_mut()
                     .add_key_event(imgui::Key::Escape, down && !right);
                 context
+                    .context_mut()
                     .io_mut()
                     .add_mouse_button_event(imgui::MouseButton::Right, down && right);
                 context
+                    .context_mut()
                     .io_mut()
                     .add_mouse_button_event(imgui::MouseButton::Left, down);
-                panel.draw_with_actor_idle(
-                    context.frame(),
-                    &commands,
-                    &names,
-                    [true; ACTOR_SLOTS],
-                    true,
-                    Some([false; ACTOR_SLOTS]),
-                );
-                context.render();
+                ui_frame(&ui_manager, |manager| {
+                    panel.draw_with_actor_idle(
+                        manager,
+                        &commands,
+                        &names,
+                        [true; ACTOR_SLOTS],
+                        true,
+                        Some([false; ACTOR_SLOTS]),
+                    )
+                });
+                context.context_mut().render();
                 assert_eq!(panel.selecting_target, !spell && index < 2);
                 assert_eq!(panel.selecting_spell, spell && index < 2);
                 assert_eq!(panel.selected_source(), Some(source));
@@ -4802,21 +5221,27 @@ fn check_original_tab_root(skin: Rc<BattleUiSkin>, native: &serde_json::Value, s
         assert!(panel.select_source(&commands, 0));
         assert!(panel.open_spells(&commands));
         panel.spell_tabs[0] = 3;
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.io_mut().config_input_trickle_event_queue = false;
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context
+            .context_mut()
+            .io_mut()
+            .config_input_trickle_event_queue = false;
+        context.context_mut().fonts().build_rgba32_texture();
         for _ in 0..2 {
-            panel.draw_with_actor_idle(
-                context.frame(),
-                &commands,
-                &names,
-                [true; ACTOR_SLOTS],
-                true,
-                None,
-            );
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw_with_actor_idle(
+                    manager,
+                    &commands,
+                    &names,
+                    [true; ACTOR_SLOTS],
+                    true,
+                    None,
+                )
+            });
+            context.context_mut().render();
         }
         let first = case["first"].as_u64().unwrap() as usize;
         for tab in 0..6 {
@@ -4835,27 +5260,31 @@ fn check_original_tab_root(skin: Rc<BattleUiSkin>, native: &serde_json::Value, s
         let mut open = true;
         for frame in case["steps"].as_array().unwrap() {
             let point = frame["mouse"].as_array().unwrap();
-            context.io_mut().delta_time = 0.016;
-            context.io_mut().add_mouse_pos_event([
+            context.context_mut().io_mut().delta_time = 0.016;
+            context.context_mut().io_mut().add_mouse_pos_event([
                 (origin[0] + point[0].as_f64().unwrap() as f32 * scale).ceil(),
                 (origin[1] + point[1].as_f64().unwrap() as f32 * scale).ceil(),
             ]);
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_button_event(imgui::MouseButton::Left, frame["left"].as_bool().unwrap());
             context
+                .context_mut()
                 .io_mut()
                 .add_key_event(imgui::Key::Escape, frame["escape"].as_bool().unwrap());
             let wheel_return = !open && panel.command_source.is_none();
-            panel.draw_with_actor_idle(
-                context.frame(),
-                &commands,
-                &names,
-                [true; ACTOR_SLOTS],
-                true,
-                None,
-            );
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw_with_actor_idle(
+                    manager,
+                    &commands,
+                    &names,
+                    [true; ACTOR_SLOTS],
+                    true,
+                    None,
+                )
+            });
+            context.context_mut().render();
             if frame["mailbox"][3] == 1 && frame["mailbox"][1] == u32::MAX {
                 open = false;
             }
@@ -4913,11 +5342,15 @@ fn check_original_spell_root(skin: Rc<BattleUiSkin>, native: &serde_json::Value,
         panel.set_skin(skin.clone(), &commands, &models).unwrap();
         panel.enable_player_spells(data);
         let before = serde_json::to_value(commands.battle().party_magic().unwrap()).unwrap();
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.io_mut().config_input_trickle_event_queue = false;
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context
+            .context_mut()
+            .io_mut()
+            .config_input_trickle_event_queue = false;
+        context.context_mut().fonts().build_rgba32_texture();
         let scale = (size[0] / 800.).min(size[1] / 600.);
         let origin = [
             ((size[0] - 800. * scale) / 2. + 2. * scale).floor(),
@@ -4927,15 +5360,17 @@ fn check_original_spell_root(skin: Rc<BattleUiSkin>, native: &serde_json::Value,
         assert!(panel.open_spells(&commands));
         panel.spell_tabs[0] = 3;
         for _ in 0..2 {
-            panel.draw_with_actor_idle(
-                context.frame(),
-                &commands,
-                &names,
-                [true; ACTOR_SLOTS],
-                true,
-                None,
-            );
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw_with_actor_idle(
+                    manager,
+                    &commands,
+                    &names,
+                    [true; ACTOR_SLOTS],
+                    true,
+                    None,
+                )
+            });
+            context.context_mut().render();
         }
         let first = case["first"].as_u64().unwrap() as usize;
         panel.spell_first[3] = first;
@@ -4987,8 +5422,8 @@ fn check_original_spell_root(skin: Rc<BattleUiSkin>, native: &serde_json::Value,
             let point = frame["mouse"].as_array().map_or([100., 10.], |v| {
                 [v[0].as_f64().unwrap() as f32, v[1].as_f64().unwrap() as f32]
             });
-            context.io_mut().delta_time = 0.016;
-            context.io_mut().add_mouse_pos_event([
+            context.context_mut().io_mut().delta_time = 0.016;
+            context.context_mut().io_mut().add_mouse_pos_event([
                 (origin[0] + (39. + point[0]) * scale).ceil(),
                 (origin[1] + (78. + point[1]) * scale).ceil(),
             ]);
@@ -4997,6 +5432,7 @@ fn check_original_spell_root(skin: Rc<BattleUiSkin>, native: &serde_json::Value,
                 (imgui::MouseButton::Right, "right"),
             ] {
                 context
+                    .context_mut()
                     .io_mut()
                     .add_mouse_button_event(button, frame[key].as_bool().unwrap_or(false));
             }
@@ -5007,18 +5443,21 @@ fn check_original_spell_root(skin: Rc<BattleUiSkin>, native: &serde_json::Value,
                 (imgui::Key::Enter, "confirm"),
             ] {
                 context
+                    .context_mut()
                     .io_mut()
                     .add_key_event(key, frame[field].as_bool().unwrap_or(false));
             }
-            panel.draw_with_actor_idle(
-                context.frame(),
-                &commands,
-                &names,
-                [true; ACTOR_SLOTS],
-                true,
-                None,
-            );
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw_with_actor_idle(
+                    manager,
+                    &commands,
+                    &names,
+                    [true; ACTOR_SLOTS],
+                    true,
+                    None,
+                )
+            });
+            context.context_mut().render();
             let queued = frame["mailbox"][3] == 1;
             let canceled = queued && frame["mailbox"][1] == u32::MAX;
             let spell = (queued && !canceled && frame["mailbox"][2] == 0)
@@ -5069,11 +5508,15 @@ fn check_original_spell_root(skin: Rc<BattleUiSkin>, native: &serde_json::Value,
         panel.set_skin(skin.clone(), &commands, &models).unwrap();
         panel.enable_player_spells(data);
         assert!(panel.select_source(&commands, 0));
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.fonts().build_rgba32_texture();
-        context.io_mut().add_mouse_pos_event([size[0] - 10., 20.]);
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context.context_mut().fonts().build_rgba32_texture();
+        context
+            .context_mut()
+            .io_mut()
+            .add_mouse_pos_event([size[0] - 10., 20.]);
         for (index, down) in [
             false, true, true, true, true, false, false, true, true, true,
         ]
@@ -5085,20 +5528,26 @@ fn check_original_spell_root(skin: Rc<BattleUiSkin>, native: &serde_json::Value,
             }
             if right {
                 context
+                    .context_mut()
                     .io_mut()
                     .add_mouse_button_event(imgui::MouseButton::Right, down);
             } else {
-                context.io_mut().add_key_event(imgui::Key::Escape, down);
+                context
+                    .context_mut()
+                    .io_mut()
+                    .add_key_event(imgui::Key::Escape, down);
             }
-            panel.draw_with_actor_idle(
-                context.frame(),
-                &commands,
-                &names,
-                [true; ACTOR_SLOTS],
-                true,
-                None,
-            );
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw_with_actor_idle(
+                    manager,
+                    &commands,
+                    &names,
+                    [true; ACTOR_SLOTS],
+                    true,
+                    None,
+                )
+            });
+            context.context_mut().render();
             assert_eq!(panel.selected_source(), Some(0), "{index} {right} {size:?}");
             assert_eq!(
                 panel.selecting_spell,
@@ -5144,18 +5593,19 @@ fn check_original_wheel_ui(skin: Rc<BattleUiSkin>, native: &serde_json::Value, s
         panel.set_skin(skin.clone(), &commands, &models).unwrap();
         panel.enable_player_spells(data);
         let before = serde_json::to_value(commands.battle().party_magic().unwrap()).unwrap();
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context.context_mut().fonts().build_rgba32_texture();
         let scale = (size[0] / 800.).min(size[1] / 600.);
         let origin = [
             ((size[0] - 800. * scale) / 2. + 10. * scale).floor(),
             ((size[1] - 600. * scale) / 2. + 225. * scale).floor(),
         ];
         for _ in 0..2 {
-            context.frame();
-            context.render();
+            ui_frame(&ui_manager, |_| ());
+            context.context_mut().render();
         }
         for frame in case["steps"].as_array().unwrap() {
             let mut opened = false;
@@ -5170,25 +5620,27 @@ fn check_original_wheel_ui(skin: Rc<BattleUiSkin>, native: &serde_json::Value, s
             let point = frame["mouse"].as_array().map_or([76., 179.], |v| {
                 [v[0].as_f64().unwrap() as f32, v[1].as_f64().unwrap() as f32]
             });
-            context.io_mut().delta_time =
+            context.context_mut().io_mut().delta_time =
                 frame["milliseconds"].as_f64().unwrap_or(16.) as f32 / 1000.;
-            context.io_mut().add_mouse_pos_event([
+            context.context_mut().io_mut().add_mouse_pos_event([
                 (origin[0] + point[0] * scale).ceil(),
                 (origin[1] + point[1] * scale).ceil(),
             ]);
-            context.io_mut().add_mouse_button_event(
+            context.context_mut().io_mut().add_mouse_button_event(
                 imgui::MouseButton::Left,
                 frame["down"].as_bool().unwrap_or(false),
             );
-            panel.draw_with_actor_idle(
-                context.frame(),
-                &commands,
-                &names,
-                [true; ACTOR_SLOTS],
-                true,
-                None,
-            );
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw_with_actor_idle(
+                    manager,
+                    &commands,
+                    &names,
+                    [true; ACTOR_SLOTS],
+                    true,
+                    None,
+                )
+            });
+            context.context_mut().render();
             assert_eq!(
                 panel.command_buttons.states,
                 std::array::from_fn(|i| frame["states"][i].as_u64().unwrap() as usize),
@@ -5332,34 +5784,41 @@ fn shipped_combined_spell_row_rejects_normal_casting_without_spending_resources(
             let rows = spell_selection::rows(&data, commands.battle().party_magic().unwrap(), 0);
             assert_eq!(rows[tab].len(), 1);
             assert_eq!(rows[tab][0].definition.id, spell);
-            let mut context = crate::test_imgui::context();
-            context.set_ini_filename(None);
-            context.io_mut().display_size = size;
-            context.io_mut().delta_time = 0.016;
-            context.io_mut().config_input_trickle_event_queue = false;
-            context.fonts().build_rgba32_texture();
+            let ui_manager = crate::test_imgui::ui_manager();
+            let context = ui_manager.imgui_context();
+            context.context_mut().set_ini_filename(None);
+            context.context_mut().io_mut().display_size = size;
+            context.context_mut().io_mut().delta_time = 0.016;
+            context
+                .context_mut()
+                .io_mut()
+                .config_input_trickle_event_queue = false;
+            context.context_mut().fonts().build_rgba32_texture();
             let scale = (size[0] / 800.).min(size[1] / 600.);
             let canvas = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
             for frame in 0..16 {
                 panel.now = (frame + 1) as f32 * 0.016;
-                context.io_mut().add_mouse_pos_event([
+                context.context_mut().io_mut().add_mouse_pos_event([
                     canvas[0]
                         + (spell_selection::PANEL[0] + spell_selection::LIST[0] + 80.) * scale,
                     canvas[1]
                         + (spell_selection::PANEL[1] + spell_selection::LIST[1] + 10.) * scale,
                 ]);
                 context
+                    .context_mut()
                     .io_mut()
                     .add_mouse_button_event(imgui::MouseButton::Left, (13..=14).contains(&frame));
-                panel.draw_with_actor_idle(
-                    context.frame(),
-                    &commands,
-                    &names,
-                    [true; ACTOR_SLOTS],
-                    true,
-                    None,
-                );
-                assert!(context.render().total_vtx_count > 0);
+                ui_frame(&ui_manager, |manager| {
+                    panel.draw_with_actor_idle(
+                        manager,
+                        &commands,
+                        &names,
+                        [true; ACTOR_SLOTS],
+                        true,
+                        None,
+                    )
+                });
+                assert!(context.context_mut().render().total_vtx_count > 0);
                 assert!(panel.pending.is_none());
             }
             let eligible = case["eligible"] == true;
@@ -5701,10 +6160,11 @@ fn shipped_spell_panel_tabs_rows_and_cancel_defer_the_supported_command() {
         panel.set_skin(skin.clone(), &commands, &models).unwrap();
         panel.enable_player_spells(data);
         assert!(panel.select_source(&commands, 0));
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context.context_mut().fonts().build_rgba32_texture();
         let scale = (size[0] / 800.).min(size[1] / 600.);
         let canvas = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
         let wheel = [
@@ -5712,18 +6172,25 @@ fn shipped_spell_panel_tabs_rows_and_cancel_defer_the_supported_command() {
             (size[1] - 600. * scale) / 2. + 225. * scale,
         ];
         context
+            .context_mut()
             .io_mut()
             .add_mouse_pos_event([wheel[0] + 25. * scale, wheel[1] + 176. * scale]);
         for down in [false, true, false, false, false] {
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_button_event(imgui::MouseButton::Left, down);
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            context.context_mut().render();
         }
         assert!(panel.selecting_spell);
-        panel.draw(context.frame(), &commands, &names);
-        let draw = context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        let mut raw_context = context.context_mut();
+        let draw = raw_context.render();
         assert_eq!(
             panel.take_audio(),
             [
@@ -5758,18 +6225,24 @@ fn shipped_spell_panel_tabs_rows_and_cancel_defer_the_supported_command() {
             .enumerate()
         {
             for _ in 0..8 {
-                panel.draw(context.frame(), &commands, &names);
-                context.render();
+                ui_frame(&ui_manager, |manager| {
+                    panel.draw(manager, &commands, &names)
+                });
+                context.context_mut().render();
             }
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_pos_event([canvas[0] + point[0] * scale, canvas[1] + point[1] * scale]);
             for down in [false, true, false] {
                 context
+                    .context_mut()
                     .io_mut()
                     .add_mouse_button_event(imgui::MouseButton::Left, down);
-                panel.draw(context.frame(), &commands, &names);
-                context.render();
+                ui_frame(&ui_manager, |manager| {
+                    panel.draw(manager, &commands, &names)
+                });
+                context.context_mut().render();
             }
             assert_eq!(panel.spell_tabs[0], 3);
             assert!(panel.pending.is_none());
@@ -5802,16 +6275,19 @@ fn shipped_spell_panel_tabs_rows_and_cancel_defer_the_supported_command() {
         assert!(panel.selecting_target);
         assert_eq!(panel.selected_scene_actors(&commands), [false; ACTOR_SLOTS]);
         for _ in 0..2 {
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            context.context_mut().render();
         }
         assert_eq!(
             panel.selected_scene_actors(&commands),
             std::array::from_fn(|slot| [5, 8].contains(&slot)),
             "group targets must not collapse to their anchor"
         );
-        let ui = context.frame();
-        panel.draw(ui, &commands, &names);
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
         let markers = panel.timeline.markers(
             commands.battle(),
             panel.selected_scene_actors(&commands),
@@ -5825,7 +6301,8 @@ fn shipped_spell_panel_tabs_rows_and_cancel_defer_the_supported_command() {
                 .collect::<Vec<_>>(),
             [5, 8],
         );
-        let draw = context.render();
+        let mut raw_context = context.context_mut();
+        let draw = raw_context.render();
         let timeline_rect = [[460., 8.], [524., 8.], [524., 72.], [460., 72.]]
             .map(|pos| [canvas[0] + pos[0] * scale, canvas[1] + pos[1] * scale]);
         assert_eq!(
@@ -5881,12 +6358,18 @@ fn shipped_spell_panel_tabs_rows_and_cancel_defer_the_supported_command() {
         );
         assert_eq!(panel.spell_tabs[0], 3);
         context
+            .context_mut()
             .io_mut()
             .add_mouse_pos_event([canvas[0] + 110. * scale, canvas[1] + 373.5 * scale]);
         for (down, activated) in [(false, false), (true, false), (true, true)] {
-            context.io_mut().add_key_event(imgui::Key::Enter, down);
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
+            context
+                .context_mut()
+                .io_mut()
+                .add_key_event(imgui::Key::Enter, down);
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            context.context_mut().render();
             assert_eq!(panel.selecting_target, activated);
             assert_eq!(
                 panel.take_audio(),
@@ -5904,8 +6387,10 @@ fn shipped_spell_panel_tabs_rows_and_cancel_defer_the_supported_command() {
         assert_eq!(panel.spell, Some(301));
         assert_eq!(panel.selected_scene_actors(&commands), [false; ACTOR_SLOTS]);
         for _ in 0..2 {
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            context.context_mut().render();
         }
         assert_eq!(
             panel.selected_scene_actors(&commands),
@@ -5924,7 +6409,6 @@ fn shipped_spell_panel_tabs_rows_and_cancel_defer_the_supported_command() {
                 .uses,
             0
         );
-        drop(context);
         check_spell_scrolling(Some(skin.clone()), size);
     }
 }
@@ -5959,38 +6443,47 @@ fn check_original_wheel_inert_input(
         let mut panel = BattleUi::default();
         panel.set_skin(skin.clone(), &commands, &models).unwrap();
         assert!(panel.select_source(&commands, 0));
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.io_mut().config_input_trickle_event_queue = false;
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context
+            .context_mut()
+            .io_mut()
+            .config_input_trickle_event_queue = false;
+        context.context_mut().fonts().build_rgba32_texture();
         let scale = (size[0] / 800.).min(size[1] / 600.);
         let origin = [
             ((size[0] - 800. * scale) / 2. + 10. * scale).floor(),
             ((size[1] - 600. * scale) / 2. + 225. * scale).floor(),
         ];
         for _ in 0..2 {
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            context.context_mut().render();
             panel.take_audio();
         }
         for frame in case["steps"].as_array().unwrap() {
             let point = frame["mouse"].as_array().unwrap();
-            context.io_mut().add_mouse_pos_event([
+            context.context_mut().io_mut().add_mouse_pos_event([
                 origin[0] + point[0].as_f64().unwrap() as f32 * scale,
                 origin[1] + point[1].as_f64().unwrap() as f32 * scale,
             ]);
-            context.io_mut().add_mouse_button_event(
+            context.context_mut().io_mut().add_mouse_button_event(
                 imgui::MouseButton::Left,
                 frame["down"].as_bool().unwrap_or(false),
             );
             if let Some(scan) = case["scan"].as_u64() {
                 context
+                    .context_mut()
                     .io_mut()
                     .add_key_event(key(scan), frame["key_down"].as_bool().unwrap_or(false));
             }
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            context.context_mut().render();
             assert_eq!(panel.selected_source(), Some(0), "{case} {size:?}");
             assert!(!panel.selecting_target && !panel.selecting_spell);
             assert!(panel.pending.is_none());
@@ -6054,10 +6547,11 @@ fn shipped_command_wheel_defers_attacks_keeps_unsupported_buttons_disabled_and_c
         let mut panel = BattleUi::default();
         panel.set_skin(skin.clone(), &commands, &models).unwrap();
         panel.advance_party(&commands, 1., 1.).unwrap();
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = size;
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = size;
+        context.context_mut().fonts().build_rgba32_texture();
         let names = std::array::from_fn(|slot| format!("actor-{slot}"));
         let scale = (size[0] / 800.).min(size[1] / 600.);
         let canvas = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
@@ -6066,14 +6560,19 @@ fn shipped_command_wheel_defers_attacks_keeps_unsupported_buttons_disabled_and_c
             (canvas[1] + 225. * scale).floor(),
         ];
         context
+            .context_mut()
             .io_mut()
             .add_mouse_pos_event([canvas[0] + 75. * scale, canvas[1] + 546. * scale]);
         for down in [false, true, false] {
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_button_event(imgui::MouseButton::Left, down);
-            panel.draw(context.frame(), &commands, &names);
-            let draw = context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            let mut raw_context = context.context_mut();
+            let draw = raw_context.render();
             let native = [[43., 505.], [107., 505.], [107., 587.], [43., 587.]];
             let expected =
                 native.map(|pos| [canvas[0] + pos[0] * scale, canvas[1] + pos[1] * scale]);
@@ -6112,8 +6611,11 @@ fn shipped_command_wheel_defers_attacks_keeps_unsupported_buttons_disabled_and_c
         }
         assert_eq!(panel.source, Some(0));
         assert!(panel.pending.is_none());
-        panel.draw(context.frame(), &commands, &names);
-        let draw = context.render();
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        let mut raw_context = context.context_mut();
+        let draw = raw_context.render();
         let expected = [[0., 0.], [256., 0.], [256., 256.], [0., 256.]]
             .map(|pos| [origin[0] + pos[0] * scale, origin[1] + pos[1] * scale]);
         assert!(
@@ -6134,13 +6636,16 @@ fn shipped_command_wheel_defers_attacks_keeps_unsupported_buttons_disabled_and_c
         .into_iter()
         .enumerate()
         {
-            context.io_mut().add_mouse_pos_event(point);
+            context.context_mut().io_mut().add_mouse_pos_event(point);
             for down in [false, true, false] {
                 context
+                    .context_mut()
                     .io_mut()
                     .add_mouse_button_event(imgui::MouseButton::Left, down);
-                panel.draw(context.frame(), &commands, &names);
-                context.render();
+                ui_frame(&ui_manager, |manager| {
+                    panel.draw(manager, &commands, &names)
+                });
+                context.context_mut().render();
             }
             assert_eq!(
                 panel.target, None,
@@ -6164,23 +6669,27 @@ fn shipped_command_wheel_defers_attacks_keeps_unsupported_buttons_disabled_and_c
             );
         }
         for center in [[134., 176.], [76., 179.]] {
-            context.io_mut().add_mouse_pos_event([
+            context.context_mut().io_mut().add_mouse_pos_event([
                 origin[0] + center[0] * scale,
                 origin[1] + center[1] * scale,
             ]);
             for down in [false, true, false, false, false] {
                 context
+                    .context_mut()
                     .io_mut()
                     .add_mouse_button_event(imgui::MouseButton::Left, down);
-                panel.draw_with_actor_idle(
-                    context.frame(),
-                    &commands,
-                    &names,
-                    [true; ACTOR_SLOTS],
-                    false,
-                    Some(std::array::from_fn(|slot| slot == 5)),
-                );
-                let draw = context.render();
+                ui_frame(&ui_manager, |manager| {
+                    panel.draw_with_actor_idle(
+                        manager,
+                        &commands,
+                        &names,
+                        [true; ACTOR_SLOTS],
+                        false,
+                        Some(std::array::from_fn(|slot| slot == 5)),
+                    )
+                });
+                let mut raw_context = context.context_mut();
+                let draw = raw_context.render();
                 if down {
                     for uv in [
                         [0., 0.2890625, 0.7109375, 1.],
@@ -6222,10 +6731,16 @@ fn shipped_command_wheel_defers_attacks_keeps_unsupported_buttons_disabled_and_c
             assert_eq!(commands.battle().actor(5).unwrap().vitals.current.hp, 10000);
         }
         assert_eq!(panel.target, Some(5));
-        context.io_mut().add_mouse_pos_event([1., 200.]);
+        context
+            .context_mut()
+            .io_mut()
+            .add_mouse_pos_event([1., 200.]);
         for _ in 0..2 {
-            panel.draw(context.frame(), &commands, &names);
-            let draw = context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            let mut raw_context = context.context_mut();
+            let draw = raw_context.render();
             assert_eq!(panel.target, Some(5));
             let positions = [[460., 8.], [524., 8.], [524., 72.], [460., 72.]]
                 .map(|pos| [canvas[0] + pos[0] * scale, canvas[1] + pos[1] * scale]);
@@ -6239,85 +6754,108 @@ fn shipped_command_wheel_defers_attacks_keeps_unsupported_buttons_disabled_and_c
             }));
         }
         context
+            .context_mut()
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Right, true);
-        panel.draw_with_actor_idle(
-            context.frame(),
-            &commands,
-            &names,
-            [true; ACTOR_SLOTS],
-            false,
-            Some([false; ACTOR_SLOTS]),
-        );
-        context.render();
-        assert!(panel.is_open());
-        assert!(panel.selecting_target);
-        assert!(panel.pending.is_none());
-        context
-            .io_mut()
-            .add_mouse_button_event(imgui::MouseButton::Right, false);
-        panel.draw_with_actor_idle(
-            context.frame(),
-            &commands,
-            &names,
-            [true; ACTOR_SLOTS],
-            false,
-            Some([false; ACTOR_SLOTS]),
-        );
-        context.render();
-        assert!(panel.selecting_target);
-        assert!(panel.pending.is_none());
-        assert_eq!(panel.selected_scene_labels(&commands), [false; ACTOR_SLOTS]);
-        panel.draw_with_actor_idle(
-            context.frame(),
-            &commands,
-            &names,
-            [true; ACTOR_SLOTS],
-            false,
-            Some([false; ACTOR_SLOTS]),
-        );
-        context.render();
-        assert!(!panel.selecting_target);
-        assert_eq!(panel.target, None);
-        assert!(panel.begin_attack(&commands));
-        context.io_mut().add_key_event(imgui::Key::Escape, true);
-        panel.draw_with_actor_idle(
-            context.frame(),
-            &commands,
-            &names,
-            [true; ACTOR_SLOTS],
-            false,
-            Some([false; ACTOR_SLOTS]),
-        );
-        context.render();
-        assert!(panel.is_open());
-        assert!(panel.selecting_target);
-        for _ in 0..3 {
-            context.io_mut().delta_time = 0.3;
+        ui_frame(&ui_manager, |manager| {
             panel.draw_with_actor_idle(
-                context.frame(),
+                manager,
                 &commands,
                 &names,
                 [true; ACTOR_SLOTS],
                 false,
                 Some([false; ACTOR_SLOTS]),
-            );
-            context.render();
+            )
+        });
+        context.context_mut().render();
+        assert!(panel.is_open());
+        assert!(panel.selecting_target);
+        assert!(panel.pending.is_none());
+        context
+            .context_mut()
+            .io_mut()
+            .add_mouse_button_event(imgui::MouseButton::Right, false);
+        ui_frame(&ui_manager, |manager| {
+            panel.draw_with_actor_idle(
+                manager,
+                &commands,
+                &names,
+                [true; ACTOR_SLOTS],
+                false,
+                Some([false; ACTOR_SLOTS]),
+            )
+        });
+        context.context_mut().render();
+        assert!(panel.selecting_target);
+        assert!(panel.pending.is_none());
+        assert_eq!(panel.selected_scene_labels(&commands), [false; ACTOR_SLOTS]);
+        ui_frame(&ui_manager, |manager| {
+            panel.draw_with_actor_idle(
+                manager,
+                &commands,
+                &names,
+                [true; ACTOR_SLOTS],
+                false,
+                Some([false; ACTOR_SLOTS]),
+            )
+        });
+        context.context_mut().render();
+        assert!(!panel.selecting_target);
+        assert_eq!(panel.target, None);
+        assert!(panel.begin_attack(&commands));
+        context
+            .context_mut()
+            .io_mut()
+            .add_key_event(imgui::Key::Escape, true);
+        ui_frame(&ui_manager, |manager| {
+            panel.draw_with_actor_idle(
+                manager,
+                &commands,
+                &names,
+                [true; ACTOR_SLOTS],
+                false,
+                Some([false; ACTOR_SLOTS]),
+            )
+        });
+        context.context_mut().render();
+        assert!(panel.is_open());
+        assert!(panel.selecting_target);
+        for _ in 0..3 {
+            context.context_mut().io_mut().delta_time = 0.3;
+            ui_frame(&ui_manager, |manager| {
+                panel.draw_with_actor_idle(
+                    manager,
+                    &commands,
+                    &names,
+                    [true; ACTOR_SLOTS],
+                    false,
+                    Some([false; ACTOR_SLOTS]),
+                )
+            });
+            context.context_mut().render();
             assert!(!panel.selecting_target);
             assert!(
                 panel.is_open(),
                 "held Escape must not cancel the next stage"
             );
         }
-        context.io_mut().add_key_event(imgui::Key::Escape, false);
-        panel.draw(context.frame(), &commands, &names);
-        context.render();
         context
+            .context_mut()
+            .io_mut()
+            .add_key_event(imgui::Key::Escape, false);
+        ui_frame(&ui_manager, |manager| {
+            panel.draw(manager, &commands, &names)
+        });
+        context.context_mut().render();
+        context
+            .context_mut()
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Right, true);
         for _ in 0..2 {
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                panel.draw(manager, &commands, &names)
+            });
+            context.context_mut().render();
             assert_eq!(panel.selected_source(), Some(0));
         }
         panel.cancel();
@@ -7250,11 +7788,15 @@ fn skill_list_to_command_execution_and_cancel_roundtrip() {
 fn mid_selection_seal_cancels_matching_target_picking_and_clears_highlights() {
     let (data, mut commands) = spell_commands();
     let names = std::array::from_fn(|slot| format!("actor-{slot}"));
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.io_mut().add_mouse_pos_event([700., 100.]);
-    context.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event([700., 100.]);
+    context.context_mut().fonts().build_rgba32_texture();
 
     // Case 1: magic_sealed cancels Spell target-picking (0x4fd805..0x4fd81c),
     // while item_sealed does NOT cancel Spell target-picking.
@@ -7272,15 +7814,17 @@ fn mid_selection_seal_cancels_matching_target_picking_and_clears_highlights() {
         .actor_mut_for_test(0)
         .unwrap()
         .item_sealed = true;
-    ui.draw_with_actor_idle(
-        context.frame(),
-        &commands,
-        &names,
-        [true; ACTOR_SLOTS],
-        true,
-        Some(enemy_hit),
-    );
-    context.render();
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_with_actor_idle(
+            manager,
+            &commands,
+            &names,
+            [true; ACTOR_SLOTS],
+            true,
+            Some(enemy_hit),
+        )
+    });
+    context.context_mut().render();
     assert!(
         ui.selecting_target,
         "item_sealed must not cancel spell target picking"
@@ -7292,15 +7836,17 @@ fn mid_selection_seal_cancels_matching_target_picking_and_clears_highlights() {
         .actor_mut_for_test(0)
         .unwrap()
         .magic_sealed = true;
-    ui.draw_with_actor_idle(
-        context.frame(),
-        &commands,
-        &names,
-        [true; ACTOR_SLOTS],
-        true,
-        Some(enemy_hit),
-    );
-    context.render();
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_with_actor_idle(
+            manager,
+            &commands,
+            &names,
+            [true; ACTOR_SLOTS],
+            true,
+            Some(enemy_hit),
+        )
+    });
+    context.context_mut().render();
     assert!(
         !ui.selecting_target,
         "magic_sealed must cancel spell target picking"
@@ -7343,15 +7889,17 @@ fn mid_selection_seal_cancels_matching_target_picking_and_clears_highlights() {
     assert!(ui.begin_item(&commands, 6301));
     assert!(ui.selecting_target);
 
-    ui.draw_with_actor_idle(
-        context.frame(),
-        &commands,
-        &names,
-        [true; ACTOR_SLOTS],
-        true,
-        Some([false; ACTOR_SLOTS]),
-    );
-    context.render();
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_with_actor_idle(
+            manager,
+            &commands,
+            &names,
+            [true; ACTOR_SLOTS],
+            true,
+            Some([false; ACTOR_SLOTS]),
+        )
+    });
+    context.context_mut().render();
     assert!(
         ui.selecting_target,
         "magic_sealed must not cancel item target picking"
@@ -7362,15 +7910,17 @@ fn mid_selection_seal_cancels_matching_target_picking_and_clears_highlights() {
         .actor_mut_for_test(0)
         .unwrap()
         .item_sealed = true;
-    ui.draw_with_actor_idle(
-        context.frame(),
-        &commands,
-        &names,
-        [true; ACTOR_SLOTS],
-        true,
-        Some([false; ACTOR_SLOTS]),
-    );
-    context.render();
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_with_actor_idle(
+            manager,
+            &commands,
+            &names,
+            [true; ACTOR_SLOTS],
+            true,
+            Some([false; ACTOR_SLOTS]),
+        )
+    });
+    context.context_mut().render();
     assert!(
         !ui.selecting_target,
         "item_sealed must cancel item target picking"
@@ -7478,11 +8028,12 @@ fn item_menu_scrollbar_supports_arrow_clicks_thumb_drag_and_keyboard() {
     assert!(ui.select_source(&commands, 0));
     assert!(ui.open_item(&commands));
 
-    let mut ctx = crate::test_imgui::context();
-    ctx.set_ini_filename(None);
-    ctx.io_mut().display_size = [800., 600.];
-    ctx.io_mut().config_input_trickle_event_queue = false;
-    ctx.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let ctx = ui_manager.imgui_context();
+    ctx.context_mut().set_ini_filename(None);
+    ctx.context_mut().io_mut().display_size = [800., 600.];
+    ctx.context_mut().io_mut().config_input_trickle_event_queue = false;
+    ctx.context_mut().fonts().build_rgba32_texture();
 
     let panel = spell_selection::ITEM_PANEL;
     let list = spell_selection::ITEM_LIST;
@@ -7490,91 +8041,105 @@ fn item_menu_scrollbar_supports_arrow_clicks_thumb_drag_and_keyboard() {
 
     // Prime window geometry/hover state first.
     let down_arrow = to_screen(194., 89.);
-    ctx.io_mut().add_mouse_pos_event(down_arrow);
-    ui.draw_item_menu(ctx.frame(), &commands, [false; 3], None, false);
-    ctx.render();
+    ctx.context_mut().io_mut().add_mouse_pos_event(down_arrow);
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_item_menu(manager, &commands, [false; 3], None, false)
+    });
+    ctx.context_mut().render();
 
     // 1. Click down-arrow (list-local x=194, y=89) -> scrolls first from 0 to 1 without selecting item.
-    ctx.io_mut().add_mouse_pos_event(down_arrow);
-    ui.draw_item_menu(
-        ctx.frame(),
-        &commands,
-        [false; 3],
-        Some(spell_selection::SpellMouseInput {
-            clicked: true,
-            first_clicked: true,
-            held: true,
-        }),
-        false,
-    );
-    ctx.render();
+    ctx.context_mut().io_mut().add_mouse_pos_event(down_arrow);
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_item_menu(
+            manager,
+            &commands,
+            [false; 3],
+            Some(spell_selection::SpellMouseInput {
+                clicked: true,
+                first_clicked: true,
+                held: true,
+            }),
+            false,
+        )
+    });
+    ctx.context_mut().render();
     assert_eq!(ui.item_scroll[0].first, 1);
     assert!(ui.selecting_item);
     assert!(!ui.selecting_target);
 
     // 2. Click up-arrow (list-local x=194, y=8) -> scrolls first back to 0.
     let up_arrow = to_screen(194., 8.);
-    ctx.io_mut().add_mouse_pos_event(up_arrow);
-    ui.draw_item_menu(
-        ctx.frame(),
-        &commands,
-        [false; 3],
-        Some(spell_selection::SpellMouseInput {
-            clicked: true,
-            first_clicked: true,
-            held: true,
-        }),
-        false,
-    );
-    ctx.render();
+    ctx.context_mut().io_mut().add_mouse_pos_event(up_arrow);
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_item_menu(
+            manager,
+            &commands,
+            [false; 3],
+            Some(spell_selection::SpellMouseInput {
+                clicked: true,
+                first_clicked: true,
+                held: true,
+            }),
+            false,
+        )
+    });
+    ctx.context_mut().render();
     assert_eq!(ui.item_scroll[0].first, 0);
 
     // 3. Mouse wheel down inside list -> scrolls first to 1.
-    ctx.io_mut().add_mouse_pos_event(to_screen(50., 20.));
-    ctx.io_mut().add_mouse_wheel_event([0., -1.]);
-    ui.draw_item_menu(
-        ctx.frame(),
-        &commands,
-        [false; 3],
-        Some(spell_selection::SpellMouseInput {
-            clicked: false,
-            first_clicked: false,
-            held: false,
-        }),
-        false,
-    );
-    ctx.render();
+    ctx.context_mut()
+        .io_mut()
+        .add_mouse_pos_event(to_screen(50., 20.));
+    ctx.context_mut().io_mut().add_mouse_wheel_event([0., -1.]);
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_item_menu(
+            manager,
+            &commands,
+            [false; 3],
+            Some(spell_selection::SpellMouseInput {
+                clicked: false,
+                first_clicked: false,
+                held: false,
+            }),
+            false,
+        )
+    });
+    ctx.context_mut().render();
     assert_eq!(ui.item_scroll[0].first, 1);
 
     // 4. Drag scrollbar thumb downward -> advances first to the end (3).
     let thumb_start = to_screen(194., 36.);
-    ctx.io_mut().add_mouse_pos_event(thumb_start);
-    ui.draw_item_menu(
-        ctx.frame(),
-        &commands,
-        [false; 3],
-        Some(spell_selection::SpellMouseInput {
-            clicked: true,
-            first_clicked: true,
-            held: true,
-        }),
-        false,
-    );
-    ctx.render();
+    ctx.context_mut().io_mut().add_mouse_pos_event(thumb_start);
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_item_menu(
+            manager,
+            &commands,
+            [false; 3],
+            Some(spell_selection::SpellMouseInput {
+                clicked: true,
+                first_clicked: true,
+                held: true,
+            }),
+            false,
+        )
+    });
+    ctx.context_mut().render();
     let thumb_end = to_screen(194., 76.);
-    ctx.io_mut().add_mouse_pos_event(thumb_end);
-    ui.draw_item_menu(
-        ctx.frame(),
-        &commands,
-        [false; 3],
-        Some(spell_selection::SpellMouseInput {
-            clicked: false,
-            first_clicked: false,
-            held: true,
-        }),
-        false,
-    );
-    ctx.render();
+    ctx.context_mut().io_mut().add_mouse_pos_event(thumb_end);
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_item_menu(
+            manager,
+            &commands,
+            [false; 3],
+            Some(spell_selection::SpellMouseInput {
+                clicked: false,
+                first_clicked: false,
+                held: true,
+            }),
+            false,
+        )
+    });
+    ctx.context_mut().render();
     assert!(ui.item_scroll[0].first > 1);
 }
 
@@ -7650,11 +8215,12 @@ fn skill_menu_scrollbar_supports_arrow_clicks_wheel_and_hover_offset() {
     assert!(ui.select_source(&commands, 0));
     assert!(ui.open_skill(&commands));
 
-    let mut ctx = crate::test_imgui::context();
-    ctx.set_ini_filename(None);
-    ctx.io_mut().display_size = [800., 600.];
-    ctx.io_mut().config_input_trickle_event_queue = false;
-    ctx.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let ctx = ui_manager.imgui_context();
+    ctx.context_mut().set_ini_filename(None);
+    ctx.context_mut().io_mut().display_size = [800., 600.];
+    ctx.context_mut().io_mut().config_input_trickle_event_queue = false;
+    ctx.context_mut().fonts().build_rgba32_texture();
 
     let panel = spell_selection::SKILL_PANEL;
     let list = spell_selection::skill_list_for_game(crate::GameType::PAL3A);
@@ -7662,78 +8228,91 @@ fn skill_menu_scrollbar_supports_arrow_clicks_wheel_and_hover_offset() {
 
     // Prime window geometry (PAL3A `SKILL_LIST` is 208x136, 7 visible rows -> down arrow [192, 120, 208, 136]).
     let down_arrow = to_screen(200., 128.);
-    ctx.io_mut().add_mouse_pos_event(down_arrow);
-    ui.draw_skill_menu(ctx.frame(), &commands, [false; 3], None, false);
-    ctx.render();
+    ctx.context_mut().io_mut().add_mouse_pos_event(down_arrow);
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_skill_menu(manager, &commands, [false; 3], None, false)
+    });
+    ctx.context_mut().render();
 
     // 1. Click down-arrow -> scrolls first from 0 to 1 without selecting a skill.
-    ctx.io_mut().add_mouse_pos_event(down_arrow);
-    ui.draw_skill_menu(
-        ctx.frame(),
-        &commands,
-        [false; 3],
-        Some(spell_selection::SpellMouseInput {
-            clicked: true,
-            first_clicked: true,
-            held: true,
-        }),
-        false,
-    );
-    ctx.render();
+    ctx.context_mut().io_mut().add_mouse_pos_event(down_arrow);
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_skill_menu(
+            manager,
+            &commands,
+            [false; 3],
+            Some(spell_selection::SpellMouseInput {
+                clicked: true,
+                first_clicked: true,
+                held: true,
+            }),
+            false,
+        )
+    });
+    ctx.context_mut().render();
     assert_eq!(ui.skill_scroll.first, 1);
     assert!(ui.selecting_skill);
     assert!(!ui.selecting_target);
 
     // 2. Hover visible row 4 (index 4 + first 1 = skill 5) -> description updates to "特技说明5".
-    ctx.io_mut()
+    ctx.context_mut()
+        .io_mut()
         .add_mouse_pos_event(to_screen(50., 4. + 4. * 19. + 5.));
-    ui.draw_skill_menu(
-        ctx.frame(),
-        &commands,
-        [false; 3],
-        Some(spell_selection::SpellMouseInput {
-            clicked: false,
-            first_clicked: false,
-            held: false,
-        }),
-        false,
-    );
-    ctx.render();
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_skill_menu(
+            manager,
+            &commands,
+            [false; 3],
+            Some(spell_selection::SpellMouseInput {
+                clicked: false,
+                first_clicked: false,
+                held: false,
+            }),
+            false,
+        )
+    });
+    ctx.context_mut().render();
     assert_eq!(ui.skill_hover, Some(5));
     assert_eq!(ui.skill_description(), "特技说明5");
 
     // 3. Click up-arrow -> scrolls first back to 0.
     let up_arrow = to_screen(200., 8.);
-    ctx.io_mut().add_mouse_pos_event(up_arrow);
-    ui.draw_skill_menu(
-        ctx.frame(),
-        &commands,
-        [false; 3],
-        Some(spell_selection::SpellMouseInput {
-            clicked: true,
-            first_clicked: true,
-            held: true,
-        }),
-        false,
-    );
-    ctx.render();
+    ctx.context_mut().io_mut().add_mouse_pos_event(up_arrow);
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_skill_menu(
+            manager,
+            &commands,
+            [false; 3],
+            Some(spell_selection::SpellMouseInput {
+                clicked: true,
+                first_clicked: true,
+                held: true,
+            }),
+            false,
+        )
+    });
+    ctx.context_mut().render();
     assert_eq!(ui.skill_scroll.first, 0);
 
     // 4. Mouse wheel down -> scrolls first to 1.
-    ctx.io_mut().add_mouse_pos_event(to_screen(50., 20.));
-    ctx.io_mut().add_mouse_wheel_event([0., -1.]);
-    ui.draw_skill_menu(
-        ctx.frame(),
-        &commands,
-        [false; 3],
-        Some(spell_selection::SpellMouseInput {
-            clicked: false,
-            first_clicked: false,
-            held: false,
-        }),
-        false,
-    );
-    ctx.render();
+    ctx.context_mut()
+        .io_mut()
+        .add_mouse_pos_event(to_screen(50., 20.));
+    ctx.context_mut().io_mut().add_mouse_wheel_event([0., -1.]);
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_skill_menu(
+            manager,
+            &commands,
+            [false; 3],
+            Some(spell_selection::SpellMouseInput {
+                clicked: false,
+                first_clicked: false,
+                held: false,
+            }),
+            false,
+        )
+    });
+    ctx.context_mut().render();
     assert_eq!(ui.skill_scroll.first, 1);
 
     // 5. Closing skill menu resets scroll offset.
@@ -7800,11 +8379,12 @@ fn shipped_skill_and_item_target_cancel_preserves_submenu() {
     panel.set_inventory(inventory);
     assert!(panel.select_source(&commands, 0));
 
-    let mut ctx = crate::test_imgui::context();
-    ctx.set_ini_filename(None);
-    ctx.io_mut().display_size = [800., 600.];
-    ctx.io_mut().delta_time = 1. / 60.;
-    ctx.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let ctx = ui_manager.imgui_context();
+    ctx.context_mut().set_ini_filename(None);
+    ctx.context_mut().io_mut().display_size = [800., 600.];
+    ctx.context_mut().io_mut().delta_time = 1. / 60.;
+    ctx.context_mut().fonts().build_rgba32_texture();
     let mouse = spell_selection::SpellMouseInput {
         clicked: false,
         first_clicked: false,
@@ -7813,28 +8393,36 @@ fn shipped_skill_and_item_target_cancel_preserves_submenu() {
 
     // Skill: target_cancel + canceled on the same frame must NOT close the skill menu.
     assert!(panel.open_skill(&commands));
-    assert!(panel.draw_active_submenu(ctx.frame(), &commands, [false; 3], mouse, true, true, 1.));
-    ctx.render();
+    assert!(ui_frame(&ui_manager, |manager| panel.draw_active_submenu(
+        manager, &commands, [false; 3], mouse, true, true, 1.
+    )));
+    ctx.context_mut().render();
     assert!(
         panel.selecting_skill,
         "skill menu must stay open when target_cancel occurs on the same frame"
     );
     // Subsequent cancel without target_cancel closes the skill menu normally.
-    assert!(panel.draw_active_submenu(ctx.frame(), &commands, [false; 3], mouse, true, false, 1.));
-    ctx.render();
+    assert!(ui_frame(&ui_manager, |manager| panel.draw_active_submenu(
+        manager, &commands, [false; 3], mouse, true, false, 1.
+    )));
+    ctx.context_mut().render();
     assert!(!panel.selecting_skill);
 
     // Item: target_cancel + canceled on the same frame must NOT close the item menu.
     assert!(panel.open_item(&commands));
-    assert!(panel.draw_active_submenu(ctx.frame(), &commands, [false; 3], mouse, true, true, 1.));
-    ctx.render();
+    assert!(ui_frame(&ui_manager, |manager| panel.draw_active_submenu(
+        manager, &commands, [false; 3], mouse, true, true, 1.
+    )));
+    ctx.context_mut().render();
     assert!(
         panel.selecting_item,
         "item menu must stay open when target_cancel occurs on the same frame"
     );
     // Subsequent cancel without target_cancel closes the item menu normally.
-    assert!(panel.draw_active_submenu(ctx.frame(), &commands, [false; 3], mouse, true, false, 1.));
-    ctx.render();
+    assert!(ui_frame(&ui_manager, |manager| panel.draw_active_submenu(
+        manager, &commands, [false; 3], mouse, true, false, 1.
+    )));
+    ctx.context_mut().render();
     assert!(!panel.selecting_item);
 }
 
@@ -7911,12 +8499,13 @@ fn skill_and_item_keyboard_navigation_persists_and_activates_row() {
     assert!(ui.select_source(&commands, 0));
     assert!(ui.open_skill(&commands));
 
-    let mut ctx = crate::test_imgui::context();
-    ctx.set_ini_filename(None);
-    ctx.io_mut().display_size = [800., 600.];
-    ctx.io_mut().config_input_trickle_event_queue = false;
-    ctx.fonts().build_rgba32_texture();
-    ctx.io_mut().add_mouse_pos_event([10., 10.]);
+    let ui_manager = crate::test_imgui::ui_manager();
+    let ctx = ui_manager.imgui_context();
+    ctx.context_mut().set_ini_filename(None);
+    ctx.context_mut().io_mut().display_size = [800., 600.];
+    ctx.context_mut().io_mut().config_input_trickle_event_queue = false;
+    ctx.context_mut().fonts().build_rgba32_texture();
+    ctx.context_mut().io_mut().add_mouse_pos_event([10., 10.]);
 
     let mouse = spell_selection::SpellMouseInput {
         clicked: false,
@@ -7925,38 +8514,28 @@ fn skill_and_item_keyboard_navigation_persists_and_activates_row() {
     };
 
     // Prime window focus & geometry, then press Down -> row 0, Down -> row 1, Return -> target.
-    ui.draw_skill_menu(ctx.frame(), &commands, [false; 3], Some(mouse), false);
-    ctx.render();
-    ui.draw_skill_menu(
-        ctx.frame(),
-        &commands,
-        [false, true, false],
-        Some(mouse),
-        false,
-    );
-    ctx.render();
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_skill_menu(manager, &commands, [false; 3], Some(mouse), false)
+    });
+    ctx.context_mut().render();
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_skill_menu(manager, &commands, [false, true, false], Some(mouse), false)
+    });
+    ctx.context_mut().render();
     assert_eq!(ui.skill_hover, Some(0));
     assert_eq!(ui.skill_description(), "特技说明0");
 
-    ui.draw_skill_menu(
-        ctx.frame(),
-        &commands,
-        [false, true, false],
-        Some(mouse),
-        false,
-    );
-    ctx.render();
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_skill_menu(manager, &commands, [false, true, false], Some(mouse), false)
+    });
+    ctx.context_mut().render();
     assert_eq!(ui.skill_hover, Some(1));
     assert_eq!(ui.skill_description(), "特技说明1");
 
-    ui.draw_skill_menu(
-        ctx.frame(),
-        &commands,
-        [false, false, true],
-        Some(mouse),
-        false,
-    );
-    ctx.render();
+    ui_frame(&ui_manager, |manager| {
+        ui.draw_skill_menu(manager, &commands, [false, false, true], Some(mouse), false)
+    });
+    ctx.context_mut().render();
     assert!(ui.selecting_target);
     assert!(!ui.selecting_skill());
 
@@ -7989,38 +8568,46 @@ fn skill_and_item_keyboard_navigation_persists_and_activates_row() {
     assert!(item_ui.select_source(&item_commands, 0));
     assert!(item_ui.open_item(&item_commands));
 
-    item_ui.draw_item_menu(ctx.frame(), &item_commands, [false; 3], Some(mouse), false);
-    ctx.render();
-    item_ui.draw_item_menu(
-        ctx.frame(),
-        &item_commands,
-        [false, true, false],
-        Some(mouse),
-        false,
-    );
-    ctx.render();
+    ui_frame(&ui_manager, |manager| {
+        item_ui.draw_item_menu(manager, &item_commands, [false; 3], Some(mouse), false)
+    });
+    ctx.context_mut().render();
+    ui_frame(&ui_manager, |manager| {
+        item_ui.draw_item_menu(
+            manager,
+            &item_commands,
+            [false, true, false],
+            Some(mouse),
+            false,
+        )
+    });
+    ctx.context_mut().render();
     assert_eq!(item_ui.item_hover[0], Some(0));
     assert_eq!(item_ui.item_description(), "道具说明0");
 
-    item_ui.draw_item_menu(
-        ctx.frame(),
-        &item_commands,
-        [false, true, false],
-        Some(mouse),
-        false,
-    );
-    ctx.render();
+    ui_frame(&ui_manager, |manager| {
+        item_ui.draw_item_menu(
+            manager,
+            &item_commands,
+            [false, true, false],
+            Some(mouse),
+            false,
+        )
+    });
+    ctx.context_mut().render();
     assert_eq!(item_ui.item_hover[0], Some(1));
     assert_eq!(item_ui.item_description(), "道具说明1");
 
-    item_ui.draw_item_menu(
-        ctx.frame(),
-        &item_commands,
-        [false, false, true],
-        Some(mouse),
-        false,
-    );
-    ctx.render();
+    ui_frame(&ui_manager, |manager| {
+        item_ui.draw_item_menu(
+            manager,
+            &item_commands,
+            [false, false, true],
+            Some(mouse),
+            false,
+        )
+    });
+    ctx.context_mut().render();
     assert!(item_ui.selecting_target);
     assert!(!item_ui.selecting_item());
 }
@@ -8566,37 +9153,43 @@ fn pal3a_keyboard_cycles_spell_and_item_tabs_while_pal3_does_not() {
         assert!(panel.open_spells(&commands));
         assert_eq!(panel.spell_tabs[0], 0);
 
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = [800., 600.];
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = [800., 600.];
+        context.context_mut().fonts().build_rgba32_texture();
 
-        let press_key = |context: &mut imgui::Context, panel: &mut BattleUi, key: imgui::Key| {
-            context.io_mut().add_key_event(key, true);
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
-            context.io_mut().add_key_event(key, false);
-            panel.draw(context.frame(), &commands, &names);
-            context.render();
-        };
+        let press_key =
+            |context: &Rc<radiance::imgui::ImguiContext>, panel: &mut BattleUi, key: imgui::Key| {
+                context.context_mut().io_mut().add_key_event(key, true);
+                ui_frame(&ui_manager, |manager| {
+                    panel.draw(manager, &commands, &names)
+                });
+                context.context_mut().render();
+                context.context_mut().io_mut().add_key_event(key, false);
+                ui_frame(&ui_manager, |manager| {
+                    panel.draw(manager, &commands, &names)
+                });
+                context.context_mut().render();
+            };
 
         // Spell tabs: 0 -> Left wraps to 5 (double), Right wraps back to 0, Tab advances to 1.
-        press_key(&mut context, &mut panel, imgui::Key::LeftArrow);
+        press_key(&context, &mut panel, imgui::Key::LeftArrow);
         assert_eq!(panel.spell_tabs[0], if expect_cycle { 5 } else { 0 });
-        press_key(&mut context, &mut panel, imgui::Key::RightArrow);
+        press_key(&context, &mut panel, imgui::Key::RightArrow);
         assert_eq!(panel.spell_tabs[0], 0);
-        press_key(&mut context, &mut panel, imgui::Key::Tab);
+        press_key(&context, &mut panel, imgui::Key::Tab);
         assert_eq!(panel.spell_tabs[0], if expect_cycle { 1 } else { 0 });
 
         // Item tabs: 0 -> Left wraps to 2, Right wraps to 0, Tab advances to 1.
         panel.back();
         assert!(panel.open_item(&commands));
         assert_eq!(panel.item_tab(), 0);
-        press_key(&mut context, &mut panel, imgui::Key::LeftArrow);
+        press_key(&context, &mut panel, imgui::Key::LeftArrow);
         assert_eq!(panel.item_tab(), if expect_cycle { 2 } else { 0 });
-        press_key(&mut context, &mut panel, imgui::Key::RightArrow);
+        press_key(&context, &mut panel, imgui::Key::RightArrow);
         assert_eq!(panel.item_tab(), 0);
-        press_key(&mut context, &mut panel, imgui::Key::Tab);
+        press_key(&context, &mut panel, imgui::Key::Tab);
         assert_eq!(panel.item_tab(), if expect_cycle { 1 } else { 0 });
     }
 }
@@ -8804,13 +9397,19 @@ fn pal3a_quick_hotkeys_q_r_f_match_native_and_do_not_trigger_in_pal3() {
 
     // Draw-loop keyboard integration: pressing Q on an open PAL3A command wheel queues Defend.
     assert!(ui.select_source(&pal3a_commands, 0));
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.fonts().build_rgba32_texture();
-    context.io_mut().add_key_event(imgui::Key::Q, true);
-    ui.draw(context.frame(), &pal3a_commands, &names);
-    context.render();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context.context_mut().fonts().build_rgba32_texture();
+    context
+        .context_mut()
+        .io_mut()
+        .add_key_event(imgui::Key::Q, true);
+    ui_frame(&ui_manager, |manager| {
+        ui.draw(manager, &pal3a_commands, &names)
+    });
+    context.context_mut().render();
     assert_eq!(ui.pending, Some(BattleUiCommand::Defend { source: 0 }));
 }
 

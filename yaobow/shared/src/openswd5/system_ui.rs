@@ -1,8 +1,12 @@
 use std::collections::HashMap;
 
 use fileformats::swd5::gui::GuiLayout;
-use imgui::{Image, Ui};
-use radiance::{input::Key, rendering::Sprite};
+use radiance::{
+    input::Key,
+    radiance::UiManager,
+    rendering::Sprite,
+    ui::{ImmediateUi, ImmediateWindowOptions, UiStyleColor},
+};
 
 use crate::GameType;
 
@@ -452,23 +456,27 @@ impl Swd5SystemUi {
         self.save_slots = list_slots(asset_loader.game().app_name());
     }
 
-    pub fn draw_status(&self, ui: &Ui) {
+    pub fn draw_status(&self, ui: &UiManager) {
         if let Some((message, _)) = &self.status_toast {
-            let (origin, size) = calc_43_box(ui);
-            let text_size = ui.calc_text_size(message);
-            let pos = [
-                origin[0] + (size[0] - text_size[0]) * 0.5,
-                origin[1] + size[1] * 0.91,
-            ];
-            let dl = ui.get_foreground_draw_list();
-            dl.add_rect(
-                [pos[0] - 12.0, pos[1] - 8.0],
-                [pos[0] + text_size[0] + 12.0, pos[1] + text_size[1] + 8.0],
-                [0.08, 0.06, 0.04, 0.88],
-            )
-            .filled(true)
-            .build();
-            dl.add_text(pos, [0.98, 0.92, 0.72, 1.0], message);
+            let display = ui.frame_input().viewport.size;
+            let (origin, size) = calc_43_box(display);
+            ui.with_immediate_window(
+                "swd5_status",
+                ImmediateWindowOptions::fullscreen_overlay(display).no_inputs(true),
+                |imm| {
+                    let text_size = imm.calc_text_size(message);
+                    let pos = [
+                        origin[0] + (size[0] - text_size[0]) * 0.5,
+                        origin[1] + size[1] * 0.91,
+                    ];
+                    imm.draw_rect_filled(
+                        [pos[0] - 12.0, pos[1] - 8.0],
+                        [text_size[0] + 24.0, text_size[1] + 16.0],
+                        [0.08, 0.06, 0.04, 0.88],
+                    );
+                    imm.draw_raw_text(pos, [0.98, 0.92, 0.72, 1.0], message);
+                },
+            );
         }
     }
 
@@ -488,40 +496,35 @@ impl Swd5SystemUi {
 
     fn draw_confirmation(
         &mut self,
-        ui: &Ui,
+        ui: &UiManager,
         asset_loader: &AssetLoader,
         input: &dyn radiance::input::InputEngine,
     ) -> SystemUiAction {
         let Some(pending) = self.confirmation else {
             return SystemUiAction::None;
         };
-        let (origin, size) = calc_43_box(ui);
+        let (origin, size) = calc_43_box(ui.frame_input().viewport.size);
         let sx = size[0] / 1024.0;
         let sy = size[1] / 768.0;
         let mut accept = false;
         let mut cancel = input.get_key_state(Key::Escape).pressed();
-        let _pad = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
-        let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
-        ui.window("swd5_confirmation")
-            .position(origin, imgui::Condition::Always)
-            .size(size, imgui::Condition::Always)
-            .movable(false)
-            .resizable(false)
-            .collapsible(false)
-            .title_bar(false)
-            .draw_background(false)
-            .scroll_bar(false)
-            .scrollable(false)
-            .focused(true)
-            .build(|| {
-                ui.get_window_draw_list()
-                    .add_rect(
-                        origin,
-                        [origin[0] + size[0], origin[1] + size[1]],
-                        [0.0, 0.0, 0.0, 0.52],
-                    )
-                    .filled(true)
-                    .build();
+        ui.with_immediate_window(
+            "swd5_confirmation",
+            ImmediateWindowOptions {
+                position: Some(origin),
+                size: Some(size),
+                movable: false,
+                resizable: false,
+                collapsible: false,
+                title_bar: false,
+                draw_background: false,
+                scroll_bar: false,
+                window_padding: Some([0., 0.]),
+                window_border_size: Some(0.),
+                ..Default::default()
+            },
+            |imm| {
+                imm.draw_rect_filled(origin, size, [0.0, 0.0, 0.0, 0.52]);
                 let native = self.message_layout.as_ref().filter(|l| {
                     l.get("plnType1").is_some()
                         && l.get("btnOK").is_some()
@@ -532,7 +535,7 @@ impl Swd5SystemUi {
                     .unwrap_or([312., 284., 400., 180.]);
                 if let Some(layout) = native {
                     draw_plane(
-                        ui,
+                        imm,
                         &mut self.sprites,
                         asset_loader,
                         layout,
@@ -543,7 +546,7 @@ impl Swd5SystemUi {
                         [0., 0.],
                     );
                     accept = draw_sprite_button(
-                        ui,
+                        imm,
                         &mut self.sprites,
                         asset_loader,
                         layout,
@@ -554,7 +557,7 @@ impl Swd5SystemUi {
                     )
                     .0;
                     cancel |= draw_sprite_button(
-                        ui,
+                        imm,
                         &mut self.sprites,
                         asset_loader,
                         layout,
@@ -565,21 +568,15 @@ impl Swd5SystemUi {
                     )
                     .0;
                 } else {
-                    ui.get_window_draw_list()
-                        .add_rect(
-                            [origin[0] + panel[0] * sx, origin[1] + panel[1] * sy],
-                            [
-                                origin[0] + (panel[0] + panel[2]) * sx,
-                                origin[1] + (panel[1] + panel[3]) * sy,
-                            ],
-                            [0.14, 0.11, 0.08, 0.98],
-                        )
-                        .filled(true)
-                        .build();
-                    ui.set_cursor_pos([(panel[0] + 70.) * sx, (panel[1] + 125.) * sy]);
-                    accept = ui.button_with_size("確定##swd5_confirm", [100. * sx, 32. * sy]);
-                    ui.set_cursor_pos([(panel[0] + 230.) * sx, (panel[1] + 125.) * sy]);
-                    cancel |= ui.button_with_size("取消##swd5_cancel", [100. * sx, 32. * sy]);
+                    imm.draw_rect_filled(
+                        [origin[0] + panel[0] * sx, origin[1] + panel[1] * sy],
+                        [panel[2] * sx, panel[3] * sy],
+                        [0.14, 0.11, 0.08, 0.98],
+                    );
+                    imm.set_cursor_pos([(panel[0] + 70.) * sx, (panel[1] + 125.) * sy]);
+                    accept = imm.button_with_size("確定##swd5_confirm", [100. * sx, 32. * sy]);
+                    imm.set_cursor_pos([(panel[0] + 230.) * sx, (panel[1] + 125.) * sy]);
+                    cancel |= imm.button_with_size("取消##swd5_cancel", [100. * sx, 32. * sy]);
                 }
                 let label = native.and_then(|layout| layout.get("lblType1_Message"));
                 let text_rect = native
@@ -594,17 +591,19 @@ impl Swd5SystemUi {
                     |label| label.font_color_normal,
                 );
                 let text_size = label.map_or(18.0, |label| label.font_size) * sy;
-                ui.set_window_font_scale(text_size / ui.current_font_size());
+                imm.set_window_font_scale(text_size / imm.current_font_size());
                 let message = pending.message();
-                let width = ui.calc_text_size(&message)[0];
-                ui.set_cursor_pos([
+                let width = imm.calc_text_size(&message)[0];
+                imm.set_cursor_pos([
                     text_rect[0] * sx + ((text_rect[2] * sx - width) * 0.5).max(0.0),
                     text_rect[1] * sy + ((text_rect[3] * sy - text_size) * 0.5).max(0.0),
                 ]);
-                let _wrap = ui.push_text_wrap_pos_with_pos((text_rect[0] + text_rect[2]) * sx);
-                ui.text_colored(text_color, message);
-                ui.set_window_font_scale(1.0);
-            });
+                imm.with_text_wrap_pos((text_rect[0] + text_rect[2]) * sx, || {
+                    imm.text_colored(text_color, message);
+                });
+                imm.set_window_font_scale(1.0);
+            },
+        );
         accept |= input.get_key_state(Key::Enter).pressed()
             || input.get_key_state(Key::Space).pressed()
             || input.get_key_state(Key::GamePadSouth).pressed();
@@ -634,7 +633,7 @@ impl Swd5SystemUi {
     /// Render the Start Menu (`StartMenu.txt`) and handle keyboard/mouse input.
     pub fn draw_start_menu(
         &mut self,
-        ui: &Ui,
+        ui: &UiManager,
         asset_loader: &AssetLoader,
         input: &dyn radiance::input::InputEngine,
     ) -> SystemUiAction {
@@ -714,13 +713,9 @@ impl Swd5SystemUi {
             }
         }
 
-        let (origin, box_size) = calc_43_box(ui);
+        let (origin, box_size) = calc_43_box(ui.frame_input().viewport.size);
         let sx = box_size[0] / 1024.0;
         let sy = box_size[1] / 768.0;
-
-        let pad = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
-        let border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
-        let bg_col = ui.push_style_color(imgui::StyleColor::WindowBg, [0.02, 0.02, 0.03, 1.0]);
 
         let mut clicked_btn: Option<usize> = None;
         let mut close_subpanel = false;
@@ -729,315 +724,323 @@ impl Swd5SystemUi {
         let mut requested_slot = None;
         let root_at_start = self.start_panel == StartSubPanel::None;
 
-        ui.window("swdhc_start_menu")
-            .position(origin, imgui::Condition::Always)
-            .size(box_size, imgui::Condition::Always)
-            .movable(false)
-            .resizable(false)
-            .collapsible(false)
-            .title_bar(false)
-            .scroll_bar(false)
-            .scrollable(false)
-            .build(|| {
-                let _disabled = ui.begin_disabled(modal_open);
-                if swdcf {
-                    if let Some(opening) = &self.swdcf_opening_layout {
+        ui.with_immediate_window(
+            "swdhc_start_menu",
+            ImmediateWindowOptions {
+                position: Some(origin),
+                size: Some(box_size),
+                movable: false,
+                resizable: false,
+                collapsible: false,
+                title_bar: false,
+                draw_background: true,
+                window_bg: Some([0.02, 0.02, 0.03, 1.0]),
+                scroll_bar: false,
+                window_padding: Some([0., 0.]),
+                window_border_size: Some(0.),
+                ..Default::default()
+            },
+            |imm| {
+                imm.with_disabled(modal_open, || {
+                    if swdcf {
+                        if let Some(opening) = &self.swdcf_opening_layout {
+                            draw_plane(
+                                imm,
+                                &mut self.sprites,
+                                asset_loader,
+                                opening,
+                                "plnRoot",
+                                sx,
+                                sy,
+                                1.,
+                                [0., 0.],
+                            );
+                        }
+                    } else {
+                        // order 0: Background sky/mountain ink-wash painting (9700)
                         draw_plane(
-                            ui,
+                            imm,
                             &mut self.sprites,
                             asset_loader,
-                            opening,
+                            &layout,
                             "plnRoot",
                             sx,
                             sy,
-                            1.,
-                            [0., 0.],
-                        );
-                    }
-                } else {
-                    // order 0: Background sky/mountain ink-wash painting (9700)
-                    draw_plane(
-                        ui,
-                        &mut self.sprites,
-                        asset_loader,
-                        &layout,
-                        "plnRoot",
-                        sx,
-                        sy,
-                        1.0,
-                        [0.0, 0.0],
-                    );
-                }
-
-                // order 3: Drifting bird flocks across the distant horizon (picBird0..9)
-                for (idx, bird_name) in START_BIRDS.iter().enumerate() {
-                    let speed = 22.0 + (idx % 4) as f32 * 5.0;
-                    let span = 1480.0;
-                    let raw_dx = (self.anim_time * speed) % span;
-                    let base_x = layout.abs_rect(bird_name).map_or(600.0, |r| r[0]);
-                    let mut x = base_x - raw_dx;
-                    if x < -80.0 {
-                        x += span;
-                    }
-                    let dy = -raw_dx * 0.14 + (self.anim_time * 3.2 + idx as f32 * 1.1).sin() * 4.0;
-                    draw_plane(
-                        ui,
-                        &mut self.sprites,
-                        asset_loader,
-                        &layout,
-                        bird_name,
-                        sx,
-                        sy,
-                        0.82,
-                        [x - base_x, dy],
-                    );
-                }
-
-                // order 4: Background clouds behind picRootMask
-                for (idx, cloud_name) in START_BG_CLOUDS.iter().enumerate() {
-                    let speed = 0.55 + (idx % 3) as f32 * 0.25;
-                    let base_x = layout.abs_rect(cloud_name).map_or(0.0, |r| r[0]);
-                    let span = 1560.0;
-                    let x = ((base_x + self.cloud_scroll * speed + 360.0) % span) - 360.0;
-                    draw_plane(
-                        ui,
-                        &mut self.sprites,
-                        asset_loader,
-                        &layout,
-                        cloud_name,
-                        sx,
-                        sy,
-                        0.88,
-                        [x - base_x, 0.0],
-                    );
-                }
-
-                // order 6: Foreground mountain/frame mask (9701)
-                draw_plane(
-                    ui,
-                    &mut self.sprites,
-                    asset_loader,
-                    &layout,
-                    "picRootMask",
-                    sx,
-                    sy,
-                    1.0,
-                    [0.0, 0.0],
-                );
-
-                // order 7: Foreground clouds drifting in front of picRootMask
-                for (idx, cloud_name) in START_FG_CLOUDS.iter().enumerate() {
-                    let speed = 0.85 + (idx % 3) as f32 * 0.30;
-                    let base_x = layout.abs_rect(cloud_name).map_or(0.0, |r| r[0]);
-                    let span = 1560.0;
-                    let x = ((base_x + self.cloud_scroll * speed + 360.0) % span) - 360.0;
-                    draw_plane(
-                        ui,
-                        &mut self.sprites,
-                        asset_loader,
-                        &layout,
-                        cloud_name,
-                        sx,
-                        sy,
-                        0.85,
-                        [x - base_x, 0.0],
-                    );
-                }
-
-                if self.start_panel == StartSubPanel::None && swdcf {
-                    ui.set_cursor_pos([425. * sx, 245. * sy]);
-                    ui.text("軒轅劍外傳：雲之遙");
-                    for (row, (id, label)) in SWDCF_START_BUTTONS.into_iter().enumerate() {
-                        ui.set_cursor_pos([412. * sx, (320. + 48. * row as f32) * sy]);
-                        let color = (self.start_selected == id).then(|| {
-                            ui.push_style_color(
-                                imgui::StyleColor::Button,
-                                ui.style_color(imgui::StyleColor::ButtonHovered),
-                            )
-                        });
-                        if ui.button_with_size(label, [200. * sx, 38. * sy]) {
-                            clicked_btn = Some(id);
-                        }
-                        if ui.is_item_hovered() && ui.io().mouse_delta != [0., 0.] {
-                            self.start_selected = id;
-                        }
-                        drop(color);
-                    }
-                } else if self.start_panel == StartSubPanel::None {
-                    // order 8: 4 decorative vertical dividers + 5 vertical function buttons
-                    let btn_alpha = ((self.start_intro_time - 0.35) / 0.55).clamp(0.0, 1.0);
-                    for div_name in START_DIVIDERS {
-                        draw_plane(
-                            ui,
-                            &mut self.sprites,
-                            asset_loader,
-                            &layout,
-                            div_name,
-                            sx,
-                            sy,
-                            btn_alpha,
+                            1.0,
                             [0.0, 0.0],
                         );
                     }
-                    for (idx, btn_name) in START_BUTTONS.iter().enumerate() {
-                        let selected = self.start_selected == idx;
-                        let (clicked, hovered) = draw_sprite_button(
-                            ui,
+
+                    // order 3: Drifting bird flocks across the distant horizon (picBird0..9)
+                    for (idx, bird_name) in START_BIRDS.iter().enumerate() {
+                        let speed = 22.0 + (idx % 4) as f32 * 5.0;
+                        let span = 1480.0;
+                        let raw_dx = (self.anim_time * speed) % span;
+                        let base_x = layout.abs_rect(bird_name).map_or(600.0, |r| r[0]);
+                        let mut x = base_x - raw_dx;
+                        if x < -80.0 {
+                            x += span;
+                        }
+                        let dy =
+                            -raw_dx * 0.14 + (self.anim_time * 3.2 + idx as f32 * 1.1).sin() * 4.0;
+                        draw_plane(
+                            imm,
                             &mut self.sprites,
                             asset_loader,
                             &layout,
-                            btn_name,
+                            bird_name,
                             sx,
                             sy,
-                            selected,
+                            0.82,
+                            [x - base_x, dy],
                         );
-                        if hovered {
-                            self.start_selected = idx;
-                        }
-                        if clicked {
-                            clicked_btn = Some(idx);
-                        }
                     }
 
-                    // order 9/10: Staggered ink-calligraphy title reveal (漢之雲 + 軒轅劍外傳)
-                    for (title_part, delay) in START_TITLE_PARTS {
-                        let alpha = ((self.start_intro_time - delay) / 0.45).clamp(0.0, 1.0);
-                        if alpha > 0.0 {
-                            let slide_y = (1.0 - alpha) * -8.0;
-                            draw_plane(
-                                ui,
-                                &mut self.sprites,
-                                asset_loader,
-                                &layout,
-                                title_part,
-                                sx,
-                                sy,
-                                alpha,
-                                [0.0, slide_y],
-                            );
-                        }
+                    // order 4: Background clouds behind picRootMask
+                    for (idx, cloud_name) in START_BG_CLOUDS.iter().enumerate() {
+                        let speed = 0.55 + (idx % 3) as f32 * 0.25;
+                        let base_x = layout.abs_rect(cloud_name).map_or(0.0, |r| r[0]);
+                        let span = 1560.0;
+                        let x = ((base_x + self.cloud_scroll * speed + 360.0) % span) - 360.0;
+                        draw_plane(
+                            imm,
+                            &mut self.sprites,
+                            asset_loader,
+                            &layout,
+                            cloud_name,
+                            sx,
+                            sy,
+                            0.88,
+                            [x - base_x, 0.0],
+                        );
                     }
-                } else {
-                    // order 9/10: Sub-panel header banner (picTitleBg + picTitle)
+
+                    // order 6: Foreground mountain/frame mask (9701)
                     draw_plane(
-                        ui,
+                        imm,
                         &mut self.sprites,
                         asset_loader,
                         &layout,
-                        "picTitleBg",
+                        "picRootMask",
                         sx,
                         sy,
                         1.0,
                         [0.0, 0.0],
                     );
-                    let title_sprite_id = match self.start_panel {
-                        StartSubPanel::Load => 8042,
-                        StartSubPanel::Config => 8043,
-                        StartSubPanel::Movie => 8044,
-                        StartSubPanel::None => 8042,
-                    };
-                    draw_plane_with_override_forced(
-                        ui,
-                        &mut self.sprites,
-                        asset_loader,
-                        &layout,
-                        "picTitle",
-                        title_sprite_id,
-                        sx,
-                        sy,
-                    );
 
-                    // order 15: Active native sub-panel (Load / Config / Movie)
-                    match self.start_panel {
-                        StartSubPanel::None => {}
-                        StartSubPanel::Load => {
-                            let (closed, slot) = draw_native_load_panel(
-                                ui,
-                                &mut self.sprites,
-                                asset_loader,
-                                &layout,
-                                sx,
-                                sy,
-                                &mut self.save_browser,
-                                &self.save_slots,
-                                input,
-                                !modal_open,
-                            );
-                            if closed {
-                                close_subpanel = true;
+                    // order 7: Foreground clouds drifting in front of picRootMask
+                    for (idx, cloud_name) in START_FG_CLOUDS.iter().enumerate() {
+                        let speed = 0.85 + (idx % 3) as f32 * 0.30;
+                        let base_x = layout.abs_rect(cloud_name).map_or(0.0, |r| r[0]);
+                        let span = 1560.0;
+                        let x = ((base_x + self.cloud_scroll * speed + 360.0) % span) - 360.0;
+                        draw_plane(
+                            imm,
+                            &mut self.sprites,
+                            asset_loader,
+                            &layout,
+                            cloud_name,
+                            sx,
+                            sy,
+                            0.85,
+                            [x - base_x, 0.0],
+                        );
+                    }
+
+                    if self.start_panel == StartSubPanel::None && swdcf {
+                        imm.set_cursor_pos([425. * sx, 245. * sy]);
+                        imm.text("軒轅劍外傳：雲之遙");
+                        for (row, (id, label)) in SWDCF_START_BUTTONS.into_iter().enumerate() {
+                            imm.set_cursor_pos([412. * sx, (320. + 48. * row as f32) * sy]);
+                            let clicked = if self.start_selected == id {
+                                imm.with_style_color(
+                                    UiStyleColor::Button,
+                                    imm.style_color(UiStyleColor::ButtonHovered),
+                                    || imm.button_with_size(label, [200. * sx, 38. * sy]),
+                                )
+                            } else {
+                                imm.button_with_size(label, [200. * sx, 38. * sy])
+                            };
+                            if clicked {
+                                clicked_btn = Some(id);
                             }
-                            requested_slot = slot;
-                        }
-                        StartSubPanel::Config => {
-                            let (done, cancelled) = draw_native_config_panel(
-                                ui,
-                                &mut self.sprites,
-                                asset_loader,
-                                &layout,
-                                sx,
-                                sy,
-                                &mut self.config,
-                                true,
-                            );
-                            self.minimap_open = self.config.radio[5] == 0;
-                            if done {
-                                self.config_snapshot = None;
-                                self.show_toast("設定已套用");
-                                close_subpanel = true;
-                            } else if cancelled {
-                                revert_config = true;
-                                close_subpanel = true;
+                            if imm.is_item_hovered() && imm.mouse_delta() != [0., 0.] {
+                                self.start_selected = id;
                             }
                         }
-                        StartSubPanel::Movie => {
-                            let (closed, chosen_movie) = draw_native_movie_panel(
-                                ui,
+                    } else if self.start_panel == StartSubPanel::None {
+                        // order 8: 4 decorative vertical dividers + 5 vertical function buttons
+                        let btn_alpha = ((self.start_intro_time - 0.35) / 0.55).clamp(0.0, 1.0);
+                        for div_name in START_DIVIDERS {
+                            draw_plane(
+                                imm,
                                 &mut self.sprites,
                                 asset_loader,
                                 &layout,
+                                div_name,
                                 sx,
                                 sy,
-                                &mut self.movie_scroll,
-                                &mut self.movie_selected,
+                                btn_alpha,
+                                [0.0, 0.0],
                             );
-                            if closed {
-                                close_subpanel = true;
+                        }
+                        for (idx, btn_name) in START_BUTTONS.iter().enumerate() {
+                            let selected = self.start_selected == idx;
+                            let (clicked, hovered) = draw_sprite_button(
+                                imm,
+                                &mut self.sprites,
+                                asset_loader,
+                                &layout,
+                                btn_name,
+                                sx,
+                                sy,
+                                selected,
+                            );
+                            if hovered {
+                                self.start_selected = idx;
                             }
-                            if chosen_movie.is_some() {
-                                play_movie_id = chosen_movie;
+                            if clicked {
+                                clicked_btn = Some(idx);
+                            }
+                        }
+
+                        // order 9/10: Staggered ink-calligraphy title reveal (漢之雲 + 軒轅劍外傳)
+                        for (title_part, delay) in START_TITLE_PARTS {
+                            let alpha = ((self.start_intro_time - delay) / 0.45).clamp(0.0, 1.0);
+                            if alpha > 0.0 {
+                                let slide_y = (1.0 - alpha) * -8.0;
+                                draw_plane(
+                                    imm,
+                                    &mut self.sprites,
+                                    asset_loader,
+                                    &layout,
+                                    title_part,
+                                    sx,
+                                    sy,
+                                    alpha,
+                                    [0.0, slide_y],
+                                );
+                            }
+                        }
+                    } else {
+                        // order 9/10: Sub-panel header banner (picTitleBg + picTitle)
+                        draw_plane(
+                            imm,
+                            &mut self.sprites,
+                            asset_loader,
+                            &layout,
+                            "picTitleBg",
+                            sx,
+                            sy,
+                            1.0,
+                            [0.0, 0.0],
+                        );
+                        let title_sprite_id = match self.start_panel {
+                            StartSubPanel::Load => 8042,
+                            StartSubPanel::Config => 8043,
+                            StartSubPanel::Movie => 8044,
+                            StartSubPanel::None => 8042,
+                        };
+                        draw_plane_with_override_forced(
+                            imm,
+                            &mut self.sprites,
+                            asset_loader,
+                            &layout,
+                            "picTitle",
+                            title_sprite_id,
+                            sx,
+                            sy,
+                        );
+
+                        // order 15: Active native sub-panel (Load / Config / Movie)
+                        match self.start_panel {
+                            StartSubPanel::None => {}
+                            StartSubPanel::Load => {
+                                let (closed, slot) = draw_native_load_panel(
+                                    imm,
+                                    &mut self.sprites,
+                                    asset_loader,
+                                    &layout,
+                                    sx,
+                                    sy,
+                                    &mut self.save_browser,
+                                    &self.save_slots,
+                                    input,
+                                    !modal_open,
+                                );
+                                if closed {
+                                    close_subpanel = true;
+                                }
+                                requested_slot = slot;
+                            }
+                            StartSubPanel::Config => {
+                                let (done, cancelled) = draw_native_config_panel(
+                                    imm,
+                                    &mut self.sprites,
+                                    asset_loader,
+                                    &layout,
+                                    sx,
+                                    sy,
+                                    &mut self.config,
+                                    true,
+                                );
+                                self.minimap_open = self.config.radio[5] == 0;
+                                if done {
+                                    self.config_snapshot = None;
+                                    self.show_toast("設定已套用");
+                                    close_subpanel = true;
+                                } else if cancelled {
+                                    revert_config = true;
+                                    close_subpanel = true;
+                                }
+                            }
+                            StartSubPanel::Movie => {
+                                let (closed, chosen_movie) = draw_native_movie_panel(
+                                    imm,
+                                    &mut self.sprites,
+                                    asset_loader,
+                                    &layout,
+                                    sx,
+                                    sy,
+                                    &mut self.movie_scroll,
+                                    &mut self.movie_selected,
+                                );
+                                if closed {
+                                    close_subpanel = true;
+                                }
+                                if chosen_movie.is_some() {
+                                    play_movie_id = chosen_movie;
+                                }
                             }
                         }
                     }
-                }
 
-                // order 20: Foreground falling flower petals (picFlower0..9)
-                for (idx, flower_name) in START_FLOWERS.iter().enumerate() {
-                    let fall_speed = 34.0 + (idx % 4) as f32 * 9.0;
-                    let drift_speed = 26.0 + (idx % 3) as f32 * 8.0;
-                    let Some(r) = layout.abs_rect(flower_name) else {
-                        continue;
-                    };
-                    let t = self.anim_time + idx as f32 * 1.7;
-                    let y = ((r[1] + t * fall_speed + 160.0) % 980.0) - 160.0;
-                    let sway = (t * 1.8 + idx as f32).sin() * 14.0;
-                    let x = ((r[0] - t * drift_speed + sway + 1200.0) % 1200.0) - 80.0;
-                    draw_plane(
-                        ui,
-                        &mut self.sprites,
-                        asset_loader,
-                        &layout,
-                        flower_name,
-                        sx,
-                        sy,
-                        0.85,
-                        [x - r[0], y - r[1]],
-                    );
-                }
-            });
-
-        bg_col.pop();
-        border.pop();
-        pad.pop();
+                    // order 20: Foreground falling flower petals (picFlower0..9)
+                    for (idx, flower_name) in START_FLOWERS.iter().enumerate() {
+                        let fall_speed = 34.0 + (idx % 4) as f32 * 9.0;
+                        let drift_speed = 26.0 + (idx % 3) as f32 * 8.0;
+                        let Some(r) = layout.abs_rect(flower_name) else {
+                            continue;
+                        };
+                        let t = self.anim_time + idx as f32 * 1.7;
+                        let y = ((r[1] + t * fall_speed + 160.0) % 980.0) - 160.0;
+                        let sway = (t * 1.8 + idx as f32).sin() * 14.0;
+                        let x = ((r[0] - t * drift_speed + sway + 1200.0) % 1200.0) - 80.0;
+                        draw_plane(
+                            imm,
+                            &mut self.sprites,
+                            asset_loader,
+                            &layout,
+                            flower_name,
+                            sx,
+                            sy,
+                            0.85,
+                            [x - r[0], y - r[1]],
+                        );
+                    }
+                });
+            },
+        );
 
         if modal_open {
             return self.draw_confirmation(ui, asset_loader, input);
@@ -1093,7 +1096,7 @@ impl Swd5SystemUi {
     /// Render the free-roam HUD (`HUD.txt`): top-left minimap + top-right main menu button.
     pub fn draw_hud(
         &mut self,
-        ui: &Ui,
+        ui: &UiManager,
         asset_loader: &AssetLoader,
         map_id: i32,
         player_pos: Option<[f32; 3]>,
@@ -1103,31 +1106,32 @@ impl Swd5SystemUi {
             return;
         };
 
-        let (origin, box_size) = calc_43_box(ui);
+        let (origin, box_size) = calc_43_box(ui.frame_input().viewport.size);
         let sx = box_size[0] / 1024.0;
         let sy = box_size[1] / 768.0;
 
-        let pad = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
-        let border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
-
         let mut open_menu = false;
 
-        ui.window("swdhc_hud")
-            .position(origin, imgui::Condition::Always)
-            .size(box_size, imgui::Condition::Always)
-            .movable(false)
-            .resizable(false)
-            .collapsible(false)
-            .title_bar(false)
-            .draw_background(false)
-            .scroll_bar(false)
-            .scrollable(false)
-            .nav_focus(false)
-            .focused(false)
-            .build(|| {
+        ui.with_immediate_window(
+            "swdhc_hud",
+            ImmediateWindowOptions {
+                position: Some(origin),
+                size: Some(box_size),
+                movable: false,
+                resizable: false,
+                collapsible: false,
+                title_bar: false,
+                draw_background: false,
+                window_bg: None,
+                scroll_bar: false,
+                window_padding: Some([0., 0.]),
+                window_border_size: Some(0.),
+                ..Default::default()
+            },
+            |imm| {
                 // Top-right Main Menu button (btnMainMenu)
                 if draw_sprite_button(
-                    ui,
+                    imm,
                     &mut self.sprites,
                     asset_loader,
                     &layout,
@@ -1145,7 +1149,7 @@ impl Swd5SystemUi {
                 if self.minimap_open {
                     let alpha = if self.minimap_translucent { 0.45 } else { 0.92 };
                     draw_plane(
-                        ui,
+                        imm,
                         &mut self.sprites,
                         asset_loader,
                         &layout,
@@ -1158,7 +1162,6 @@ impl Swd5SystemUi {
 
                     // Paint compass/radar lines & player position marker inside plnPaintMap
                     if let Some(paint_r) = layout.abs_rect("plnPaintMap") {
-                        let dl = ui.get_window_draw_list();
                         let px0 = origin[0] + paint_r[0] * sx;
                         let py0 = origin[1] + paint_r[1] * sy;
                         let pw = paint_r[2] * sx;
@@ -1168,25 +1171,22 @@ impl Swd5SystemUi {
 
                         // Subtle radar crosshair centered on player
                         let grid_col = [0.75, 0.80, 0.72, 0.22 * alpha];
-                        dl.add_line([px0 + 8.0, cy], [px0 + pw - 8.0, cy], grid_col)
-                            .build();
-                        dl.add_line([cx, py0 + 8.0], [cx, py0 + ph - 8.0], grid_col)
-                            .build();
+                        imm.draw_line([px0 + 8.0, cy], [px0 + pw - 8.0, cy], grid_col, 1.0);
+                        imm.draw_line([cx, py0 + 8.0], [cx, py0 + ph - 8.0], grid_col, 1.0);
 
                         // Facing direction indicator
                         let rad = player_yaw_deg.to_radians();
                         let dir_len = 14.0 * sx;
-                        dl.add_line(
+                        imm.draw_line(
                             [cx, cy],
                             [cx + rad.sin() * dir_len, cy - rad.cos() * dir_len],
                             [1.0, 0.90, 0.45, 0.85 * alpha],
-                        )
-                        .thickness(2.0)
-                        .build();
+                            2.0,
+                        );
                     }
 
                     draw_plane(
-                        ui,
+                        imm,
                         &mut self.sprites,
                         asset_loader,
                         &layout,
@@ -1198,7 +1198,7 @@ impl Swd5SystemUi {
                     );
 
                     draw_plane(
-                        ui,
+                        imm,
                         &mut self.sprites,
                         asset_loader,
                         &layout,
@@ -1217,21 +1217,16 @@ impl Swd5SystemUi {
                             } else {
                                 map_name.to_string()
                             };
-                            ui.set_cursor_pos([
+                            imm.set_cursor_pos([
                                 (sm_r[0] + 10.0) * sx,
                                 (sm_r[1] + sm_r[3] - 4.0) * sy,
                             ]);
-                            let col = ui.push_style_color(
-                                imgui::StyleColor::Text,
-                                [0.96, 0.92, 0.78, 0.92],
-                            );
-                            ui.text(label);
-                            col.pop();
+                            imm.text_colored([0.96, 0.92, 0.78, 0.92], label);
                         }
                     }
 
                     if draw_sprite_button(
-                        ui,
+                        imm,
                         &mut self.sprites,
                         asset_loader,
                         &layout,
@@ -1245,7 +1240,7 @@ impl Swd5SystemUi {
                         self.minimap_translucent = !self.minimap_translucent;
                     }
                     if draw_sprite_button(
-                        ui,
+                        imm,
                         &mut self.sprites,
                         asset_loader,
                         &layout,
@@ -1260,18 +1255,15 @@ impl Swd5SystemUi {
                     }
                 } else {
                     // Compact reopen button when minimap is collapsed
-                    ui.set_cursor_pos([8.0 * sx, 8.0 * sy]);
-                    let col =
-                        ui.push_style_color(imgui::StyleColor::Button, [0.10, 0.12, 0.18, 0.78]);
-                    if ui.button_with_size("Map [M]##reopen_minimap", [78.0 * sx, 26.0 * sy]) {
+                    imm.set_cursor_pos([8.0 * sx, 8.0 * sy]);
+                    if imm.with_style_color(UiStyleColor::Button, [0.10, 0.12, 0.18, 0.78], || {
+                        imm.button_with_size("Map [M]##reopen_minimap", [78.0 * sx, 26.0 * sy])
+                    }) {
                         self.minimap_open = true;
                     }
-                    col.pop();
                 }
-            });
-
-        border.pop();
-        pad.pop();
+            },
+        );
 
         if open_menu {
             self.open_main_menu();
@@ -1280,7 +1272,7 @@ impl Swd5SystemUi {
 
     pub(super) fn draw_talk_box(
         &mut self,
-        ui: &Ui,
+        ui: &UiManager,
         asset_loader: &AssetLoader,
         speaker: &str,
         text: &str,
@@ -1328,8 +1320,7 @@ impl Swd5SystemUi {
 
     pub(super) fn draw_story_box(
         &mut self,
-        ui: &Ui,
-        draw: &imgui::DrawListMut<'_>,
+        imm: &ImmediateUi<'_>,
         asset_loader: &AssetLoader,
         text: &str,
         position: StoryPosition,
@@ -1346,8 +1337,7 @@ impl Swd5SystemUi {
             return;
         };
         paint_prompt_nodes(
-            ui,
-            draw,
+            imm,
             &mut self.sprites,
             asset_loader,
             layout,
@@ -1359,7 +1349,7 @@ impl Swd5SystemUi {
 
     pub(super) fn draw_mission_box(
         &mut self,
-        ui: &Ui,
+        ui: &UiManager,
         asset_loader: &AssetLoader,
         text: &str,
     ) -> bool {
@@ -1386,7 +1376,7 @@ impl Swd5SystemUi {
     /// Returns `Some(chosen_answer_id)` if a choice was clicked, or `None`.
     pub fn draw_select_box(
         &mut self,
-        ui: &Ui,
+        ui: &UiManager,
         asset_loader: &AssetLoader,
         prompt: &str,
         choices: &[(i32, String)],
@@ -1399,7 +1389,7 @@ impl Swd5SystemUi {
             return (false, None);
         };
 
-        let (origin, box_size) = calc_43_box(ui);
+        let (origin, box_size) = calc_43_box(ui.frame_input().viewport.size);
         let sx = box_size[0] / 1024.0;
         let sy = box_size[1] / 768.0;
 
@@ -1408,23 +1398,24 @@ impl Swd5SystemUi {
         let total_h = (header_h + choices.len().max(1) as f32 * row_h + 28.0).max(panel_r[3]);
 
         let mut chosen = None;
-        let pad = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
-        let border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
 
-        ui.window("select_msg")
-            .position(
-                [origin[0] + panel_r[0] * sx, origin[1] + panel_r[1] * sy],
-                imgui::Condition::Always,
-            )
-            .size([panel_r[2] * sx, total_h * sy], imgui::Condition::Always)
-            .movable(false)
-            .resizable(false)
-            .collapsible(false)
-            .title_bar(false)
-            .draw_background(false)
-            .scroll_bar(false)
-            .scrollable(false)
-            .build(|| {
+        ui.with_immediate_window(
+            "select_msg",
+            ImmediateWindowOptions {
+                position: Some([origin[0] + panel_r[0] * sx, origin[1] + panel_r[1] * sy]),
+                size: Some([panel_r[2] * sx, total_h * sy]),
+                movable: false,
+                resizable: false,
+                collapsible: false,
+                title_bar: false,
+                draw_background: false,
+                window_bg: None,
+                scroll_bar: false,
+                window_padding: Some([0., 0.]),
+                window_border_size: Some(0.),
+                ..Default::default()
+            },
+            |imm| {
                 // 3-slice vertical frame: top (8234), stretched center (8236), bottom (8235)
                 let top_h = layout.get("picTopBorder").map_or(25.0, |w| w.height);
                 let bot_h = layout.get("picBottomBorder").map_or(25.0, |w| w.height);
@@ -1434,34 +1425,50 @@ impl Swd5SystemUi {
                     if let Some(sp) =
                         Self::get_sprite(&mut self.sprites, asset_loader, w.image_normal)
                     {
-                        ui.set_cursor_pos([0.0, (top_h - 2.0) * sy]);
-                        Image::new(sp.imgui_texture_id(), [panel_r[2] * sx, (mid_h + 4.0) * sy])
-                            .build(ui);
+                        imm.set_cursor_pos([0.0, (top_h - 2.0) * sy]);
+                        imm.image(
+                            sp,
+                            [panel_r[2] * sx, (mid_h + 4.0) * sy],
+                            [0., 0.],
+                            [1., 1.],
+                            [1., 1., 1., 1.],
+                        );
                     }
                 }
                 if let Some(w) = layout.get("picTopBorder") {
                     if let Some(sp) =
                         Self::get_sprite(&mut self.sprites, asset_loader, w.image_normal)
                     {
-                        ui.set_cursor_pos([0.0, 0.0]);
-                        Image::new(sp.imgui_texture_id(), [panel_r[2] * sx, top_h * sy]).build(ui);
+                        imm.set_cursor_pos([0.0, 0.0]);
+                        imm.image(
+                            sp,
+                            [panel_r[2] * sx, top_h * sy],
+                            [0., 0.],
+                            [1., 1.],
+                            [1., 1., 1., 1.],
+                        );
                     }
                 }
                 if let Some(w) = layout.get("picBottomBorder") {
                     if let Some(sp) =
                         Self::get_sprite(&mut self.sprites, asset_loader, w.image_normal)
                     {
-                        ui.set_cursor_pos([0.0, (total_h - bot_h) * sy]);
-                        Image::new(sp.imgui_texture_id(), [panel_r[2] * sx, bot_h * sy]).build(ui);
+                        imm.set_cursor_pos([0.0, (total_h - bot_h) * sy]);
+                        imm.image(
+                            sp,
+                            [panel_r[2] * sx, bot_h * sy],
+                            [0., 0.],
+                            [1., 1.],
+                            [1., 1., 1., 1.],
+                        );
                     }
                 }
 
                 if !prompt.is_empty() {
-                    ui.set_cursor_pos([24.0 * sx, 22.0 * sy]);
-                    let _wrap = ui.push_text_wrap_pos_with_pos((panel_r[2] - 24.0) * sx);
-                    let col = ui.push_style_color(imgui::StyleColor::Text, [1.0, 0.90, 0.52, 1.0]);
-                    ui.text_wrapped(prompt);
-                    col.pop();
+                    imm.set_cursor_pos([24.0 * sx, 22.0 * sy]);
+                    imm.with_text_wrap_pos((panel_r[2] - 24.0) * sx, || {
+                        imm.text_colored([1.0, 0.90, 0.52, 1.0], prompt);
+                    });
                 }
 
                 let ans_bg_id = layout.get("picAnsBg").map_or(0, |w| w.image_normal);
@@ -1472,35 +1479,42 @@ impl Swd5SystemUi {
                         if let Some(sp) =
                             Self::get_sprite(&mut self.sprites, asset_loader, ans_bg_id)
                         {
-                            ui.set_cursor_pos([16.0 * sx, (y - 3.0) * sy]);
-                            Image::new(sp.imgui_texture_id(), [243.0 * sx, 31.0 * sy]).build(ui);
+                            imm.set_cursor_pos([16.0 * sx, (y - 3.0) * sy]);
+                            imm.image(
+                                sp,
+                                [243.0 * sx, 31.0 * sy],
+                                [0., 0.],
+                                [1., 1.],
+                                [1., 1., 1., 1.],
+                            );
                         }
                     }
 
-                    ui.set_cursor_pos([16.0 * sx, (y - 3.0) * sy]);
-                    if ui
-                        .invisible_button(format!("##select_choice_{idx}"), [243.0 * sx, 31.0 * sy])
+                    imm.set_cursor_pos([16.0 * sx, (y - 3.0) * sy]);
+                    if imm
+                        .invisible_button(
+                            &format!("##select_choice_{idx}"),
+                            [243.0 * sx, 31.0 * sy],
+                        )
+                        .clicked
                     {
                         chosen = Some(*answer_id);
                     }
-                    if ui.is_item_hovered() {
+                    if imm.is_item_hovered() {
                         *selected = idx;
                     }
 
-                    ui.set_cursor_pos([28.0 * sx, (y + 3.0) * sy]);
+                    imm.set_cursor_pos([28.0 * sx, (y + 3.0) * sy]);
                     let txt_col = if is_sel {
                         [1.0, 0.95, 0.65, 1.0]
                     } else {
                         [0.92, 0.92, 0.90, 1.0]
                     };
-                    let col = ui.push_style_color(imgui::StyleColor::Text, txt_col);
-                    ui.text(label.as_str());
-                    col.pop();
+                    imm.text_colored(txt_col, label.as_str());
                 }
-            });
+            },
+        );
 
-        border.pop();
-        pad.pop();
         (true, chosen)
     }
 
@@ -1508,7 +1522,7 @@ impl Swd5SystemUi {
     /// and its System submenu (`GuiSystem.txt`).
     pub fn draw_main_menu(
         &mut self,
-        ui: &Ui,
+        ui: &UiManager,
         asset_loader: &AssetLoader,
         input: &dyn radiance::input::InputEngine,
         fight_team: &[i32],
@@ -1533,7 +1547,7 @@ impl Swd5SystemUi {
             }
         }
 
-        let (origin, box_size) = calc_43_box(ui);
+        let (origin, box_size) = calc_43_box(ui.frame_input().viewport.size);
         let sx = box_size[0] / 1024.0;
         let sy = box_size[1] / 768.0;
 
@@ -1547,342 +1561,342 @@ impl Swd5SystemUi {
         let mut open_system = false;
         let mut toast_msg: Option<String> = None;
 
-        let pad = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
-        let border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
-        let bg_col = ui.push_style_color(imgui::StyleColor::WindowBg, [0.04, 0.04, 0.06, 0.86]);
-
-        ui.window("swdhc_main_menu")
-            .position(origin, imgui::Condition::Always)
-            .size(box_size, imgui::Condition::Always)
-            .movable(false)
-            .resizable(false)
-            .collapsible(false)
-            .title_bar(false)
-            .scroll_bar(false)
-            .scrollable(false)
-            .build(|| {
-                let _disabled = ui.begin_disabled(modal_open);
-                // Shared MainUIBackground.txt (backdrop + gold display)
-                if let Some(ref bg) = bg_layout {
-                    draw_plane(
-                        ui,
-                        &mut self.sprites,
-                        asset_loader,
-                        bg,
-                        "plnRoot",
-                        sx,
-                        sy,
-                        1.0,
-                        [0.0, 0.0],
-                    );
-                    draw_plane(
-                        ui,
-                        &mut self.sprites,
-                        asset_loader,
-                        bg,
-                        "picHaveGoldText",
-                        sx,
-                        sy,
-                        1.0,
-                        [0.0, 0.0],
-                    );
-                    if let Some(gr) = bg.abs_rect("plnGold") {
-                        ui.set_cursor_pos([(gr[0] + 104.0) * sx, (gr[1] + 44.0) * sy]);
-                        let col =
-                            ui.push_style_color(imgui::StyleColor::Text, [1.0, 0.90, 0.45, 1.0]);
-                        ui.text(format!("{gold}"));
-                        col.pop();
-                    }
-                }
-
-                match self.main_tab {
-                    MainMenuTab::Overview => {
-                        if let Some(ref layout) = main_layout {
-                            draw_plane(
-                                ui,
-                                &mut self.sprites,
-                                asset_loader,
-                                layout,
-                                "plnTeam",
-                                sx,
-                                sy,
-                                1.0,
-                                [0.0, 0.0],
-                            );
-
-                            // Left 7 function buttons
-                            for (idx, btn_name) in MAIN_BUTTONS.iter().enumerate() {
-                                let (clicked, hovered) = draw_sprite_button(
-                                    ui,
-                                    &mut self.sprites,
-                                    asset_loader,
-                                    layout,
-                                    btn_name,
-                                    sx,
-                                    sy,
-                                    self.main_selected == idx,
-                                );
-                                if hovered {
-                                    self.main_selected = idx;
-                                }
-                                if clicked {
-                                    if idx == 6 {
-                                        open_system = true;
-                                    } else {
-                                        toast_msg = Some(format!(
-                                            "Submenu tab #{} is not implemented yet.",
-                                            idx + 1
-                                        ));
-                                    }
-                                }
-                            }
-
-                            // Party member cards (plnMember0..7)
-                            for (slot, &_role_id) in fight_team.iter().take(8).enumerate() {
-                                let pic_name = format!("picMember{slot}");
-                                let lv_name = format!("picLvText{slot}");
-                                let exp_name = format!("picExpText{slot}");
-                                let hp_name = format!("progHp{slot}");
-                                let mp_name = format!("progMp{slot}");
-                                let exp_prog = format!("progExp{slot}");
-
-                                draw_plane_with_override(
-                                    ui,
-                                    &mut self.sprites,
-                                    asset_loader,
-                                    layout,
-                                    &pic_name,
-                                    DEFAULT_MEMBER_PORTRAIT_ID,
-                                    sx,
-                                    sy,
-                                );
-                                draw_plane(
-                                    ui,
-                                    &mut self.sprites,
-                                    asset_loader,
-                                    layout,
-                                    &lv_name,
-                                    sx,
-                                    sy,
-                                    1.0,
-                                    [0.0, 0.0],
-                                );
-                                if let Some(lvr) = layout.abs_rect(&lv_name) {
-                                    ui.set_cursor_pos([(lvr[0] + 38.0) * sx, (lvr[1] + 2.0) * sy]);
-                                    let col = ui.push_style_color(
-                                        imgui::StyleColor::Text,
-                                        [1.0, 0.94, 0.72, 1.0],
-                                    );
-                                    ui.text("1");
-                                    col.pop();
-                                }
-                                draw_plane(
-                                    ui,
-                                    &mut self.sprites,
-                                    asset_loader,
-                                    layout,
-                                    &exp_name,
-                                    sx,
-                                    sy,
-                                    1.0,
-                                    [0.0, 0.0],
-                                );
-                                draw_progress(
-                                    ui,
-                                    &mut self.sprites,
-                                    asset_loader,
-                                    layout,
-                                    &hp_name,
-                                    sx,
-                                    sy,
-                                    1.0,
-                                );
-                                draw_progress(
-                                    ui,
-                                    &mut self.sprites,
-                                    asset_loader,
-                                    layout,
-                                    &mp_name,
-                                    sx,
-                                    sy,
-                                    1.0,
-                                );
-                                draw_progress(
-                                    ui,
-                                    &mut self.sprites,
-                                    asset_loader,
-                                    layout,
-                                    &exp_prog,
-                                    sx,
-                                    sy,
-                                    0.35,
-                                );
-                            }
-
-                            if draw_sprite_button(
-                                ui,
-                                &mut self.sprites,
-                                asset_loader,
-                                layout,
-                                "btnExit",
-                                sx,
-                                sy,
-                                false,
-                            )
-                            .0
-                            {
-                                close_to_game = true;
-                            }
+        ui.with_immediate_window(
+            "swdhc_main_menu",
+            ImmediateWindowOptions {
+                position: Some(origin),
+                size: Some(box_size),
+                movable: false,
+                resizable: false,
+                collapsible: false,
+                title_bar: false,
+                draw_background: true,
+                window_bg: Some([0.04, 0.04, 0.06, 0.86]),
+                scroll_bar: false,
+                window_padding: Some([0., 0.]),
+                window_border_size: Some(0.),
+                ..Default::default()
+            },
+            |imm| {
+                imm.with_disabled(modal_open, || {
+                    // Shared MainUIBackground.txt (backdrop + gold display)
+                    if let Some(ref bg) = bg_layout {
+                        draw_plane(
+                            imm,
+                            &mut self.sprites,
+                            asset_loader,
+                            bg,
+                            "plnRoot",
+                            sx,
+                            sy,
+                            1.0,
+                            [0.0, 0.0],
+                        );
+                        draw_plane(
+                            imm,
+                            &mut self.sprites,
+                            asset_loader,
+                            bg,
+                            "picHaveGoldText",
+                            sx,
+                            sy,
+                            1.0,
+                            [0.0, 0.0],
+                        );
+                        if let Some(gr) = bg.abs_rect("plnGold") {
+                            imm.set_cursor_pos([(gr[0] + 104.0) * sx, (gr[1] + 44.0) * sy]);
+                            imm.text_colored([1.0, 0.90, 0.45, 1.0], format!("{gold}"));
                         }
                     }
-                    MainMenuTab::System => {
-                        if let Some(ref layout) = sys_layout {
-                            draw_plane(
-                                ui,
-                                &mut self.sprites,
-                                asset_loader,
-                                layout,
-                                "picTitle_Bg",
-                                sx,
-                                sy,
-                                1.0,
-                                [0.0, 0.0],
-                            );
-                            draw_plane(
-                                ui,
-                                &mut self.sprites,
-                                asset_loader,
-                                layout,
-                                "picTitle_Title",
-                                sx,
-                                sy,
-                                1.0,
-                                [0.0, 0.0],
-                            );
-                            for (idx, btn_name) in SYSTEM_BUTTONS.iter().enumerate() {
-                                let (clicked, hovered) = draw_sprite_button(
-                                    ui,
+
+                    match self.main_tab {
+                        MainMenuTab::Overview => {
+                            if let Some(ref layout) = main_layout {
+                                draw_plane(
+                                    imm,
                                     &mut self.sprites,
                                     asset_loader,
                                     layout,
-                                    btn_name,
+                                    "plnTeam",
                                     sx,
                                     sy,
-                                    self.system_selected == idx,
+                                    1.0,
+                                    [0.0, 0.0],
                                 );
-                                if hovered {
-                                    self.system_selected = idx;
+
+                                // Left 7 function buttons
+                                for (idx, btn_name) in MAIN_BUTTONS.iter().enumerate() {
+                                    let (clicked, hovered) = draw_sprite_button(
+                                        imm,
+                                        &mut self.sprites,
+                                        asset_loader,
+                                        layout,
+                                        btn_name,
+                                        sx,
+                                        sy,
+                                        self.main_selected == idx,
+                                    );
+                                    if hovered {
+                                        self.main_selected = idx;
+                                    }
+                                    if clicked {
+                                        if idx == 6 {
+                                            open_system = true;
+                                        } else {
+                                            toast_msg = Some(format!(
+                                                "Submenu tab #{} is not implemented yet.",
+                                                idx + 1
+                                            ));
+                                        }
+                                    }
                                 }
-                                if clicked {
-                                    match idx {
-                                        0 | 1 => {
+
+                                // Party member cards (plnMember0..7)
+                                for (slot, &_role_id) in fight_team.iter().take(8).enumerate() {
+                                    let pic_name = format!("picMember{slot}");
+                                    let lv_name = format!("picLvText{slot}");
+                                    let exp_name = format!("picExpText{slot}");
+                                    let hp_name = format!("progHp{slot}");
+                                    let mp_name = format!("progMp{slot}");
+                                    let exp_prog = format!("progExp{slot}");
+
+                                    draw_plane_with_override(
+                                        imm,
+                                        &mut self.sprites,
+                                        asset_loader,
+                                        layout,
+                                        &pic_name,
+                                        DEFAULT_MEMBER_PORTRAIT_ID,
+                                        sx,
+                                        sy,
+                                    );
+                                    draw_plane(
+                                        imm,
+                                        &mut self.sprites,
+                                        asset_loader,
+                                        layout,
+                                        &lv_name,
+                                        sx,
+                                        sy,
+                                        1.0,
+                                        [0.0, 0.0],
+                                    );
+                                    if let Some(lvr) = layout.abs_rect(&lv_name) {
+                                        imm.set_cursor_pos([
+                                            (lvr[0] + 38.0) * sx,
+                                            (lvr[1] + 2.0) * sy,
+                                        ]);
+                                        imm.text_colored([1.0, 0.94, 0.72, 1.0], "1");
+                                    }
+                                    draw_plane(
+                                        imm,
+                                        &mut self.sprites,
+                                        asset_loader,
+                                        layout,
+                                        &exp_name,
+                                        sx,
+                                        sy,
+                                        1.0,
+                                        [0.0, 0.0],
+                                    );
+                                    draw_progress(
+                                        imm,
+                                        &mut self.sprites,
+                                        asset_loader,
+                                        layout,
+                                        &hp_name,
+                                        sx,
+                                        sy,
+                                        1.0,
+                                    );
+                                    draw_progress(
+                                        imm,
+                                        &mut self.sprites,
+                                        asset_loader,
+                                        layout,
+                                        &mp_name,
+                                        sx,
+                                        sy,
+                                        1.0,
+                                    );
+                                    draw_progress(
+                                        imm,
+                                        &mut self.sprites,
+                                        asset_loader,
+                                        layout,
+                                        &exp_prog,
+                                        sx,
+                                        sy,
+                                        0.35,
+                                    );
+                                }
+
+                                if draw_sprite_button(
+                                    imm,
+                                    &mut self.sprites,
+                                    asset_loader,
+                                    layout,
+                                    "btnExit",
+                                    sx,
+                                    sy,
+                                    false,
+                                )
+                                .0
+                                {
+                                    close_to_game = true;
+                                }
+                            }
+                        }
+                        MainMenuTab::System => {
+                            if let Some(ref layout) = sys_layout {
+                                draw_plane(
+                                    imm,
+                                    &mut self.sprites,
+                                    asset_loader,
+                                    layout,
+                                    "picTitle_Bg",
+                                    sx,
+                                    sy,
+                                    1.0,
+                                    [0.0, 0.0],
+                                );
+                                draw_plane(
+                                    imm,
+                                    &mut self.sprites,
+                                    asset_loader,
+                                    layout,
+                                    "picTitle_Title",
+                                    sx,
+                                    sy,
+                                    1.0,
+                                    [0.0, 0.0],
+                                );
+                                for (idx, btn_name) in SYSTEM_BUTTONS.iter().enumerate() {
+                                    let (clicked, hovered) = draw_sprite_button(
+                                        imm,
+                                        &mut self.sprites,
+                                        asset_loader,
+                                        layout,
+                                        btn_name,
+                                        sx,
+                                        sy,
+                                        self.system_selected == idx,
+                                    );
+                                    if hovered {
+                                        self.system_selected = idx;
+                                    }
+                                    if clicked {
+                                        match idx {
+                                            0 | 1 => {
+                                                if let Some(snapshot) = self.config_snapshot.take()
+                                                {
+                                                    self.config = snapshot;
+                                                }
+                                                self.refresh_save_slots(asset_loader);
+                                                self.system_panel = if idx == 0 {
+                                                    SystemSubPanel::Save
+                                                } else {
+                                                    SystemSubPanel::Load
+                                                };
+                                            }
+                                            2 => {
+                                                if self.system_panel != SystemSubPanel::Config {
+                                                    self.config_snapshot = Some(self.config);
+                                                }
+                                                self.system_panel = SystemSubPanel::Config;
+                                            }
+                                            3 => {
+                                                self.confirmation =
+                                                    Some(Confirmation::ReturnToTitle)
+                                            }
+                                            4 => self.confirmation = Some(Confirmation::ExitApp),
+                                            _ => {}
+                                        }
+                                    }
+                                }
+
+                                draw_plane_with_override_forced(
+                                    imm,
+                                    &mut self.sprites,
+                                    asset_loader,
+                                    layout,
+                                    "picSubTitle",
+                                    match self.system_panel {
+                                        SystemSubPanel::Save => 9242,
+                                        SystemSubPanel::Load => 9245,
+                                        SystemSubPanel::Config => 9248,
+                                    },
+                                    sx,
+                                    sy,
+                                );
+
+                                match self.system_panel {
+                                    SystemSubPanel::Save | SystemSubPanel::Load => {
+                                        let (closed, slot) = draw_native_load_panel(
+                                            imm,
+                                            &mut self.sprites,
+                                            asset_loader,
+                                            layout,
+                                            sx,
+                                            sy,
+                                            &mut self.save_browser,
+                                            &self.save_slots,
+                                            input,
+                                            self.confirmation.is_none(),
+                                        );
+                                        if closed {
+                                            back_to_overview = true;
+                                        }
+                                        if let Some(slot) = slot {
+                                            action = self.request_slot(
+                                                slot,
+                                                self.system_panel == SystemSubPanel::Save,
+                                            );
+                                        }
+                                    }
+                                    SystemSubPanel::Config => {
+                                        let (done, cancelled) = draw_native_config_panel(
+                                            imm,
+                                            &mut self.sprites,
+                                            asset_loader,
+                                            layout,
+                                            sx,
+                                            sy,
+                                            &mut self.config,
+                                            true,
+                                        );
+                                        if done {
+                                            self.config_snapshot = Some(self.config);
+                                            toast_msg = Some("設定已套用".to_string());
+                                        } else if cancelled {
                                             if let Some(snapshot) = self.config_snapshot.take() {
                                                 self.config = snapshot;
                                             }
-                                            self.refresh_save_slots(asset_loader);
-                                            self.system_panel = if idx == 0 {
-                                                SystemSubPanel::Save
-                                            } else {
-                                                SystemSubPanel::Load
-                                            };
+                                            back_to_overview = true;
                                         }
-                                        2 => {
-                                            if self.system_panel != SystemSubPanel::Config {
-                                                self.config_snapshot = Some(self.config);
-                                            }
-                                            self.system_panel = SystemSubPanel::Config;
-                                        }
-                                        3 => self.confirmation = Some(Confirmation::ReturnToTitle),
-                                        4 => self.confirmation = Some(Confirmation::ExitApp),
-                                        _ => {}
                                     }
                                 }
-                            }
 
-                            draw_plane_with_override_forced(
-                                ui,
-                                &mut self.sprites,
-                                asset_loader,
-                                layout,
-                                "picSubTitle",
-                                match self.system_panel {
-                                    SystemSubPanel::Save => 9242,
-                                    SystemSubPanel::Load => 9245,
-                                    SystemSubPanel::Config => 9248,
-                                },
-                                sx,
-                                sy,
-                            );
-
-                            match self.system_panel {
-                                SystemSubPanel::Save | SystemSubPanel::Load => {
-                                    let (closed, slot) = draw_native_load_panel(
-                                        ui,
-                                        &mut self.sprites,
-                                        asset_loader,
-                                        layout,
-                                        sx,
-                                        sy,
-                                        &mut self.save_browser,
-                                        &self.save_slots,
-                                        input,
-                                        self.confirmation.is_none(),
-                                    );
-                                    if closed {
-                                        back_to_overview = true;
-                                    }
-                                    if let Some(slot) = slot {
-                                        action = self.request_slot(
-                                            slot,
-                                            self.system_panel == SystemSubPanel::Save,
-                                        );
-                                    }
+                                if draw_sprite_button(
+                                    imm,
+                                    &mut self.sprites,
+                                    asset_loader,
+                                    layout,
+                                    "btnExit",
+                                    sx,
+                                    sy,
+                                    false,
+                                )
+                                .0
+                                {
+                                    back_to_overview = true;
                                 }
-                                SystemSubPanel::Config => {
-                                    let (done, cancelled) = draw_native_config_panel(
-                                        ui,
-                                        &mut self.sprites,
-                                        asset_loader,
-                                        layout,
-                                        sx,
-                                        sy,
-                                        &mut self.config,
-                                        true,
-                                    );
-                                    if done {
-                                        self.config_snapshot = Some(self.config);
-                                        toast_msg = Some("設定已套用".to_string());
-                                    } else if cancelled {
-                                        if let Some(snapshot) = self.config_snapshot.take() {
-                                            self.config = snapshot;
-                                        }
-                                        back_to_overview = true;
-                                    }
-                                }
-                            }
-
-                            if draw_sprite_button(
-                                ui,
-                                &mut self.sprites,
-                                asset_loader,
-                                layout,
-                                "btnExit",
-                                sx,
-                                sy,
-                                false,
-                            )
-                            .0
-                            {
-                                back_to_overview = true;
                             }
                         }
                     }
-                }
-            });
-
-        bg_col.pop();
-        border.pop();
-        pad.pop();
+                });
+            },
+        );
 
         if modal_open {
             return self.draw_confirmation(ui, asset_loader, input);
@@ -1912,7 +1926,7 @@ impl Swd5SystemUi {
 
 #[allow(clippy::too_many_arguments)]
 fn draw_native_load_panel(
-    ui: &Ui,
+    ui: &ImmediateUi<'_>,
     sprites: &mut HashMap<i32, Option<Sprite>>,
     asset_loader: &AssetLoader,
     layout: &GuiLayout,
@@ -1937,9 +1951,9 @@ fn draw_native_load_panel(
     let up = input.get_key_state(Key::Up).pressed() || input.get_key_state(Key::W).pressed();
     let down = input.get_key_state(Key::Down).pressed() || input.get_key_state(Key::S).pressed();
     if interactive {
-        if ui.io().mouse_wheel > 0.0 {
+        if ui.mouse_wheel() > 0.0 {
             browser.scroll_by(-1);
-        } else if ui.io().mouse_wheel < 0.0 {
+        } else if ui.mouse_wheel() < 0.0 {
             browser.scroll_by(1);
         }
         if up {
@@ -1959,21 +1973,29 @@ fn draw_native_load_panel(
         draw_sprite_at(ui, sprites, asset_loader, 8152, pos, [width, height]);
         draw_sprite_at(ui, sprites, asset_loader, 8155, pos, [width, button_h]);
         ui.set_cursor_pos(pos);
-        if ui.invisible_button("##save_scroll_up", [width, button_h]) && interactive {
+        if ui
+            .invisible_button("##save_scroll_up", [width, button_h])
+            .clicked
+            && interactive
+        {
             browser.scroll_by(-1);
         }
         let down_pos = [pos[0], pos[1] + height - button_h];
         draw_sprite_at(ui, sprites, asset_loader, 8154, down_pos, [width, button_h]);
         ui.set_cursor_pos(down_pos);
-        if ui.invisible_button("##save_scroll_down", [width, button_h]) && interactive {
+        if ui
+            .invisible_button("##save_scroll_down", [width, button_h])
+            .clicked
+            && interactive
+        {
             browser.scroll_by(1);
         }
         let track_pos = [pos[0], pos[1] + button_h];
         ui.set_cursor_pos(track_pos);
         ui.invisible_button("##save_scroll_track", [width, height - button_h * 2.0]);
-        if interactive && ui.is_item_active() && ui.is_mouse_down(imgui::MouseButton::Left) {
+        if interactive && ui.is_item_active() && ui.is_mouse_down() {
             let origin = ui.window_pos();
-            let fraction = ((ui.io().mouse_pos[1] - origin[1] - track_pos[1] - thumb_h * 0.5)
+            let fraction = ((ui.mouse_pos()[1] - origin[1] - track_pos[1] - thumb_h * 0.5)
                 / travel)
                 .clamp(0.0, 1.0);
             browser.scroll_to((fraction * (SWD5_SAVE_SLOT_COUNT - 3) as f32).round() as usize);
@@ -2040,18 +2062,20 @@ fn draw_native_load_panel(
                         Swd5SystemUi::get_sprite(sprites, asset_loader, hl_w.image_hover)
                     {
                         ui.set_cursor_pos([r[0] * sx, r[1] * sy]);
-                        Image::new(sp.imgui_texture_id(), [r[2] * sx, r[3] * sy])
-                            .tint_col([1.0, 1.0, 1.0, 0.35])
-                            .build(ui);
+                        ui.image(
+                            sp,
+                            [r[2] * sx, r[3] * sy],
+                            [0., 0.],
+                            [1., 1.],
+                            [1.0, 1.0, 1.0, 0.35],
+                        );
                     }
                 }
             }
 
             // Slot number
             ui.set_cursor_pos([(r[0] + 28.0) * sx, (r[1] + 64.0) * sy]);
-            let num_col = ui.push_style_color(imgui::StyleColor::Text, [0.95, 0.85, 0.55, 1.0]);
-            ui.text(format!("{:02}", slot_idx + 1));
-            num_col.pop();
+            ui.text_colored([0.95, 0.85, 0.55, 1.0], format!("{:02}", slot_idx + 1));
 
             let text_x = r[0] + r[2].min(240.0);
             ui.set_cursor_pos([text_x * sx, (r[1] + 30.0) * sy]);
@@ -2070,17 +2094,19 @@ fn draw_native_load_panel(
                     .collect::<Vec<_>>()
                     .join("、");
                 ui.set_cursor_pos([text_x * sx, (r[1] + 86.0) * sy]);
-                let _wrap = ui.push_text_wrap_pos_with_pos((r[0] + r[2] - 8.0) * sx);
-                ui.text_wrapped(format!("隊伍：{team}"));
+                ui.with_text_wrap_pos((r[0] + r[2] - 8.0) * sx, || {
+                    ui.text_wrapped(format!("隊伍：{team}"));
+                });
             } else {
                 ui.text_colored([0.78, 0.76, 0.70, 0.90], "（空白存檔）");
             }
 
             // Clickable row overlay
             ui.set_cursor_pos([r[0] * sx, r[1] * sy]);
-            let clicked =
-                ui.invisible_button(format!("##start_load_slot_{row}"), [r[2] * sx, r[3] * sy]);
-            if interactive && ui.is_item_hovered() && ui.io().mouse_delta != [0.0, 0.0] {
+            let clicked = ui
+                .invisible_button(&format!("##start_load_slot_{row}"), [r[2] * sx, r[3] * sy])
+                .clicked;
+            if interactive && ui.is_item_hovered() && ui.mouse_delta() != [0.0, 0.0] {
                 browser.selected = slot_idx;
             }
             if interactive && clicked {
@@ -2120,7 +2146,7 @@ struct PromptLayer<'a> {
 }
 
 fn draw_prompt_layer(
-    ui: &Ui,
+    ui: &UiManager,
     sprites: &mut HashMap<i32, Option<Sprite>>,
     asset_loader: &AssetLoader,
     layout: &GuiLayout,
@@ -2132,22 +2158,27 @@ fn draw_prompt_layer(
     let Some(canvas) = layout.canvas_size(first) else {
         return false;
     };
-    let (origin, size) = calc_43_box(ui);
-    ui.window(layer.id)
-        .position(origin, imgui::Condition::Always)
-        .size(size, imgui::Condition::Always)
-        .flags(
-            imgui::WindowFlags::NO_DECORATION
-                | imgui::WindowFlags::NO_INPUTS
-                | imgui::WindowFlags::NO_BACKGROUND
-                | imgui::WindowFlags::NO_SAVED_SETTINGS
-                | imgui::WindowFlags::NO_MOVE
-                | imgui::WindowFlags::NO_FOCUS_ON_APPEARING,
-        )
-        .build(|| {
+    let (origin, size) = calc_43_box(ui.frame_input().viewport.size);
+    ui.with_immediate_window(
+        layer.id,
+        ImmediateWindowOptions {
+            position: Some(origin),
+            size: Some(size),
+            movable: false,
+            resizable: false,
+            collapsible: false,
+            title_bar: false,
+            draw_background: false,
+            scroll_bar: false,
+            save_settings: false,
+            no_focus_on_appearing: true,
+            no_inputs: true,
+            window_padding: Some([0., 0.]),
+            ..Default::default()
+        },
+        |imm| {
             paint_prompt_nodes(
-                ui,
-                &ui.get_window_draw_list(),
+                imm,
                 sprites,
                 asset_loader,
                 layout,
@@ -2155,14 +2186,14 @@ fn draw_prompt_layer(
                 layer.offset,
                 layer.nodes,
             );
-        });
+        },
+    );
     true
 }
 
 #[allow(clippy::too_many_arguments)]
 fn paint_prompt_nodes(
-    ui: &Ui,
-    draw: &imgui::DrawListMut<'_>,
+    imm: &ImmediateUi<'_>,
     sprites: &mut HashMap<i32, Option<Sprite>>,
     asset_loader: &AssetLoader,
     layout: &GuiLayout,
@@ -2170,7 +2201,7 @@ fn paint_prompt_nodes(
     offset: [f32; 2],
     nodes: &[(&str, Option<&str>)],
 ) {
-    let (origin, size) = calc_43_box(ui);
+    let (origin, size) = calc_43_box(imm.display_size());
     let [sx, sy] = [size[0] / canvas[0], size[1] / canvas[1]];
     for &(name, override_text) in nodes {
         let (Some(widget), Some([x, y, w, h])) = (layout.get(name), layout.abs_rect(name)) else {
@@ -2186,19 +2217,18 @@ fn paint_prompt_nodes(
             if let Some(sprite) =
                 Swd5SystemUi::get_sprite(sprites, asset_loader, widget.image_normal)
             {
-                draw.add_image(sprite.imgui_texture_id(), [x, y], [x + w, y + h])
-                    .build();
+                imm.draw_sprite(sprite, [x, y], [w, h], [0., 0.], [1., 1.], [1., 1., 1., 1.]);
             }
         }
         let text = override_text.unwrap_or(&widget.label_text);
         if !text.is_empty() {
-            draw_label(ui, draw, widget, rect, sy, text);
+            draw_label(imm, widget, rect, sy, text);
         }
     }
 }
 
 fn draw_sprite_at(
-    ui: &Ui,
+    ui: &ImmediateUi<'_>,
     sprites: &mut HashMap<i32, Option<Sprite>>,
     asset_loader: &AssetLoader,
     id: i32,
@@ -2207,13 +2237,13 @@ fn draw_sprite_at(
 ) {
     if let Some(sprite) = Swd5SystemUi::get_sprite(sprites, asset_loader, id) {
         ui.set_cursor_pos(pos);
-        Image::new(sprite.imgui_texture_id(), size).build(ui);
+        ui.image(sprite, size, [0., 0.], [1., 1.], [1., 1., 1., 1.]);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn draw_native_config_panel(
-    ui: &Ui,
+    ui: &ImmediateUi<'_>,
     sprites: &mut HashMap<i32, Option<Sprite>>,
     asset_loader: &AssetLoader,
     layout: &GuiLayout,
@@ -2355,7 +2385,7 @@ fn draw_native_config_panel(
 
 #[allow(clippy::too_many_arguments)]
 fn draw_native_config_slider(
-    ui: &Ui,
+    ui: &ImmediateUi<'_>,
     sprites: &mut HashMap<i32, Option<Sprite>>,
     asset_loader: &AssetLoader,
     layout: &GuiLayout,
@@ -2392,11 +2422,9 @@ fn draw_native_config_slider(
         let h = (r[3] * sy).max(1.0);
         ui.set_cursor_pos([r[0] * sx, r[1] * sy]);
         let screen_pos = ui.cursor_screen_pos();
-        let _ = ui.invisible_button(format!("##slider_{prog_widget}"), [w, h]);
-        if ui.is_item_active()
-            || (ui.is_item_hovered() && ui.is_mouse_clicked(imgui::MouseButton::Left))
-        {
-            let mouse_x = ui.io().mouse_pos[0];
+        let _ = ui.invisible_button(&format!("##slider_{prog_widget}"), [w, h]);
+        if ui.is_item_active() || (ui.is_item_hovered() && ui.is_mouse_clicked()) {
+            let mouse_x = ui.mouse_pos()[0];
             *value = ((mouse_x - screen_pos[0]) / w).clamp(0.0, 1.0);
         }
     }
@@ -2404,7 +2432,7 @@ fn draw_native_config_slider(
 
 #[allow(clippy::too_many_arguments)]
 fn draw_native_movie_panel(
-    ui: &Ui,
+    ui: &ImmediateUi<'_>,
     sprites: &mut HashMap<i32, Option<Sprite>>,
     asset_loader: &AssetLoader,
     layout: &GuiLayout,
@@ -2436,7 +2464,7 @@ fn draw_native_movie_panel(
         [0.0, 0.0],
     );
 
-    let wheel = ui.io().mouse_wheel;
+    let wheel = ui.mouse_wheel();
     if wheel > 0.0 && *scroll > 0 {
         *scroll -= 1;
     } else if wheel < 0.0 && *scroll + 3 < SWDHC_MOVIES.len() {
@@ -2472,42 +2500,44 @@ fn draw_native_movie_panel(
                         Swd5SystemUi::get_sprite(sprites, asset_loader, hl_w.image_hover)
                     {
                         ui.set_cursor_pos([r[0] * sx, r[1] * sy]);
-                        Image::new(sp.imgui_texture_id(), [r[2] * sx, r[3] * sy])
-                            .tint_col([1.0, 1.0, 1.0, 0.35])
-                            .build(ui);
+                        ui.image(
+                            sp,
+                            [r[2] * sx, r[3] * sy],
+                            [0., 0.],
+                            [1., 1.],
+                            [1.0, 1.0, 1.0, 0.35],
+                        );
                     }
                 }
             }
 
             // Movie index
             ui.set_cursor_pos([(r[0] + 28.0) * sx, (r[1] + 80.0) * sy]);
-            let num_col = ui.push_style_color(imgui::StyleColor::Text, [0.95, 0.85, 0.55, 1.0]);
-            ui.text(format!("{:02}", movie_idx + 1));
-            num_col.pop();
+            ui.text_colored([0.95, 0.85, 0.55, 1.0], format!("{:02}", movie_idx + 1));
 
             // Movie filename badge inside thumbnail box
             ui.set_cursor_pos([(r[0] + 150.0) * sx, (r[1] + 82.0) * sy]);
-            let tag_col = ui.push_style_color(imgui::StyleColor::Text, [0.75, 0.82, 0.90, 0.85]);
-            ui.text(format!("movie{:02}.bik", movie_id));
-            tag_col.pop();
+            ui.text_colored(
+                [0.75, 0.82, 0.90, 0.85],
+                format!("movie{:02}.bik", movie_id),
+            );
 
             // Movie title at lblAnimation_Name{row}
             ui.set_cursor_pos([(r[0] + 330.0) * sx, (r[1] + 140.0) * sy]);
-            let title_col = ui.push_style_color(
-                imgui::StyleColor::Text,
+            ui.text_colored(
                 if is_selected {
                     [1.0, 0.96, 0.72, 1.0]
                 } else {
                     [0.92, 0.90, 0.84, 1.0]
                 },
+                title,
             );
-            ui.text(title);
-            title_col.pop();
 
             // Clickable row overlay
             ui.set_cursor_pos([r[0] * sx, r[1] * sy]);
-            let clicked =
-                ui.invisible_button(format!("##start_movie_slot_{row}"), [r[2] * sx, r[3] * sy]);
+            let clicked = ui
+                .invisible_button(&format!("##start_movie_slot_{row}"), [r[2] * sx, r[3] * sy])
+                .clicked;
             if ui.is_item_hovered() {
                 *selected = movie_idx;
             }
@@ -2535,7 +2565,7 @@ fn draw_native_movie_panel(
 
 #[allow(clippy::too_many_arguments)]
 fn draw_plane(
-    ui: &Ui,
+    ui: &ImmediateUi<'_>,
     sprites: &mut HashMap<i32, Option<Sprite>>,
     asset_loader: &AssetLoader,
     layout: &GuiLayout,
@@ -2559,14 +2589,12 @@ fn draw_plane(
     };
     let tint = [w.color[0], w.color[1], w.color[2], w.color[3] * alpha_mul];
     ui.set_cursor_pos([(r[0] + offset[0]) * sx, (r[1] + offset[1]) * sy]);
-    Image::new(sp.imgui_texture_id(), [r[2] * sx, r[3] * sy])
-        .tint_col(tint)
-        .build(ui);
+    ui.image(sp, [r[2] * sx, r[3] * sy], [0., 0.], [1., 1.], tint);
 }
 
 #[allow(clippy::too_many_arguments)]
 fn draw_plane_with_override_forced(
-    ui: &Ui,
+    ui: &ImmediateUi<'_>,
     sprites: &mut HashMap<i32, Option<Sprite>>,
     asset_loader: &AssetLoader,
     layout: &GuiLayout,
@@ -2585,14 +2613,12 @@ fn draw_plane_with_override_forced(
         return;
     };
     ui.set_cursor_pos([r[0] * sx, r[1] * sy]);
-    Image::new(sp.imgui_texture_id(), [r[2] * sx, r[3] * sy])
-        .tint_col(w.color)
-        .build(ui);
+    ui.image(sp, [r[2] * sx, r[3] * sy], [0., 0.], [1., 1.], w.color);
 }
 
 #[allow(clippy::too_many_arguments)]
 fn draw_plane_with_override(
-    ui: &Ui,
+    ui: &ImmediateUi<'_>,
     sprites: &mut HashMap<i32, Option<Sprite>>,
     asset_loader: &AssetLoader,
     layout: &GuiLayout,
@@ -2616,13 +2642,11 @@ fn draw_plane_with_override(
         return;
     };
     ui.set_cursor_pos([r[0] * sx, r[1] * sy]);
-    Image::new(sp.imgui_texture_id(), [r[2] * sx, r[3] * sy])
-        .tint_col(w.color)
-        .build(ui);
+    ui.image(sp, [r[2] * sx, r[3] * sy], [0., 0.], [1., 1.], w.color);
 }
 
 fn draw_progress(
-    ui: &Ui,
+    ui: &ImmediateUi<'_>,
     sprites: &mut HashMap<i32, Option<Sprite>>,
     asset_loader: &AssetLoader,
     layout: &GuiLayout,
@@ -2653,14 +2677,18 @@ fn draw_progress(
         return;
     }
     ui.set_cursor_pos([r[0] * sx, r[1] * sy]);
-    Image::new(sp.imgui_texture_id(), [r[2] * frac * sx, r[3] * sy])
-        .uv1([frac, 1.0])
-        .build(ui);
+    ui.image(
+        sp,
+        [r[2] * frac * sx, r[3] * sy],
+        [0., 0.],
+        [frac, 1.0],
+        [1., 1., 1., 1.],
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
 fn draw_sprite_button(
-    ui: &Ui,
+    ui: &ImmediateUi<'_>,
     sprites: &mut HashMap<i32, Option<Sprite>>,
     asset_loader: &AssetLoader,
     layout: &GuiLayout,
@@ -2679,7 +2707,9 @@ fn draw_sprite_button(
     let size = [r[2] * sx, r[3] * sy];
 
     ui.set_cursor_pos(pos);
-    let clicked = ui.invisible_button(format!("##{widget_name}"), size);
+    let clicked = ui
+        .invisible_button(&format!("##{widget_name}"), size)
+        .clicked;
     let hovered = ui.is_item_hovered();
     let active = ui.is_item_active();
 
@@ -2693,16 +2723,13 @@ fn draw_sprite_button(
 
     if let Some(sp) = Swd5SystemUi::get_sprite(sprites, asset_loader, sprite_id) {
         ui.set_cursor_pos(pos);
-        Image::new(sp.imgui_texture_id(), size)
-            .tint_col(w.color)
-            .build(ui);
+        ui.image(sp, size, [0., 0.], [1., 1.], w.color);
     }
 
     (clicked, hovered)
 }
 
-pub fn calc_43_box(ui: &Ui) -> ([f32; 2], [f32; 2]) {
-    let window_size = ui.io().display_size;
+pub fn calc_43_box(window_size: [f32; 2]) -> ([f32; 2], [f32; 2]) {
     let ratio = 4. / 3.;
     let (start, size) = if window_size[0] / window_size[1] > ratio {
         let width = window_size[1] * ratio;

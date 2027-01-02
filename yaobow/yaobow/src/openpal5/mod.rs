@@ -68,8 +68,7 @@ fn register_ui_font(ui: &UiManager, vfs: &MiniFs, game: GameType) {
                 0x20, 0xff, 0x2000, 0x206f, 0x3000, 0x312f, 0x31f0, 0x31ff, 0x4e00, 0x9faf, 0xff00,
                 0xffef, 0xfffd, 0xfffd, 0,
             ];
-            ui.imgui_context()
-                .add_native_game_font_with_ranges(&font, 25.0, RANGES);
+            ui.add_native_game_font_with_ranges(&font, 25.0, RANGES);
         }
         Ok(font) => ui.add_native_game_font(&font, 25.0),
         Err(error) => log::warn!("PAL5: native UI font unavailable: {error}"),

@@ -5,8 +5,8 @@ use crate::openpal3::scene::{RoleController, ScnScene};
 use crate::scripting::sce::{SceCommand, SceState};
 
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::ISceneManager;
+use radiance::radiance::UiManager;
 
 #[derive(Debug, Clone)]
 pub struct SceCommandRolePathOut {
@@ -44,7 +44,7 @@ impl SceCommand for SceCommandRolePathOut {
     fn update(
         &mut self,
         scene_manager: ComRc<ISceneManager>,
-        ui: &Ui,
+        ui: &UiManager,
         state: &mut SceState,
         delta_sec: f32,
     ) -> bool {

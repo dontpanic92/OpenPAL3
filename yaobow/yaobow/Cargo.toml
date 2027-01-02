@@ -45,7 +45,6 @@ common = { path = "../common" }
 encoding_rs = { workspace = true }
 mlua-sys = { version = "0.14", features = ["lua51", "external"], optional = true }
 crosscom = { path = "../../crosscom/runtime/rust" }
-imgui = { workspace = true }
 shared = { path = "../shared", default-features = false }
 fileformats = { path = "../fileformats", default-features = false }
 image = { workspace = true }
@@ -64,6 +63,7 @@ version = "0.4.14"
 features = ["max_level_debug", "release_max_level_debug"]
 
 [dev-dependencies]
+imgui = { workspace = true }
 p7 = { path = "../../radiance/protosept/p7" }
 shared = { path = "../shared", default-features = false, features = ["protosept"] }
 

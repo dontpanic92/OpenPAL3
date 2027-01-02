@@ -9,8 +9,8 @@ use crate::{
 };
 
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::{IEntity, ISceneManager};
+use radiance::radiance::UiManager;
 
 use super::ScalarOperand;
 
@@ -107,7 +107,7 @@ impl SceCommand for SceCommandRoleShowAction {
     fn update(
         &mut self,
         scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
@@ -213,7 +213,7 @@ impl SceCommand for SceCommandRoleWeaponAction {
         }
     }
 
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, _: &mut SceState, _: f32) -> bool {
+    fn update(&mut self, _: ComRc<ISceneManager>, _: &UiManager, _: &mut SceState, _: f32) -> bool {
         self.native.poll()
     }
 }

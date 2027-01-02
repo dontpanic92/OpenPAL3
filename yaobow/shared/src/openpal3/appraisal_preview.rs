@@ -6,6 +6,7 @@ use radiance::{
     math::{Transform, Vec3},
     rendering::{RenderTarget, RenderTargetError, RenderingEngine},
     scene::{CoreScene, IEntityExt, ISceneExt, SceneLighting},
+    ui::{ImmediateUi, UiKey, UiMouseButton},
 };
 
 use super::{
@@ -177,10 +178,10 @@ impl Orbit {
         self.pitch += y;
     }
 
-    fn input(&mut self, ui: &imgui::Ui, id: &str, size: [f32; 2]) {
-        ui.invisible_button(id, size);
-        if ui.is_item_active() && ui.is_mouse_dragging(imgui::MouseButton::Left) {
-            self.rotate(ui.io().mouse_delta);
+    fn input(&mut self, imm: &ImmediateUi<'_>, id: &str, size: [f32; 2]) {
+        let state = imm.invisible_button(id, size);
+        if state.active && imm.is_mouse_down() {
+            self.rotate(imm.mouse_delta());
         }
     }
 }
@@ -376,7 +377,7 @@ fn advance_mode_one_yaw(yaw: f32, delta_sec: f32) -> f32 {
 }
 
 fn draw_preview_scene(
-    ui: &imgui::Ui,
+    imm: &ImmediateUi<'_>,
     assets: &AssetManager,
     renderer: &mut dyn RenderingEngine,
     scene: &ComRc<IScene>,
@@ -405,14 +406,7 @@ fn draw_preview_scene(
         }
         return;
     }
-    let end = [pos[0] + size[0], pos[1] + size[1]];
-    let list = ui.get_window_draw_list();
-    list.add_image(
-        imgui::TextureId::new(target.imgui_texture_id() as usize),
-        pos,
-        end,
-    )
-    .build();
+    imm.draw_render_target(target.as_ref(), pos, size);
 }
 
 impl AppraisalPreview {
@@ -427,7 +421,7 @@ impl AppraisalPreview {
 
     pub(super) fn draw_study(
         &mut self,
-        ui: &imgui::Ui,
+        imm: &ImmediateUi<'_>,
         assets: &AssetManager,
         renderer: &mut dyn RenderingEngine,
         selected: usize,
@@ -442,7 +436,7 @@ impl AppraisalPreview {
         let size = layout.size(APPRAISAL_CANVAS_SIZE);
         gallery.prepare(self.study_gallery_yaw, zoom_slot, self.study_rotation, size);
         draw_preview_scene(
-            ui,
+            imm,
             assets,
             renderer,
             &gallery.scene,
@@ -462,43 +456,44 @@ impl AppraisalPreview {
 
     pub(super) fn study_pointer_input(
         &mut self,
-        ui: &imgui::Ui,
+        imm: &ImmediateUi<'_>,
         layout: AppraisalLayout,
     ) -> Option<usize> {
-        let left = imgui::MouseButton::Left;
-        let pressed = ui.is_mouse_clicked(left);
+        let left = UiMouseButton::Left;
+        let pressed = imm.is_mouse_button_clicked(left);
         if pressed {
-            self.study_control_owns_press = ui.is_any_item_hovered() || ui.is_any_item_active();
+            self.study_control_owns_press = imm.is_any_item_hovered() || imm.is_any_item_active();
         }
         // ImGui marks even a non-movable window active when pressing its background.
         // Only a control that owned the press should block later held samples.
-        if !ui.is_window_hovered() || ui.is_any_item_hovered() || self.study_control_owns_press {
+        if !imm.is_window_hovered() || imm.is_any_item_hovered() || self.study_control_owns_press {
             return None;
         }
         if self.study_zoom
-            && (ui.is_mouse_clicked(imgui::MouseButton::Right)
-                || ui.is_key_pressed(imgui::Key::Escape))
+            && (imm.is_mouse_button_clicked(UiMouseButton::Right)
+                || imm.is_key_pressed_no_repeat(UiKey::Escape))
         {
             self.exit_study_zoom();
             return None;
         }
         let gallery = self.study_gallery.as_ref()?;
-        let io = ui.io();
+        let mouse_pos = imm.mouse_pos();
+        let mouse_delta = imm.mouse_delta();
         if self.study_zoom {
             if let Some(slot) = self.study_zoom_slot
-                && ui.is_mouse_down(left)
+                && imm.is_mouse_button_down(left)
                 && !pressed
-                && io.mouse_delta != [0., 0.]
-                && gallery.hits_enlarged(layout, io.mouse_pos, slot)
+                && mouse_delta != [0., 0.]
+                && gallery.hits_enlarged(layout, mouse_pos, slot)
             {
-                self.study_rotation.add_cursor_delta(io.mouse_delta);
+                self.study_rotation.add_cursor_delta(mouse_delta);
             }
             return None;
         }
         if !pressed {
             return None;
         }
-        let slot = gallery.pick(layout, io.mouse_pos)?;
+        let slot = gallery.pick(layout, mouse_pos)?;
         self.study_zoom = true;
         self.set_study_zoom_slot(Some(slot));
         Some(slot)
@@ -527,7 +522,7 @@ impl AppraisalPreview {
 
     pub(super) fn comparison_target_click(
         &mut self,
-        ui: &imgui::Ui,
+        imm: &ImmediateUi<'_>,
         layout: AppraisalLayout,
         targeting: bool,
     ) -> Option<bool> {
@@ -535,16 +530,16 @@ impl AppraisalPreview {
             self.comparison_target_press = None;
             return None;
         }
-        if ui.is_mouse_clicked(imgui::MouseButton::Left) {
-            self.comparison_target_press = ui
+        if imm.is_mouse_button_clicked(UiMouseButton::Left) {
+            self.comparison_target_press = imm
                 .is_window_hovered()
-                .then(|| self.pick_comparison(layout, ui.io().mouse_pos))
+                .then(|| self.pick_comparison(layout, imm.mouse_pos()))
                 .flatten();
         }
-        if ui.is_mouse_released(imgui::MouseButton::Left) {
+        if imm.is_mouse_button_released(UiMouseButton::Left) {
             let pressed = self.comparison_target_press.take()?;
-            if ui.is_window_hovered()
-                && self.pick_comparison(layout, ui.io().mouse_pos) == Some(pressed)
+            if imm.is_window_hovered()
+                && self.pick_comparison(layout, imm.mouse_pos()) == Some(pressed)
             {
                 return Some(pressed);
             }
@@ -562,7 +557,7 @@ impl AppraisalPreview {
 
     pub(super) fn draw(
         &mut self,
-        ui: &imgui::Ui,
+        imm: &ImmediateUi<'_>,
         assets: &AssetManager,
         renderer: &mut dyn RenderingEngine,
         ids: &[u32; 2],
@@ -581,14 +576,14 @@ impl AppraisalPreview {
                 self.magnifier_use = Some(use_count);
                 self.magnifier_orbit = Orbit::default();
             }
-            layout.place(ui, MAGNIFIER_DRAG_POS);
+            layout.place(imm, MAGNIFIER_DRAG_POS);
             self.magnifier_orbit
-                .input(ui, "##appraisal_zoom", layout.size(MAGNIFIER_DRAG_SIZE));
+                .input(imm, "##appraisal_zoom", layout.size(MAGNIFIER_DRAG_SIZE));
             // Retail draws into the full viewport, not a crop around the drag area.
             let size = layout.size(APPRAISAL_CANVAS_SIZE);
             exhibit.aim_magnifier(self.magnifier_orbit, size);
             draw_preview_scene(
-                ui,
+                imm,
                 assets,
                 renderer,
                 &exhibit.scene,
@@ -608,7 +603,7 @@ impl AppraisalPreview {
             };
             exhibit.aim_comparison(index, self.comparison_yaw, size);
             draw_preview_scene(
-                ui,
+                imm,
                 assets,
                 renderer,
                 &exhibit.scene,
@@ -704,7 +699,11 @@ mod tests {
                 .window("Appraisal comparison")
                 .position([0., 0.], imgui::Condition::Always)
                 .size(size, imgui::Condition::Always)
-                .build(|| preview.comparison_target_click(ui, layout, armed))
+                .build(|| {
+                    radiance::ui::ImmediateUi::with_raw_ui_for_test(ui, |imm| {
+                        preview.comparison_target_click(imm, layout, armed)
+                    })
+                })
                 .flatten();
             context.render();
             picked
@@ -1229,7 +1228,9 @@ mod tests {
                             }
                         }
                     }
-                    preview.study_pointer_input(ui, layout)
+                    radiance::ui::ImmediateUi::with_raw_ui_for_test(ui, |imm| {
+                        preview.study_pointer_input(imm, layout)
+                    })
                 })
                 .flatten();
             context.render();
@@ -1292,7 +1293,12 @@ mod tests {
                         ui.set_cursor_screen_pos([x - 6., y - 6.]);
                         ui.button_with_size("Start", [80., 30.]);
                     }
-                    assert_eq!(preview.study_pointer_input(ui, layout), None);
+                    assert_eq!(
+                        radiance::ui::ImmediateUi::with_raw_ui_for_test(ui, |imm| {
+                            preview.study_pointer_input(imm, layout)
+                        }),
+                        None
+                    );
                 });
             context.render();
             assert_eq!(preview.study_gallery_yaw, 88.);

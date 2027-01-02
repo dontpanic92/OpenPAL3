@@ -47,7 +47,7 @@ impl Pal5ScriptContext {
         let prequel = self.game == GameType::PAL5Q;
         let vfs = self.asset_loader.vfs();
         let stem = if prequel { "HelpWindow" } else { "Help" };
-        let [w, h] = self.ui.ui().io().display_size;
+        let [w, h] = self.ui.frame_input().viewport.size;
         let suffix = LayoutVariant::for_display(w, h).suffix();
         let layout = vfs
             .read_to_end(format!("/UI/{stem}{suffix}.xml"))
@@ -99,8 +99,7 @@ impl Pal5ScriptContext {
         let Some(dialog) = &mut self.help_dialog else {
             return;
         };
-        let ui = self.ui.ui();
-        let display = ui.io().display_size;
+        let display = self.ui.frame_input().viewport.size;
         let layout = &dialog.layout;
         let scale = (display[0] / layout.reference[0]).min(display[1] / layout.reference[1]);
         let origin = [
@@ -118,18 +117,12 @@ impl Pal5ScriptContext {
         let page_before = dialog.page;
         let mut close = false;
         let mut sound = None;
-        let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0.0, 0.0]));
-        ui.window("pal5_script_help")
-            .position([0.0, 0.0], imgui::Condition::Always)
-            .size(display, imgui::Condition::Always)
-            .draw_background(false)
-            .no_decoration()
-            .movable(false)
-            .build(|| {
-                let draw = ui.get_window_draw_list();
+        let opts = radiance::ui::ImmediateWindowOptions::fullscreen_overlay(display);
+        self.ui
+            .with_immediate_window("pal5_script_help", opts, |ui| {
                 let mut sprite = |pic, rect| {
                     self.ui_atlas
-                        .draw(vfs, factory, &draw, pic, screen(rect), false)
+                        .draw(vfs, factory, ui, pic, screen(rect), false)
                 };
                 if let Some(pic) = layout.background {
                     sprite(pic, layout.plane);
@@ -138,22 +131,21 @@ impl Pal5ScriptContext {
                 let mut button = |label, button: &HelpButton, enabled: bool| {
                     let (pos, size) = screen(button.rect);
                     ui.set_cursor_pos(pos);
-                    let _disabled = ui.begin_disabled(!enabled);
-                    let clicked = ui.invisible_button(label, size);
+                    let btn = ui.with_disabled(!enabled, || ui.invisible_button(label, size));
                     let state = if !enabled {
                         3
-                    } else if ui.is_item_active() {
+                    } else if btn.active {
                         2
-                    } else if ui.is_item_hovered() {
+                    } else if btn.hovered {
                         1
                     } else {
                         0
                     };
                     sprite(button.pictures[state], button.rect);
-                    if clicked {
+                    if btn.clicked {
                         sound = button.sound;
                     }
-                    clicked
+                    btn.clicked
                 };
                 if let Some(navigation) = &layout.navigation {
                     let page = dialog.page;
@@ -169,13 +161,13 @@ impl Pal5ScriptContext {
                     }
                     let text = (page + 1).to_string();
                     let ([x, y], [width, height]) = screen(navigation.number);
-                    let _font =
-                        radiance::imgui::native_game_font().map(|(font, _)| ui.push_font(font));
-                    super::ui::with_dialog_font(ui, |base| {
-                        ui.set_window_font_scale(scale * navigation.font_size / base);
-                        let [tw, th] = ui.calc_text_size(&text);
-                        ui.set_cursor_pos([x + (width - tw) * 0.5, y + (height - th) * 0.5]);
-                        ui.text(text);
+                    ui.with_native_game_font(|| {
+                        super::ui::with_dialog_font(ui, |base| {
+                            ui.set_window_font_scale(scale * navigation.font_size / base);
+                            let [tw, th] = ui.calc_text_size(&text);
+                            ui.set_cursor_pos([x + (width - tw) * 0.5, y + (height - th) * 0.5]);
+                            ui.text_raw(text);
+                        });
                     });
                 }
                 close = button("##help_close", &layout.close, true);

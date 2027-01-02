@@ -1,7 +1,7 @@
 use crate::scripting::sce::{SceCommand, SceState};
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::ISceneManager;
+use radiance::radiance::UiManager;
 
 use super::ScalarOperand;
 
@@ -9,7 +9,13 @@ use super::ScalarOperand;
 pub(crate) struct SceCommandWaterMagic(pub(crate) ScalarOperand);
 
 impl SceCommand for SceCommandWaterMagic {
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+    fn update(
+        &mut self,
+        _: ComRc<ISceneManager>,
+        _: &UiManager,
+        state: &mut SceState,
+        _: f32,
+    ) -> bool {
         let value = match self.0 {
             ScalarOperand::Literal(value) => value,
             ScalarOperand::Variable(var) if var < 0 => state

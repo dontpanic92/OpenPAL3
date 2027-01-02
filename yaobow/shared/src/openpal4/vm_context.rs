@@ -3554,13 +3554,9 @@ impl Pal4VmContext {
         match waiter.poll(eof, unfinished, escape.then_some(Key::Escape)) {
             Poll::Pending => {
                 if let Some(size) = waiter.size {
-                    waiter.texture = crate::utils::play_movie(
-                        self.ui.ui(),
-                        &mut self.video_player,
-                        waiter.texture,
-                        size,
-                        false,
-                    );
+                    waiter.texture =
+                        self.ui
+                            .play_movie(&mut self.video_player, waiter.texture, size, false);
                     if waiter.texture.is_some()
                         && self.video_player.get_state() == VideoStreamState::Stopped
                     {
@@ -9664,13 +9660,7 @@ mod tests {
             vm.borrow().vm_context.input.clone(),
         )));
         vm.borrow_mut().vm_context.input = input.clone();
-        {
-            let context = ui.imgui_context();
-            let mut context = context.context_mut();
-            context.io_mut().display_size = [800., 600.];
-            context.fonts().build_rgba32_texture();
-            context.set_ini_filename(None);
-        }
+        ui.prepare_headless_frame([800., 600.]);
         let bindings = scripting::create_context();
         let [set_default, show] =
             ["giSelectDialogSetDefaultSelect", "giShowSelectDialog"].map(|host| {
@@ -9712,13 +9702,7 @@ mod tests {
 
         let vm = RefCell::new(headless_stock_test_vm());
         let ui = vm.borrow().vm_context.ui.clone();
-        {
-            let context = ui.imgui_context();
-            let mut context = context.context_mut();
-            context.io_mut().display_size = [800., 600.];
-            context.fonts().build_rgba32_texture();
-            context.set_ini_filename(None);
-        }
+        ui.prepare_headless_frame([800., 600.]);
         let bindings = scripting::create_context();
         let [common, quest] = ["giShowCommonDialogInSelectMode", "giShowQuestDialog"].map(|host| {
             bindings
@@ -9774,13 +9758,7 @@ mod tests {
         let vm = RefCell::new(headless_stock_test_vm());
         let ui = vm.borrow().vm_context.ui.clone();
         assert!(vm.borrow().vm_context.loader.dialog_artwork().is_some());
-        {
-            let context = ui.imgui_context();
-            let mut context = context.context_mut();
-            context.io_mut().display_size = [800., 600.];
-            context.fonts().build_rgba32_texture();
-            context.set_ini_filename(None);
-        }
+        ui.prepare_headless_frame([800., 600.]);
         let bindings = scripting::create_context();
         let positions = |slot, [x, y]: [f32; 2]| {
             let vertices = RefCell::new(Vec::new());
@@ -9846,15 +9824,8 @@ mod tests {
         let m13 = ScriptModule::read_from_buffer(&load("/gamedata/script/M13.csb")).unwrap();
         let q05 = ScriptModule::read_from_buffer(&load("/gamedata/script/Q05.csb")).unwrap();
         let font = load("/gamedata/ui/fonts/SystemBold.ttf");
-        let context = ui.imgui_context();
-        context.add_native_game_font(&font, 13.);
-        context.apply_pending_game_font();
-        {
-            let mut context = context.context_mut();
-            context.io_mut().display_size = [800., 600.];
-            context.fonts().build_rgba32_texture();
-            context.set_ini_filename(None);
-        }
+        ui.add_native_game_font(&font, 13.);
+        ui.prepare_headless_frame([800., 600.]);
         let bindings = scripting::create_context();
         let [ok, yes_no] = ["giShowCommonDialog", "giShowCommonDialogInSelectMode"].map(|host| {
             bindings
@@ -9875,11 +9846,14 @@ mod tests {
             let x = if slot == ok { 400. } else { 335. };
             for (frame, down) in [false, true, false].into_iter().enumerate() {
                 {
-                    let mut context = context.context_mut();
-                    context.io_mut().add_mouse_pos_event([x, 306.]);
-                    context
-                        .io_mut()
-                        .add_mouse_button_event(imgui::MouseButton::Left, down);
+                    ui.mouse_input()
+                        .borrow_mut()
+                        .enqueue(radiance::ui::MouseInput::Button {
+                            button: imgui::MouseButton::Left,
+                            down,
+                            position: Some([x, 306.]),
+                        })
+                        .unwrap();
                 }
                 ui.update(0.01, |_| {
                     let mut vm = vm.borrow_mut();
@@ -9977,13 +9951,7 @@ mod tests {
 
         let vm = RefCell::new(headless_npc_vm());
         let ui = vm.borrow().vm_context.ui.clone();
-        {
-            let context = ui.imgui_context();
-            let mut context = context.context_mut();
-            context.io_mut().display_size = [800., 600.];
-            context.fonts().build_rgba32_texture();
-            context.set_ini_filename(None);
-        }
+        ui.prepare_headless_frame([800., 600.]);
         let bindings = scripting::create_context();
         ui.update(0.01, |_| {
             let mut vm = vm.borrow_mut();
@@ -12096,13 +12064,7 @@ mod tests {
         )));
         let loader = AssetLoader::new(factory.clone(), audio.clone(), input.clone(), vfs);
         let ui = Rc::new(UiManager::new(&mut platform));
-        {
-            let context = ui.imgui_context();
-            let mut context = context.context_mut();
-            context.io_mut().display_size = [800., 600.];
-            context.fonts().build_rgba32_texture();
-            context.set_ini_filename(None);
-        }
+        ui.prepare_headless_frame([800., 600.]);
         let vm = RefCell::new(scripting::create_script_vm(Pal4VmContext::new(
             factory,
             loader,

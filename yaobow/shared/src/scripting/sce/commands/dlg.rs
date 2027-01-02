@@ -1,7 +1,6 @@
 use crate::scripting::sce::{SceCommand, SceState};
 use crosscom::ComRc;
-use imgui::{MouseButton, Ui};
-use radiance::{comdef::ISceneManager, input::Key};
+use radiance::{comdef::ISceneManager, input::Key, radiance::UiManager, ui::UiMouseButton};
 
 #[derive(Debug, Clone)]
 pub struct SceCommandDlg {
@@ -19,7 +18,7 @@ impl SceCommand for SceCommandDlg {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        ui: &Ui,
+        ui: &UiManager,
         state: &mut SceState,
         delta_sec: f32,
     ) -> bool {
@@ -39,7 +38,7 @@ impl SceCommand for SceCommandDlg {
         let advance = state.input().get_key_state(Key::Space).pressed()
             || state.input().get_key_state(Key::GamePadEast).pressed()
             || state.input().get_key_state(Key::GamePadSouth).pressed()
-            || ui.is_mouse_clicked(MouseButton::Left);
+            || ui.is_mouse_clicked(UiMouseButton::Left);
         self.dlg_end = state.fast_forward() || (advance && !state.advance_dialog_page());
 
         false

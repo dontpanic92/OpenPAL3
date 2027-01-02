@@ -25,9 +25,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use agent_server::{AgentCommandConsumer, AgentCommandQueue, AgentTraceSink};
-use radiance::imgui::SyntheticMouseInput;
 use radiance::input::SyntheticInputBridge;
 use radiance::rendering::RenderingEngine;
+use radiance::ui::SyntheticMouseInput;
 
 /// Default per-frame delta used by `/v1/time/step` when the caller
 /// doesn't provide one — matches the engine's nominal 60 Hz target.

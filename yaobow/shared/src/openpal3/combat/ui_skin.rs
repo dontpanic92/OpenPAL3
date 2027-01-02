@@ -14,13 +14,13 @@ use crate::{
     openpal3::{asset_manager::AssetManager, loaders::stats::StatsData},
 };
 use radiance::{
-    comdef::IUiHost,
+    radiance::UiManager,
     ui::{
-        ControlKind, UiInspectionCollector, UiLayerId, UiNode, UiPaintContext, UiRect, UiSurface,
-        UiTree, UiTreeFrame, UiTreeId,
+        ControlKind, ImmediateUi, ImmediateWindowOptions, UiDrawLayer, UiGameFontSize,
+        UiInspectionCollector, UiLayerId, UiMouseButton, UiNode, UiPaintContext, UiRect, UiSurface,
+        UiTextureId, UiTree, UiTreeFrame, UiTreeId,
     },
 };
-use radiance_scripting::services::ui_host::ImguiUiHost;
 
 use super::{
     battle::BattleState,
@@ -31,13 +31,45 @@ use super::{
     timeline::ACTOR_SLOTS,
     timeline_hud::{self, TimelineMarker},
     trial_result::{ResultArtwork, TrialResultUi},
+    ui::CombatUiRead,
 };
+
+#[derive(Default)]
+struct CombatPaintSurface;
+
+impl UiSurface for CombatPaintSurface {
+    fn dpi_scale(&self) -> f32 {
+        1.
+    }
+
+    fn delta_time(&self) -> f32 {
+        0.
+    }
+
+    fn draw_sprite(&self, _: radiance::ui::UiSprite, _: UiRect) {}
+
+    fn draw_texture(&self, _: i32, _: UiRect) {}
+
+    fn clip_rect(&self, _: UiRect, body: &mut dyn FnMut()) {
+        body();
+    }
+
+    fn text_width(&self, _: f32, _: &str) -> f32 {
+        0.
+    }
+
+    fn text_height(&self, _: f32, _: f32, _: &str) -> f32 {
+        0.
+    }
+
+    fn draw_text(&self, _: f32, _: f32, _: f32, _: f32, _: [f32; 4], _: &str) {}
+}
 
 const SPELL_BANNER_LABELS: [&str; 2] = ["Party spell banner", "Enemy spell banner"];
 
 pub(super) struct SpellBannerView {
     tree: UiTree,
-    surface: ComRc<IUiHost>,
+    surface: CombatPaintSurface,
     captions: [Option<BannerCaption>; 2],
     next_binding: u64,
 }
@@ -57,7 +89,7 @@ impl SpellBannerView {
                     })
                     .collect(),
             ),
-            surface: ImguiUiHost::create(),
+            surface: CombatPaintSurface,
             captions: [None, None],
             next_binding: 0,
         }
@@ -111,7 +143,7 @@ enum PartyHudPart {
 
 pub(super) struct PartyHudView {
     tree: UiTree,
-    surface: ComRc<IUiHost>,
+    surface: CombatPaintSurface,
     parts: Vec<(usize, PartyHudPart)>,
 }
 
@@ -180,7 +212,7 @@ impl PartyHudView {
         }
         Self {
             tree: UiTree::from_roots(roots),
-            surface: ImguiUiHost::create(),
+            surface: CombatPaintSurface,
             parts,
         }
     }
@@ -217,7 +249,7 @@ impl PartyHudView {
 
 pub(super) struct SceneLabelView {
     tree: UiTree,
-    surface: ComRc<IUiHost>,
+    surface: CombatPaintSurface,
 }
 
 impl SceneLabelView {
@@ -235,7 +267,7 @@ impl SceneLabelView {
                     })
                     .collect(),
             ),
-            surface: ImguiUiHost::create(),
+            surface: CombatPaintSurface,
         }
     }
 
@@ -274,102 +306,81 @@ pub(super) const WORLD_HUD_LAYER_NAME: &str = "World HUD";
 
 pub(super) struct FloatingFeedbackView {
     trees: HashMap<usize, UiTree>,
-    surface: ComRc<IUiHost>,
+    surface: CombatPaintSurface,
 }
 
 impl FloatingFeedbackView {
     pub(super) fn new() -> Self {
         Self {
             trees: HashMap::new(),
-            surface: ImguiUiHost::create(),
+            surface: CombatPaintSurface,
         }
     }
 
     pub(super) fn draw(
         &mut self,
-        ui: &imgui::Ui,
+        ui: &UiManager,
         draws: &[FloatingFeedback],
         mut inspection: Option<&mut UiInspectionCollector>,
     ) {
-        let [width, height] = ui.io().display_size;
+        let [width, height] = ui.combat_display_size();
         let scale = (width / 800.).min(height / 600.);
         if !scale.is_finite() || scale <= 0. || !width.is_finite() || !height.is_finite() {
             return;
         }
-        let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::LARGE)
-            .map(|font| ui.push_font(font));
         let font_size = (24. * scale).max(1.);
-        let font = unsafe { imgui::sys::igGetFont() };
-        for draw in draws {
-            if draw.color >> 24 == 0 || draw.text.is_empty() {
-                continue;
-            }
-            let x = ((f64::from(draw.position[0]) + 1.) * f64::from(width) * 0.5) as f32;
-            let y = ((1. - f64::from(draw.position[1])) * f64::from(height) * 0.5) as f32;
-            if !x.is_finite() || !y.is_finite() {
-                continue;
-            }
-            let tree = self.trees.entry(draw.group.slot).or_insert_with(|| {
-                let mut node = UiNode::new(0, "", UiRect::default(), ControlKind::Static);
-                node.custom_paint = true;
-                UiTree::from_node(node)
-            });
-            let node = tree.root_mut();
-            let binding = Some(u64::from(draw.group.generation));
-            if node.binding_key() != binding {
-                node.set_binding_key(binding);
-                node.name = format!("Floating feedback: {}", draw.text);
-            }
-            let text = draw.text.as_bytes().as_ptr_range();
-            let mut size = imgui::sys::ImVec2 { x: 0., y: 0. };
-            unsafe {
-                imgui::sys::ImFont_CalcTextSizeA(
-                    &mut size,
-                    font,
-                    font_size,
-                    f32::MAX,
-                    0.,
-                    text.start.cast(),
-                    text.end.cast(),
-                    std::ptr::null_mut(),
-                );
-            }
-            node.rect = UiRect::new(0., 0., size.x, size.y);
-            let frame = tree.artwork_frame([x, y], 1., None, None);
-            let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
-                let rect = ctx.bounds;
-                unsafe {
-                    imgui::sys::ImDrawList_AddText_FontPtr(
-                        imgui::sys::igGetBackgroundDrawList_Nil(),
-                        font,
-                        font_size,
-                        imgui::sys::ImVec2 {
-                            x: rect.x,
-                            y: rect.y,
-                        },
-                        rgba_color(draw.color),
-                        text.start.cast(),
-                        text.end.cast(),
-                        0.,
-                        std::ptr::null(),
-                    );
+        ui.with_game_font(UiGameFontSize::LARGE, || {
+            for draw in draws {
+                if draw.color >> 24 == 0 || draw.text.is_empty() {
+                    continue;
                 }
-            };
-            if let Some(inspection) = inspection.as_deref_mut() {
-                let layer = inspection.ensure_layer(WORLD_HUD_LAYER, WORLD_HUD_LAYER_NAME, false);
-                // Speech uses tree 0; actor labels use trees 1 through ACTOR_SLOTS.
-                let id = UiTreeId((1 + ACTOR_SLOTS + draw.group.slot) as u64);
-                inspection.layer_mut(layer).present_tree(
-                    id,
-                    &self.surface,
-                    tree,
-                    &frame,
-                    Some(&painter),
-                );
-            } else {
-                tree.paint_frame_with(&self.surface, &frame, &painter);
+                let x = ((f64::from(draw.position[0]) + 1.) * f64::from(width) * 0.5) as f32;
+                let y = ((1. - f64::from(draw.position[1])) * f64::from(height) * 0.5) as f32;
+                if !x.is_finite() || !y.is_finite() {
+                    continue;
+                }
+                let tree = self.trees.entry(draw.group.slot).or_insert_with(|| {
+                    let mut node = UiNode::new(0, "", UiRect::default(), ControlKind::Static);
+                    node.custom_paint = true;
+                    UiTree::from_node(node)
+                });
+                let node = tree.root_mut();
+                let binding = Some(u64::from(draw.group.generation));
+                if node.binding_key() != binding {
+                    node.set_binding_key(binding);
+                    node.name = format!("Floating feedback: {}", draw.text);
+                }
+                let size = ui.calc_text_size_at(&draw.text, font_size);
+                node.rect = UiRect::new(0., 0., size[0], size[1]);
+                let frame = tree.artwork_frame([x, y], 1., None, None);
+                let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+                    let rect = ctx.bounds;
+                    ui.draw_layer_text(
+                        UiDrawLayer::Background,
+                        [rect.x, rect.y],
+                        font_size,
+                        0.,
+                        rgba_f32(draw.color),
+                        &draw.text,
+                    );
+                };
+                if let Some(inspection) = inspection.as_deref_mut() {
+                    let layer =
+                        inspection.ensure_layer(WORLD_HUD_LAYER, WORLD_HUD_LAYER_NAME, false);
+                    // Speech uses tree 0; actor labels use trees 1 through ACTOR_SLOTS.
+                    let id = UiTreeId((1 + ACTOR_SLOTS + draw.group.slot) as u64);
+                    inspection.layer_mut(layer).present_tree(
+                        id,
+                        &self.surface,
+                        tree,
+                        &frame,
+                        Some(&painter),
+                    );
+                } else {
+                    tree.paint_frame_with(&self.surface, &frame, &painter);
+                }
             }
-        }
+        });
     }
 }
 
@@ -385,7 +396,7 @@ pub(super) const DIALOG_BUBBLE_DURATION: f32 = 2.0;
 
 pub(super) struct SpeechBubbleView {
     tree: UiTree,
-    surface: ComRc<IUiHost>,
+    surface: CombatPaintSurface,
     message_id: u64,
 }
 
@@ -400,7 +411,7 @@ impl SpeechBubbleView {
         node.custom_paint = true;
         Self {
             tree: UiTree::from_node(node),
-            surface: ImguiUiHost::create(),
+            surface: CombatPaintSurface,
             message_id: 0,
         }
     }
@@ -428,7 +439,7 @@ struct TimelineArtwork {
 
 pub(super) struct TimelineTrack {
     tree: UiTree,
-    surface: ComRc<IUiHost>,
+    surface: CombatPaintSurface,
 }
 
 impl TimelineTrack {
@@ -453,7 +464,7 @@ impl TimelineTrack {
         });
         Self {
             tree: UiTree::from_roots(std::iter::once(background).chain(markers).collect()),
-            surface: ImguiUiHost::create(),
+            surface: CombatPaintSurface,
         }
     }
 
@@ -514,7 +525,7 @@ pub(super) enum FiveWheelAction {
 pub(super) struct FiveSpiritHud {
     wheel: UiTree,
     badge: UiTree,
-    surface: ComRc<IUiHost>,
+    surface: CombatPaintSurface,
 }
 
 struct FiveWheelFrame {
@@ -565,7 +576,7 @@ impl FiveSpiritHud {
                 FIVE_LINEUP_BADGE_RECT,
                 ControlKind::Static,
             )]),
-            surface: ImguiUiHost::create(),
+            surface: CombatPaintSurface,
         }
     }
 
@@ -727,7 +738,7 @@ impl ImbibeFlight {
 pub(super) struct ImbibeOverlay {
     flights: Vec<ImbibeFlight>,
     next_id: u64,
-    surface: ComRc<IUiHost>,
+    surface: CombatPaintSurface,
 }
 
 impl ImbibeOverlay {
@@ -735,7 +746,7 @@ impl ImbibeOverlay {
         Self {
             flights: Vec::new(),
             next_id: 1,
-            surface: ImguiUiHost::create(),
+            surface: CombatPaintSurface,
         }
     }
 
@@ -783,7 +794,7 @@ const LIST_SCROLL_PARTS: [&str; 3] = ["Scroll up", "Scroll down", "Scroll thumb"
 
 pub(super) struct CombatListPanel {
     tree: UiTree,
-    surface: ComRc<IUiHost>,
+    surface: CombatPaintSurface,
     list: [f32; 4],
     row_start: usize,
 }
@@ -903,7 +914,7 @@ impl CombatListPanel {
                     .chain(scrollbar)
                     .collect(),
             ),
-            surface: ImguiUiHost::create(),
+            surface: CombatPaintSurface,
             list,
             row_start,
         }
@@ -911,7 +922,7 @@ impl CombatListPanel {
 
     pub(super) fn hovered_tab(
         &self,
-        ui: &imgui::Ui,
+        ui: &ImmediateUi,
         scale: f32,
         disabled_tab: Option<usize>,
     ) -> Option<usize> {
@@ -923,18 +934,11 @@ impl CombatListPanel {
             let rect = node.rect;
             ui.set_cursor_pos([rect.x * scale, rect.y * scale]);
             ui.invisible_button(
-                format!("##spell-tab-{}", node.name),
+                &format!("##spell-tab-{}", node.name),
                 [rect.width * scale, rect.height * scale],
             );
             if disabled_tab != Some(tab)
-                && ui.is_item_hovered_with_flags(
-                    imgui::ItemHoveredFlags::ALLOW_WHEN_BLOCKED_BY_ACTIVE_ITEM
-                        | if ui.io().want_capture_mouse {
-                            imgui::ItemHoveredFlags::empty()
-                        } else {
-                            imgui::ItemHoveredFlags::ALLOW_WHEN_OVERLAPPED
-                        },
-                )
+                && ui.is_item_hovered_overlapped(!ui.combat_want_capture_mouse())
             {
                 hovered = Some(tab);
             }
@@ -1113,7 +1117,7 @@ const AI_OK: u32 = AI_TOGGLE_START + AI_TOGGLE_RECTS.len() as u32;
 
 pub(super) struct AiSelector {
     tree: UiTree,
-    surface: ComRc<IUiHost>,
+    surface: CombatPaintSurface,
 }
 
 impl AiSelector {
@@ -1169,7 +1173,7 @@ impl AiSelector {
         ));
         Self {
             tree: UiTree::from_roots(roots),
-            surface: ImguiUiHost::create(),
+            surface: CombatPaintSurface,
         }
     }
 
@@ -1273,7 +1277,7 @@ pub(super) struct LineupMember {
 
 pub(super) struct LineupSelector {
     tree: UiTree,
-    surface: ComRc<IUiHost>,
+    surface: CombatPaintSurface,
 }
 
 impl LineupSelector {
@@ -1312,7 +1316,7 @@ impl LineupSelector {
         }
         Self {
             tree: UiTree::from_roots(roots),
-            surface: ImguiUiHost::create(),
+            surface: CombatPaintSurface,
         }
     }
 
@@ -1491,7 +1495,7 @@ const PROTECT_OK: u32 = 1;
 
 pub(super) struct ProtectSelector {
     tree: UiTree,
-    surface: ComRc<IUiHost>,
+    surface: CombatPaintSurface,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1546,7 +1550,7 @@ impl ProtectSelector {
         ));
         Self {
             tree: UiTree::from_roots(roots),
-            surface: ImguiUiHost::create(),
+            surface: CombatPaintSurface,
         }
     }
 
@@ -1631,7 +1635,7 @@ pub(super) struct CommandButtons {
 
 struct CommandWheel {
     tree: UiTree,
-    surface: ComRc<IUiHost>,
+    surface: CombatPaintSurface,
 }
 
 struct PreparedCommandWheel<'a> {
@@ -1684,7 +1688,7 @@ impl CommandWheel {
             .collect();
         Self {
             tree: UiTree::from_roots(roots),
-            surface: ImguiUiHost::create(),
+            surface: CombatPaintSurface,
         }
     }
 
@@ -1749,7 +1753,7 @@ impl PreparedCommandWheel<'_> {
     fn present(
         &self,
         skin: &BattleUiSkin,
-        ui: &imgui::Ui,
+        ui: &ImmediateUi,
         inspection: Option<&mut UiInspectionCollector>,
     ) {
         let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
@@ -1770,9 +1774,10 @@ impl PreparedCommandWheel<'_> {
                         [sprite.width(), sprite.height()],
                         [local.width, local.height],
                     );
-                    let draw_list = ui.get_window_draw_list();
-                    draw_list.with_clip_rect([0., 0.], ui.io().display_size, || {
-                        skin.image_on(&draw_list, sprite, rect, uv, u32::MAX);
+                    ui.with_clip_rect([0., 0.], ui.combat_display_size(), false, || {
+                        ui.with_window_surface(|surface| {
+                            skin.image_on(surface, sprite, rect, uv, u32::MAX)
+                        });
                     });
                 }
             } else {
@@ -2368,7 +2373,7 @@ impl BattleUiSkin {
     #[cfg(test)]
     pub(super) fn spell_names(
         &self,
-        ui: &imgui::Ui,
+        ui: &UiManager,
         spells: [Option<u32>; 2],
         view: &mut SpellBannerView,
     ) {
@@ -2378,12 +2383,12 @@ impl BattleUiSkin {
 
     pub(super) fn spell_name_captions(
         &self,
-        ui: &imgui::Ui,
+        ui: &UiManager,
         captions: &[Option<BannerCaption>; 2],
         view: &mut SpellBannerView,
         inspection: Option<&mut UiInspectionCollector>,
     ) {
-        let [width, height] = ui.io().display_size;
+        let [width, height] = ui.combat_display_size();
         let scale = (width / 800.).min(height / 600.);
         if !scale.is_finite() || scale <= 0. {
             return;
@@ -2401,24 +2406,28 @@ impl BattleUiSkin {
         if captions.iter().all(Option::is_none) {
             return;
         }
-        let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
-        let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
-        ui.window("PAL3 native spell names")
-            .flags(imgui::WindowFlags::NO_INPUTS)
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .movable(false)
-            .scroll_bar(false)
-            .focus_on_appearing(false)
-            .bg_alpha(0.)
-            .position(origin, imgui::Condition::Always)
-            .size([800. * scale, 100. * scale], imgui::Condition::Always)
-            .build(|| {
+        ui.with_immediate_window(
+            "PAL3 native spell names",
+            ImmediateWindowOptions {
+                position: Some(origin),
+                size: Some([800. * scale, 100. * scale]),
+                movable: false,
+                resizable: false,
+                collapsible: false,
+                title_bar: false,
+                draw_background: false,
+                scroll_bar: false,
+                no_focus_on_appearing: true,
+                no_inputs: true,
+                window_padding: Some([0., 0.]),
+                window_border_size: Some(0.),
+                ..Default::default()
+            },
+            |imm| {
                 let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
                     let side = ctx.id as usize;
                     self.image(
-                        ui,
+                        imm,
                         &self.spell_names[side],
                         combat_canvas_rect(ctx.logical_bounds, origin, scale),
                         ctx.logical_size,
@@ -2429,6 +2438,7 @@ impl BattleUiSkin {
                     };
                     for (glyph, position) in spell_name::glyphs_for_game(self.game, text) {
                         super::ui::draw_spell_text(
+                            imm,
                             glyph.encode_utf8(&mut [0; 4]),
                             [
                                 origin[0] + position[0] as f32 * scale,
@@ -2452,14 +2462,15 @@ impl BattleUiSkin {
                 } else {
                     view.tree.paint_frame_with(&view.surface, &frame, &painter);
                 }
-            });
+            },
+        );
     }
 
     /// Native PAL3A `0x50e576..0x50ec60`: renders active `ImbibeNimbus0..4.tga` (`32x32`)
     /// flying spirit orbs in 800×600 UI space.
     pub(super) fn draw_imbibe_orbs(
         &self,
-        ui: &imgui::Ui,
+        ui: &UiManager,
         overlay: &mut ImbibeOverlay,
         inspection: Option<&mut UiInspectionCollector>,
     ) {
@@ -2469,52 +2480,53 @@ impl BattleUiSkin {
         if overlay.flights.is_empty() {
             return;
         }
-        let [width, height] = ui.io().display_size;
+        let [width, height] = ui.combat_display_size();
         let scale = (width / 800.).min(height / 600.);
         if !scale.is_finite() || scale <= 0. {
             return;
         }
         let origin = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
-        let draw_list = ui.get_foreground_draw_list();
         let mut layer = inspection.map(|inspection| {
             let index = inspection.ensure_layer(UiLayerId(5), "Absorption orbs", false);
             inspection.layer_mut(index)
         });
-        for flight in &mut overlay.flights {
-            let frame = flight.prepare(origin, scale);
-            let sprite = &wheel.imbibe_orbs[flight.orb.slot.min(4)];
-            let uv = bitmap_uv(
-                [sprite.width(), sprite.height()],
-                [IMBIBE_ORB_SIZE, IMBIBE_ORB_SIZE],
-            );
-            let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
-                self.image_on(
-                    &draw_list,
-                    sprite,
-                    combat_canvas_rect(ctx.logical_bounds, origin, scale),
-                    uv,
-                    u32::MAX,
+        ui.with_surface(UiDrawLayer::Foreground, |foreground| {
+            for flight in &mut overlay.flights {
+                let frame = flight.prepare(origin, scale);
+                let sprite = &wheel.imbibe_orbs[flight.orb.slot.min(4)];
+                let uv = bitmap_uv(
+                    [sprite.width(), sprite.height()],
+                    [IMBIBE_ORB_SIZE, IMBIBE_ORB_SIZE],
                 );
-            };
-            if let Some(layer) = layer.as_deref_mut() {
-                layer.present_tree(
-                    flight.id,
-                    &overlay.surface,
-                    &flight.tree,
-                    &frame,
-                    Some(&painter),
-                );
-            } else {
-                flight
-                    .tree
-                    .paint_frame_with(&overlay.surface, &frame, &painter);
+                let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+                    self.image_on(
+                        foreground,
+                        sprite,
+                        combat_canvas_rect(ctx.logical_bounds, origin, scale),
+                        uv,
+                        u32::MAX,
+                    );
+                };
+                if let Some(layer) = layer.as_deref_mut() {
+                    layer.present_tree(
+                        flight.id,
+                        &overlay.surface,
+                        &flight.tree,
+                        &frame,
+                        Some(&painter),
+                    );
+                } else {
+                    flight
+                        .tree
+                        .paint_frame_with(&overlay.surface, &frame, &painter);
+                }
             }
-        }
+        });
     }
 
     pub(super) fn five_wheel(
         &self,
-        ui: &imgui::Ui,
+        ui: &UiManager,
         stages: [u8; 5],
         transform_level: u8,
         source: Option<usize>,
@@ -2525,46 +2537,41 @@ impl BattleUiSkin {
         let Some(wheel) = &self.five_wheel else {
             return None;
         };
-        let [width, height] = ui.io().display_size;
+        let [width, height] = ui.combat_display_size();
         let scale = (width / 800.).min(height / 600.);
         if !scale.is_finite() || scale <= 0. {
             return None;
         }
         let origin = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
         let [pl, pt, pr, pb] = FIVE_WHEEL_PANEL_RECT;
-        let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
-        let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
         let mut action = None;
-        let mut flags = imgui::WindowFlags::NO_BRING_TO_FRONT_ON_FOCUS;
-        if source.is_none() {
-            flags |= imgui::WindowFlags::NO_INPUTS;
-        }
-        ui.window("PAL3A native five wheel")
-            .flags(flags)
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .movable(false)
-            .scroll_bar(false)
-            .focus_on_appearing(false)
-            .bg_alpha(0.)
-            .position(
-                [origin[0] + pl * scale, origin[1] + pt * scale],
-                imgui::Condition::Always,
-            )
-            .size(
-                [(pr - pl) * scale, (pb - pt) * scale],
-                imgui::Condition::Always,
-            )
-            .build(|| {
+        ui.with_immediate_window(
+            "PAL3A native five wheel",
+            ImmediateWindowOptions {
+                position: Some([origin[0] + pl * scale, origin[1] + pt * scale]),
+                size: Some([(pr - pl) * scale, (pb - pt) * scale]),
+                movable: false,
+                resizable: false,
+                collapsible: false,
+                title_bar: false,
+                draw_background: false,
+                scroll_bar: false,
+                no_focus_on_appearing: true,
+                no_bring_to_front_on_focus: true,
+                no_inputs: source.is_none(),
+                window_padding: Some([0., 0.]),
+                window_border_size: Some(0.),
+                ..Default::default()
+            },
+            |imm| {
                 let frame = view.prepare_wheel(
                     origin,
                     scale,
                     stages,
                     transform_level,
                     source,
-                    ui.io().mouse_pos,
-                    ui.is_mouse_down(imgui::MouseButton::Left),
+                    imm.combat_mouse_pos(),
+                    imm.combat_mouse_down(UiMouseButton::Left),
                 );
                 if clicked {
                     action = frame.hovered_action;
@@ -2585,7 +2592,7 @@ impl BattleUiSkin {
                         }
                     };
                     self.image(
-                        ui,
+                        imm,
                         sprite,
                         combat_canvas_rect(ctx.logical_bounds, origin, scale),
                         ctx.logical_size,
@@ -2593,13 +2600,14 @@ impl BattleUiSkin {
                     );
                 };
                 view.present(UiTreeId(1), &view.wheel, &frame.tree, &painter, inspection);
-            });
+            },
+        );
         action
     }
 
     pub(super) fn five_lineup_badge(
         &self,
-        ui: &imgui::Ui,
+        ui: &UiManager,
         element: u8,
         owner: u8,
         view: &mut FiveSpiritHud,
@@ -2612,37 +2620,38 @@ impl BattleUiSkin {
             return;
         }
         let sprite = &badges[(owner - 1) as usize][(element - 1) as usize];
-        let [width, height] = ui.io().display_size;
+        let [width, height] = ui.combat_display_size();
         let scale = (width / 800.).min(height / 600.);
         if !scale.is_finite() || scale <= 0. {
             return;
         }
         let origin = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
         let [l, t, r, b] = FIVE_LINEUP_BADGE_RECT;
-        let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
-        let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
-        ui.window("PAL3A native five lineup badge")
-            .flags(imgui::WindowFlags::NO_INPUTS)
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .movable(false)
-            .scroll_bar(false)
-            .focus_on_appearing(false)
-            .bg_alpha(0.)
-            .position(
-                [origin[0] + l * scale, origin[1] + t * scale],
-                imgui::Condition::Always,
-            )
-            .size([(r - l) * scale, (b - t) * scale], imgui::Condition::Always)
-            .build(|| {
+        ui.with_immediate_window(
+            "PAL3A native five lineup badge",
+            ImmediateWindowOptions {
+                position: Some([origin[0] + l * scale, origin[1] + t * scale]),
+                size: Some([(r - l) * scale, (b - t) * scale]),
+                movable: false,
+                resizable: false,
+                collapsible: false,
+                title_bar: false,
+                draw_background: false,
+                scroll_bar: false,
+                no_focus_on_appearing: true,
+                no_inputs: true,
+                window_padding: Some([0., 0.]),
+                window_border_size: Some(0.),
+                ..Default::default()
+            },
+            |imm| {
                 view.badge
                     .root_mut()
                     .set_binding_key(Some((u64::from(owner) << 8) | u64::from(element)));
                 let frame = view.badge.artwork_frame(origin, scale, None, None);
                 let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
                     self.image(
-                        ui,
+                        imm,
                         sprite,
                         combat_canvas_rect(ctx.logical_bounds, origin, scale),
                         ctx.logical_size,
@@ -2650,12 +2659,13 @@ impl BattleUiSkin {
                     );
                 };
                 view.present(UiTreeId(2), &view.badge, &frame, &painter, inspection);
-            });
+            },
+        );
     }
 
     pub(super) fn spell_panel(
         &self,
-        ui: &imgui::Ui,
+        ui: &ImmediateUi,
         scale: f32,
         source: usize,
         selected: usize,
@@ -2679,6 +2689,7 @@ impl BattleUiSkin {
             inspection,
             |index, enabled| {
                 super::ui::draw_spell_row_text(
+                    ui,
                     &content.visible[index],
                     index,
                     origin,
@@ -2705,7 +2716,7 @@ impl BattleUiSkin {
 
     fn paint_list_panel<'a>(
         &'a self,
-        ui: &imgui::Ui,
+        ui: &ImmediateUi,
         panel: &CombatListPanel,
         frame: &UiTreeFrame,
         scale: f32,
@@ -2730,12 +2741,13 @@ impl BattleUiSkin {
         let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
             if (row_start..scroll_start).contains(&ctx.id) {
                 let index = (ctx.id - row_start) as usize;
-                ui.get_window_draw_list().with_clip_rect(
+                ui.with_clip_rect(
                     [origin[0] + left * scale, origin[1] + top * scale],
                     [
                         origin[0] + (right - row_clip_inset) * scale,
                         origin[1] + bottom * scale,
                     ],
+                    false,
                     || draw_row(index, ctx.enabled),
                 );
                 // Native SelPic sits above every row's glyphs but below the scrollbar child.
@@ -2771,7 +2783,7 @@ impl BattleUiSkin {
         }
     }
 
-    fn list_selection(&self, ui: &imgui::Ui, scale: f32, list: [f32; 4], row: usize) {
+    fn list_selection(&self, ui: &ImmediateUi, scale: f32, list: [f32; 4], row: usize) {
         // Retail draws SelPic over the glyphs, immediately before the scrollbar child.
         let origin = ui.window_pos();
         let rect = super::spell_selection::selection_rect_for_list(list, row);
@@ -2796,7 +2808,7 @@ impl BattleUiSkin {
 
     pub(super) fn skill_panel(
         &self,
-        ui: &imgui::Ui,
+        ui: &ImmediateUi,
         scale: f32,
         source: usize,
         rows: &[super::spell_selection::SkillRow<'_>],
@@ -2828,6 +2840,7 @@ impl BattleUiSkin {
             inspection,
             |index, enabled| {
                 super::ui::draw_skill_row_text(
+                    ui,
                     &rows[index],
                     self.game,
                     index,
@@ -2842,7 +2855,7 @@ impl BattleUiSkin {
 
     pub(super) fn item_panel(
         &self,
-        ui: &imgui::Ui,
+        ui: &ImmediateUi,
         scale: f32,
         source: usize,
         active_tab: usize,
@@ -2875,7 +2888,7 @@ impl BattleUiSkin {
             scroll,
             inspection,
             |index, enabled| {
-                super::ui::draw_item_row_text(&rows[index], index, origin, scale, enabled)
+                super::ui::draw_item_row_text(ui, &rows[index], index, origin, scale, enabled)
             },
             |ctx| {
                 if ctx.id == LIST_PANEL {
@@ -2908,32 +2921,36 @@ impl BattleUiSkin {
 
     pub(super) fn timeline(
         &self,
-        ui: &imgui::Ui,
+        ui: &UiManager,
         models: &[String; ACTOR_SLOTS],
         markers: &[TimelineMarker],
         track: &mut TimelineTrack,
         inspection: Option<&mut UiInspectionCollector>,
     ) {
-        let [width, height] = ui.io().display_size;
+        let [width, height] = ui.combat_display_size();
         let scale = (width / 800.).min(height / 600.);
         if !scale.is_finite() || scale <= 0. {
             return;
         }
         let origin = [(width - 800. * scale) / 2., (height - 600. * scale) / 2.];
-        let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
-        let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
-        ui.window("PAL3 native initiative timeline")
-            .flags(imgui::WindowFlags::NO_INPUTS)
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .movable(false)
-            .scroll_bar(false)
-            .focus_on_appearing(false)
-            .bg_alpha(0.)
-            .position(origin, imgui::Condition::Always)
-            .size([800. * scale, 80. * scale], imgui::Condition::Always)
-            .build(|| {
+        ui.with_immediate_window(
+            "PAL3 native initiative timeline",
+            ImmediateWindowOptions {
+                position: Some(origin),
+                size: Some([800. * scale, 80. * scale]),
+                movable: false,
+                resizable: false,
+                collapsible: false,
+                title_bar: false,
+                draw_background: false,
+                scroll_bar: false,
+                no_focus_on_appearing: true,
+                no_inputs: true,
+                window_padding: Some([0., 0.]),
+                window_border_size: Some(0.),
+                ..Default::default()
+            },
+            |imm| {
                 let mut artwork = [None; ACTOR_SLOTS];
                 let frame = track.prepare(
                     origin,
@@ -2956,7 +2973,7 @@ impl BattleUiSkin {
                     // Project both corners from the track origin to preserve native rounding.
                     let rect = ctx.logical_bounds;
                     self.image(
-                        ui,
+                        imm,
                         sprite,
                         [
                             origin[0] + rect.x * scale,
@@ -2983,12 +3000,13 @@ impl BattleUiSkin {
                         .tree
                         .paint_frame_with(&track.surface, &frame, &painter);
                 }
-            });
+            },
+        );
     }
 
     pub(super) fn dialog_bubble(
         &self,
-        ui: &imgui::Ui,
+        ui: &UiManager,
         anchor_screen: [f32; 2],
         jitter_x: i32,
         text: &str,
@@ -2999,18 +3017,11 @@ impl BattleUiSkin {
         if alpha == 0 || text.is_empty() {
             return;
         }
-        let [width, height] = ui.io().display_size;
+        let [width, height] = ui.combat_display_size();
         let scale = (width / 800.).min(height / 600.);
         if !scale.is_finite() || scale <= 0. || !width.is_finite() || !height.is_finite() {
             return;
         }
-        let Some(texture) = self
-            .textures
-            .borrow_mut()
-            .resolve(i64::from(self.dialog_bubble.com_id()))
-        else {
-            return;
-        };
         let Some(frame) = view.prepare(anchor_screen, jitter_x, scale) else {
             return;
         };
@@ -3022,54 +3033,48 @@ impl BattleUiSkin {
             [self.dialog_bubble.width(), self.dialog_bubble.height()],
             DIALOG_BUBBLE_SIZE,
         );
-        let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
-            let rect = ctx.bounds;
-            ui.get_background_draw_list()
-                .add_image(
-                    texture,
-                    [rect.x, rect.y],
-                    [rect.x + rect.width, rect.y + rect.height],
-                )
-                .uv_min([uv[0], uv[1]])
-                .uv_max([uv[2], uv[3]])
-                .col(rgba_color(tint_argb))
-                .build();
-            let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::SMALL)
-                .map(|font| ui.push_font(font));
-            unsafe {
-                imgui::sys::ImDrawList_AddText_FontPtr(
-                    imgui::sys::igGetBackgroundDrawList_Nil(),
-                    imgui::sys::igGetFont(),
-                    (16. * scale).max(1.),
-                    imgui::sys::ImVec2 {
-                        x: rect.x + DIALOG_BUBBLE_TEXT_INSET[0] * scale,
-                        y: rect.y + DIALOG_BUBBLE_TEXT_INSET[1] * scale,
-                    },
-                    rgba_color(tint_argb),
-                    text.as_ptr().cast(),
-                    text.as_ptr().add(text.len()).cast(),
-                    DIALOG_BUBBLE_WRAP_WIDTH * scale,
-                    std::ptr::null(),
+        ui.with_surface(UiDrawLayer::Background, |background| {
+            let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+                let rect = ctx.bounds;
+                self.image_on(
+                    background,
+                    &self.dialog_bubble,
+                    [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
+                    uv,
+                    tint_argb,
                 );
+                ui.with_game_font(UiGameFontSize::SMALL, || {
+                    ui.draw_layer_text(
+                        UiDrawLayer::Background,
+                        [
+                            rect.x + DIALOG_BUBBLE_TEXT_INSET[0] * scale,
+                            rect.y + DIALOG_BUBBLE_TEXT_INSET[1] * scale,
+                        ],
+                        (16. * scale).max(1.),
+                        DIALOG_BUBBLE_WRAP_WIDTH * scale,
+                        rgba_f32(tint_argb),
+                        text,
+                    );
+                });
+            };
+            if let Some(inspection) = inspection {
+                let layer = inspection.ensure_layer(WORLD_HUD_LAYER, WORLD_HUD_LAYER_NAME, false);
+                inspection.layer_mut(layer).present_tree(
+                    UiTreeId(0),
+                    &view.surface,
+                    &view.tree,
+                    &frame,
+                    Some(&painter),
+                );
+            } else {
+                view.tree.paint_frame_with(&view.surface, &frame, &painter);
             }
-        };
-        if let Some(inspection) = inspection {
-            let layer = inspection.ensure_layer(WORLD_HUD_LAYER, WORLD_HUD_LAYER_NAME, false);
-            inspection.layer_mut(layer).present_tree(
-                UiTreeId(0),
-                &view.surface,
-                &view.tree,
-                &frame,
-                Some(&painter),
-            );
-        } else {
-            view.tree.paint_frame_with(&view.surface, &frame, &painter);
-        }
+        });
     }
 
     pub(super) fn scene_label(
         &self,
-        ui: &imgui::Ui,
+        ui: &UiManager,
         slot: usize,
         text: &str,
         baseline: [i32; 2],
@@ -3077,45 +3082,47 @@ impl BattleUiSkin {
         view: &mut SceneLabelView,
         inspection: Option<&mut UiInspectionCollector>,
     ) {
-        let [width, height] = ui.io().display_size;
+        let [width, height] = ui.combat_display_size();
         let scale = (width / 800.).min(height / 600.);
         if !scale.is_finite() || scale <= 0. {
             return;
         }
         let frame = view.prepare(slot, text, baseline, scale, enemy);
-        let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
-            if ctx.id == 0 {
-                super::target_label::draw(ui, text, baseline, scale);
-                return;
+        ui.with_surface(UiDrawLayer::Background, |background| {
+            let painter = |_: &dyn UiSurface, ctx: UiPaintContext| {
+                if ctx.id == 0 {
+                    super::target_label::draw(ui, text, baseline, scale);
+                    return;
+                }
+                let sprite = &self.hud.statuses[ctx.id as usize - 1];
+                let uv = bitmap_uv([sprite.width(), sprite.height()], ctx.logical_size);
+                let rect = ctx.bounds;
+                self.image_on(
+                    background,
+                    sprite,
+                    [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
+                    uv,
+                    u32::MAX,
+                );
+            };
+            if let Some(inspection) = inspection {
+                let layer = inspection.ensure_layer(WORLD_HUD_LAYER, WORLD_HUD_LAYER_NAME, false);
+                inspection.layer_mut(layer).present_tree(
+                    UiTreeId(slot as u64 + 1),
+                    &view.surface,
+                    &view.tree,
+                    &frame,
+                    Some(&painter),
+                );
+            } else {
+                view.tree.paint_frame_with(&view.surface, &frame, &painter);
             }
-            let sprite = &self.hud.statuses[ctx.id as usize - 1];
-            let uv = bitmap_uv([sprite.width(), sprite.height()], ctx.logical_size);
-            let rect = ctx.bounds;
-            self.image_on(
-                &ui.get_background_draw_list(),
-                sprite,
-                [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
-                uv,
-                u32::MAX,
-            );
-        };
-        if let Some(inspection) = inspection {
-            let layer = inspection.ensure_layer(WORLD_HUD_LAYER, WORLD_HUD_LAYER_NAME, false);
-            inspection.layer_mut(layer).present_tree(
-                UiTreeId(slot as u64 + 1),
-                &view.surface,
-                &view.tree,
-                &frame,
-                Some(&painter),
-            );
-        } else {
-            view.tree.paint_frame_with(&view.surface, &frame, &painter);
-        }
+        });
     }
 
     fn image(
         &self,
-        ui: &imgui::Ui,
+        ui: &ImmediateUi,
         sprite: &ComRc<ISprite>,
         rect: [f32; 4],
         size: [f32; 2],
@@ -3127,48 +3134,40 @@ impl BattleUiSkin {
 
     fn image_uv(
         &self,
-        ui: &imgui::Ui,
+        ui: &ImmediateUi,
         sprite: &ComRc<ISprite>,
         rect: [f32; 4],
         uv: [f32; 4],
         tint: u32,
     ) {
-        self.image_on(&ui.get_window_draw_list(), sprite, rect, uv, tint);
+        ui.with_window_surface(|surface| self.image_on(surface, sprite, rect, uv, tint));
     }
 
     fn image_on(
         &self,
-        draw_list: &imgui::DrawListMut<'_>,
+        surface: &dyn UiSurface,
         sprite: &ComRc<ISprite>,
         rect: [f32; 4],
         uv: [f32; 4],
         tint: u32,
     ) {
-        let Some(texture) = self
-            .textures
-            .borrow_mut()
-            .resolve(i64::from(sprite.com_id()))
-        else {
-            return;
-        };
-        draw_list
-            .add_image(texture, [rect[0], rect[1]], [rect[2], rect[3]])
-            .uv_min([uv[0], uv[1]])
-            .uv_max([uv[2], uv[3]])
-            .col(tint)
-            .build();
+        surface.draw_sprite_tinted(
+            radiance::ui::UiSprite::new(UiTextureId(sprite.com_id()), uv),
+            UiRect::new(rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]),
+            rgba_f32(tint),
+        );
     }
 
     pub(super) fn party(
         &self,
-        ui: &imgui::Ui,
+        ui: &UiManager,
         hud: &PartyHud,
         battle: &BattleState,
         enabled: [bool; 5],
         view: &mut PartyHudView,
         inspection: Option<&mut UiInspectionCollector>,
     ) -> Option<usize> {
-        let [width, height] = ui.io().display_size;
+        let [width, height] = ui.combat_display_size();
         let scale = (width / 800.).min(height / 600.);
         if !scale.is_finite() || scale <= 0. {
             return None;
@@ -3183,24 +3182,25 @@ impl BattleUiSkin {
             ]
         };
         let mut selected = None;
-        let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
-        let _border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.));
-        ui.window("PAL3 native party resources")
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .movable(false)
-            .scroll_bar(false)
-            .bg_alpha(0.)
-            .position(
-                [origin[0], origin[1] + 491. * scale],
-                imgui::Condition::Always,
-            )
-            .size([800. * scale, 109. * scale], imgui::Condition::Always)
-            .build(|| {
+        ui.with_immediate_window(
+            "PAL3 native party resources",
+            ImmediateWindowOptions {
+                position: Some(origin),
+                size: Some([800. * scale, 109. * scale]),
+                movable: false,
+                resizable: false,
+                collapsible: false,
+                title_bar: false,
+                draw_background: false,
+                scroll_bar: false,
+                window_padding: Some([0., 0.]),
+                window_border_size: Some(0.),
+                ..Default::default()
+            },
+            |imm| {
                 let image = |sprite: &ComRc<ISprite>, rect: [f32; 4], tint| {
                     self.image(
-                        ui,
+                        imm,
                         sprite,
                         screen(rect),
                         [rect[2] - rect[0], rect[3] - rect[1]],
@@ -3276,7 +3276,7 @@ impl BattleUiSkin {
                                 let row = (digit / 4) as f32;
                                 let x = x + index as f32 * 12.;
                                 self.image_uv(
-                                    ui,
+                                    imm,
                                     &self.hud.number,
                                     screen([x, y - 15.6, x + 12., y]),
                                     [column / 4., row / 3., (column + 1.) / 4., (row + 1.) / 3.],
@@ -3318,21 +3318,20 @@ impl BattleUiSkin {
                     }
                     let role = hud.rows[slot].role;
                     let actor = battle.actor(role).expect("visible portrait has an actor");
-                    ui.set_cursor_screen_pos([
-                        origin[0] + node.rect.x * scale,
-                        origin[1] + node.rect.y * scale,
-                    ]);
-                    let _disabled = ui.begin_disabled(!node.enabled);
-                    if ui.invisible_button(
-                        format!("##battle-role-{role}"),
-                        [64. * scale, 82. * scale],
-                    ) {
+                    imm.set_cursor_pos([node.rect.x * scale, node.rect.y * scale]);
+                    let button = imm.with_disabled(!node.enabled, || {
+                        imm.invisible_button(
+                            &format!("##battle-role-{role}"),
+                            [64. * scale, 82. * scale],
+                        )
+                    });
+                    if button.clicked {
                         selected = Some(role);
                     }
-                    if ui.is_item_hovered_with_flags(imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED) {
+                    if imm.is_item_hovered_when_disabled() {
                         let current = actor.vitals.current;
                         let maximum = actor.vitals.maximum;
-                        ui.tooltip_text(format!(
+                        imm.text_wrapped(format!(
                             "HP {}/{}  Qi {}/{}  MP {}/{}\n{}",
                             current.hp,
                             maximum.hp,
@@ -3344,14 +3343,15 @@ impl BattleUiSkin {
                         ));
                     }
                 }
-            });
+            },
+        );
         selected
     }
 
     /// Native `CBAIWindow` (`0x51b210`) panel, nameplate, 6 toggles, and confirm button.
     pub(super) fn ai_window(
         &self,
-        ui: &imgui::Ui,
+        ui: &ImmediateUi,
         role_slot: usize,
         toggles: [bool; 6],
         scale: f32,
@@ -3367,9 +3367,9 @@ impl BattleUiSkin {
             role_slot,
             toggles,
             |rect| {
-                ui.is_mouse_hovering_rect(
-                    [rect.x, rect.y],
-                    [rect.x + rect.width, rect.y + rect.height],
+                point_in_rect(
+                    ui.combat_mouse_pos(),
+                    [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
                 )
             },
             input,
@@ -3417,7 +3417,7 @@ impl BattleUiSkin {
     /// drop `0x51bab0`) and two-click role-then-slot selection.
     pub(super) fn lineup_window(
         &self,
-        ui: &imgui::Ui,
+        ui: &ImmediateUi,
         members: [Option<LineupMember>; 5],
         scale: f32,
         drag_role: &mut Option<usize>,
@@ -3431,9 +3431,9 @@ impl BattleUiSkin {
             ui.cursor_screen_pos(),
             scale,
             members,
-            ui.io().mouse_pos,
-            ui.is_mouse_clicked(imgui::MouseButton::Left),
-            ui.is_mouse_down(imgui::MouseButton::Left),
+            ui.combat_mouse_pos(),
+            ui.combat_mouse_clicked(UiMouseButton::Left),
+            ui.combat_mouse_down(UiMouseButton::Left),
             drag_role,
             drag_offset,
             selected_role,
@@ -3478,7 +3478,7 @@ impl BattleUiSkin {
     /// (insets `l=48, r=23, t=11, b=5`), radio-toggle heroine buttons (`0`/`1`/`3`), and OK button.
     pub(super) fn protect_window(
         &self,
-        ui: &imgui::Ui,
+        ui: &ImmediateUi,
         battle: &BattleState,
         selected: Option<usize>,
         scale: f32,
@@ -3511,9 +3511,9 @@ impl BattleUiSkin {
             scale,
             &rows[..art.roles.len()],
             |rect| {
-                ui.is_mouse_hovering_rect(
-                    [rect.x, rect.y],
-                    [rect.x + rect.width, rect.y + rect.height],
+                point_in_rect(
+                    ui.combat_mouse_pos(),
+                    [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
                 )
             },
             input,
@@ -3569,7 +3569,7 @@ impl BattleUiSkin {
         action
     }
 
-    fn paint_protect_favor(&self, ui: &imgui::Ui, ctx: UiPaintContext, favor_ratio: f32) {
+    fn paint_protect_favor(&self, ui: &ImmediateUi, ctx: UiPaintContext, favor_ratio: f32) {
         let [w, h] = ctx.logical_size;
         // Native 0x51bd58..0x51bd75 insets: left=48, right=23, top=11, bottom=5.
         let fill_left = 48.;
@@ -3608,20 +3608,20 @@ impl BattleUiSkin {
         }
     }
 
-    fn command_hovered(ui: &imgui::Ui, scale: f32, wheel: &CommandWheel) -> [bool; 9] {
+    fn command_hovered(ui: &ImmediateUi, scale: f32, wheel: &CommandWheel) -> [bool; 9] {
         let origin = ui.cursor_screen_pos();
         std::array::from_fn(|id| {
             let rect = wheel.bounds(id as u32).scaled(origin, scale);
-            ui.is_mouse_hovering_rect(
-                [rect.x, rect.y],
-                [rect.x + rect.width, rect.y + rect.height],
+            point_in_rect(
+                ui.combat_mouse_pos(),
+                [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
             )
         })
     }
 
     pub(super) fn command_input(
         &self,
-        ui: &imgui::Ui,
+        ui: &ImmediateUi,
         enabled: [bool; 9],
         scale: f32,
         controls: &mut CommandButtons,
@@ -3637,7 +3637,7 @@ impl BattleUiSkin {
     /// dispatch only routes input to it when no enabled wheel button (`0x103..0x10c`) is hovered.
     pub(super) fn magic_sword_input(
         &self,
-        ui: &imgui::Ui,
+        ui: &ImmediateUi,
         visible: bool,
         enabled: [bool; 9],
         scale: f32,
@@ -3657,26 +3657,26 @@ impl BattleUiSkin {
         let origin = ui.cursor_screen_pos();
         wheel.position_sword(origin, ui.window_pos(), scale);
         let rect = wheel.bounds(MAGIC_SWORD_COMMAND).scaled(origin, scale);
-        let [mx, my] = ui.io().mouse_pos;
+        let [mx, my] = ui.combat_mouse_pos();
         let hovered = rect.contains(mx, my);
         controls.update_magic_sword(visible, hovered, input, permitted && !blocked_by_wheel)
     }
 
     pub(super) fn retire_command_input(
         &self,
-        ui: &imgui::Ui,
+        ui: &UiManager,
         enabled: [bool; 9],
         controls: &mut CommandButtons,
         input: super::spell_selection::SpellMouseInput,
     ) -> Option<usize> {
-        let [width, height] = ui.io().display_size;
+        let [width, height] = ui.combat_display_size();
         let scale = (width / 800.).min(height / 600.);
         let origin = [
             (width - 800. * scale) / 2. + COMMAND_PANEL[0] * scale,
             (height - 600. * scale) / 2. + COMMAND_PANEL[1] * scale,
         ]
         .map(f32::floor);
-        let [x, y] = ui.io().mouse_pos;
+        let [x, y] = ui.combat_mouse_pos();
         let wheel = controls.wheel.get_or_insert_with(CommandWheel::new);
         let hovered =
             std::array::from_fn(|id| wheel.bounds(id as u32).scaled(origin, scale).contains(x, y));
@@ -3686,7 +3686,7 @@ impl BattleUiSkin {
     /// Original 0x5196c0 child rectangles relative to the command panel.
     pub(super) fn commands(
         &self,
-        ui: &imgui::Ui,
+        ui: &ImmediateUi,
         enabled: [bool; 9],
         scale: f32,
         controls: &mut CommandButtons,
@@ -3708,14 +3708,16 @@ impl BattleUiSkin {
                 .node(index as u32)
                 .expect("native command wheel node");
             let rect = node.rect.scaled(origin, scale);
-            ui.set_cursor_screen_pos([rect.x, rect.y]);
-            let _disabled = ui.begin_disabled(!enabled);
-            ui.invisible_button(
-                format!("##battle-command-{}", node.name),
-                [rect.width, rect.height],
-            );
+            let window = ui.window_pos();
+            ui.set_cursor_pos([rect.x - window[0], rect.y - window[1]]);
+            ui.with_disabled(!enabled, || {
+                ui.invisible_button(
+                    &format!("##battle-command-{}", node.name),
+                    [rect.width, rect.height],
+                );
+            });
             if hovered[index] && !enabled {
-                ui.tooltip_text("Unavailable: unsupported command or actor is not ready.");
+                ui.text_wrapped("Unavailable: unsupported command or actor is not ready.");
             }
         }
     }
@@ -3723,6 +3725,19 @@ impl BattleUiSkin {
 
 fn rgba_color(color: u32) -> u32 {
     (color & 0xff00ff00) | ((color & 0xff) << 16) | ((color >> 16) & 0xff)
+}
+
+fn rgba_f32(color: u32) -> [f32; 4] {
+    [
+        ((color >> 16) & 0xff) as f32 / 255.,
+        ((color >> 8) & 0xff) as f32 / 255.,
+        (color & 0xff) as f32 / 255.,
+        (color >> 24) as f32 / 255.,
+    ]
+}
+
+fn point_in_rect(point: [f32; 2], rect: [f32; 4]) -> bool {
+    point[0] >= rect[0] && point[0] < rect[2] && point[1] >= rect[1] && point[1] < rect[3]
 }
 
 #[cfg(test)]

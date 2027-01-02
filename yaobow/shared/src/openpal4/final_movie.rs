@@ -19,7 +19,7 @@ pub(super) struct FinalMovieWaiter {
     saved_music: f32,
     closed: bool,
     pub(super) size: Option<(u32, u32)>,
-    pub(super) texture: Option<imgui::TextureId>,
+    pub(super) texture: Option<radiance::ui::VideoFrameHandle>,
 }
 
 impl FinalMovieWaiter {

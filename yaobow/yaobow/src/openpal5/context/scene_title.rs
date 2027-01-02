@@ -3,8 +3,8 @@ use std::{collections::HashMap, rc::Rc};
 use common::store_ext::StoreExt2;
 use fileformats::pal5::uvlist::UvListFile;
 use mini_fs::MiniFs;
-use radiance::imgui::additive::{OverlayBlend, OverlayImage, add_image};
 use radiance::rendering::{ComponentFactory, Sprite};
+use radiance::ui::{UiOverlayBlend as OverlayBlend, draw_sprite_overlay};
 
 use super::super::flash::{
     FRAME_INTERVAL_SEC, FlashTrack, advance_dissolve_age, advance_dissolve_threshold,
@@ -84,8 +84,7 @@ impl Pal5ScriptContext {
         let Some(title) = self.scene_title.as_mut() else {
             return;
         };
-        let ui = self.ui.ui();
-        let [w, h] = ui.io().display_size;
+        let [w, h] = self.ui.frame_input().viewport.size;
         let layout = &self.dialog_layouts[super::ui::dialog_layout_index([w, h])];
         let scale = (w / layout.canvas[0]).min(h / layout.canvas[1]);
         let active = title.draw([w, h], scale, delta_sec);
@@ -122,14 +121,14 @@ impl SceneTitle {
             // D3D9 samples these authored rectangles on integer pixel centers.
             let x = |v| (w + 1.0) * 0.5 + v * scale;
             let y = |v| (h + 1.0) * 0.5 + v * scale;
-            add_image(OverlayImage {
-                texture: layer.sprite.imgui_texture_id(),
-                rect: [x(frame.x0), y(frame.y0), x(frame.x1), y(frame.y1)],
-                uv: [0.0, 0.0, 1.0, 1.0],
-                color: [1.0, 1.0, 1.0, frame.alpha],
-                rotation: frame.rotation,
+            draw_sprite_overlay(
+                &layer.sprite,
+                [x(frame.x0), y(frame.y0), x(frame.x1), y(frame.y1)],
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0, frame.alpha],
+                frame.rotation,
                 blend,
-            });
+            );
         }
         active
     }

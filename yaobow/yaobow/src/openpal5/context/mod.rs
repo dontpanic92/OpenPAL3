@@ -32,7 +32,6 @@ use std::os::raw::c_char;
 use std::rc::Rc;
 
 use crosscom::ComRc;
-use imgui::TextureId;
 use radiance::audio::{AudioEngine, AudioMemorySource, AudioSourceState};
 use radiance::comdef::{IEntity, IEntityExt, ISceneExt, ISceneManager};
 use radiance::input::{InputEngine, Key};
@@ -565,7 +564,7 @@ pub struct Pal5ScriptContext {
     sounds: Vec<ScriptSound>,
     script_sound_gain: f32,
     video_player: Box<VideoPlayer>,
-    movie_texture: Option<TextureId>,
+    movie_texture: Option<radiance::ui::VideoFrameHandle>,
     wide_screen: bool,
 
     sleep_sec: f32,
@@ -1335,7 +1334,7 @@ impl Pal5ScriptContext {
             *seconds += delta_sec;
         }
         self.anykey_latch = self.anykey_pressed()
-            || (self.dialog.is_some() && self.ui.ui().is_mouse_clicked(imgui::MouseButton::Left));
+            || (self.dialog.is_some() && self.ui.frame_input().pointer.clicked);
         // Consume dialog advance before the Lua wait can clear the frame's input latch.
         if self.dialog_skip_enabled && self.dialog.is_some() && self.anykey_latch {
             self.dismiss_dialog();
@@ -1404,7 +1403,7 @@ impl Pal5ScriptContext {
                 self.actdrop.set_color([1.0; 3]);
             }
         }
-        self.actdrop.update(self.ui.ui(), world_dt);
+        self.actdrop.update(&self.ui, world_dt);
         self.update_audio(world_dt);
         self.update_video();
         let dialog_inset = self.update_wide_screen();
@@ -1633,8 +1632,7 @@ impl Pal5ScriptContext {
         let Some(source_size) = self.video_player.get_source_size() else {
             return;
         };
-        self.movie_texture = shared::utils::play_movie(
-            self.ui.ui(),
+        self.movie_texture = self.ui.play_movie(
             &mut self.video_player,
             self.movie_texture,
             source_size,

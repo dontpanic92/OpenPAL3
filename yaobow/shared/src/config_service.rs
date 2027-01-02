@@ -15,7 +15,8 @@ use std::rc::Rc;
 
 use crosscom::ComRc;
 
-use radiance::imgui::{ImguiContext, available_themes};
+use radiance::radiance::UiManager;
+use radiance::ui::available_themes;
 use radiance_scripting::comdef::services::{IConfigService, IConfigServiceImpl};
 
 use crate::GameType;
@@ -23,9 +24,9 @@ use crate::config::YaobowConfig;
 
 pub struct ConfigService {
     config: Rc<RefCell<YaobowConfig>>,
-    /// Optional handle to the live imgui context so script-driven theme
+    /// Optional handle to the live UI manager so script-driven theme
     /// changes can be applied immediately. Headless tests pass `None`.
-    imgui: Option<Rc<ImguiContext>>,
+    ui: Option<Rc<UiManager>>,
     last_string: RefCell<String>,
     folder_picker_failed: Cell<bool>,
 }
@@ -34,19 +35,19 @@ ComObject_ConfigService!(super::ConfigService);
 
 impl ConfigService {
     pub fn create(config: Rc<RefCell<YaobowConfig>>) -> ComRc<IConfigService> {
-        Self::create_with_imgui(config, None)
+        Self::create_with_ui(config, None)
     }
 
-    /// Variant that also wires the live `ImguiContext`, enabling
+    /// Variant that also wires the live `UiManager`, enabling
     /// `apply_theme` to push a theme to the running UI. Pass `None` from
     /// headless tests.
-    pub fn create_with_imgui(
+    pub fn create_with_ui(
         config: Rc<RefCell<YaobowConfig>>,
-        imgui: Option<Rc<ImguiContext>>,
+        ui: Option<Rc<UiManager>>,
     ) -> ComRc<IConfigService> {
         ComRc::from_object(Self {
             config,
-            imgui,
+            ui,
             last_string: RefCell::new(String::new()),
             folder_picker_failed: Cell::new(false),
         })
@@ -134,12 +135,12 @@ impl IConfigServiceImpl for ConfigService {
     }
 
     fn apply_theme(&self, name: &str) {
-        match &self.imgui {
-            Some(ctx) => {
-                ctx.apply_theme(name);
+        match &self.ui {
+            Some(ui) => {
+                ui.apply_theme(name);
             }
             None => log::debug!(
-                "apply_theme('{}') ignored: ConfigService has no ImguiContext",
+                "apply_theme('{}') ignored: ConfigService has no UiManager",
                 name
             ),
         }
@@ -293,7 +294,7 @@ mod tests {
     fn folder_picker_distinguishes_failure_from_cancellation_and_resets_status() {
         let service = ConfigService {
             config: Rc::default(),
-            imgui: None,
+            ui: None,
             last_string: RefCell::default(),
             folder_picker_failed: Cell::new(false),
         };

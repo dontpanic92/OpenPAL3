@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 
 use common::store_ext::StoreExt2;
-use imgui::MouseButton;
+use radiance::ui::{UiCursor, UiDrawLayer, UiRect};
 use radiance_scripting::services::ui_host::UiManagerImmediateExt;
 
 use super::Pal5ScriptContext;
@@ -15,7 +15,7 @@ impl Pal5ScriptContext {
     }
 
     pub fn ui_show_model_dialog(&mut self) {
-        let path = Picker::path(self.ui.ui().io().display_size);
+        let path = Picker::path(self.ui.frame_input().viewport.size);
         let picker = (|| Picker::parse(&self.asset_loader.vfs().read_to_end(path)?))();
         match picker {
             Ok(picker) => self.difficulty_picker = Some(picker),
@@ -34,42 +34,43 @@ impl Pal5ScriptContext {
         let Some(mut picker) = self.difficulty_picker.take() else {
             return;
         };
-        let (display, mouse_pos, left_down, left_clicked) = {
-            let ui = self.ui.ui();
-            let display = ui.io().display_size;
-            if display[0] <= 0.0 || display[1] <= 0.0 {
-                self.difficulty_picker = Some(picker);
-                return;
-            }
-            ui.set_mouse_cursor(Some(imgui::MouseCursor::Arrow));
-            (
-                display,
-                ui.io().mouse_pos,
-                ui.is_mouse_down(MouseButton::Left),
-                ui.is_mouse_clicked(MouseButton::Left),
-            )
-        };
+        let frame_input = self.ui.frame_input();
+        let display = frame_input.viewport.size;
+        if display[0] <= 0.0 || display[1] <= 0.0 {
+            self.difficulty_picker = Some(picker);
+            return;
+        }
+        self.ui.set_mouse_cursor(Some(UiCursor::Arrow));
+        let (mouse_pos, left_down, left_clicked) = (
+            [frame_input.pointer.x, frame_input.pointer.y],
+            frame_input.pointer.down,
+            frame_input.pointer.clicked,
+        );
 
         let missing = Cell::new(None);
         let sound = Cell::new(None);
         let confirmed = self.ui.with_foreground_ui_host(|host| {
-            let ui = self.ui.ui();
-            ui.get_foreground_draw_list()
-                .add_rect([0.0, 0.0], display, [0.0, 0.0, 0.0, 1.0])
-                .filled(true)
-                .build();
+            self.ui.with_surface(UiDrawLayer::Foreground, |surface| {
+                surface.draw_rect_filled(
+                    UiRect::new(0.0, 0.0, display[0], display[1]),
+                    [0.0, 0.0, 0.0, 1.0],
+                    0.0,
+                );
+            });
             let vfs = self.asset_loader.vfs();
             let factory = self.component_factory.as_ref();
             let atlas = RefCell::new(&mut self.ui_atlas);
             let draw_sprite = |id: u32, rect: Rect| {
                 let pic = id.saturating_add(1);
-                if !atlas.borrow_mut().draw(
+                if !atlas.borrow_mut().draw_on_layer(
                     vfs,
                     factory,
-                    &ui.get_foreground_draw_list(),
+                    &self.ui,
+                    UiDrawLayer::Foreground,
                     pic,
                     ([rect.x, rect.y], [rect.width, rect.height]),
                     false,
+                    [1.0; 4],
                 ) {
                     missing.set(Some(pic));
                 }
@@ -95,7 +96,7 @@ impl Pal5ScriptContext {
         }
         if let Some(selected) = confirmed {
             self.difficulty = selected;
-            self.ui.ui().set_mouse_cursor(None);
+            self.ui.set_mouse_cursor(None);
             log::debug!("PAL5Q: starting with {:?} difficulty", self.difficulty);
         } else {
             self.difficulty_picker = Some(picker);

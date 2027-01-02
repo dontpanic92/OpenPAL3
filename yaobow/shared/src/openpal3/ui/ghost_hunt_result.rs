@@ -1,6 +1,10 @@
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use radiance::comdef::IUiHost;
+use radiance::{
+    comdef::IUiHost,
+    radiance::UiManager,
+    ui::{UiKey, UiMouseButton},
+};
 use radiance_scripting::comdef::services::ISprite;
 
 use super::{
@@ -160,23 +164,23 @@ pub(crate) struct ResultInput {
 }
 
 impl ResultInput {
-    pub(crate) fn from_imgui(ui: &imgui::Ui, escape: bool) -> Self {
-        let enter = ui.is_key_pressed_no_repeat(imgui::Key::Enter)
-            || ui.is_key_pressed_no_repeat(imgui::Key::KeypadEnter);
-        let space = ui.is_key_pressed_no_repeat(imgui::Key::Space);
+    pub(crate) fn from_ui(ui: &UiManager, escape: bool) -> Self {
+        let enter = ui.is_key_pressed_no_repeat(UiKey::Enter)
+            || ui.is_key_pressed_no_repeat(UiKey::KeypadEnter);
+        let space = ui.is_key_pressed_no_repeat(UiKey::Space);
         let any_key_or_click = enter
             || space
             || escape
-            || ui.is_mouse_clicked(imgui::MouseButton::Left)
-            || ui.is_mouse_clicked(imgui::MouseButton::Right)
-            || ui.is_mouse_clicked(imgui::MouseButton::Middle)
+            || ui.is_mouse_clicked(UiMouseButton::Left)
+            || ui.is_mouse_clicked(UiMouseButton::Right)
+            || ui.is_mouse_clicked(UiMouseButton::Middle)
             || [
-                imgui::Key::Tab,
-                imgui::Key::LeftArrow,
-                imgui::Key::RightArrow,
-                imgui::Key::UpArrow,
-                imgui::Key::DownArrow,
-                imgui::Key::Escape,
+                UiKey::Tab,
+                UiKey::LeftArrow,
+                UiKey::RightArrow,
+                UiKey::UpArrow,
+                UiKey::DownArrow,
+                UiKey::Escape,
             ]
             .into_iter()
             .any(|key| ui.is_key_pressed_no_repeat(key));

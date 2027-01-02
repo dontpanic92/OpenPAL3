@@ -11,7 +11,9 @@ use radiance::{
 };
 use radiance_scripting::{
     comdef::services::IInputService,
-    services::ui_host::{ui_framebuffer_scale, with_ui_frame},
+    services::ui_host::{
+        draw_ui_inspector_in_space, ui_frame_want_capture_mouse, ui_framebuffer_scale,
+    },
 };
 
 use super::canvas::{Canvas, Pointer, RecordedPaint, two, variant};
@@ -1022,8 +1024,7 @@ impl Browser {
 
     pub(super) fn inspector_pointer(&mut self, p: Pointer) -> (Pointer, bool) {
         if let Some(inspector) = &self.inspector {
-            let captured = inspector.blocks_pointer()
-                || with_ui_frame(|ui, _| ui.io().want_capture_mouse) == Some(true);
+            let captured = inspector.blocks_pointer() || ui_frame_want_capture_mouse();
             let blocked = self.inspector_press || captured;
             (self.route_pointer(p, captured), blocked)
         } else {
@@ -1066,19 +1067,17 @@ impl Browser {
         c: &Canvas,
         inspection: Option<UiInspectionCollector>,
     ) {
-        if let Some(snapshot) = inspection.map(UiInspectionCollector::finish) {
-            with_ui_frame(|ui, _| {
-                if let Some(inspector) = &mut self.inspector {
-                    inspector.draw_in_space(
-                        ui,
-                        Some(&snapshot),
-                        UiInspectionSpace::Local {
-                            origin: [0.; 2],
-                            scale: [c.ui.dpi_scale(); 2],
-                        },
-                    );
-                }
-            });
+        if let Some(snapshot) = inspection.map(UiInspectionCollector::finish)
+            && let Some(inspector) = &mut self.inspector
+        {
+            draw_ui_inspector_in_space(
+                inspector,
+                Some(&snapshot),
+                UiInspectionSpace::Local {
+                    origin: [0.; 2],
+                    scale: [c.ui.dpi_scale(); 2],
+                },
+            );
         }
     }
 

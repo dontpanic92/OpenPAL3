@@ -5,7 +5,9 @@ use crosscom::ComRc;
 use radiance::{
     comdef::{IEntityExt, IScene, ISceneExt, ISceneManager},
     math::Vec3,
+    radiance::UiManager,
     scene::CoreScene,
+    ui::{ImmediateUi, ImmediateWindowOptions, UiBlendMode, UiDrawLayer, UiRect, UiSprite},
 };
 use radiance_scripting::{comdef::services::ISprite, services::sprite::SpriteUploader};
 
@@ -654,42 +656,33 @@ impl Encampment {
         &mut self.wheel
     }
 
-    pub(crate) fn draw(
-        &self,
-        ui: &imgui::Ui,
-        textures: &mut dyn radiance_scripting::TextureResolver,
-    ) -> anyhow::Result<()> {
+    pub(crate) fn draw(&self, ui: &UiManager) -> anyhow::Result<()> {
         let Some(sprites) = &self.sprites else {
             return Ok(());
         };
-        let Some(vp) = super::ui_art::FittedViewport::new(ui.io().display_size) else {
+        let Some(vp) = super::ui_art::FittedViewport::new(ui.frame_input().viewport.size) else {
             return Ok(());
         };
-        let mut draw =
-            |sprite: &ComRc<ISprite>, rect| draw_sprite(ui, textures, vp, sprite, rect, 1., true);
+        let draw = |sprite: &ComRc<ISprite>, rect| draw_sprite(ui, vp, sprite, rect, 1., true);
         if self.phase == IntroPhase::Remark {
             return draw(&sprites.remark, WheelLayout::REMARK);
         }
         if self.phase == IntroPhase::Prompt {
             for (sprite, rect) in sprites.notes.iter().zip(WheelLayout::note_rects()) {
-                draw_sprite(ui, textures, vp, sprite, rect, 1., false)?;
+                draw_sprite(ui, vp, sprite, rect, 1., false)?;
             }
             let [left, top, right, bottom] = WheelLayout::PROMPT_TEXT;
             let [min, max] = vp.rect([left, top, right, bottom]);
-            with_encampment_text_window(ui, "##encampment-prompt", min, max, vp.scale, |ui| {
+            with_encampment_text_window(ui, "##encampment-prompt", min, max, vp.scale, |imm| {
                 let mut y = min[1];
                 let mut line = String::new();
                 for ch in sprites.prompt.chars() {
                     if ch == '\n'
                         || (!line.is_empty()
-                            && ui.calc_text_size(format!("{line}{ch}"))[0] > max[0] - min[0])
+                            && imm.calc_text_size(&format!("{line}{ch}"))[0] > max[0] - min[0])
                     {
-                        ui.get_window_draw_list().add_text(
-                            [min[0], y],
-                            WheelLayout::PROMPT_COLOR,
-                            &line,
-                        );
-                        y += ui.text_line_height();
+                        imm.draw_raw_text([min[0], y], WheelLayout::PROMPT_COLOR, &line);
+                        y += imm.text_line_height();
                         line.clear();
                     }
                     if ch != '\n' {
@@ -697,11 +690,7 @@ impl Encampment {
                     }
                 }
                 if !line.is_empty() {
-                    ui.get_window_draw_list().add_text(
-                        [min[0], y],
-                        WheelLayout::PROMPT_COLOR,
-                        &line,
-                    );
+                    imm.draw_raw_text([min[0], y], WheelLayout::PROMPT_COLOR, &line);
                 }
             });
             return Ok(());
@@ -715,27 +704,22 @@ impl Encampment {
             }
         }
         let radians = -self.wheel.pointer_angle.to_radians();
-        let pivot = WheelLayout::center(WheelLayout::POINTER);
-        let point = |x: f32, y: f32| {
-            vp.point([
-                pivot[0] + (x - pivot[0]) * radians.cos() - (y - pivot[1]) * radians.sin(),
-                pivot[1] + (x - pivot[0]) * radians.sin() + (y - pivot[1]) * radians.cos(),
-            ])
-        };
-        let pointer = resolve_texture(textures, &sprites.pointer)?;
         let [left, top, right, bottom] = WheelLayout::POINTER;
         let ([u0, v0], [u1, v1]) =
             super::ui_art::sprite_cropped_uvs(&sprites.pointer, right - left, bottom - top);
-        ui.get_background_draw_list()
-            .add_image_quad(
-                pointer,
-                point(left, top),
-                point(right, top),
-                point(right, bottom),
-                point(left, bottom),
-            )
-            .uv([u0, v0], [u1, v0], [u1, v1], [u0, v1])
-            .build();
+        let [min, max] = vp.rect([left, top, right, bottom]);
+        ui.with_surface(UiDrawLayer::Background, |surface| {
+            surface.draw_sprite_blended(
+                UiSprite {
+                    texture_id: sprites.pointer.com_id(),
+                    uv: [u0, v0, u1, v1],
+                },
+                UiRect::new(min[0], min[1], max[0] - min[0], max[1] - min[1]),
+                [1.; 4],
+                radians,
+                UiBlendMode::Alpha,
+            );
+        });
         let mut labels: Vec<([f32; 2], String)> = Vec::new();
         if self.phase == IntroPhase::Reward {
             let reward = sprites
@@ -750,7 +734,7 @@ impl Encampment {
             }
             let button = self.confirm_button();
             if let Some(confirm) = &sprites.confirm {
-                draw_sprite(ui, textures, vp, confirm, button, 1., true)?;
+                draw_sprite(ui, vp, confirm, button, 1., true)?;
             } else {
                 labels.push((WheelLayout::center(button), "确定".to_owned()));
             }
@@ -759,25 +743,9 @@ impl Encampment {
                 let x = slot as f32 * 202.;
                 if let Some(status) = &sprites.status {
                     let [background, hp_label, mp_label, bar, hp_fill, mp_fill] = &status.art;
-                    draw_sprite(
-                        ui,
-                        textures,
-                        vp,
-                        background,
-                        [x, 0., x + 192., 256.],
-                        1.,
-                        true,
-                    )?;
+                    draw_sprite(ui, vp, background, [x, 0., x + 192., 256.], 1., true)?;
                     if let Some(portrait) = &status.portraits[card.role as usize] {
-                        draw_sprite(
-                            ui,
-                            textures,
-                            vp,
-                            portrait,
-                            [x + 58., 33., x + 123., 119.],
-                            1.,
-                            true,
-                        )?;
+                        draw_sprite(ui, vp, portrait, [x + 58., 33., x + 123., 119.], 1., true)?;
                     } else {
                         labels.push((
                             [x + 90., 87.],
@@ -789,28 +757,11 @@ impl Encampment {
                         .iter()
                         .zip([(hp_label, hp_fill, 132.), (mp_label, mp_fill, 158.)])
                     {
-                        draw_sprite(
-                            ui,
-                            textures,
-                            vp,
-                            label,
-                            [x + 40., y, x + 62., y + 19.],
-                            1.,
-                            true,
-                        )?;
-                        draw_sprite(
-                            ui,
-                            textures,
-                            vp,
-                            bar,
-                            [x + 56., y + 6., x + 132., y + 18.],
-                            1.,
-                            true,
-                        )?;
+                        draw_sprite(ui, vp, label, [x + 40., y, x + 62., y + 19.], 1., true)?;
+                        draw_sprite(ui, vp, bar, [x + 56., y + 6., x + 132., y + 18.], 1., true)?;
                         if meter.displayed > 0. {
                             draw_sprite(
                                 ui,
-                                textures,
                                 vp,
                                 fill,
                                 [x + 58., y + 8., x + 130., y + 17.],
@@ -832,9 +783,9 @@ impl Encampment {
         }
         if !labels.is_empty() {
             let [min, max] = vp.rect([0., 0., 800., 600.]);
-            with_encampment_text_window(ui, "##encampment-result", min, max, vp.scale, |ui| {
+            with_encampment_text_window(ui, "##encampment-result", min, max, vp.scale, |imm| {
                 for (pos, text) in &labels {
-                    draw_result_text(ui, vp.point(*pos), text);
+                    draw_result_text(imm, vp.point(*pos), text);
                 }
             });
         }
@@ -855,75 +806,68 @@ impl Encampment {
     }
 }
 
-fn resolve_texture(
-    textures: &mut dyn radiance_scripting::TextureResolver,
-    sprite: &ISprite,
-) -> anyhow::Result<imgui::TextureId> {
-    textures
-        .resolve(i64::from(sprite.com_id()))
-        .ok_or_else(|| anyhow::anyhow!("Encampment texture unavailable"))
-}
-
 fn draw_sprite(
-    ui: &imgui::Ui,
-    textures: &mut dyn radiance_scripting::TextureResolver,
+    ui: &UiManager,
     vp: super::ui_art::FittedViewport,
     sprite: &ISprite,
     [left, top, right, bottom]: [f32; 4],
     fraction: f32,
     crop_standalone: bool,
 ) -> anyhow::Result<()> {
-    let texture = resolve_texture(textures, sprite)?;
     let ([u0, v0], [u1, v1]) = if crop_standalone {
         super::ui_art::sprite_cropped_uvs(sprite, right - left, bottom - top)
     } else {
         ([sprite.u0(), sprite.v0()], [sprite.u1(), sprite.v1()])
     };
     let [min, max] = vp.rect([left, top, left + (right - left) * fraction, bottom]);
-    ui.get_background_draw_list()
-        .add_image(texture, min, max)
-        .uv_min([u0, v0])
-        .uv_max([u0 + (u1 - u0) * fraction, v1])
-        .build();
+    ui.with_surface(UiDrawLayer::Background, |surface| {
+        surface.draw_sprite(
+            UiSprite {
+                texture_id: sprite.com_id(),
+                uv: [u0, v0, u0 + (u1 - u0) * fraction, v1],
+            },
+            UiRect::new(min[0], min[1], max[0] - min[0], max[1] - min[1]),
+        );
+    });
     Ok(())
 }
 
 fn with_encampment_text_window(
-    ui: &imgui::Ui,
+    ui: &UiManager,
     id: &str,
     min: [f32; 2],
     max: [f32; 2],
     viewport_scale: f32,
-    draw: impl FnOnce(&imgui::Ui),
+    draw: impl FnOnce(&ImmediateUi<'_>),
 ) {
-    ui.window(id)
-        .position(min, imgui::Condition::Always)
-        .size([max[0] - min[0], max[1] - min[1]], imgui::Condition::Always)
-        .title_bar(false)
-        .draw_background(false)
-        .scroll_bar(false)
-        .movable(false)
-        .resizable(false)
-        .save_settings(false)
-        .mouse_inputs(false)
-        .nav_inputs(false)
-        .focus_on_appearing(false)
-        .build(|| {
-            ui.set_window_font_scale(super::ui_art::retail_font_scale(
-                viewport_scale,
-                ui.current_font_size(),
-            ));
-            draw(ui);
-            ui.set_window_font_scale(1.);
-        });
+    let options = ImmediateWindowOptions {
+        position: Some(min),
+        size: Some([max[0] - min[0], max[1] - min[1]]),
+        title_bar: false,
+        draw_background: false,
+        scroll_bar: false,
+        movable: false,
+        resizable: false,
+        save_settings: false,
+        no_inputs: true,
+        no_focus_on_appearing: true,
+        ..Default::default()
+    };
+    ui.with_immediate_window(id, options, |imm| {
+        imm.set_window_font_scale(super::ui_art::retail_font_scale(
+            viewport_scale,
+            imm.current_font_size(),
+        ));
+        draw(imm);
+        imm.set_window_font_scale(1.);
+    });
 }
 
-fn draw_result_text(ui: &imgui::Ui, [x, y]: [f32; 2], text: &str) {
-    let [w, h] = ui.calc_text_size(text);
+fn draw_result_text(imm: &ImmediateUi<'_>, [x, y]: [f32; 2], text: &str) {
+    let [w, h] = imm.calc_text_size(text);
     let [x, y] = [x - w * 0.5, y - h * 0.5];
-    let list = ui.get_window_draw_list();
-    list.add_text([x + 1., y + 1.], [0., 0., 0., 1.], text);
-    list.add_text([x, y], WheelLayout::PROMPT_COLOR, text);
+    imm.draw_raw_text([x + 1., y + 1.], [0., 0., 0., 1.], text);
+    imm.draw_raw_text([x, y], WheelLayout::PROMPT_COLOR, text);
 }
 
 #[cfg(test)]

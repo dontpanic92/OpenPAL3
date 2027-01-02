@@ -2,7 +2,6 @@ use std::collections::HashMap;
 
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::{
     comdef::{IEntity, IEntityExt, IScene, ISceneExt, ISceneManager},
     math::{Mat44, Vec3},
@@ -264,7 +263,13 @@ impl SceCommand for SceCommandRoleEmote {
         }
     }
 
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+    fn update(
+        &mut self,
+        _: ComRc<ISceneManager>,
+        _: &UiManager,
+        state: &mut SceState,
+        _: f32,
+    ) -> bool {
         // Native scripts all track the same overlay, even if another script replaces its mark.
         !self.waiting || state.emotion_marks.active.is_none()
     }

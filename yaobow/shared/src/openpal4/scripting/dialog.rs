@@ -284,7 +284,7 @@ fn open_dialog(
         presenter.text_color(),
         kind == DialogKind::Talk,
     );
-    presenter.prime_input(vm.vm_context.ui.ui(), &*vm.vm_context.input.borrow());
+    presenter.prime_input(&vm.vm_context.ui, &*vm.vm_context.input.borrow());
     Box::new(move |vm, delta_sec| {
         let choice = if presenter.choice_count() > 0 {
             session

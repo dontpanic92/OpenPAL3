@@ -6,6 +6,13 @@ use crate::openpal3::{
 };
 use std::rc::Rc;
 
+fn ui_frame<R>(manager: &UiManager, body: impl FnOnce(&UiManager) -> R) -> R {
+    let mut result = None;
+    let frame = manager.update(1. / 60., |_| result = Some(body(manager)));
+    drop(frame);
+    result.unwrap()
+}
+
 #[test]
 #[ignore = "requires PAL3_ASSET_PATH for shipped combat animations"]
 fn shipped_initial_party_ko_uses_dead_pose_and_stays_revivable() {
@@ -612,9 +619,10 @@ fn shipped_melee_return_releases_tasks_then_retires_group_and_root_in_separate_p
             .unwrap();
         host.commands
             .set_command_slot_for_test(id, case["command_slot"].as_u64().unwrap() as usize);
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().fonts().build_rgba32_texture();
         let mut phase = None;
         let mut rng = None;
         let mut complete = false;
@@ -672,9 +680,9 @@ fn shipped_melee_return_releases_tasks_then_retires_group_and_root_in_separate_p
                     frame == 2
                 );
                 for size in [[800., 600.], [1200., 600.], [600., 800.], [1280., 960.]] {
-                    context.io_mut().display_size = size;
-                    host.draw_ui(context.frame(), &models);
-                    context.render();
+                    context.context_mut().io_mut().display_size = size;
+                    ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                    context.context_mut().render();
                     assert_ne!(host.ui.selected_source(), Some(source));
                     assert!(host.ui.take_pending().is_none());
                     assert_eq!(*host.commands.battle().rng(), rng.unwrap());
@@ -771,9 +779,10 @@ fn shipped_fatal_melee_releases_reaction_before_group_and_root_retirement() {
             .mutate_hp_for_test(source, -10000);
         host.receive_damage(source).unwrap();
         let rng = *host.commands.battle().rng();
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().fonts().build_rgba32_texture();
         for frame in 1..4 {
             let report = host.advance(1. / 60.).unwrap();
             let expected = &case["frames"][frame]["groups"];
@@ -812,9 +821,9 @@ fn shipped_fatal_melee_releases_reaction_before_group_and_root_retirement() {
                 frame == 2
             );
             for size in [[800., 600.], [1200., 600.], [600., 800.], [1280., 960.]] {
-                context.io_mut().display_size = size;
-                host.draw_ui(context.frame(), &models);
-                context.render();
+                context.context_mut().io_mut().display_size = size;
+                ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                context.context_mut().render();
                 assert_ne!(host.ui.selected_source(), Some(source));
                 assert!(host.ui.take_pending().is_none());
             }
@@ -908,11 +917,12 @@ fn shipped_fatal_selected_source_retires_ui_before_reselection() {
                 host.apply_death_presentations().unwrap();
                 let magic = host.commands.battle().party_magic().unwrap().clone();
                 let rng = *host.commands.battle().rng();
-                let mut context = crate::test_imgui::context();
-                context.set_ini_filename(None);
-                context.io_mut().display_size = [800., 600.];
-                context.io_mut().delta_time = 0.016;
-                context.fonts().build_rgba32_texture();
+                let ui_manager = crate::test_imgui::ui_manager();
+                let context = ui_manager.imgui_context();
+                context.context_mut().set_ini_filename(None);
+                context.context_mut().io_mut().display_size = [800., 600.];
+                context.context_mut().io_mut().delta_time = 0.016;
+                context.context_mut().fonts().build_rgba32_texture();
                 let updates = if matches!(phase, "list" | "attack") {
                     2
                 } else {
@@ -920,8 +930,8 @@ fn shipped_fatal_selected_source_retires_ui_before_reselection() {
                 };
                 for update in 0..updates {
                     assert!(host.advance(0.).unwrap().ui_command.is_none());
-                    host.draw_ui(context.frame(), &models);
-                    context.render();
+                    ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                    context.context_mut().render();
                     if kind == "fatal-source" {
                         assert_eq!(
                             host.commands.battle().timeline().paused(),
@@ -1091,24 +1101,30 @@ fn check_shipped_selected_reaction_commands(
             host.enable_trial_casting(&assets).unwrap();
             host.set_ui_skin(skin.clone(), &models).unwrap();
             assert!(host.select_source(source));
-            let mut context = crate::test_imgui::context();
-            context.set_ini_filename(None);
-            context.io_mut().display_size = size;
-            context.io_mut().delta_time = 0.016;
-            context.io_mut().config_input_trickle_event_queue = false;
-            context.fonts().build_rgba32_texture();
+            let ui_manager = crate::test_imgui::ui_manager();
+            let context = ui_manager.imgui_context();
+            context.context_mut().set_ini_filename(None);
+            context.context_mut().io_mut().display_size = size;
+            context.context_mut().io_mut().delta_time = 0.016;
+            context
+                .context_mut()
+                .io_mut()
+                .config_input_trickle_event_queue = false;
+            context.context_mut().fonts().build_rgba32_texture();
             if spell.is_some() {
                 // The original fixture supplies the remembered Wind tab.
                 assert!(host.ui.open_spells(&host.commands));
                 context
+                    .context_mut()
                     .io_mut()
                     .add_mouse_pos_event([canvas[0] + 154. * scale, canvas[1] + 321. * scale]);
                 for index in 0..13 {
                     context
+                        .context_mut()
                         .io_mut()
                         .add_mouse_button_event(imgui::MouseButton::Left, index == 1 || index == 2);
-                    host.draw_ui(context.frame(), &models);
-                    context.render();
+                    ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                    context.context_mut().render();
                 }
                 host.ui.cancel();
                 assert!(host.select_source(source));
@@ -1185,12 +1201,14 @@ fn check_shipped_selected_reaction_commands(
                             .into_iter()
                             .any(|hit| hit)
                 );
-                context.io_mut().add_mouse_pos_event(position);
+                context.context_mut().io_mut().add_mouse_pos_event(position);
                 context
+                    .context_mut()
                     .io_mut()
                     .add_mouse_button_event(imgui::MouseButton::Left, frame["down"] == true);
-                host.draw_ui(context.frame(), &models);
-                let draw = context.render();
+                ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                let mut raw_context = context.context_mut();
+                let draw = raw_context.render();
                 assert!(draw.total_vtx_count > 0);
                 let expected = &frame["after_selector"];
                 assert_eq!(
@@ -1480,23 +1498,29 @@ fn shipped_completed_group_packets_preserve_masks_and_return_before_publication(
             }
             host.set_ui_skin(skin.clone(), &models).unwrap();
             assert!(host.select_source(source));
-            let mut context = crate::test_imgui::context();
-            context.set_ini_filename(None);
-            context.io_mut().display_size = size;
-            context.io_mut().delta_time = 0.016;
-            context.io_mut().config_input_trickle_event_queue = false;
-            context.fonts().build_rgba32_texture();
+            let ui_manager = crate::test_imgui::ui_manager();
+            let context = ui_manager.imgui_context();
+            context.context_mut().set_ini_filename(None);
+            context.context_mut().io_mut().display_size = size;
+            context.context_mut().io_mut().delta_time = 0.016;
+            context
+                .context_mut()
+                .io_mut()
+                .config_input_trickle_event_queue = false;
+            context.context_mut().fonts().build_rgba32_texture();
             // Supply the native fixture's remembered Earth tab through real input.
             assert!(host.ui.open_spells(&host.commands));
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_pos_event([canvas[0] + 186. * scale, canvas[1] + 321. * scale]);
             for index in 0..13 {
                 context
+                    .context_mut()
                     .io_mut()
                     .add_mouse_button_event(imgui::MouseButton::Left, index == 1 || index == 2);
-                host.draw_ui(context.frame(), &models);
-                context.render();
+                ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                context.context_mut().render();
             }
             host.ui.cancel();
             assert!(host.select_source(source));
@@ -1549,12 +1573,13 @@ fn shipped_completed_group_packets_preserve_masks_and_return_before_publication(
                             .into_iter()
                             .any(|hit| hit)
                 );
-                context.io_mut().add_mouse_pos_event(position);
+                context.context_mut().io_mut().add_mouse_pos_event(position);
                 context
+                    .context_mut()
                     .io_mut()
                     .add_mouse_button_event(imgui::MouseButton::Left, frame["down"] == true);
-                host.draw_ui(context.frame(), &models);
-                assert!(context.render().total_vtx_count > 0);
+                ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                assert!(context.context_mut().render().total_vtx_count > 0);
                 let expected = &frame["after_selector"];
                 assert_eq!(host.ui.selected_source(), Some(source));
                 assert_eq!(
@@ -2130,12 +2155,16 @@ fn shipped_fatal_defend_wheel_handoffs_start_only_live_guards() {
             host.set_ui_skin(skin.clone(), &models).unwrap();
             assert!(host.select_source(source));
             let rng = *host.commands.battle().rng();
-            let mut context = crate::test_imgui::context();
-            context.set_ini_filename(None);
-            context.io_mut().display_size = size;
-            context.io_mut().delta_time = 0.016;
-            context.io_mut().config_input_trickle_event_queue = false;
-            context.fonts().build_rgba32_texture();
+            let ui_manager = crate::test_imgui::ui_manager();
+            let context = ui_manager.imgui_context();
+            context.context_mut().set_ini_filename(None);
+            context.context_mut().io_mut().display_size = size;
+            context.context_mut().io_mut().delta_time = 0.016;
+            context
+                .context_mut()
+                .io_mut()
+                .config_input_trickle_event_queue = false;
+            context.context_mut().fonts().build_rgba32_texture();
             let mut admitted = Vec::new();
             for (index, frame) in case["steps"].as_array().unwrap().iter().enumerate() {
                 if let Some(change) = frame["hp_change"].as_object() {
@@ -2163,15 +2192,16 @@ fn shipped_fatal_defend_wheel_handoffs_start_only_live_guards() {
                     admitted.push(id);
                 }
                 let point = frame["mouse"].as_array().unwrap();
-                context.io_mut().add_mouse_pos_event([
+                context.context_mut().io_mut().add_mouse_pos_event([
                     origin[0] + point[0].as_f64().unwrap() as f32 * scale,
                     origin[1] + point[1].as_f64().unwrap() as f32 * scale,
                 ]);
                 context
+                    .context_mut()
                     .io_mut()
                     .add_mouse_button_event(imgui::MouseButton::Left, frame["down"] == true);
-                host.draw_ui(context.frame(), &models);
-                context.render();
+                ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                context.context_mut().render();
                 if case["owned_replay"] == true {
                     assert_eq!(
                         host.ui.selected_source(),
@@ -2764,20 +2794,26 @@ fn shipped_player_spell_ui_dispatches_z06_and_one_owned_effect() {
                 .held()
         );
         assert!(guard.guards[source].is_none());
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = [800., 600.];
-        context.fonts().build_rgba32_texture();
-        context.io_mut().add_mouse_pos_event([144., 404.]);
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = [800., 600.];
+        context.context_mut().fonts().build_rgba32_texture();
+        context
+            .context_mut()
+            .io_mut()
+            .add_mouse_pos_event([144., 404.]);
         for (frame, down) in [false, true, true, false, false, false, false]
             .into_iter()
             .enumerate()
         {
             context
+                .context_mut()
                 .io_mut()
                 .add_mouse_button_event(imgui::MouseButton::Left, down);
-            guard.draw_ui(context.frame(), &models);
-            let draw = context.render();
+            ui_frame(&ui_manager, |manager| guard.draw_ui(manager, &models));
+            let mut raw_context = context.context_mut();
+            let draw = raw_context.render();
             let wheel_visible = draw.draw_lists().any(|list| {
                 list.vtx_buffer()
                     .iter()
@@ -2882,8 +2918,8 @@ fn shipped_player_spell_ui_dispatches_z06_and_one_owned_effect() {
                     .ready,
                 guard_ready
             );
-            guard.draw_ui(context.frame(), &models);
-            context.render();
+            ui_frame(&ui_manager, |manager| guard.draw_ui(manager, &models));
+            context.context_mut().render();
         }
         if overflow {
             let controller = RoleController::get_role_controller(entity.clone()).unwrap();
@@ -3015,8 +3051,8 @@ fn shipped_player_spell_ui_dispatches_z06_and_one_owned_effect() {
                 assert_eq!(native["frames"][2]["actor"]["protected"], true);
                 assert_eq!(native["frames"][2]["actor"]["defending"], false);
             }
-            guard.draw_ui(context.frame(), &models);
-            context.render();
+            ui_frame(&ui_manager, |manager| guard.draw_ui(manager, &models));
+            context.context_mut().render();
         }
         entity.update(10.);
         entity.update(0.);
@@ -3068,8 +3104,8 @@ fn shipped_player_spell_ui_dispatches_z06_and_one_owned_effect() {
                     .defending
             );
         }
-        guard.draw_ui(context.frame(), &models);
-        context.render();
+        ui_frame(&ui_manager, |manager| guard.draw_ui(manager, &models));
+        context.context_mut().render();
         assert!(guard.advance(0.).unwrap().guards[0].1.finished);
         assert!(guard.guards[source].is_none());
         if let Some(native) = native_model {
@@ -3355,26 +3391,30 @@ fn shipped_player_spell_ui_dispatches_z06_and_one_owned_effect() {
         fatal.arena.scene.unload();
     }
     host.set_ui_skin(skin, &models).unwrap();
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.fonts().build_rgba32_texture();
-    context.io_mut().add_mouse_pos_event([799., 100.]);
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context.context_mut().fonts().build_rgba32_texture();
+    context
+        .context_mut()
+        .io_mut()
+        .add_mouse_pos_event([799., 100.]);
     host.set_turns_allowed(false);
-    host.draw_ui(context.frame(), &models);
-    context.render();
+    ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+    context.context_mut().render();
     assert_eq!(host.ui.selected_source(), None);
     assert!(host.ui.take_audio().is_empty());
     host.set_turns_allowed(true);
-    host.draw_ui(context.frame(), &models);
-    context.render();
+    ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+    context.context_mut().render();
     assert_eq!(host.ui.selected_source(), None);
     assert!(host.ui.take_audio().is_empty());
     assert!(host.advance(0.).unwrap().ui_command.is_none());
     assert_eq!(host.ui.selected_source(), Some(0));
     for index in 0..2 {
-        host.draw_ui(context.frame(), &models);
-        context.render();
+        ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+        context.context_mut().render();
         assert_eq!(host.ui.selected_source(), Some(0));
         assert!(host.commands.battle().timeline().meter(0).unwrap().held());
         assert!(host.commands.ready_actors().any(|slot| slot == 0));
@@ -3400,8 +3440,8 @@ fn shipped_player_spell_ui_dispatches_z06_and_one_owned_effect() {
             if stage >= 3 {
                 assert!(host.ui.choose_target(&host.commands, 5));
             }
-            host.draw_ui(context.frame(), &models);
-            context.render();
+            ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+            context.context_mut().render();
             let resources = host.commands.battle().actor(0).unwrap().vitals.current;
             host.set_turns_allowed(round_limit);
             host.round_limit_reached = round_limit;
@@ -3428,8 +3468,8 @@ fn shipped_player_spell_ui_dispatches_z06_and_one_owned_effect() {
             if pending {
                 assert!(host.ui.choose_target(&host.commands, 5));
             }
-            host.draw_ui(context.frame(), &models);
-            context.render();
+            ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+            context.context_mut().render();
             match unavailable {
                 "unready" => {
                     host.commands
@@ -3550,8 +3590,9 @@ fn shipped_player_spell_ui_dispatches_z06_and_one_owned_effect() {
             if spell { vec!["wa003"] } else { vec![] },
         );
         for index in 0..2 {
-            host.draw_ui(context.frame(), &models);
-            let draw = context.render();
+            ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+            let mut raw_context = context.context_mut();
+            let draw = raw_context.render();
             let [left, top, right, bottom] = if spell {
                 super::super::spell_selection::PANEL
             } else {
@@ -3603,8 +3644,8 @@ fn shipped_player_spell_ui_dispatches_z06_and_one_owned_effect() {
     }
     assert!(host.select_source(0));
     host.set_turns_allowed(false);
-    host.draw_ui(context.frame(), &models);
-    context.render();
+    ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+    context.context_mut().render();
     assert_eq!(host.ui.selected_source(), None);
     assert!(!host.commands.battle().timeline().meter(0).unwrap().held());
     host.set_turns_allowed(true);
@@ -3616,8 +3657,9 @@ fn shipped_player_spell_ui_dispatches_z06_and_one_owned_effect() {
         std::array::from_fn(|slot| [5, 10].contains(&slot)),
     );
     for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
-        context.io_mut().display_size = size;
+        context.context_mut().io_mut().display_size = size;
         context
+            .context_mut()
             .io_mut()
             .add_mouse_pos_event([size[0] - 1., size[1] - 1.]);
         super::super::camera::configure_projection(
@@ -3625,8 +3667,9 @@ fn shipped_player_spell_ui_dispatches_z06_and_one_owned_effect() {
             size[0] / size[1],
         )
         .unwrap();
-        host.draw_ui(context.frame(), &models);
-        let draw = context.render();
+        ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+        let mut raw_context = context.context_mut();
+        let draw = raw_context.render();
         let mut labels = Vec::new();
         for slot in [5, 10] {
             let actor = host.commands.battle().actor(slot).unwrap();
@@ -3807,22 +3850,27 @@ fn shipped_blank_wheel_input_preserves_source_hold_without_dispatch_or_entry_rep
                 .unwrap()
                 .vitals
                 .current;
-            let mut context = crate::test_imgui::context();
-            context.set_ini_filename(None);
-            context.io_mut().display_size = size;
-            context.io_mut().config_input_trickle_event_queue = false;
-            context.fonts().build_rgba32_texture();
+            let ui_manager = crate::test_imgui::ui_manager();
+            let context = ui_manager.imgui_context();
+            context.context_mut().set_ini_filename(None);
+            context.context_mut().io_mut().display_size = size;
+            context
+                .context_mut()
+                .io_mut()
+                .config_input_trickle_event_queue = false;
+            context.context_mut().fonts().build_rgba32_texture();
             let scale = (size[0] / 800.).min(size[1] / 600.);
-            context.io_mut().add_mouse_pos_event([
+            context.context_mut().io_mut().add_mouse_pos_event([
                 ((size[0] - 800. * scale) / 2. + 10. * scale).floor() + 208. * scale,
                 ((size[1] - 600. * scale) / 2. + 225. * scale).floor() + 30. * scale,
             ]);
             for down in [false, true, true, false, false, true, false, false] {
                 context
+                    .context_mut()
                     .io_mut()
                     .add_mouse_button_event(imgui::MouseButton::Left, down);
-                wheel.draw_ui(context.frame(), &models);
-                context.render();
+                ui_frame(&ui_manager, |manager| wheel.draw_ui(manager, &models));
+                context.context_mut().render();
                 assert_eq!(wheel.ui.selected_source(), Some(source));
                 assert!(
                     wheel
@@ -3992,35 +4040,42 @@ fn shipped_spell_target_frames_defer_owned_cast_and_repaint_cancel() {
                 assert!(host.ui.open_spells(&host.commands));
                 let scale = (size[0] / 800.0_f32).min(size[1] / 600.);
                 let canvas = [(size[0] - 800. * scale) / 2., (size[1] - 600. * scale) / 2.];
-                let mut context = crate::test_imgui::context();
-                context.set_ini_filename(None);
-                context.io_mut().display_size = size;
-                context.io_mut().delta_time = 0.016;
-                context.io_mut().config_input_trickle_event_queue = false;
-                context.fonts().build_rgba32_texture();
+                let ui_manager = crate::test_imgui::ui_manager();
+                let context = ui_manager.imgui_context();
+                context.context_mut().set_ini_filename(None);
+                context.context_mut().io_mut().display_size = size;
+                context.context_mut().io_mut().delta_time = 0.016;
+                context
+                    .context_mut()
+                    .io_mut()
+                    .config_input_trickle_event_queue = false;
+                context.context_mut().fonts().build_rgba32_texture();
                 if source == 4 {
                     context
+                        .context_mut()
                         .io_mut()
                         .add_mouse_pos_event([canvas[0] + 186. * scale, canvas[1] + 321. * scale]);
                     for frame in 0..13 {
-                        context.io_mut().add_mouse_button_event(
+                        context.context_mut().io_mut().add_mouse_button_event(
                             imgui::MouseButton::Left,
                             frame == 1 || frame == 2,
                         );
-                        host.draw_ui(context.frame(), &models);
-                        context.render();
+                        ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                        context.context_mut().render();
                         assert!(host.ui.take_pending().is_none());
                     }
                 }
                 context
+                    .context_mut()
                     .io_mut()
                     .add_mouse_pos_event([canvas[0] + 141. * scale, canvas[1] + 366. * scale]);
                 for (frame, down) in [false, true, true, false, false].into_iter().enumerate() {
                     context
+                        .context_mut()
                         .io_mut()
                         .add_mouse_button_event(imgui::MouseButton::Left, down);
-                    host.draw_ui(context.frame(), &models);
-                    context.render();
+                    ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                    context.context_mut().render();
                     if frame == 2 || frame == 3 {
                         assert_eq!(
                             host.ui.selected_scene_actors(&host.commands),
@@ -4046,8 +4101,8 @@ fn shipped_spell_target_frames_defer_owned_cast_and_repaint_cancel() {
                         .unwrap();
                     target.vitals.enabled = false;
                     target.vitals.current.hp = 0;
-                    host.draw_ui(context.frame(), &models);
-                    context.render();
+                    ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                    context.context_mut().render();
                     assert_eq!(
                         host.ui.selected_scene_actors(&host.commands),
                         std::array::from_fn(|slot| slot == 5)
@@ -4061,17 +4116,20 @@ fn shipped_spell_target_frames_defer_owned_cast_and_repaint_cancel() {
                             .unwrap();
                         target.vitals.enabled = true;
                         target.vitals.current.hp = hp;
-                        host.draw_ui(context.frame(), &models);
-                        context.render();
+                        ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                        context.context_mut().render();
                         assert_eq!(
                             host.ui.selected_scene_actors(&host.commands),
                             std::array::from_fn(|slot| [5, 10].contains(&slot))
                         );
                     }
                 }
-                context.io_mut().add_mouse_pos_event([size[0] - 1., 100.]);
+                context
+                    .context_mut()
+                    .io_mut()
+                    .add_mouse_pos_event([size[0] - 1., 100.]);
                 for frame in 0..4 {
-                    context.io_mut().add_mouse_button_event(
+                    context.context_mut().io_mut().add_mouse_button_event(
                         if canceled {
                             imgui::MouseButton::Right
                         } else {
@@ -4079,8 +4137,9 @@ fn shipped_spell_target_frames_defer_owned_cast_and_repaint_cancel() {
                         },
                         frame == 1 || frame == 2,
                     );
-                    host.draw_ui(context.frame(), &models);
-                    let draw = context.render();
+                    ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                    let mut raw_context = context.context_mut();
+                    let draw = raw_context.render();
                     if let Some((_, source_lost)) = fault.filter(|(at, _)| *at == frame) {
                         let time = host.time;
                         let clock = host.commands.battle().timeline().time();
@@ -4167,8 +4226,8 @@ fn shipped_spell_target_frames_defer_owned_cast_and_repaint_cancel() {
                             (11500, 0, false, true),
                         );
                         assert!(host.casts[source].is_none());
-                        host.draw_ui(context.frame(), &models);
-                        context.render();
+                        ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                        context.context_mut().render();
                         assert_eq!(host.ui.selected_source(), None);
                         assert!(host.advance(0.016).unwrap().ui_command.is_none());
                     }
@@ -4180,8 +4239,8 @@ fn shipped_spell_target_frames_defer_owned_cast_and_repaint_cancel() {
                             "instant cast initialization holds the source and resets both meters"
                         );
                         assert!(host.casts[source].is_some());
-                        host.draw_ui(context.frame(), &models);
-                        context.render();
+                        ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                        context.context_mut().render();
                         let selected = (manager_slot == 1 && other_ready).then_some(other);
                         assert_eq!(host.ui.selected_source(), selected);
                         assert_eq!(
@@ -4235,8 +4294,8 @@ fn shipped_spell_target_frames_defer_owned_cast_and_repaint_cancel() {
                         .action;
                     assert_eq!(action == 0, manager_slot == 1 && other_ready);
                     for _ in 0..2 {
-                        host.draw_ui(context.frame(), &models);
-                        context.render();
+                        ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                        context.context_mut().render();
                         assert_eq!(
                             host.ui.selected_source(),
                             (manager_slot == 1 && other_ready).then_some(other),
@@ -4270,8 +4329,8 @@ fn shipped_spell_target_frames_defer_owned_cast_and_repaint_cancel() {
                     }
                     assert_eq!(host.ui.selected_source(), other_ready.then_some(other));
                     assert_eq!(host.commands.battle().timeline().paused(), other_ready);
-                    host.draw_ui(context.frame(), &models);
-                    context.render();
+                    ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                    context.context_mut().render();
                     assert_eq!(host.ui.selected_source(), other_ready.then_some(other));
                     assert_eq!(
                         host.commands
@@ -4475,22 +4534,27 @@ fn shipped_combined_attack_stays_gated_in_the_physical_wheel_and_core() {
                 .set_skin(skin.clone(), &host.commands, &models)
                 .unwrap();
             assert!(host.select_source(0));
-            let mut context = crate::test_imgui::context();
-            context.set_ini_filename(None);
-            context.io_mut().display_size = size;
-            context.io_mut().delta_time = 0.016;
-            context.io_mut().config_input_trickle_event_queue = false;
-            context.fonts().build_rgba32_texture();
+            let ui_manager = crate::test_imgui::ui_manager();
+            let context = ui_manager.imgui_context();
+            context.context_mut().set_ini_filename(None);
+            context.context_mut().io_mut().display_size = size;
+            context.context_mut().io_mut().delta_time = 0.016;
+            context
+                .context_mut()
+                .io_mut()
+                .config_input_trickle_event_queue = false;
+            context.context_mut().fonts().build_rgba32_texture();
             let scale = (size[0] / 800.).min(size[1] / 600.);
             let origin = [
                 ((size[0] - 800. * scale) / 2. + 10. * scale).floor(),
                 ((size[1] - 600. * scale) / 2. + 225. * scale).floor(),
             ];
             for frame in 0..7 {
-                context.io_mut().mouse_pos = [origin[0] + 76. * scale, origin[1] + 179. * scale];
-                context.io_mut().mouse_down[0] = (1..=2).contains(&frame);
-                host.draw_ui(context.frame(), &models);
-                context.render();
+                context.context_mut().io_mut().mouse_pos =
+                    [origin[0] + 76. * scale, origin[1] + 179. * scale];
+                context.context_mut().io_mut().mouse_down[0] = (1..=2).contains(&frame);
+                ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                context.context_mut().render();
                 assert!(host.ui.take_pending().is_none());
             }
             let eligible = case["eligible"] == true;
@@ -4705,13 +4769,17 @@ fn shipped_scene_clicks_use_active_actor_boxes_and_defer_last_eligible_overlap()
                     source_actor.vitals.current.hp, source_actor.vitals.maximum.hp
                 ),
             );
-            let mut context = crate::test_imgui::context();
-            context.set_ini_filename(None);
-            context.io_mut().display_size = size;
-            context.io_mut().config_input_trickle_event_queue = false;
-            context.fonts().build_rgba32_texture();
+            let ui_manager = crate::test_imgui::ui_manager();
+            let context = ui_manager.imgui_context();
+            context.context_mut().set_ini_filename(None);
+            context.context_mut().io_mut().display_size = size;
+            context
+                .context_mut()
+                .io_mut()
+                .config_input_trickle_event_queue = false;
+            context.context_mut().fonts().build_rgba32_texture();
             let scale = (size[0] / 800.).min(size[1] / 600.);
-            context.io_mut().add_mouse_pos_event([
+            context.context_mut().io_mut().add_mouse_pos_event([
                 ((size[0] - 800. * scale) / 2. + 10. * scale).floor() + 76. * scale,
                 ((size[1] - 600. * scale) / 2. + 225. * scale).floor() + 179. * scale,
             ]);
@@ -4720,10 +4788,12 @@ fn shipped_scene_clicks_use_active_actor_boxes_and_defer_last_eligible_overlap()
                 .enumerate()
             {
                 context
+                    .context_mut()
                     .io_mut()
                     .add_mouse_button_event(imgui::MouseButton::Left, down);
-                host.draw_ui(context.frame(), &models);
-                let draw = context.render();
+                ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                let mut raw_context = context.context_mut();
+                let draw = raw_context.render();
                 if index == 5 {
                     assert_eq!(
                         host.ui.selected_scene_actors(&host.commands),
@@ -4747,14 +4817,17 @@ fn shipped_scene_clicks_use_active_actor_boxes_and_defer_last_eligible_overlap()
                 assert!(host.ui.take_pending().is_none());
             }
             if !invulnerable {
-                context.io_mut().add_mouse_pos_event(mouse);
-                host.draw_ui(context.frame(), &models);
-                context.render();
+                context.context_mut().io_mut().add_mouse_pos_event(mouse);
+                ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                context.context_mut().render();
                 assert!(host.ui.selected_scene_actors(&host.commands)[10]);
                 let empty_mouse = [size[0] - 1., 0.];
                 let hits = host.arena.target_hits(size, empty_mouse);
                 assert!(!hits[5] && !hits[10]);
-                context.io_mut().add_mouse_pos_event(empty_mouse);
+                context
+                    .context_mut()
+                    .io_mut()
+                    .add_mouse_pos_event(empty_mouse);
                 let hp = host.commands.battle().actor(10).unwrap().vitals.current.hp;
                 let target = host
                     .commands
@@ -4763,8 +4836,8 @@ fn shipped_scene_clicks_use_active_actor_boxes_and_defer_last_eligible_overlap()
                     .unwrap();
                 target.vitals.enabled = false;
                 target.vitals.current.hp = 0;
-                host.draw_ui(context.frame(), &models);
-                context.render();
+                ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                context.context_mut().render();
                 assert_eq!(
                     host.ui.selected_scene_actors(&host.commands),
                     [false; ACTOR_SLOTS]
@@ -4773,8 +4846,8 @@ fn shipped_scene_clicks_use_active_actor_boxes_and_defer_last_eligible_overlap()
                     host.ui.selected_scene_labels(&host.commands),
                     [false; ACTOR_SLOTS]
                 );
-                host.draw_ui(context.frame(), &models);
-                context.render();
+                ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                context.context_mut().render();
                 assert!(host.ui.selected_scene_actors(&host.commands)[5]);
                 let target = host
                     .commands
@@ -4783,15 +4856,15 @@ fn shipped_scene_clicks_use_active_actor_boxes_and_defer_last_eligible_overlap()
                     .unwrap();
                 target.vitals.enabled = true;
                 target.vitals.current.hp = hp;
-                host.draw_ui(context.frame(), &models);
-                context.render();
+                ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                context.context_mut().render();
                 assert!(host.ui.selected_scene_actors(&host.commands)[5]);
                 assert!(!host.ui.selected_scene_actors(&host.commands)[10]);
                 assert!(host.ui.take_pending().is_none());
             }
-            context.io_mut().add_mouse_pos_event(mouse);
+            context.context_mut().io_mut().add_mouse_pos_event(mouse);
             for (index, down) in [false, true, true, false].into_iter().enumerate() {
-                context.io_mut().add_mouse_button_event(
+                context.context_mut().io_mut().add_mouse_button_event(
                     if fatal_at.is_some_and(|(_, canceled)| canceled) {
                         imgui::MouseButton::Right
                     } else {
@@ -4799,8 +4872,8 @@ fn shipped_scene_clicks_use_active_actor_boxes_and_defer_last_eligible_overlap()
                     },
                     down,
                 );
-                host.draw_ui(context.frame(), &models);
-                context.render();
+                ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                context.context_mut().render();
                 if fatal_at.is_some_and(|(at, _)| at == index) {
                     let rng = *host.commands.battle().rng();
                     let mp = host
@@ -4822,8 +4895,8 @@ fn shipped_scene_clicks_use_active_actor_boxes_and_defer_last_eligible_overlap()
                     let updates = if index == 2 { 2 } else { 1 };
                     for update in 0..updates {
                         assert!(host.advance(0.).unwrap().ui_command.is_none());
-                        host.draw_ui(context.frame(), &models);
-                        context.render();
+                        ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                        context.context_mut().render();
                         assert_eq!(
                             host.ui.selected_source(),
                             (update + 1 < updates).then_some(source),
@@ -4932,8 +5005,8 @@ fn shipped_scene_clicks_use_active_actor_boxes_and_defer_last_eligible_overlap()
                     (11500, 0, false, true)
                 );
                 assert!(host.melees[source].is_none());
-                host.draw_ui(context.frame(), &models);
-                context.render();
+                ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                context.context_mut().render();
                 assert_eq!(host.ui.selected_source(), None);
                 assert!(host.advance(0.).unwrap().ui_command.is_none());
             }
@@ -4948,8 +5021,8 @@ fn shipped_scene_clicks_use_active_actor_boxes_and_defer_last_eligible_overlap()
             );
             assert!(host.melees[source].is_some());
             for _ in 0..2 {
-                host.draw_ui(context.frame(), &models);
-                context.render();
+                ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+                context.context_mut().render();
                 assert_eq!(
                     host.ui.selected_source(),
                     (manager_slot == 1 && other_ready).then_some(other)
@@ -4959,8 +5032,8 @@ fn shipped_scene_clicks_use_active_actor_boxes_and_defer_last_eligible_overlap()
             host.advance(0.016).unwrap();
             assert_eq!(host.ui.selected_source(), other_ready.then_some(other));
             assert_eq!(host.commands.battle().timeline().paused(), other_ready);
-            host.draw_ui(context.frame(), &models);
-            context.render();
+            ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+            context.context_mut().render();
             assert!(host.ui.take_pending().is_none());
             let meter = host.commands.battle().timeline().meter(source).unwrap();
             assert_eq!(
@@ -6160,9 +6233,10 @@ fn shipped_camera_records_control_owned_casting_banners_without_reopening_finish
                     .vitals
                     .current
                     .mp;
-                let mut context = crate::test_imgui::context();
-                context.set_ini_filename(None);
-                context.fonts().build_rgba32_texture();
+                let ui_manager = crate::test_imgui::ui_manager();
+                let context = ui_manager.imgui_context();
+                context.context_mut().set_ini_filename(None);
+                context.context_mut().fonts().build_rgba32_texture();
                 let mut admitted = None;
                 let mut switched = false;
                 let mut effects = 0;
@@ -6207,10 +6281,12 @@ fn shipped_camera_records_control_owned_casting_banners_without_reopening_finish
                             .unwrap();
                         let rng = *host.commands.battle().rng();
                         for size in [[800., 600.], [1200., 900.], [1200., 700.], [800., 900.]] {
-                            context.io_mut().display_size = size;
+                            context.context_mut().io_mut().display_size = size;
                             for _ in 0..2 {
-                                host.ui.draw_spell_names(context.frame(), Some(&data), None);
-                                let painted = context.render().total_vtx_count > 0;
+                                ui_frame(&ui_manager, |manager| {
+                                    host.ui.draw_spell_names(manager, Some(&data), None)
+                                });
+                                let painted = context.context_mut().render().total_vtx_count > 0;
                                 assert_eq!(painted, expected, "{source}/{variant}/{native_skin}");
                             }
                         }
@@ -6250,8 +6326,10 @@ fn shipped_camera_records_control_owned_casting_banners_without_reopening_finish
                 );
                 let rng = *host.commands.battle().rng();
                 assert_eq!(*final_rng.get_or_insert(rng), rng);
-                host.ui.draw_spell_names(context.frame(), Some(&data), None);
-                assert_eq!(context.render().total_vtx_count, 0);
+                ui_frame(&ui_manager, |manager| {
+                    host.ui.draw_spell_names(manager, Some(&data), None)
+                });
+                assert_eq!(context.context_mut().render().total_vtx_count, 0);
                 host.arena.scene.unload();
             }
         }
@@ -6459,10 +6537,11 @@ fn shipped_casting_host_draws_and_retires_native_spell_names() {
                     .mp = 0;
             }
             let before_hp = host.commands.battle().actor(5).unwrap().vitals.current.hp;
-            let mut context = crate::test_imgui::context();
-            context.set_ini_filename(None);
-            context.io_mut().display_size = [800., 600.];
-            context.fonts().build_rgba32_texture();
+            let ui_manager = crate::test_imgui::ui_manager();
+            let context = ui_manager.imgui_context();
+            context.context_mut().set_ini_filename(None);
+            context.context_mut().io_mut().display_size = [800., 600.];
+            context.context_mut().fonts().build_rgba32_texture();
             let mut shown = None;
             let mut hidden = false;
             let mut finished = false;
@@ -6539,13 +6618,16 @@ fn shipped_casting_host_draws_and_retires_native_spell_names() {
                         }
                     }
                 }
-                let ui = context.frame();
-                if trial {
-                    host.draw_trial_ui(ui, &models);
-                } else {
-                    host.draw_ui(ui, &models);
-                }
-                let draw = context.render();
+                let frame = ui_manager.update(1. / 60., |_| {
+                    if trial {
+                        host.draw_trial_ui(&ui_manager, &models);
+                    } else {
+                        host.draw_ui(&ui_manager, &models);
+                    }
+                });
+                drop(frame);
+                let mut raw_context = context.context_mut();
+                let draw = raw_context.render();
                 let visible = draw.total_vtx_count > 0
                     && draw.draw_lists().any(|list| {
                         if native_skin {
@@ -7138,33 +7220,37 @@ fn live_resource_feedback_binds_global_scan_shared_rng_stacking_and_ui_draw() {
     assert!(host.feedback_draws[0].text.starts_with('-'));
 
     // Live ImGui draw_controls must render the floating feedback text onto the background draw list.
-    let mut ctx = crate::test_imgui::context();
-    ctx.set_ini_filename(None);
-    ctx.io_mut().display_size = [800.0, 600.0];
-    ctx.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let ctx = ui_manager.imgui_context();
+    ctx.context_mut().set_ini_filename(None);
+    ctx.context_mut().io_mut().display_size = [800.0, 600.0];
+    ctx.context_mut().fonts().build_rgba32_texture();
     // Warm up ImGui's first-frame window layout before comparing vertex counts.
     {
-        let ui = ctx.frame();
-        host.draw_controls(ui, &names, true);
-        let _ = ctx.render();
+        ui_frame(&ui_manager, |manager| {
+            host.draw_controls(manager, &names, true)
+        });
+        let _ = ctx.context_mut().render();
     }
-    let draw_vertices_with_feedback: usize = {
-        let ui = ctx.frame();
-        host.draw_controls(ui, &names, true);
-        ctx.render()
-            .draw_lists()
-            .map(|list| list.vtx_buffer().len())
-            .sum()
-    };
+    ui_frame(&ui_manager, |manager| {
+        host.draw_controls(manager, &names, true)
+    });
+    let draw_vertices_with_feedback: usize = ctx
+        .context_mut()
+        .render()
+        .draw_lists()
+        .map(|list| list.vtx_buffer().len())
+        .sum();
     let saved_draws = std::mem::take(&mut host.feedback_draws);
-    let draw_vertices_without_feedback: usize = {
-        let ui = ctx.frame();
-        host.draw_controls(ui, &names, true);
-        ctx.render()
-            .draw_lists()
-            .map(|list| list.vtx_buffer().len())
-            .sum()
-    };
+    ui_frame(&ui_manager, |manager| {
+        host.draw_controls(manager, &names, true)
+    });
+    let draw_vertices_without_feedback: usize = ctx
+        .context_mut()
+        .render()
+        .draw_lists()
+        .map(|list| list.vtx_buffer().len())
+        .sum();
     host.feedback_draws = saved_draws;
     assert!(
         draw_vertices_with_feedback > draw_vertices_without_feedback,
@@ -7362,10 +7448,11 @@ fn live_ending_ui_renders_victory_banner_exp_gains_rewards_and_defeat_fade() {
         .unwrap();
         assert!(host.ending_ui.is_some());
 
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.io_mut().display_size = [800.0, 600.0];
-        context.fonts().build_rgba32_texture();
+        let ui_manager = crate::test_imgui::ui_manager();
+        let context = ui_manager.imgui_context();
+        context.context_mut().set_ini_filename(None);
+        context.context_mut().io_mut().display_size = [800.0, 600.0];
+        context.context_mut().fonts().build_rgba32_texture();
 
         let mut saw_banner_draw = false;
         let mut saw_rewards_draw = false;
@@ -7389,9 +7476,9 @@ fn live_ending_ui_renders_victory_banner_exp_gains_rewards_and_defeat_fade() {
                 let _ = host.advance_ending_rows_to(now).unwrap();
                 host.advance_ending_gauges(0.2).unwrap();
             }
-            let ui = context.frame();
-            host.draw_ui(ui, &models);
-            let draw = context.render();
+            ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+            let mut raw_context = context.context_mut();
+            let draw = raw_context.render();
 
             if let Some(ending) = &step.ending {
                 match &ending.group {
@@ -7745,22 +7832,25 @@ fn shipped_trial_ui_enables_native_defend_and_hides_fallback_debug_window_with_s
     //    (always_auto_resize ImGui windows emit vertices on frame 2).
     let mut noskin = live_admission_host(assets.clone(), 0, 0);
     noskin.enable_trial_casting(&assets).unwrap();
-    let mut ctx = crate::test_imgui::context();
-    ctx.set_ini_filename(None);
-    ctx.fonts().build_rgba32_texture();
-    ctx.io_mut().display_size = [800., 600.];
-    ctx.io_mut().delta_time = 1. / 60.;
-    let ui = ctx.frame();
-    noskin.draw_trial_ui(ui, &models);
-    let _ = ctx.render();
-    let ui = ctx.frame();
-    noskin.draw_trial_ui(ui, &models);
-    let noskin_draw = ctx.render();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let ctx = ui_manager.imgui_context();
+    ctx.context_mut().set_ini_filename(None);
+    ctx.context_mut().fonts().build_rgba32_texture();
+    ctx.context_mut().io_mut().display_size = [800., 600.];
+    ctx.context_mut().io_mut().delta_time = 1. / 60.;
+    ui_frame(&ui_manager, |manager| {
+        noskin.draw_trial_ui(manager, &models)
+    });
+    let _ = ctx.context_mut().render();
+    ui_frame(&ui_manager, |manager| {
+        noskin.draw_trial_ui(manager, &models)
+    });
+    let mut raw_context = ctx.context_mut();
+    let noskin_draw = raw_context.render();
     assert!(
         noskin_draw.total_vtx_count > 0,
         "no-skin trial host must still draw fallback window"
     );
-    drop(ctx);
     noskin.arena.scene.unload();
 
     // 2) With native skin, draw_trial_ui omits the fallback debug window
@@ -7775,23 +7865,23 @@ fn shipped_trial_ui_enables_native_defend_and_hides_fallback_debug_window_with_s
     // down and frames 3..=4 release it (SpellMouse lags physical input by 1 frame,
     // matching native 402a90). Every native-skin draw_trial_ui frame must match
     // draw_ui's draw-list count (no extra "PAL3 spell trial" debug window).
-    let mut ctx = crate::test_imgui::context();
-    ctx.set_ini_filename(None);
-    ctx.fonts().build_rgba32_texture();
-    ctx.io_mut().display_size = [800., 600.];
-    ctx.io_mut().delta_time = 1. / 60.;
-    ctx.io_mut().config_input_trickle_event_queue = false;
-    ctx.io_mut().mouse_pos = [144., 401.];
-    let ui = ctx.frame();
-    host.draw_ui(ui, &models);
-    let baseline_lists = ctx.render().draw_lists_count();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let ctx = ui_manager.imgui_context();
+    ctx.context_mut().set_ini_filename(None);
+    ctx.context_mut().fonts().build_rgba32_texture();
+    ctx.context_mut().io_mut().display_size = [800., 600.];
+    ctx.context_mut().io_mut().delta_time = 1. / 60.;
+    ctx.context_mut().io_mut().config_input_trickle_event_queue = false;
+    ctx.context_mut().io_mut().mouse_pos = [144., 401.];
+    ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+    let baseline_lists = ctx.context_mut().render().draw_lists_count();
 
     for frame in 1..=5 {
-        ctx.io_mut().mouse_pos = [144., 401.];
-        ctx.io_mut().mouse_down[0] = (1..=2).contains(&frame);
-        let ui = ctx.frame();
-        host.draw_trial_ui(ui, &models);
-        let draw = ctx.render();
+        ctx.context_mut().io_mut().mouse_pos = [144., 401.];
+        ctx.context_mut().io_mut().mouse_down[0] = (1..=2).contains(&frame);
+        ui_frame(&ui_manager, |manager| host.draw_trial_ui(manager, &models));
+        let mut raw_context = ctx.context_mut();
+        let draw = raw_context.render();
         if frame <= 3 {
             assert_eq!(
                 draw.draw_lists_count(),
@@ -7873,18 +7963,18 @@ fn shipped_trial_native_wheel_flee_prepares_rolls_and_displays_banner() {
     assert!(host.select_source(0));
 
     // Native wheel origin [10, 225] + Flee button[6] center [113, 215] = [123, 440].
-    let mut ctx = crate::test_imgui::context();
-    ctx.set_ini_filename(None);
-    ctx.fonts().build_rgba32_texture();
-    ctx.io_mut().display_size = [800., 600.];
-    ctx.io_mut().delta_time = 1. / 60.;
-    ctx.io_mut().config_input_trickle_event_queue = false;
+    let ui_manager = crate::test_imgui::ui_manager();
+    let ctx = ui_manager.imgui_context();
+    ctx.context_mut().set_ini_filename(None);
+    ctx.context_mut().fonts().build_rgba32_texture();
+    ctx.context_mut().io_mut().display_size = [800., 600.];
+    ctx.context_mut().io_mut().delta_time = 1. / 60.;
+    ctx.context_mut().io_mut().config_input_trickle_event_queue = false;
     for frame in 0..=5 {
-        ctx.io_mut().mouse_pos = [123., 440.];
-        ctx.io_mut().mouse_down[0] = (1..=2).contains(&frame);
-        let ui = ctx.frame();
-        host.draw_trial_ui(ui, &models);
-        ctx.render();
+        ctx.context_mut().io_mut().mouse_pos = [123., 440.];
+        ctx.context_mut().io_mut().mouse_down[0] = (1..=2).contains(&frame);
+        ui_frame(&ui_manager, |manager| host.draw_trial_ui(manager, &models));
+        ctx.context_mut().render();
     }
     let step = host.advance(1. / 60.).unwrap();
     assert!(matches!(step.ui_command, Some(Ok(_))));
@@ -7935,11 +8025,10 @@ fn shipped_trial_native_wheel_flee_prepares_rolls_and_displays_banner() {
         .set_progress(0, super::super::timeline::READY_THRESHOLD, 0, false);
     assert!(host.select_source(0));
     for frame in 0..=5 {
-        ctx.io_mut().mouse_pos = [123., 440.];
-        ctx.io_mut().mouse_down[0] = (1..=2).contains(&frame);
-        let ui = ctx.frame();
-        host.draw_trial_ui(ui, &models);
-        ctx.render();
+        ctx.context_mut().io_mut().mouse_pos = [123., 440.];
+        ctx.context_mut().io_mut().mouse_down[0] = (1..=2).contains(&frame);
+        ui_frame(&ui_manager, |manager| host.draw_trial_ui(manager, &models));
+        ctx.context_mut().render();
     }
     let step = host.advance(1. / 60.).unwrap();
     assert!(matches!(step.ui_command, Some(Ok(_))));
@@ -8027,24 +8116,26 @@ fn shipped_trial_native_wheel_ai_window_toggles_confirms_and_auto_attacks() {
         .set_progress(0, READY_THRESHOLD, 0, false);
     assert!(host.select_source(0));
 
-    let mut ctx = crate::test_imgui::context();
-    ctx.set_ini_filename(None);
-    ctx.fonts().build_rgba32_texture();
-    ctx.io_mut().display_size = [800., 600.];
-    ctx.io_mut().delta_time = 1. / 60.;
-    ctx.io_mut().config_input_trickle_event_queue = false;
-    let click_at = |ctx: &mut imgui::Context, host: &mut BattlePresentationHost, pos: [f32; 2]| {
+    let ui_manager = crate::test_imgui::ui_manager();
+    let ctx = ui_manager.imgui_context();
+    ctx.context_mut().set_ini_filename(None);
+    ctx.context_mut().fonts().build_rgba32_texture();
+    ctx.context_mut().io_mut().display_size = [800., 600.];
+    ctx.context_mut().io_mut().delta_time = 1. / 60.;
+    ctx.context_mut().io_mut().config_input_trickle_event_queue = false;
+    let click_at = |ctx: &Rc<radiance::imgui::ImguiContext>,
+                    host: &mut BattlePresentationHost,
+                    pos: [f32; 2]| {
         for frame in 0..=5 {
-            ctx.io_mut().mouse_pos = pos;
-            ctx.io_mut().mouse_down[0] = (1..=2).contains(&frame);
-            let ui = ctx.frame();
-            host.draw_ui(ui, &models);
-            ctx.render();
+            ctx.context_mut().io_mut().mouse_pos = pos;
+            ctx.context_mut().io_mut().mouse_down[0] = (1..=2).contains(&frame);
+            ui_frame(&ui_manager, |manager| host.draw_ui(manager, &models));
+            ctx.context_mut().render();
         }
     };
 
     // 1) Click native wheel button[5] ("ai"): origin [10, 225] + center [42, 144] = [52, 369].
-    click_at(&mut ctx, &mut host, [52., 369.]);
+    click_at(&ctx, &mut host, [52., 369.]);
     assert!(
         host.ui.selecting_ai(),
         "clicking native wheel button[5] must open CBAIWindow"
@@ -8055,7 +8146,7 @@ fn shipped_trial_native_wheel_ai_window_toggles_confirms_and_auto_attacks() {
     );
 
     // 2) Click master AI toggle (`0xdb`): AI_WINDOW_PANEL [14, 316] + center [114.5, 110.5] = [128.5, 426.5].
-    click_at(&mut ctx, &mut host, [128.5, 426.5]);
+    click_at(&ctx, &mut host, [128.5, 426.5]);
     assert_eq!(
         host.ui.ai_toggles(),
         [true, false, false, false, true, true],
@@ -8063,7 +8154,7 @@ fn shipped_trial_native_wheel_ai_window_toggles_confirms_and_auto_attacks() {
     );
 
     // 3) Click OK button (`0xdc`): AI_WINDOW_PANEL [14, 316] + center [81, 140] = [95, 456].
-    click_at(&mut ctx, &mut host, [95., 456.]);
+    click_at(&ctx, &mut host, [95., 456.]);
     assert!(!host.ui.selecting_ai());
 
     // Advance host: SetAi is applied and ready AI-controlled actor 0 automatically queues Attack.
@@ -8134,12 +8225,13 @@ fn shipped_trial_native_wheel_lineup_window_swaps_formation_and_updates_arena() 
         .to_owned()
     });
     host.set_ui_skin(skin, &models).unwrap();
-    let names = std::array::from_fn(|slot| format!("r{slot}"));
-    let mut ctx = crate::test_imgui::context();
-    ctx.set_ini_filename(None);
-    ctx.io_mut().display_size = [800., 600.];
-    ctx.io_mut().config_input_trickle_event_queue = false;
-    ctx.fonts().build_rgba32_texture();
+    let names: [String; ACTOR_SLOTS] = std::array::from_fn(|slot| format!("r{slot}"));
+    let ui_manager = crate::test_imgui::ui_manager();
+    let ctx = ui_manager.imgui_context();
+    ctx.context_mut().set_ini_filename(None);
+    ctx.context_mut().io_mut().display_size = [800., 600.];
+    ctx.context_mut().io_mut().config_input_trickle_event_queue = false;
+    ctx.context_mut().fonts().build_rgba32_texture();
 
     let initial_formation = host.commands.battle().actor(0).unwrap().formation;
     let initial_pos = host.arena.rest_positions[0].unwrap();
@@ -8151,23 +8243,23 @@ fn shipped_trial_native_wheel_lineup_window_swaps_formation_and_updates_arena() 
     host.advance(1. / 60.).unwrap();
     assert_eq!(host.ui.selected_source(), Some(0));
 
-    let draw_frame = |ctx: &mut imgui::Context,
+    let draw_frame = |ctx: &Rc<radiance::imgui::ImguiContext>,
                       host: &mut BattlePresentationHost,
                       pos: [f32; 2],
                       left_down: bool,
                       right_down: bool| {
-        ctx.io_mut().mouse_pos = pos;
-        ctx.io_mut().mouse_down[0] = left_down;
-        ctx.io_mut().mouse_down[1] = right_down;
-        ctx.io_mut().delta_time = 1. / 60.;
-        host.draw_ui(ctx.frame(), &names);
-        ctx.render();
+        ctx.context_mut().io_mut().mouse_pos = pos;
+        ctx.context_mut().io_mut().mouse_down[0] = left_down;
+        ctx.context_mut().io_mut().mouse_down[1] = right_down;
+        ctx.context_mut().io_mut().delta_time = 1. / 60.;
+        ui_frame(&ui_manager, |manager| host.draw_ui(manager, &names));
+        ctx.context_mut().render();
     };
 
     // 1) Click native wheel button[4] ("lineup"): origin [10, 225] + center [42, 215] = [52, 440].
     for frame in 0..=5 {
         draw_frame(
-            &mut ctx,
+            &ctx,
             &mut host,
             [52., 440.],
             (1..=2).contains(&frame),
@@ -8191,12 +8283,12 @@ fn shipped_trial_native_wheel_lineup_window_swaps_formation_and_updates_arena() 
         panel[0] + (dst_rect[0] + dst_rect[2]) * 0.5,
         panel[1] + (dst_rect[1] + dst_rect[3]) * 0.5,
     ];
-    draw_frame(&mut ctx, &mut host, src_pt, false, false);
-    draw_frame(&mut ctx, &mut host, src_pt, true, false);
-    draw_frame(&mut ctx, &mut host, src_pt, true, false);
-    draw_frame(&mut ctx, &mut host, dst_pt, true, false);
+    draw_frame(&ctx, &mut host, src_pt, false, false);
+    draw_frame(&ctx, &mut host, src_pt, true, false);
+    draw_frame(&ctx, &mut host, src_pt, true, false);
+    draw_frame(&ctx, &mut host, dst_pt, true, false);
     for _ in 0..3 {
-        draw_frame(&mut ctx, &mut host, dst_pt, false, false);
+        draw_frame(&ctx, &mut host, dst_pt, false, false);
     }
 
     // The logical slot changes immediately; the actor runs to its new rest position.
@@ -8260,7 +8352,7 @@ fn shipped_trial_native_wheel_lineup_window_swaps_formation_and_updates_arena() 
 
     // Closing unlocks the selector but does not stop the running actors.
     for frame in 0..=5 {
-        draw_frame(&mut ctx, &mut host, dst_pt, false, (1..=2).contains(&frame));
+        draw_frame(&ctx, &mut host, dst_pt, false, (1..=2).contains(&frame));
     }
     assert!(!host.ui.selecting_lineup());
     assert_eq!(host.ui.selected_source(), None);
@@ -8351,29 +8443,33 @@ fn shipped_trial_native_wheel_protect_window_requires_center_formation_and_updat
         .to_owned()
     });
     host.set_ui_skin(skin, &models).unwrap();
-    let names = std::array::from_fn(|slot| format!("r{slot}"));
-    let mut ctx = crate::test_imgui::context();
-    ctx.set_ini_filename(None);
-    ctx.io_mut().display_size = [800., 600.];
-    ctx.io_mut().delta_time = 1. / 60.;
-    ctx.io_mut().config_input_trickle_event_queue = false;
-    ctx.fonts().build_rgba32_texture();
+    let names: [String; ACTOR_SLOTS] = std::array::from_fn(|slot| format!("r{slot}"));
+    let ui_manager = crate::test_imgui::ui_manager();
+    let ctx = ui_manager.imgui_context();
+    ctx.context_mut().set_ini_filename(None);
+    ctx.context_mut().io_mut().display_size = [800., 600.];
+    ctx.context_mut().io_mut().delta_time = 1. / 60.;
+    ctx.context_mut().io_mut().config_input_trickle_event_queue = false;
+    ctx.context_mut().fonts().build_rgba32_texture();
     host.advance(1. / 60.).unwrap();
     assert_eq!(host.ui.selected_source(), Some(0));
 
-    let draw_frame = |ctx: &mut imgui::Context,
+    let draw_frame = |ctx: &Rc<radiance::imgui::ImguiContext>,
                       host: &mut BattlePresentationHost,
                       pos: [f32; 2],
                       left: bool,
                       right: bool| {
-        let io = ctx.io_mut();
+        let mut raw_context = ctx.context_mut();
+        let io = raw_context.io_mut();
         io.add_mouse_pos_event(pos);
         io.add_mouse_button_event(imgui::MouseButton::Left, left);
         io.add_mouse_button_event(imgui::MouseButton::Right, right);
-        host.draw_ui(ctx.frame(), &names);
-        ctx.render();
+        ui_frame(&ui_manager, |manager| host.draw_ui(manager, &names));
+        ctx.context_mut().render();
     };
-    let click_at = |ctx: &mut imgui::Context, host: &mut BattlePresentationHost, pos: [f32; 2]| {
+    let click_at = |ctx: &Rc<radiance::imgui::ImguiContext>,
+                    host: &mut BattlePresentationHost,
+                    pos: [f32; 2]| {
         for frame in 0..=5 {
             draw_frame(ctx, host, pos, (1..=2).contains(&frame), false);
         }
@@ -8382,8 +8478,8 @@ fn shipped_trial_native_wheel_protect_window_requires_center_formation_and_updat
     // 1) With hero in formation 1 (not center 6), clicking button[7] (Protect) must NOT open CBProtectWindow.
     // COMMAND_PANEL [10, 225] + protect rect [90, 121, 136, 167] center [113, 144] = [123, 369].
     let wheel_protect = [123., 369.];
-    draw_frame(&mut ctx, &mut host, [0., 0.], false, false);
-    click_at(&mut ctx, &mut host, wheel_protect);
+    draw_frame(&ctx, &mut host, [0., 0.], false, false);
+    click_at(&ctx, &mut host, wheel_protect);
     assert!(
         !host.ui.selecting_protect(),
         "Protect button[7] must be disabled when hero is not in center formation 6"
@@ -8391,18 +8487,18 @@ fn shipped_trial_native_wheel_protect_window_requires_center_formation_and_updat
 
     // 2) Move hero to center formation 6; clicking button[7] opens CBProtectWindow.
     assert!(host.commands.swap_party_formation(0, 6));
-    click_at(&mut ctx, &mut host, wheel_protect);
+    click_at(&ctx, &mut host, wheel_protect);
     assert!(
         host.ui.selecting_protect(),
         "clicking native wheel button[7] in formation 6 must open CBProtectWindow"
     );
 
     // 3) Click heroine row 0 (slot 1 Xuejian): PROTECT_WINDOW_PANEL [10, 271] + [37, 57, 69, 89] center [53, 73] = [63, 344].
-    click_at(&mut ctx, &mut host, [63., 344.]);
+    click_at(&ctx, &mut host, [63., 344.]);
     assert_eq!(host.ui.protect_choice(), Some(1));
 
     // 4) Click OK button (`0x11a`): PROTECT_WINDOW_PANEL [10, 271] + [68, 170, 160, 196] center [114, 183] = [124, 454].
-    click_at(&mut ctx, &mut host, [124., 454.]);
+    click_at(&ctx, &mut host, [124., 454.]);
     assert!(!host.ui.selecting_protect());
     host.advance(1. / 60.).unwrap();
     assert_eq!(host.commands.protect_target(), Some(1));
@@ -8462,51 +8558,55 @@ fn shipped_trial_native_wheel_skill_window_opens_hovers_and_cancels() {
         .to_owned()
     });
     host.set_ui_skin(skin, &models).unwrap();
-    let names = std::array::from_fn(|slot| format!("r{slot}"));
-    let mut ctx = crate::test_imgui::context();
-    ctx.set_ini_filename(None);
-    ctx.io_mut().display_size = [800., 600.];
-    ctx.io_mut().delta_time = 1. / 60.;
-    ctx.io_mut().config_input_trickle_event_queue = false;
-    ctx.fonts().build_rgba32_texture();
+    let names: [String; ACTOR_SLOTS] = std::array::from_fn(|slot| format!("r{slot}"));
+    let ui_manager = crate::test_imgui::ui_manager();
+    let ctx = ui_manager.imgui_context();
+    ctx.context_mut().set_ini_filename(None);
+    ctx.context_mut().io_mut().display_size = [800., 600.];
+    ctx.context_mut().io_mut().delta_time = 1. / 60.;
+    ctx.context_mut().io_mut().config_input_trickle_event_queue = false;
+    ctx.context_mut().fonts().build_rgba32_texture();
     host.advance(1. / 60.).unwrap();
     assert_eq!(host.ui.selected_source(), Some(0));
 
-    let draw_frame = |ctx: &mut imgui::Context,
+    let draw_frame = |ctx: &Rc<radiance::imgui::ImguiContext>,
                       host: &mut BattlePresentationHost,
                       pos: [f32; 2],
                       left: bool,
                       right: bool| {
-        let io = ctx.io_mut();
+        let mut raw_context = ctx.context_mut();
+        let io = raw_context.io_mut();
         io.add_mouse_pos_event(pos);
         io.add_mouse_button_event(imgui::MouseButton::Left, left);
         io.add_mouse_button_event(imgui::MouseButton::Right, right);
-        host.draw_ui(ctx.frame(), &names);
-        assert!(ctx.render().total_vtx_count > 0);
+        ui_frame(&ui_manager, |manager| host.draw_ui(manager, &names));
+        assert!(ctx.context_mut().render().total_vtx_count > 0);
     };
-    let click_at = |ctx: &mut imgui::Context, host: &mut BattlePresentationHost, pos: [f32; 2]| {
+    let click_at = |ctx: &Rc<radiance::imgui::ImguiContext>,
+                    host: &mut BattlePresentationHost,
+                    pos: [f32; 2]| {
         for frame in 0..=5 {
             draw_frame(ctx, host, pos, (1..=2).contains(&frame), false);
         }
     };
 
     // Wheel button[1] ("skill"): COMMAND_PANEL [10, 225] + button [57, 97, 103, 143] -> center [90, 345].
-    click_at(&mut ctx, &mut host, [90., 345.]);
+    click_at(&ctx, &mut host, [90., 345.]);
     assert!(host.ui.selecting_skill());
     assert_eq!(host.ui.skill_description(), "");
 
     // Hover row 0 in CBSkillList: SKILL_PANEL [5, 237] + SKILL_LIST [39, 110] + (50, 12) = [94, 359].
-    draw_frame(&mut ctx, &mut host, [94., 359.], false, false);
-    draw_frame(&mut ctx, &mut host, [94., 359.], false, false);
+    draw_frame(&ctx, &mut host, [94., 359.], false, false);
+    draw_frame(&ctx, &mut host, [94., 359.], false, false);
     assert!(
         !host.ui.skill_description().is_empty(),
         "hovering 4101 must populate its `$`-stripped description"
     );
 
     // Right-click cancels CBSkillList and returns to the command wheel.
-    draw_frame(&mut ctx, &mut host, [94., 359.], false, true);
-    draw_frame(&mut ctx, &mut host, [94., 359.], false, true);
-    draw_frame(&mut ctx, &mut host, [94., 359.], false, false);
+    draw_frame(&ctx, &mut host, [94., 359.], false, true);
+    draw_frame(&ctx, &mut host, [94., 359.], false, true);
+    draw_frame(&ctx, &mut host, [94., 359.], false, false);
     assert!(!host.ui.selecting_skill());
     assert!(host.blocked().is_none());
     host.arena.scene.unload();
@@ -8572,56 +8672,60 @@ fn shipped_trial_native_wheel_item_window_switches_tabs_hovers_and_cancels() {
         .to_owned()
     });
     host.set_ui_skin(skin, &models).unwrap();
-    let names = std::array::from_fn(|slot| format!("r{slot}"));
-    let mut ctx = crate::test_imgui::context();
-    ctx.set_ini_filename(None);
-    ctx.io_mut().display_size = [800., 600.];
-    ctx.io_mut().delta_time = 1. / 60.;
-    ctx.io_mut().config_input_trickle_event_queue = false;
-    ctx.fonts().build_rgba32_texture();
+    let names: [String; ACTOR_SLOTS] = std::array::from_fn(|slot| format!("r{slot}"));
+    let ui_manager = crate::test_imgui::ui_manager();
+    let ctx = ui_manager.imgui_context();
+    ctx.context_mut().set_ini_filename(None);
+    ctx.context_mut().io_mut().display_size = [800., 600.];
+    ctx.context_mut().io_mut().delta_time = 1. / 60.;
+    ctx.context_mut().io_mut().config_input_trickle_event_queue = false;
+    ctx.context_mut().fonts().build_rgba32_texture();
     host.advance(1. / 60.).unwrap();
     assert_eq!(host.ui.selected_source(), Some(0));
 
-    let draw_frame = |ctx: &mut imgui::Context,
+    let draw_frame = |ctx: &Rc<radiance::imgui::ImguiContext>,
                       host: &mut BattlePresentationHost,
                       pos: [f32; 2],
                       left: bool,
                       right: bool| {
-        let io = ctx.io_mut();
+        let mut raw_context = ctx.context_mut();
+        let io = raw_context.io_mut();
         io.add_mouse_pos_event(pos);
         io.add_mouse_button_event(imgui::MouseButton::Left, left);
         io.add_mouse_button_event(imgui::MouseButton::Right, right);
-        host.draw_ui(ctx.frame(), &names);
-        assert!(ctx.render().total_vtx_count > 0);
+        ui_frame(&ui_manager, |manager| host.draw_ui(manager, &names));
+        assert!(ctx.context_mut().render().total_vtx_count > 0);
     };
-    let click_at = |ctx: &mut imgui::Context, host: &mut BattlePresentationHost, pos: [f32; 2]| {
+    let click_at = |ctx: &Rc<radiance::imgui::ImguiContext>,
+                    host: &mut BattlePresentationHost,
+                    pos: [f32; 2]| {
         for frame in 0..=5 {
             draw_frame(ctx, host, pos, (1..=2).contains(&frame), false);
         }
     };
 
     // Wheel button[3] ("item"): COMMAND_PANEL [10, 225] + button [56, 208, 102, 254] -> center [89, 456].
-    click_at(&mut ctx, &mut host, [89., 456.]);
+    click_at(&ctx, &mut host, [89., 456.]);
     assert!(host.ui.selecting_item());
     assert_eq!(host.ui.item_tab(), 0);
 
     // Hover row 0 in CBItemList: ITEM_PANEL [6, 278] + ITEM_LIST [39, 78] + (50, 12) = [95, 368].
-    draw_frame(&mut ctx, &mut host, [95., 368.], false, false);
-    draw_frame(&mut ctx, &mut host, [95., 368.], false, false);
+    draw_frame(&ctx, &mut host, [95., 368.], false, false);
+    draw_frame(&ctx, &mut host, [95., 368.], false, false);
     assert!(
         !host.ui.item_description().is_empty(),
         "hovering shipped recovery item must populate its `$`-stripped description"
     );
 
     // Click tab 1 ("attack"): ITEM_PANEL [6, 278] + tab1 [72, 27, 104, 59] -> [94, 321].
-    click_at(&mut ctx, &mut host, [94., 321.]);
+    click_at(&ctx, &mut host, [94., 321.]);
     assert_eq!(host.ui.item_tab(), 1);
     assert_eq!(host.ui.item_description(), "");
 
     // Right-click cancels CBItemList and returns to the command wheel.
-    draw_frame(&mut ctx, &mut host, [95., 368.], false, true);
-    draw_frame(&mut ctx, &mut host, [95., 368.], false, true);
-    draw_frame(&mut ctx, &mut host, [95., 368.], false, false);
+    draw_frame(&ctx, &mut host, [95., 368.], false, true);
+    draw_frame(&ctx, &mut host, [95., 368.], false, true);
+    draw_frame(&ctx, &mut host, [95., 368.], false, false);
     assert!(!host.ui.selecting_item());
     assert!(host.blocked().is_none());
     host.arena.scene.unload();
@@ -8977,18 +9081,18 @@ fn shipped_target_selection_highlights_single_and_group_actors_and_clears() {
     host.arena.scene.update(1. / 60.);
 
     let names: [String; ACTOR_SLOTS] = std::array::from_fn(|i| format!("actor_{i}"));
-    let mut ctx = crate::test_imgui::context();
-    ctx.set_ini_filename(None);
-    ctx.fonts().build_rgba32_texture();
-    ctx.io_mut().display_size = [800.0, 600.0];
-    ctx.io_mut().delta_time = 1.0 / 60.0;
+    let ui_manager = crate::test_imgui::ui_manager();
+    let ctx = ui_manager.imgui_context();
+    ctx.context_mut().set_ini_filename(None);
+    ctx.context_mut().fonts().build_rgba32_texture();
+    ctx.context_mut().io_mut().display_size = [800.0, 600.0];
+    ctx.context_mut().io_mut().delta_time = 1.0 / 60.0;
 
     // 1. When slot 0 is ready and auto-selected, slot 0 is highlighted.
     {
-        let ui = ctx.frame();
-        host.draw_ui(ui, &names);
+        ui_frame(&ui_manager, |manager| host.draw_ui(manager, &names));
     }
-    let _ = ctx.render();
+    let _ = ctx.context_mut().render();
     let mut expected_source = [false; ACTOR_SLOTS];
     expected_source[0] = true;
     assert_eq!(host.selected_actor_highlights(), expected_source);
@@ -8996,10 +9100,9 @@ fn shipped_target_selection_highlights_single_and_group_actors_and_clears() {
     // 2. Single-target attack selection highlights the targeted enemy slot (slot 5).
     assert!(host.ui.begin_attack(&host.commands));
     {
-        let ui = ctx.frame();
-        host.draw_ui(ui, &names);
+        ui_frame(&ui_manager, |manager| host.draw_ui(manager, &names));
     }
-    let _ = ctx.render();
+    let _ = ctx.context_mut().render();
     let mut expected = [false; ACTOR_SLOTS];
     expected[5] = true;
     assert_eq!(host.selected_actor_highlights(), expected);

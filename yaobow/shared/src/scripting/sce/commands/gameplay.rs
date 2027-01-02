@@ -8,8 +8,8 @@ use crate::scripting::sce::{SceCommand, SceState, vm::SceProcContext};
 use anyhow::{Context, Result, anyhow, ensure};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::ISceneManager;
+use radiance::radiance::UiManager;
 
 use super::ScalarOperand;
 
@@ -29,7 +29,7 @@ impl SceCommand for SceCommandAddSkill {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
@@ -99,7 +99,7 @@ impl SceCommand for SceCommandInTeam {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
@@ -146,7 +146,13 @@ impl SceCommandInTeamSilent {
 }
 
 impl SceCommand for SceCommandInTeamSilent {
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+    fn update(
+        &mut self,
+        _: ComRc<ISceneManager>,
+        _: &UiManager,
+        state: &mut SceState,
+        _: f32,
+    ) -> bool {
         self.apply(
             |var| state.context.get_local(var),
             &mut state.global_state.persistent_state_mut(),
@@ -259,7 +265,7 @@ impl SceCommand for SceCommandFavorAdd {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
@@ -331,7 +337,7 @@ impl SceCommand for SceCommandGetFavor {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
@@ -375,7 +381,7 @@ impl SceCommand for SceCommandGetFavorite {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
@@ -433,7 +439,7 @@ impl SceCommand for SceCommandGetLeastFavorite {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
@@ -503,7 +509,7 @@ impl SceCommand for SceCommandAddMoney {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
@@ -564,7 +570,7 @@ impl SceCommand for SceCommandSetRoleResource {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
@@ -626,7 +632,7 @@ impl SceCommand for SceCommandFullRoleAtt {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
@@ -661,7 +667,7 @@ impl SceCommand for SceCommandFullTeamAtt {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
@@ -696,7 +702,7 @@ impl SceCommand for SceCommandAverageLv {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
@@ -730,7 +736,7 @@ impl SceCommand for SceCommandAddItem {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
@@ -763,7 +769,7 @@ impl SceCommand for SceCommandRemoveItem {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
@@ -802,7 +808,7 @@ impl SceCommand for SceCommandGiveCloth {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {

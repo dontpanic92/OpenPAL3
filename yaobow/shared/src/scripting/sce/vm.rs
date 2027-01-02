@@ -120,7 +120,7 @@ impl SceVm {
         self.state.global_state_mut().update(delta_sec);
         if self.state.completion_pending() {
             self.state.global_state_mut().set_adv_input_enabled(false);
-            self.state.update_completion(self.ui.ui(), delta_sec);
+            self.state.update_completion(&self.ui, delta_sec);
             return None;
         }
         if self.state.global_state().story_battle().suspended() {
@@ -142,7 +142,7 @@ impl SceVm {
             self.draw_curtain();
         }
 
-        let ui = self.ui.ui();
+        let ui = &self.ui;
         if pal3a {
             self.state
                 .context_mut()

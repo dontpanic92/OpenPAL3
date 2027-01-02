@@ -148,32 +148,24 @@ pub(super) fn bounds(text: &str, position: [i32; 2], scale: f32) -> radiance::ui
 /// Native `TextPool::Render` (`PAL3 0x4df749..0x4df7cf`) draws type-1 combat
 /// labels with `ScaleX = 40 / screen_width`, `ScaleY = 40 / screen_height` in
 /// NDC (`[-1, +1]`), i.e. 20 px at 800×600 scaled with display resolution.
-pub(super) fn draw(ui: &imgui::Ui, text: &str, position: [i32; 2], scale: f32) {
+pub(super) fn draw(ui: &radiance::radiance::UiManager, text: &str, position: [i32; 2], scale: f32) {
     let font_size = (20. * scale).max(1.);
-    let _font = radiance::imgui::game_font(radiance::imgui::GameFontSize::LARGE)
-        .map(|font| ui.push_font(font));
-    let mut x = position[0] as f32;
-    for ch in text.chars() {
-        let mut buffer = [0; 4];
-        let glyph = ch.encode_utf8(&mut buffer);
-        unsafe {
-            imgui::sys::ImDrawList_AddText_FontPtr(
-                imgui::sys::igGetBackgroundDrawList_Nil(),
-                imgui::sys::igGetFont(),
+    ui.with_game_font(radiance::ui::UiGameFontSize::LARGE, || {
+        let mut x = position[0] as f32;
+        for ch in text.chars() {
+            let mut buffer = [0; 4];
+            let glyph = ch.encode_utf8(&mut buffer);
+            ui.draw_layer_text(
+                radiance::ui::UiDrawLayer::Background,
+                [x, position[1] as f32 - font_size],
                 font_size,
-                imgui::sys::ImVec2 {
-                    x,
-                    y: position[1] as f32 - font_size,
-                },
-                u32::MAX,
-                glyph.as_ptr().cast(),
-                glyph.as_ptr().add(glyph.len()).cast(),
                 0.,
-                std::ptr::null(),
+                [1.; 4],
+                glyph,
             );
+            x += glyph_advance(ch, scale);
         }
-        x += glyph_advance(ch, scale);
-    }
+    });
 }
 
 #[cfg(test)]

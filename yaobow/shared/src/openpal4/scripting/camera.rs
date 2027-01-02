@@ -272,13 +272,7 @@ pub(super) fn play_movie(_: &str, vm: &mut ScriptVm<Pal4VmContext>) -> Pal4Funct
             return ContinuationState::Completed;
         }
 
-        texture_id = utils::play_movie(
-            ui.ui(),
-            video_player,
-            texture_id,
-            source_size,
-            remove_black_bars,
-        );
+        texture_id = ui.play_movie(video_player, texture_id, source_size, remove_black_bars);
 
         ContinuationState::Loop
     }))

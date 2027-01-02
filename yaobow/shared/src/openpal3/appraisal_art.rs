@@ -2,9 +2,11 @@ use radiance::platform_time::Instant;
 
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use radiance_scripting::{
-    TextureResolver, comdef::services::ISprite, services::sprite::SpriteUploader,
+use radiance::{
+    radiance::UiManager,
+    ui::{ImmediateUi, UiKey, UiMouseButton, UiRect, UiSprite},
 };
+use radiance_scripting::{comdef::services::ISprite, services::sprite::SpriteUploader};
 
 use super::{asset_manager::AssetManager, comdef::IPal3UiAtlas};
 
@@ -73,7 +75,7 @@ const VERDICT_FRAME: [f32; 4] = [300., 200., 200., 100.];
 pub(super) const NOTE_ANIMATION_SEC: f32 = 0.5;
 const NOTE_DEBOUNCE_MS: u128 = 600;
 const NOTE_FONT_SIZE: f32 = 16.;
-const NOTE_TEXT_COLOR: imgui::ImColor32 = imgui::ImColor32::from_rgba(31, 251, 255, 255);
+const NOTE_TEXT_COLOR: [f32; 4] = [31. / 255., 251. / 255., 1., 1.];
 /// Retail study-gallery hover hit rectangles (`0x528f78`–`0x529015`) on the 800×600 canvas.
 pub(super) const STUDY_HOVER_RECTS: [[f32; 4]; 5] = [
     [199., 179., 138., 169.],
@@ -168,18 +170,18 @@ pub(super) fn opening_note_panel([l, t, r, b]: [f32; 4], age: f32) -> ([f32; 4],
     )
 }
 
-pub(super) fn verdict_acknowledged(ui: &imgui::Ui, armed: bool) -> bool {
+pub(super) fn verdict_acknowledged(ui: &UiManager, armed: bool) -> bool {
     armed
-        && (ui.is_mouse_clicked(imgui::MouseButton::Left)
+        && (ui.is_mouse_clicked(UiMouseButton::Left)
             || [
-                imgui::Key::Enter,
-                imgui::Key::Escape,
-                imgui::Key::Space,
-                imgui::Key::LeftArrow,
-                imgui::Key::RightArrow,
-                imgui::Key::UpArrow,
-                imgui::Key::DownArrow,
-                imgui::Key::Tab,
+                UiKey::Enter,
+                UiKey::Escape,
+                UiKey::Space,
+                UiKey::LeftArrow,
+                UiKey::RightArrow,
+                UiKey::UpArrow,
+                UiKey::DownArrow,
+                UiKey::Tab,
             ]
             .into_iter()
             .any(|key| ui.is_key_pressed_no_repeat(key)))
@@ -243,7 +245,7 @@ fn result_glyphs(
 /// `(rect_w / tex_w, rect_h / tex_h)`.
 #[derive(Clone, Copy)]
 pub(super) struct ResolvedSprite {
-    pub id: imgui::TextureId,
+    sprite: UiSprite,
     uv_min: [f32; 2],
     uv_max: [f32; 2],
     tex_size: [f32; 2],
@@ -251,27 +253,38 @@ pub(super) struct ResolvedSprite {
 }
 
 impl ResolvedSprite {
-    fn from_atlas(sprite: &ComRc<ISprite>, textures: &mut dyn TextureResolver) -> Option<Self> {
-        Some(Self {
-            id: textures.resolve(i64::from(sprite.com_id()))?,
+    fn from_atlas(sprite: &ComRc<ISprite>) -> Self {
+        Self {
+            sprite: UiSprite {
+                texture_id: sprite.com_id(),
+                uv: [sprite.u0(), sprite.v0(), sprite.u1(), sprite.v1()],
+            },
             uv_min: [sprite.u0(), sprite.v0()],
             uv_max: [sprite.u1(), sprite.v1()],
             tex_size: [sprite.width() as f32, sprite.height() as f32],
             is_atlas: true,
-        })
+        }
     }
 
-    fn from_standalone(
-        sprite: &ComRc<ISprite>,
-        textures: &mut dyn TextureResolver,
-    ) -> Option<Self> {
-        Some(Self {
-            id: textures.resolve(i64::from(sprite.com_id()))?,
+    pub(super) fn ui_sprite_for_rect(self, size: [f32; 2]) -> UiSprite {
+        let (uv_min, uv_max) = self.uvs_for_rect(size);
+        UiSprite {
+            texture_id: self.sprite.texture_id,
+            uv: [uv_min[0], uv_min[1], uv_max[0], uv_max[1]],
+        }
+    }
+
+    pub(super) fn from_standalone(sprite: &ComRc<ISprite>) -> Self {
+        Self {
+            sprite: UiSprite {
+                texture_id: sprite.com_id(),
+                uv: [0., 0., 1., 1.],
+            },
             uv_min: [0., 0.],
             uv_max: [1., 1.],
             tex_size: [sprite.width() as f32, sprite.height() as f32],
             is_atlas: false,
-        })
+        }
     }
 
     pub(super) fn uvs_for_rect(self, [w, h]: [f32; 2]) -> ([f32; 2], [f32; 2]) {
@@ -331,42 +344,44 @@ impl AppraisalLayout {
         [w * self.scale, h * self.scale]
     }
 
-    pub fn place(self, ui: &imgui::Ui, xy: [f32; 2]) {
-        ui.set_cursor_screen_pos(self.position(xy));
+    pub fn place(self, imm: &ImmediateUi<'_>, xy: [f32; 2]) {
+        let window = imm.window_pos();
+        let pos = self.position(xy);
+        imm.set_cursor_pos([pos[0] - window[0], pos[1] - window[1]]);
     }
 
-    pub fn image(self, ui: &imgui::Ui, texture: imgui::TextureId, [x, y, w, h]: [f32; 4]) {
-        ui.get_window_draw_list()
-            .add_image(
-                texture,
-                self.position([x, y]),
-                self.position([x + w, y + h]),
-            )
-            .build();
+    pub fn image(self, imm: &ImmediateUi<'_>, sprite: UiSprite, [x, y, w, h]: [f32; 4]) {
+        imm.with_window_surface(|surface| {
+            surface.draw_sprite(
+                sprite,
+                UiRect::new(
+                    self.position([x, y])[0],
+                    self.position([x, y])[1],
+                    w * self.scale,
+                    h * self.scale,
+                ),
+            );
+        });
     }
 
-    pub fn sprite(self, ui: &imgui::Ui, sprite: ResolvedSprite, [x, y, w, h]: [f32; 4]) {
+    pub fn sprite(self, imm: &ImmediateUi<'_>, sprite: ResolvedSprite, [x, y, w, h]: [f32; 4]) {
         let (uv_min, uv_max) = sprite.uvs_for_rect([w, h]);
-        ui.get_window_draw_list()
-            .add_image(
-                sprite.id,
-                self.position([x, y]),
-                self.position([x + w, y + h]),
-            )
-            .uv_min(uv_min)
-            .uv_max(uv_max)
-            .build();
+        self.image(
+            imm,
+            UiSprite {
+                texture_id: sprite.sprite.texture_id,
+                uv: [uv_min[0], uv_min[1], uv_max[0], uv_max[1]],
+            },
+            [x, y, w, h],
+        );
     }
 
-    pub fn panel(self, ui: &imgui::Ui, [x, y, w, h]: [f32; 4]) {
-        ui.get_window_draw_list()
-            .add_rect(
-                self.position([x, y]),
-                self.position([x + w, y + h]),
-                [0.12, 0.10, 0.09, 0.95],
-            )
-            .filled(true)
-            .build();
+    pub fn panel(self, imm: &ImmediateUi<'_>, [x, y, w, h]: [f32; 4]) {
+        imm.draw_rect_filled(
+            self.position([x, y]),
+            self.size([w, h]),
+            [0.12, 0.10, 0.09, 0.95],
+        );
     }
 
     fn verdict_text_position(self) -> [f32; 2] {
@@ -378,16 +393,14 @@ impl AppraisalLayout {
         ])
     }
 
-    pub fn draw_verdict_text(self, ui: &imgui::Ui, text: &str) {
-        ui.get_window_draw_list()
-            .add_text(self.verdict_text_position(), NOTE_TEXT_COLOR, text);
+    pub fn draw_verdict_text(self, imm: &ImmediateUi<'_>, text: &str) {
+        imm.draw_raw_text(self.verdict_text_position(), NOTE_TEXT_COLOR, text);
     }
 
-    pub fn draw_result_text(self, ui: &imgui::Ui, rect: [f32; 4], text: &str) {
-        let list = ui.get_window_draw_list();
+    pub fn draw_result_text(self, imm: &ImmediateUi<'_>, rect: [f32; 4], text: &str) {
         let mut utf8 = [0; 4];
         for (glyph, position) in result_glyphs(rect, text) {
-            list.add_text(
+            imm.draw_raw_text(
                 self.position(position),
                 NOTE_TEXT_COLOR,
                 &*glyph.encode_utf8(&mut utf8),
@@ -403,7 +416,7 @@ impl AppraisalLayout {
 
     pub fn draw_timer_digits(
         self,
-        ui: &imgui::Ui,
+        imm: &ImmediateUi<'_>,
         seconds: u32,
         mut sprite: impl FnMut(usize) -> Option<ResolvedSprite>,
     ) {
@@ -411,46 +424,50 @@ impl AppraisalLayout {
         let sprites = digits.map(&mut sprite);
         for ((digit, rect), resolved) in digits.into_iter().zip(TIMER_DIGIT_RECTS).zip(sprites) {
             if let Some(resolved) = resolved {
-                self.sprite(ui, resolved, rect);
+                self.sprite(imm, resolved, rect);
             } else {
-                self.place(ui, [rect[0], rect[1]]);
-                ui.text(digit.to_string());
+                self.place(imm, [rect[0], rect[1]]);
+                imm.text(digit.to_string());
             }
         }
     }
 
-    pub fn draw_centered_cyan_title(self, ui: &imgui::Ui, [x, y, w, h]: [f32; 4], text: &str) {
-        let [text_w, text_h] = ui.calc_text_size(text);
+    pub fn draw_centered_cyan_title(
+        self,
+        imm: &ImmediateUi<'_>,
+        [x, y, w, h]: [f32; 4],
+        text: &str,
+    ) {
+        let [text_w, text_h] = imm.calc_text_size(text);
         let cx = x + ((w - text_w / self.scale).max(0.) * 0.5);
         let cy = y + ((h - text_h / self.scale).max(0.) * 0.5);
-        self.place(ui, [cx, cy]);
-        let _color = ui.push_style_color(imgui::StyleColor::Text, STUDY_ZOOM_TITLE_COLOR);
-        ui.text(text);
+        self.place(imm, [cx, cy]);
+        imm.text_colored(STUDY_ZOOM_TITLE_COLOR, text);
     }
 
     pub fn button(
         self,
-        ui: &imgui::Ui,
+        imm: &ImmediateUi<'_>,
         label: &str,
         textures: ButtonTextures,
         selected: bool,
         [x, y, w, h]: [f32; 4],
     ) -> bool {
-        self.place(ui, [x, y]);
+        self.place(imm, [x, y]);
         let size = self.size([w, h]);
         if let Some(normal) = textures[0] {
-            let clicked = ui.invisible_button(label, size);
-            let sprite = if selected || ui.is_item_active() {
+            let state = imm.invisible_button(label, size);
+            let sprite = if selected || state.active {
                 textures[1].unwrap_or(normal)
-            } else if ui.is_item_hovered() {
+            } else if state.hovered {
                 textures[2].unwrap_or(normal)
             } else {
                 normal
             };
-            self.sprite(ui, sprite, [x, y, w, h]);
-            clicked
+            self.sprite(imm, sprite, [x, y, w, h]);
+            state.clicked
         } else {
-            ui.button_with_size(label, size)
+            imm.button_with_size(label, size)
         }
     }
 }
@@ -527,111 +544,80 @@ impl AppraisalArt {
         }
     }
 
-    fn resolve_states(
-        sprites: &[Option<ComRc<ISprite>>; 3],
-        textures: &mut dyn TextureResolver,
-        is_atlas: bool,
-    ) -> ButtonTextures {
+    fn resolve_states(sprites: &[Option<ComRc<ISprite>>; 3], is_atlas: bool) -> ButtonTextures {
         sprites.each_ref().map(|sprite| {
             let sprite = sprite.as_ref()?;
             if is_atlas {
-                ResolvedSprite::from_atlas(sprite, textures)
+                Some(ResolvedSprite::from_atlas(sprite))
             } else {
-                ResolvedSprite::from_standalone(sprite, textures)
+                Some(ResolvedSprite::from_standalone(sprite))
             }
         })
     }
 
-    fn resolve_pair(
-        sprites: &[Option<ComRc<ISprite>>; 2],
-        textures: &mut dyn TextureResolver,
-    ) -> ButtonTextures {
-        let normal = sprites[0]
-            .as_ref()
-            .and_then(|sprite| ResolvedSprite::from_standalone(sprite, textures));
-        let pressed = sprites[1]
-            .as_ref()
-            .and_then(|sprite| ResolvedSprite::from_standalone(sprite, textures));
+    fn resolve_pair(sprites: &[Option<ComRc<ISprite>>; 2]) -> ButtonTextures {
+        let normal = sprites[0].as_ref().map(ResolvedSprite::from_standalone);
+        let pressed = sprites[1].as_ref().map(ResolvedSprite::from_standalone);
         [normal, pressed, None]
     }
 
-    pub(super) fn digit_texture(
-        &self,
-        textures: &mut dyn TextureResolver,
-        digit: usize,
-    ) -> Option<ResolvedSprite> {
-        ResolvedSprite::from_standalone(self.digits[digit].as_ref()?, textures)
+    pub(super) fn digit_texture(&self, digit: usize) -> Option<ResolvedSprite> {
+        Some(ResolvedSprite::from_standalone(
+            self.digits[digit].as_ref()?,
+        ))
     }
 
-    pub(super) fn queue_textures(
-        &self,
-        textures: &mut dyn TextureResolver,
-        completed: bool,
-    ) -> ButtonTextures {
+    pub(super) fn queue_textures(&self, completed: bool) -> ButtonTextures {
         if completed {
             let sprite = self
                 .queue_disabled
                 .as_ref()
-                .and_then(|sprite| ResolvedSprite::from_standalone(sprite, textures));
+                .map(ResolvedSprite::from_standalone);
             [sprite, sprite, sprite]
         } else {
-            Self::resolve_pair(&self.queue, textures)
+            Self::resolve_pair(&self.queue)
         }
     }
 
-    pub(super) fn stock_textures(
-        &self,
-        textures: &mut dyn TextureResolver,
-        available: bool,
-    ) -> ButtonTextures {
+    pub(super) fn stock_textures(&self, available: bool) -> ButtonTextures {
         if available {
-            Self::resolve_states(&self.stock, textures, false)
+            Self::resolve_states(&self.stock, false)
         } else {
             let sprite = self
                 .stock_disabled
                 .as_ref()
-                .and_then(|sprite| ResolvedSprite::from_standalone(sprite, textures));
+                .map(ResolvedSprite::from_standalone);
             [sprite, sprite, sprite]
         }
     }
 
-    pub(super) fn side_textures(&self, textures: &mut dyn TextureResolver) -> ButtonTextures {
-        Self::resolve_pair(&self.side, textures)
+    pub(super) fn side_textures(&self) -> ButtonTextures {
+        Self::resolve_pair(&self.side)
     }
 
-    pub(super) fn start_textures(&self, textures: &mut dyn TextureResolver) -> ButtonTextures {
-        Self::resolve_states(&self.do_button, textures, false)
+    pub(super) fn start_textures(&self) -> ButtonTextures {
+        Self::resolve_states(&self.do_button, false)
     }
 
-    pub(super) fn yes_textures(&self, textures: &mut dyn TextureResolver) -> ButtonTextures {
-        Self::resolve_states(&self.yes_button, textures, true)
+    pub(super) fn yes_textures(&self) -> ButtonTextures {
+        Self::resolve_states(&self.yes_button, true)
     }
 
-    pub(super) fn no_textures(&self, textures: &mut dyn TextureResolver) -> ButtonTextures {
-        Self::resolve_states(&self.no_button, textures, true)
+    pub(super) fn no_textures(&self) -> ButtonTextures {
+        Self::resolve_states(&self.no_button, true)
     }
 
-    pub(super) fn draw_intro_backdrop(
-        &self,
-        ui: &imgui::Ui,
-        textures: &mut dyn TextureResolver,
-        layout: AppraisalLayout,
-    ) {
-        if let Some(sprite) = self
-            .dlg_background
-            .as_ref()
-            .and_then(|sprite| ResolvedSprite::from_atlas(sprite, textures))
-        {
-            layout.sprite(ui, sprite, INTRO_DIALOG_RECT);
+    pub(super) fn draw_intro_backdrop(&self, imm: &ImmediateUi<'_>, layout: AppraisalLayout) {
+        if let Some(sprite) = self.dlg_background.as_ref().map(ResolvedSprite::from_atlas) {
+            layout.sprite(imm, sprite, INTRO_DIALOG_RECT);
         } else {
-            layout.panel(ui, INTRO_DIALOG_RECT);
+            layout.panel(imm, INTRO_DIALOG_RECT);
         }
     }
 
     pub(super) fn draw_backdrop(
         &self,
-        ui: &imgui::Ui,
-        textures: &mut dyn TextureResolver,
+        imm: &ImmediateUi<'_>,
         layout: AppraisalLayout,
         study: bool,
     ) {
@@ -648,83 +634,64 @@ impl AppraisalArt {
         for &(index, rect) in panels {
             if let Some(sprite) = self.sprites[index]
                 .as_ref()
-                .and_then(|sprite| ResolvedSprite::from_standalone(sprite, textures))
+                .map(ResolvedSprite::from_standalone)
             {
-                layout.sprite(ui, sprite, rect);
+                layout.sprite(imm, sprite, rect);
             } else {
-                layout.panel(ui, rect);
+                layout.panel(imm, rect);
             }
         }
-        if let Some(sprite) = self
-            .smt_line
-            .as_ref()
-            .and_then(|sprite| ResolvedSprite::from_atlas(sprite, textures))
-        {
-            layout.sprite(ui, sprite, [0., 0., 14., 600.]);
-            layout.sprite(ui, sprite, [786., 0., 14., 600.]);
+        if let Some(sprite) = self.smt_line.as_ref().map(ResolvedSprite::from_atlas) {
+            layout.sprite(imm, sprite, [0., 0., 14., 600.]);
+            layout.sprite(imm, sprite, [786., 0., 14., 600.]);
         }
     }
 
-    pub(super) fn draw_study_zoom_backdrop(
-        &self,
-        ui: &imgui::Ui,
-        textures: &mut dyn TextureResolver,
-        layout: AppraisalLayout,
-    ) {
+    pub(super) fn draw_study_zoom_backdrop(&self, imm: &ImmediateUi<'_>, layout: AppraisalLayout) {
         // Retail `Exhibit/ExhibitZoom.tga` at `[86, 136, 714, 605]` (`0x528a24`–`0x528a44`).
         let rect = [86., 136., 628., 469.];
         if let Some(sprite) = self.sprites[7]
             .as_ref()
-            .and_then(|sprite| ResolvedSprite::from_standalone(sprite, textures))
+            .map(ResolvedSprite::from_standalone)
         {
-            layout.sprite(ui, sprite, rect);
+            layout.sprite(imm, sprite, rect);
         } else {
-            layout.panel(ui, rect);
+            layout.panel(imm, rect);
         }
     }
 
-    pub(super) fn magnifier_texture(
-        &self,
-        textures: &mut dyn TextureResolver,
-    ) -> Option<ResolvedSprite> {
-        ResolvedSprite::from_standalone(self.sprites[2].as_ref()?, textures)
+    pub(super) fn magnifier_texture(&self) -> Option<ResolvedSprite> {
+        Some(ResolvedSprite::from_standalone(self.sprites[2].as_ref()?))
     }
 
     pub(super) fn draw_note_frame(
         &self,
-        ui: &imgui::Ui,
-        textures: &mut dyn TextureResolver,
+        imm: &ImmediateUi<'_>,
         layout: AppraisalLayout,
         rect: [f32; 4],
     ) -> bool {
         let ids = self
             .note
             .each_ref()
-            .map(|sprite| textures.resolve(i64::from(sprite.as_ref()?.com_id())));
+            .map(|sprite| sprite.as_ref().map(ResolvedSprite::from_standalone));
         if ids.iter().any(Option::is_none) {
             return false;
         }
-        for (id, rect) in ids.into_iter().zip(note_rects(rect)) {
-            if let Some(id) = id {
-                layout.image(ui, id, rect);
+        for (sprite, rect) in ids.into_iter().zip(note_rects(rect)) {
+            if let Some(sprite) = sprite {
+                layout.sprite(imm, sprite, rect);
             }
         }
         true
     }
 
-    pub(super) fn draw_timer(
-        &self,
-        ui: &imgui::Ui,
-        textures: &mut dyn TextureResolver,
-        layout: AppraisalLayout,
-        seconds: u32,
-    ) {
+    pub(super) fn draw_timer(&self, imm: &ImmediateUi<'_>, layout: AppraisalLayout, seconds: u32) {
         let [Some(back), Some(fill), ..] = &self.sprites else {
             return;
         };
         let (Some(back), Some(fill)) = (
-            ResolvedSprite::from_standalone(back, textures),
-            ResolvedSprite::from_standalone(fill, textures),
+            Some(ResolvedSprite::from_standalone(back)),
+            Some(ResolvedSprite::from_standalone(fill)),
         ) else {
             return;
         };
@@ -733,16 +700,27 @@ impl AppraisalArt {
         let fraction = fill_fraction(seconds);
         let (back_uv_min, back_uv_max) = back.uvs_for_rect([772., 92.]);
         let (fill_uv_min, [fill_u1, fill_v1]) = fill.uvs_for_rect([772., 92.]);
-        ui.get_window_draw_list()
-            .add_image(back.id, [x, y], [x + width, y + height])
-            .uv_min(back_uv_min)
-            .uv_max(back_uv_max)
-            .build();
-        ui.get_window_draw_list()
-            .add_image(fill.id, [x, y], [x + width * fraction, y + height])
-            .uv_min(fill_uv_min)
-            .uv_max([fill_u1 * fraction, fill_v1])
-            .build();
+        imm.with_window_surface(|surface| {
+            surface.draw_sprite(
+                UiSprite {
+                    texture_id: back.sprite.texture_id,
+                    uv: [
+                        back_uv_min[0],
+                        back_uv_min[1],
+                        back_uv_max[0],
+                        back_uv_max[1],
+                    ],
+                },
+                UiRect::new(x, y, width, height),
+            );
+            surface.draw_sprite(
+                UiSprite {
+                    texture_id: fill.sprite.texture_id,
+                    uv: [fill_uv_min[0], fill_uv_min[1], fill_u1 * fraction, fill_v1],
+                },
+                UiRect::new(x, y, width * fraction, height),
+            );
+        });
     }
 }
 
@@ -814,9 +792,11 @@ mod tests {
                 .build(|| {
                     let base_font_size = ui.current_font_size();
                     ui.set_window_font_scale(layout.retail_font_scale(base_font_size));
-                    for correct in [true, false] {
-                        layout.draw_verdict_text(ui, session.verdict_text(correct));
-                    }
+                    ImmediateUi::with_raw_ui_for_test(ui, |imm| {
+                        for correct in [true, false] {
+                            layout.draw_verdict_text(imm, session.verdict_text(correct));
+                        }
+                    });
                     let list = ui.get_window_draw_list();
                     for correct in [true, false] {
                         list.add_text(glyph_origin, NOTE_TEXT_COLOR, session.verdict_text(correct));
@@ -904,42 +884,50 @@ mod tests {
         let mut note = AppraisalVerdictNote::default();
         let start = Instant::now();
         assert!(!note.update(0., start));
-        let mut context = crate::test_imgui::context();
-        context.set_ini_filename(None);
-        context.fonts().build_rgba32_texture();
-        context.io_mut().display_size = [800., 600.];
-        context.io_mut().add_mouse_pos_event([5., 5.]);
+        let manager = UiManager::new_headless();
+        manager.prepare_headless_frame([800., 600.]);
+        let context = manager.imgui_context();
+        context.context_mut().io_mut().add_mouse_pos_event([5., 5.]);
         context
+            .context_mut()
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Left, true);
+        let frame = |armed| {
+            let acknowledged = std::cell::Cell::new(false);
+            manager.update(0., |_| {
+                acknowledged.set(verdict_acknowledged(&manager, armed))
+            });
+            acknowledged.get()
+        };
         let armed = note.update(0.601, start + Duration::from_millis(601));
-        assert!(!verdict_acknowledged(context.frame(), armed));
-        context.render();
+        assert!(!frame(armed));
 
         let armed = note.update(0., start + Duration::from_millis(602));
         assert!(armed);
-        assert!(!verdict_acknowledged(context.frame(), armed));
-        context.render();
+        assert!(!frame(armed));
 
         context
+            .context_mut()
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Right, true);
-        assert!(!verdict_acknowledged(context.frame(), true));
-        context.render();
+        assert!(!frame(true));
 
         context
+            .context_mut()
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Left, false);
-        context.frame();
-        context.render();
+        frame(false);
         context
+            .context_mut()
             .io_mut()
             .add_mouse_button_event(imgui::MouseButton::Left, true);
-        assert!(verdict_acknowledged(context.frame(), true));
-        context.render();
+        assert!(frame(true));
 
-        context.io_mut().add_key_event(imgui::Key::Space, true);
-        assert!(verdict_acknowledged(context.frame(), true));
+        context
+            .context_mut()
+            .io_mut()
+            .add_key_event(imgui::Key::Space, true);
+        assert!(frame(true));
     }
 
     #[test]
@@ -1006,7 +994,7 @@ mod tests {
     #[test]
     fn appraisal_sprite_uvs_preserve_atlas_subrects_and_crop_padded_standalone_tgas() {
         let atlas = ResolvedSprite {
-            id: imgui::TextureId::new(1),
+            sprite: UiSprite::new(radiance::ui::UiTextureId(1), [0.25, 0.5, 0.75, 0.625]),
             uv_min: [0.25, 0.5],
             uv_max: [0.75, 0.625],
             tex_size: [14., 600.],
@@ -1018,7 +1006,7 @@ mod tests {
         );
 
         let standalone = ResolvedSprite {
-            id: imgui::TextureId::new(2),
+            sprite: UiSprite::new(radiance::ui::UiTextureId(2), [0., 0., 1., 1.]),
             uv_min: [0., 0.],
             uv_max: [1., 1.],
             tex_size: [1024., 512.],

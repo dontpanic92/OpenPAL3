@@ -97,9 +97,8 @@ impl AutomaticEntryPrompt {
     }
 
     fn render(&mut self, input: &dyn InputEngine, delta_sec: f32) -> Option<bool> {
-        let ui = self.ui.ui();
         if !self.primed {
-            self.presenter.prime_input(ui, input);
+            self.presenter.prime_input(&self.ui, input);
             self.primed = true;
         }
         match self

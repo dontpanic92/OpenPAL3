@@ -12,7 +12,7 @@ use std::{
 };
 
 use crosscom::ComRc;
-use imgui::TextureId;
+use radiance::ui::VideoFrameHandle;
 use radiance::{
     audio::{AudioEngine, AudioMemorySource},
     comdef::ISceneManager,
@@ -138,7 +138,7 @@ pub struct SWD5Context {
     big_map: Option<BigMapState>,
     big_map_dest: i32,
 
-    movie_texture: Option<TextureId>,
+    movie_texture: Option<VideoFrameHandle>,
     screen_fade: ScreenFade,
     anykey_down: bool,
 
@@ -901,7 +901,7 @@ impl SWD5Context {
 
     pub fn update(&mut self, delta_sec: f32) -> SystemUiAction {
         self.system_ui.tick(delta_sec);
-        self.system_ui.draw_status(self.ui.ui());
+        self.system_ui.draw_status(&self.ui);
         self.update_audio();
 
         match self.system_ui.mode() {
@@ -917,12 +917,12 @@ impl SWD5Context {
                 let input = self.input_engine.borrow();
                 return self
                     .system_ui
-                    .draw_start_menu(self.ui.ui(), &self.asset_loader, &*input);
+                    .draw_start_menu(&self.ui, &self.asset_loader, &*input);
             }
             SystemUiMode::MainMenu => {
                 let input = self.input_engine.borrow();
                 return self.system_ui.draw_main_menu(
-                    self.ui.ui(),
+                    &self.ui,
                     &self.asset_loader,
                     &*input,
                     &self.fight_team,
@@ -949,7 +949,7 @@ impl SWD5Context {
 
         self.screen_fade.advance(delta_sec);
         if !self.story_presentation.active() {
-            self.screen_fade.overlay.draw(self.ui.ui());
+            self.screen_fade.overlay.draw(&self.ui);
         }
 
         self.story_presentation.update(delta_sec);
@@ -961,7 +961,7 @@ impl SWD5Context {
         if !self.is_movie_playing() && !self.is_dialog_or_map_blocking_hud() {
             let ppos = self.leader_pos();
             self.system_ui.draw_hud(
-                self.ui.ui(),
+                &self.ui,
                 &self.asset_loader,
                 self.current_map_id,
                 Some(ppos),

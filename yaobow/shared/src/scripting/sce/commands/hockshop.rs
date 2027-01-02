@@ -9,8 +9,8 @@ use crate::scripting::sce::{SceCommand, SceState, vm::SceProcContext};
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
 use fileformats::pal3::gdb::ItemDefinition;
-use imgui::Ui;
 use radiance::comdef::ISceneManager;
+use radiance::radiance::UiManager;
 use rand::Rng;
 
 // init.scs record 49; native 0x523bc1 checks it on parent activation.
@@ -54,7 +54,13 @@ impl SceCommandGetHockShopGrade {
 }
 
 impl SceCommand for SceCommandGetHockShopGrade {
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+    fn update(
+        &mut self,
+        _: ComRc<ISceneManager>,
+        _: &UiManager,
+        state: &mut SceState,
+        _: f32,
+    ) -> bool {
         self.apply(
             state.context.try_current_proc_context_mut(),
             &mut state.global_state.persistent_state_mut(),
@@ -96,7 +102,13 @@ impl SceCommandGetHockShopSetting {
 }
 
 impl SceCommand for SceCommandGetHockShopSetting {
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+    fn update(
+        &mut self,
+        _: ComRc<ISceneManager>,
+        _: &UiManager,
+        state: &mut SceState,
+        _: f32,
+    ) -> bool {
         let value = if state.hockshop {
             self.0.read(Some(&state.hockshop_working))
         } else {

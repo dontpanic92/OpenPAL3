@@ -48,18 +48,18 @@ pub fn handle_mouse_input(
     params: agent_server::protocol::MouseInputParams,
 ) -> AgentResponse {
     use agent_server::protocol::{MouseAction, MouseButton};
-    use radiance::imgui::MouseInput;
+    use radiance::ui::{MouseInput, UiMouseButton};
     let position = match (params.x, params.y) {
         (Some(x), Some(y)) => Some([x, y]),
         (None, None) => None,
         _ => return AgentResponse::err(AgentError::bad_request("supply both x and y")),
     };
     let button = match params.button {
-        MouseButton::Left => imgui::MouseButton::Left,
-        MouseButton::Right => imgui::MouseButton::Right,
-        MouseButton::Middle => imgui::MouseButton::Middle,
-        MouseButton::Extra1 => imgui::MouseButton::Extra1,
-        MouseButton::Extra2 => imgui::MouseButton::Extra2,
+        MouseButton::Left => UiMouseButton::Left,
+        MouseButton::Right => UiMouseButton::Right,
+        MouseButton::Middle => UiMouseButton::Middle,
+        MouseButton::Extra1 => UiMouseButton::Extra1,
+        MouseButton::Extra2 => UiMouseButton::Extra2,
     };
     let input = match params.action {
         MouseAction::Move => match position {
@@ -177,8 +177,8 @@ mod tests {
     use std::rc::Rc;
 
     use agent_server::protocol::{AgentErrorKind, MouseInputParams};
-    use radiance::imgui::SyntheticMouseInput;
     use radiance::input::{AxisState, InputEngine, KeyState, SyntheticInputBridge};
+    use radiance::ui::SyntheticMouseInput;
 
     struct IdleInput;
 

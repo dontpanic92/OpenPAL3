@@ -4,8 +4,8 @@ use crate::{
     scripting::sce::{SceCommand, SceState},
 };
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::ISceneManager;
+use radiance::radiance::UiManager;
 
 use super::ScalarOperand;
 
@@ -48,7 +48,13 @@ impl SceCommand for SceCommandAssistantEntry {
     fn blocks_script(&self) -> bool {
         true
     }
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+    fn update(
+        &mut self,
+        _: ComRc<ISceneManager>,
+        _: &UiManager,
+        state: &mut SceState,
+        _: f32,
+    ) -> bool {
         if !self.requested {
             self.requested = true;
             if let Some(path) = &self.path {
@@ -78,7 +84,13 @@ impl SceCommand for SceCommandKillFlyer {
     fn blocks_script(&self) -> bool {
         true
     }
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+    fn update(
+        &mut self,
+        _: ComRc<ISceneManager>,
+        _: &UiManager,
+        state: &mut SceState,
+        _: f32,
+    ) -> bool {
         if !self.requested {
             self.requested = true;
             state.set_kill_flyer(true);
@@ -204,7 +216,13 @@ impl SceCommandSwitchRs {
 }
 
 impl SceCommand for SceCommandSwitchRs {
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+    fn update(
+        &mut self,
+        _: ComRc<ISceneManager>,
+        _: &UiManager,
+        state: &mut SceState,
+        _: f32,
+    ) -> bool {
         let game = state.asset_mgr().game();
         if !game.is_pal3_family() {
             return true;

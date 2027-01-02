@@ -3,8 +3,8 @@ use crate::{
     scripting::sce::{SceCommand, SceState},
 };
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::ISceneManager;
+use radiance::radiance::UiManager;
 
 use super::ScalarOperand;
 
@@ -43,7 +43,13 @@ impl SceCommandWeather {
 }
 
 impl SceCommand for SceCommandWeather {
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+    fn update(
+        &mut self,
+        _: ComRc<ISceneManager>,
+        _: &UiManager,
+        state: &mut SceState,
+        _: f32,
+    ) -> bool {
         let local = match self.operand {
             ScalarOperand::Variable(var) if var >= 0 => state.context().get_local(var),
             _ => None,

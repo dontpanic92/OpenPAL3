@@ -52,8 +52,8 @@ impl ScriptedWelcomePage {
             host.clone(),
             textures.clone(),
         );
-        let imgui_ctx = app.engine().borrow().ui_manager().imgui_context();
-        let config_service = ConfigService::create_with_imgui(config.clone(), Some(imgui_ctx));
+        let ui_manager = app.engine().borrow().ui_manager();
+        let config_service = ConfigService::create_with_ui(config.clone(), Some(ui_manager));
 
         let host_ctx = {
             let engine = app.engine();

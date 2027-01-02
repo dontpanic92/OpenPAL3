@@ -148,25 +148,24 @@ impl Pal5StoryDirector {
             })
             .unwrap_or((Vec3::new_zeros(), Vec3::new_zeros()));
 
-        let ui = self.ui.ui();
-        ui.window("pal5_debug_cam")
-            .position([12.0, 12.0], imgui::Condition::Always)
-            .always_auto_resize(true)
+        let opts = radiance::ui::ImmediateWindowOptions::default()
+            .position([12.0, 12.0])
+            .auto_resize(true)
             .movable(false)
             .resizable(false)
             .collapsible(false)
             .title_bar(false)
-            .bg_alpha(0.6)
-            .build(|| {
-                ui.text_colored([0.4, 1.0, 0.4, 1.0], "DEBUG CAMERA (plot frozen)");
-                ui.text("WASD move  Q/E up/down  arrows look  ` exit");
-                ui.separator();
-                ui.text(format!("eye    [{:.1}, {:.1}, {:.1}]", eye.x, eye.y, eye.z));
-                ui.text(format!(
-                    "target [{:.1}, {:.1}, {:.1}]",
-                    look.x, look.y, look.z
-                ));
-            });
+            .bg_alpha(0.6);
+        self.ui.with_immediate_window("pal5_debug_cam", opts, |ui| {
+            ui.text_colored([0.4, 1.0, 0.4, 1.0], "DEBUG CAMERA (plot frozen)");
+            ui.text("WASD move  Q/E up/down  arrows look  ` exit");
+            ui.separator();
+            ui.text(format!("eye    [{:.1}, {:.1}, {:.1}]", eye.x, eye.y, eye.z));
+            ui.text(format!(
+                "target [{:.1}, {:.1}, {:.1}]",
+                look.x, look.y, look.z
+            ));
+        });
     }
     /// Whether the free-fly debug camera is currently active. Enabled by
     /// either the keyboard toggle (`` ` ``) or the agent server

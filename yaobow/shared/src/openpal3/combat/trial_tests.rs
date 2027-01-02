@@ -18,6 +18,13 @@ use radiance::{
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
+fn ui_frame<R>(manager: &UiManager, body: impl FnOnce(&UiManager) -> R) -> R {
+    let mut result = None;
+    let frame = manager.update(1. / 60., |_| result = Some(body(manager)));
+    drop(frame);
+    result.unwrap()
+}
+
 struct SilentAudio;
 type RecordedTracks = Arc<Mutex<Vec<Vec<u8>>>>;
 struct RecordingAudio(RecordedTracks);
@@ -89,10 +96,11 @@ impl AudioMemorySource for SilentSource {
 #[ignore = "requires PAL3_ASSET_PATH and PAL3A_ASSET_PATH"]
 fn debug_skip_settles_scripted_battles_without_loading_an_arena() {
     let scenes: ComRc<ISceneManager> = ComRc::from_object(DefaultSceneManager::new());
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context.context_mut().fonts().build_rgba32_texture();
     for (game, path, enemy) in [
         (crate::GameType::PAL3, "PAL3_ASSET_PATH", 7301),
         (crate::GameType::PAL3A, "PAL3A_ASSET_PATH", 719),
@@ -121,10 +129,12 @@ fn debug_skip_settles_scripted_battles_without_loading_an_arena() {
         };
         let before = experience(&state);
         state.request_story_battle(enemies).unwrap();
-        let ui = context.frame();
-        assert!(trial.update(&mut state, &scenes, ui, 0.));
-        assert!(!trial.update(&mut state, &scenes, ui, 0.));
-        context.render();
+        let frame = ui_manager.update(1. / 60., |_| {
+            assert!(trial.update(&mut state, &scenes, &ui_manager, 0.));
+            assert!(!trial.update(&mut state, &scenes, &ui_manager, 0.));
+        });
+        drop(frame);
+        context.context_mut().render();
         assert!(scenes.scene().is_none());
         assert_eq!(state.story_battle().script_result(), Some(true));
         assert!(state.adv_input_enabled());
@@ -142,8 +152,9 @@ fn debug_skip_settles_scripted_battles_without_loading_an_arena() {
         state
             .request_story_battle_with_music(enemies, "P31".into())
             .unwrap();
-        assert!(trial.update(&mut state, &scenes, context.frame(), 0.));
-        context.render();
+        assert!(ui_frame(&ui_manager, |manager| trial
+            .update(&mut state, &scenes, manager, 0.)));
+        context.context_mut().render();
         assert!(!trial.is_game_over());
         assert_eq!(state.story_battle().script_result(), Some(false));
         assert!(state.adv_input_enabled());
@@ -386,10 +397,11 @@ fn run_trials(native_ui: bool, defeat_only: bool) {
     adventure.set_active(true);
     let original_camera = adventure.camera().transform().position();
 
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context.context_mut().fonts().build_rgba32_texture();
 
     struct Textures;
     impl radiance_scripting::TextureResolver for Textures {
@@ -414,15 +426,12 @@ fn run_trials(native_ui: bool, defeat_only: bool) {
     // An unknown authored role must fail setup and leave the adventure intact.
     let mut rejected = StoryBattleLifecycle::default();
     rejected.request([99999, 0, 0, 0, 0, 0], true).unwrap();
-    let error = ActiveTrial::prepare(
-        &mut state,
-        &scenes,
-        context.frame(),
-        rejected.current().unwrap(),
-    )
+    let error = ui_frame(&ui_manager, |manager| {
+        ActiveTrial::prepare(&mut state, &scenes, manager, rejected.current().unwrap())
+    })
     .err()
     .expect("Unsupported special boss must not enter trial execution");
-    context.render();
+    context.context_mut().render();
     assert!(
         error.to_string().to_lowercase().contains("unsupported"),
         "{error:#}"
@@ -539,8 +548,9 @@ fn run_trials(native_ui: bool, defeat_only: bool) {
         .unwrap();
         let mut driver = StoryBattleTrial::default();
         driver.ui_skin = skin.clone();
-        assert!(driver.update(&mut state, &scenes, context.frame(), 0.));
-        context.render();
+        assert!(ui_frame(&ui_manager, |manager| driver
+            .update(&mut state, &scenes, manager, 0.)));
+        context.context_mut().render();
         assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
         assert!(!adventure.is_active());
         assert!(!std::ptr::eq(&*scenes.scene().unwrap(), &*adventure));
@@ -734,8 +744,10 @@ fn run_trials(native_ui: bool, defeat_only: bool) {
                     }
                 }
             }
-            driver.update(&mut state, &scenes, context.frame(), 1. / 60.);
-            context.render();
+            ui_frame(&ui_manager, |manager| {
+                driver.update(&mut state, &scenes, manager, 1. / 60.)
+            });
+            context.context_mut().render();
             assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
             scenes.scene().unwrap().update(1. / 60.);
             if !checked_pause {
@@ -748,8 +760,10 @@ fn run_trials(native_ui: bool, defeat_only: bool) {
                 let mesh = animation.inner::<radiance::components::mesh::AnimatedMeshComponent>();
                 if role.active_animation_name() == "z01" && !mesh.is_to_end() {
                     for _ in 0..3 {
-                        driver.update(&mut state, &scenes, context.frame(), 0.);
-                        context.render();
+                        ui_frame(&ui_manager, |manager| {
+                            driver.update(&mut state, &scenes, manager, 0.)
+                        });
+                        context.context_mut().render();
                         scenes.scene().unwrap().update(10.);
                     }
                     assert!(
@@ -833,8 +847,10 @@ fn run_trials(native_ui: bool, defeat_only: bool) {
                 .poison
                 .clone();
             for _ in 0..240 {
-                driver.update(&mut state, &scenes, context.frame(), 1. / 60.);
-                context.render();
+                ui_frame(&ui_manager, |manager| {
+                    driver.update(&mut state, &scenes, manager, 1. / 60.)
+                });
+                context.context_mut().render();
                 scenes.scene().unwrap().update(1. / 60.);
             }
             let frozen = driver.active.as_ref().unwrap();
@@ -916,8 +932,10 @@ fn run_trials(native_ui: bool, defeat_only: bool) {
                 active.result_ui.as_ref().unwrap().time_for_test()
             };
             for _ in 0..3 {
-                driver.update(&mut state, &scenes, context.frame(), 0.);
-                context.render();
+                ui_frame(&ui_manager, |manager| {
+                    driver.update(&mut state, &scenes, manager, 0.)
+                });
+                context.context_mut().render();
             }
             let after_pause = driver.active.as_ref().unwrap();
             assert_eq!(
@@ -930,9 +948,14 @@ fn run_trials(native_ui: bool, defeat_only: bool) {
             );
             assert_eq!(persistent.borrow().battle_fields(), before);
         }
-        context.io_mut().add_key_event(imgui::Key::Enter, true);
-        driver.update(&mut state, &scenes, context.frame(), 1. / 60.);
-        context.render();
+        context
+            .context_mut()
+            .io_mut()
+            .add_key_event(imgui::Key::Enter, true);
+        ui_frame(&ui_manager, |manager| {
+            driver.update(&mut state, &scenes, manager, 1. / 60.)
+        });
+        context.context_mut().render();
         if native_ui {
             assert!(
                 driver.active.is_some(),
@@ -940,8 +963,10 @@ fn run_trials(native_ui: bool, defeat_only: bool) {
             );
             assert_eq!(persistent.borrow().battle_fields(), before);
             for _ in 0..1000 {
-                driver.update(&mut state, &scenes, context.frame(), 0.1);
-                context.render();
+                ui_frame(&ui_manager, |manager| {
+                    driver.update(&mut state, &scenes, manager, 0.1)
+                });
+                context.context_mut().render();
                 if driver.active.is_none() || driver.blocked.is_some() {
                     break;
                 }
@@ -971,12 +996,20 @@ fn run_trials(native_ui: bool, defeat_only: bool) {
             before.money + expected.money_gained
         );
         let settled = persistent.borrow().battle_fields();
-        context.io_mut().add_key_event(imgui::Key::Enter, false);
+        context
+            .context_mut()
+            .io_mut()
+            .add_key_event(imgui::Key::Enter, false);
         assert_eq!(
-            driver.update(&mut state, &scenes, context.frame(), 1. / 60.),
+            ui_frame(&ui_manager, |manager| driver.update(
+                &mut state,
+                &scenes,
+                manager,
+                1. / 60.
+            )),
             !returned
         );
-        context.render();
+        context.context_mut().render();
         assert_eq!(persistent.borrow().battle_fields(), settled);
         if returned {
             assert!(state.take_battle_return(id).is_err());
@@ -1068,10 +1101,11 @@ fn pal3a_opcode_192_applies_wolf_form_before_first_battle_frame() {
     let scenes: ComRc<ISceneManager> = ComRc::from_object(DefaultSceneManager::new());
     scenes.push_scene(assets.load_scn("m12", "1"));
 
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context.context_mut().fonts().build_rgba32_texture();
 
     let mut lifecycle = StoryBattleLifecycle::default();
     let enemies = [0, 0, 0, 0, 0, 705];
@@ -1084,14 +1118,11 @@ fn pal3a_opcode_192_applies_wolf_form_before_first_battle_frame() {
             .request_with_music(enemies, true, wolf.then(|| "P55".to_string()), [false; 2])
             .unwrap();
         tracks.lock().unwrap().clear();
-        let trial = ActiveTrial::prepare(
-            &mut state,
-            &scenes,
-            context.frame(),
-            lifecycle.current().unwrap(),
-        )
+        let trial = ui_frame(&ui_manager, |manager| {
+            ActiveTrial::prepare(&mut state, &scenes, manager, lifecycle.current().unwrap())
+        })
         .unwrap();
-        context.render();
+        context.context_mut().render();
         let battle = trial.host.commands().battle();
         let actor = battle.actor(0).unwrap();
         assert_eq!(actor.transformed, wolf);
@@ -1157,10 +1188,11 @@ fn pal3a_opcode_196_loads_peach_beast_and_reverts_before_victory() {
     );
     let scenes: ComRc<ISceneManager> = ComRc::from_object(DefaultSceneManager::new());
     scenes.push_scene(assets.load_scn("m17", "1"));
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context.context_mut().fonts().build_rgba32_texture();
 
     state
         .story_battle_mut()
@@ -1170,8 +1202,11 @@ fn pal3a_opcode_196_loads_peach_beast_and_reverts_before_victory() {
         .unwrap();
     let request = state.story_battle().current().unwrap().clone();
     assert_eq!(request.battle_request_flags, [true, false]);
-    let mut trial = ActiveTrial::prepare(&mut state, &scenes, context.frame(), &request).unwrap();
-    context.render();
+    let mut trial = ui_frame(&ui_manager, |manager| {
+        ActiveTrial::prepare(&mut state, &scenes, manager, &request)
+    })
+    .unwrap();
+    context.context_mut().render();
     let battle = trial.host.commands().battle();
     let actor = battle.actor(2).unwrap();
     assert!(actor.transformed && actor.magic_barrier && !actor.cannot_evade);
@@ -1220,8 +1255,11 @@ fn pal3a_opcode_196_loads_peach_beast_and_reverts_before_victory() {
     );
     trial.host.arena().scene.unload();
 
-    let mut trial = ActiveTrial::prepare(&mut state, &scenes, context.frame(), &request).unwrap();
-    context.render();
+    let mut trial = ui_frame(&ui_manager, |manager| {
+        ActiveTrial::prepare(&mut state, &scenes, manager, &request)
+    })
+    .unwrap();
+    context.context_mut().render();
     trial.host.arena().scene.set_active(true);
     let beast = trial.host.arena().actor(2).unwrap();
     let role = RoleController::get_role_controller(beast.clone()).unwrap();
@@ -1264,8 +1302,11 @@ fn pal3a_opcode_196_loads_peach_beast_and_reverts_before_victory() {
     assert!(human.inner::<RoleController>().prepare_anim("z13"));
     trial.host.arena().scene.unload();
 
-    let mut trial = ActiveTrial::prepare(&mut state, &scenes, context.frame(), &request).unwrap();
-    context.render();
+    let mut trial = ui_frame(&ui_manager, |manager| {
+        ActiveTrial::prepare(&mut state, &scenes, manager, &request)
+    })
+    .unwrap();
+    context.context_mut().render();
     trial.host.arena().scene.set_active(true);
     tracks.lock().unwrap().clear();
     for turn in 1..=6 {
@@ -1381,16 +1422,20 @@ fn shipped_m19_carryover_flows_from_721_settlement_into_722_setup() {
 
     let scenes: ComRc<ISceneManager> = ComRc::from_object(DefaultSceneManager::new());
     scenes.push_scene(assets.load_scn("m19", "2"));
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context.context_mut().fonts().build_rgba32_texture();
     state
         .request_story_battle_with_music([0, 0, 0, 0, 0, 722], "P33".into())
         .unwrap();
     let request = state.story_battle().current().unwrap().clone();
-    let trial = ActiveTrial::prepare(&mut state, &scenes, context.frame(), &request).unwrap();
-    context.render();
+    let trial = ui_frame(&ui_manager, |manager| {
+        ActiveTrial::prepare(&mut state, &scenes, manager, &request)
+    })
+    .unwrap();
+    context.context_mut().render();
     let boss = trial.host.commands().battle().actor(10).unwrap();
     let base = data.combat_role(722).unwrap();
     assert_eq!(boss.vitals.current, boss.vitals.maximum);
@@ -1436,10 +1481,11 @@ fn shipped_pal3a_trial_prepares_with_native_ui_and_restores_scene() {
     scenes.push_scene(adventure.clone());
     adventure.set_active(true);
 
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context.context_mut().fonts().build_rgba32_texture();
 
     let mut finite = StoryBattleLifecycle::default();
     finite
@@ -1450,14 +1496,11 @@ fn shipped_pal3a_trial_prepares_with_native_ui_and_restores_scene() {
         })
         .unwrap();
     finite.request([enemy_id, 0, 0, 0, 0, 0], true).unwrap();
-    let trial = ActiveTrial::prepare(
-        &mut state,
-        &scenes,
-        context.frame(),
-        finite.current().unwrap(),
-    )
+    let trial = ui_frame(&ui_manager, |manager| {
+        ActiveTrial::prepare(&mut state, &scenes, manager, finite.current().unwrap())
+    })
     .expect("PAL3A finite must-fail must enter the trial");
-    context.render();
+    context.context_mut().render();
     assert!(trial.host.commands().battle().must_fail());
     assert_eq!(trial.terminal.phase(), TerminalPhase::Fighting);
     assert_eq!(trial.host.commands().rounds(), 0);
@@ -1488,8 +1531,9 @@ fn shipped_pal3a_trial_prepares_with_native_ui_and_restores_scene() {
     let id = state
         .request_battle([enemy_id, 0, 0, 0, 0, 0], None)
         .unwrap();
-    assert!(driver.update(&mut state, &scenes, context.frame(), 0.));
-    context.render();
+    assert!(ui_frame(&ui_manager, |manager| driver
+        .update(&mut state, &scenes, manager, 0.)));
+    context.context_mut().render();
     assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
     assert!(!adventure.is_active());
     assert_eq!(driver.active.as_ref().unwrap().id, id);
@@ -1520,8 +1564,10 @@ fn shipped_pal3a_trial_prepares_with_native_ui_and_restores_scene() {
                 }
             }
         }
-        driver.update(&mut state, &scenes, context.frame(), 1. / 60.);
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            driver.update(&mut state, &scenes, manager, 1. / 60.)
+        });
+        context.context_mut().render();
         assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
         scenes.scene().unwrap().update(1. / 60.);
         if driver.active.as_ref().is_some_and(|a| a.result.is_some()) {
@@ -1547,13 +1593,23 @@ fn shipped_pal3a_trial_prepares_with_native_ui_and_restores_scene() {
     );
 
     // Dismiss PAL3A native victory UI and confirm adventure scene restoration.
-    context.io_mut().add_key_event(imgui::Key::Enter, true);
-    driver.update(&mut state, &scenes, context.frame(), 1. / 60.);
-    context.render();
-    context.io_mut().add_key_event(imgui::Key::Enter, false);
+    context
+        .context_mut()
+        .io_mut()
+        .add_key_event(imgui::Key::Enter, true);
+    ui_frame(&ui_manager, |manager| {
+        driver.update(&mut state, &scenes, manager, 1. / 60.)
+    });
+    context.context_mut().render();
+    context
+        .context_mut()
+        .io_mut()
+        .add_key_event(imgui::Key::Enter, false);
     for _ in 0..1000 {
-        driver.update(&mut state, &scenes, context.frame(), 0.1);
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            driver.update(&mut state, &scenes, manager, 0.1)
+        });
+        context.context_mut().render();
         assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
         if driver.active.is_none() {
             break;
@@ -1681,10 +1737,11 @@ fn run_shipped_ordinary_world_encounter_trial(
     assert_eq!(player_pose.0, contact_role);
     assert_eq!(player_pose.1, contact_transform);
 
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context.context_mut().fonts().build_rgba32_texture();
     struct Textures;
     impl radiance_scripting::TextureResolver for Textures {
         fn resolve(&mut self, id: i64) -> Option<imgui::TextureId> {
@@ -1706,8 +1763,9 @@ fn run_shipped_ordinary_world_encounter_trial(
         ..StoryBattleTrial::default()
     };
 
-    assert!(driver.update(&mut state, &scenes, context.frame(), 0.));
-    context.render();
+    assert!(ui_frame(&ui_manager, |manager| driver
+        .update(&mut state, &scenes, manager, 0.)));
+    context.context_mut().render();
     assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
     assert_eq!(driver.active.as_ref().unwrap().id, id);
     assert!(!adventure.is_active());
@@ -1753,8 +1811,10 @@ fn run_shipped_ordinary_world_encounter_trial(
                 }
             }
         }
-        driver.update(&mut state, &scenes, context.frame(), 1. / 60.);
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            driver.update(&mut state, &scenes, manager, 1. / 60.)
+        });
+        context.context_mut().render();
         assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
         scenes.scene().unwrap().update(1. / 60.);
         if driver.active.as_ref().is_some_and(|a| a.result.is_some()) {
@@ -1771,13 +1831,23 @@ fn run_shipped_ordinary_world_encounter_trial(
     );
 
     // Dismiss native victory UI and verify scene restore + selective monster retirement.
-    context.io_mut().add_key_event(imgui::Key::Enter, true);
-    driver.update(&mut state, &scenes, context.frame(), 1. / 60.);
-    context.render();
-    context.io_mut().add_key_event(imgui::Key::Enter, false);
+    context
+        .context_mut()
+        .io_mut()
+        .add_key_event(imgui::Key::Enter, true);
+    ui_frame(&ui_manager, |manager| {
+        driver.update(&mut state, &scenes, manager, 1. / 60.)
+    });
+    context.context_mut().render();
+    context
+        .context_mut()
+        .io_mut()
+        .add_key_event(imgui::Key::Enter, false);
     for _ in 0..1000 {
-        driver.update(&mut state, &scenes, context.frame(), 0.1);
-        context.render();
+        ui_frame(&ui_manager, |manager| {
+            driver.update(&mut state, &scenes, manager, 0.1)
+        });
+        context.context_mut().render();
         assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
         if driver.active.is_none() {
             break;
@@ -1840,8 +1910,13 @@ fn run_shipped_ordinary_world_encounter_trial(
                 );
                 active.host.queue_enemy_spell_for_test(10, 202, 10);
             }
-            assert!(driver.update(&mut state, &scenes, context.frame(), 1. / 60.));
-            context.render();
+            assert!(ui_frame(&ui_manager, |manager| driver.update(
+                &mut state,
+                &scenes,
+                manager,
+                1. / 60.
+            )));
+            context.context_mut().render();
             assert!(
                 driver.blocked.is_none(),
                 "second encounter {:?}: {:?}",
@@ -1927,10 +2002,11 @@ fn shipped_pal3a_ambush_titles_award_at_battle_admission() {
     }
     assert_eq!(reward_counts(&before), [0, 0]);
     let saved = serde_json::to_string(&before).unwrap();
-    let mut context = crate::test_imgui::context();
-    context.set_ini_filename(None);
-    context.io_mut().display_size = [800., 600.];
-    context.fonts().build_rgba32_texture();
+    let ui_manager = crate::test_imgui::ui_manager();
+    let context = ui_manager.imgui_context();
+    context.context_mut().set_ini_filename(None);
+    context.context_mut().io_mut().display_size = [800., 600.];
+    context.context_mut().fonts().build_rgba32_texture();
 
     for (approach, opening, expected) in [
         (EncounterApproach::Normal, Opening::Normal, [0, 0]),
@@ -1956,8 +2032,9 @@ fn shipped_pal3a_ambush_titles_award_at_battle_admission() {
         let scenes: ComRc<ISceneManager> = ComRc::from_object(DefaultSceneManager::new());
         scenes.push_scene(assets.load_scn("m01", "1"));
         let mut driver = StoryBattleTrial::default();
-        assert!(driver.update(&mut state, &scenes, context.frame(), 0.));
-        context.render();
+        assert!(ui_frame(&ui_manager, |manager| driver
+            .update(&mut state, &scenes, manager, 0.)));
+        context.context_mut().render();
         assert!(driver.blocked.is_none(), "{:?}", driver.blocked);
         assert_eq!(
             driver

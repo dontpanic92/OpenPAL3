@@ -1,20 +1,21 @@
 use crate::{
     scripting::sce::{SceCommand, SceState},
-    utils::play_movie,
     video::playback as movie_control,
 };
 
 use crosscom::ComRc;
-use imgui::{TextureId, Ui};
 use log::warn;
-use radiance::{comdef::ISceneManager, input::Key, video::VideoStreamState};
+use radiance::{
+    comdef::ISceneManager, input::Key, radiance::UiManager, ui::VideoFrameHandle,
+    video::VideoStreamState,
+};
 
 #[derive(Debug, Clone)]
 pub struct SceCommandMovie {
     name: String,
     remove_black_bars: bool,
     source_size: Option<(u32, u32)>,
-    texture_id: Option<TextureId>,
+    texture_id: Option<VideoFrameHandle>,
     playing: bool,
 }
 
@@ -35,7 +36,7 @@ impl SceCommand for SceCommandMovie {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        ui: &Ui,
+        ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
@@ -82,8 +83,7 @@ impl SceCommand for SceCommandMovie {
             return true;
         }
 
-        self.texture_id = play_movie(
-            ui,
+        self.texture_id = ui.play_movie(
             video_player,
             self.texture_id,
             source_size,

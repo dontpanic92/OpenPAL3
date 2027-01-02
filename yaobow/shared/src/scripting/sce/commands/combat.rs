@@ -1,6 +1,6 @@
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::ISceneManager;
+use radiance::radiance::UiManager;
 
 use crate::scripting::sce::{SceCommand, SceState};
 
@@ -51,7 +51,7 @@ impl SceCommand for SceCommandCombatStartWolfForm {
             .set_wolf_form_at_battle_start();
     }
 
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, _: &mut SceState, _: f32) -> bool {
+    fn update(&mut self, _: ComRc<ISceneManager>, _: &UiManager, _: &mut SceState, _: f32) -> bool {
         true
     }
 }
@@ -67,7 +67,7 @@ impl SceCommand for SceCommandCombatStartPeachBeastForm {
             .set_peach_beast_form_at_battle_start();
     }
 
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, _: &mut SceState, _: f32) -> bool {
+    fn update(&mut self, _: ComRc<ISceneManager>, _: &UiManager, _: &mut SceState, _: f32) -> bool {
         true
     }
 }
@@ -101,7 +101,7 @@ impl SceCommand for SceCommandBattleRequestFlag {
             .set_battle_request_flag(self.second, value > 0);
     }
 
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, _: &mut SceState, _: f32) -> bool {
+    fn update(&mut self, _: ComRc<ISceneManager>, _: &UiManager, _: &mut SceState, _: f32) -> bool {
         true
     }
 }
@@ -117,7 +117,7 @@ impl SceCommand for SceCommandArmM19Carryover {
             .arm_m19_carryover();
     }
 
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, _: &mut SceState, _: f32) -> bool {
+    fn update(&mut self, _: ComRc<ISceneManager>, _: &UiManager, _: &mut SceState, _: f32) -> bool {
         true
     }
 }
@@ -161,12 +161,22 @@ impl SceCommand for SceCommandCombatBoss {
         }
     }
 
-    fn update(&mut self, _: ComRc<ISceneManager>, ui: &Ui, state: &mut SceState, _: f32) -> bool {
+    fn update(
+        &mut self,
+        _: ComRc<ISceneManager>,
+        ui: &radiance::radiance::UiManager,
+        state: &mut SceState,
+        _: f32,
+    ) -> bool {
         if let Some(error) = &self.error {
-            ui.window("PAL3 combat trial stopped").build(|| {
-                ui.text_wrapped(error);
-                ui.text_wrapped("Reload a save or restart. The story has not advanced.");
-            });
+            ui.with_immediate_window(
+                "PAL3 combat trial stopped",
+                radiance::ui::ImmediateWindowOptions::default(),
+                |imm| {
+                    imm.text_wrapped(error);
+                    imm.text_wrapped("Reload a save or restart. The story has not advanced.");
+                },
+            );
             return false;
         }
         !self.waiting || !state.global_state().story_battle().suspended()
@@ -198,7 +208,13 @@ impl SceCommandCombatSetting {
 }
 
 impl SceCommand for SceCommandCombatSetting {
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+    fn update(
+        &mut self,
+        _: ComRc<ISceneManager>,
+        _: &UiManager,
+        state: &mut SceState,
+        _: f32,
+    ) -> bool {
         if enabled(state) {
             let lifecycle = state.global_state_mut().story_battle_mut();
             let mut settings = lifecycle.settings();

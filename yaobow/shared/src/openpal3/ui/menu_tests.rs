@@ -53,29 +53,24 @@ fn inn_uses_title_layouts_and_requires_a_new_press_after_the_price_guard() {
     ] {
         let native = StatusHarness::new(None, &[]);
         native.recorder.set_display_size(800, 600);
-        let mut imgui = crate::test_imgui::context();
-        imgui.set_ini_filename(None);
-        imgui.io_mut().display_size = [800., 600.];
-        imgui.fonts().build_rgba32_texture();
+        let ui_mgr = crate::test_imgui::ui_manager();
         let labels = ["聊天", "住宿", "退出"].map(str::to_owned);
         let mut input = InnUiState::default();
         let mut frame = |view, x, y, down| {
             native.recorder.calls.borrow_mut().clear();
             native.recorder.mouse_pos.replace((x, y));
             native.recorder.mouse_is_down.replace(down);
-            imgui
-                .io_mut()
-                .add_mouse_button_event(MouseButton::Left, down);
-            let action = native.renderer.inner::<Pal3StatusRenderer>().render_inn(
-                &native.ui,
-                imgui.frame(),
-                game,
-                view,
-                &mut input,
-                Default::default(),
-            );
-            imgui.render();
-            action
+            ui_mgr.with_io(|io| io.add_mouse_button_event(MouseButton::Left, down));
+            ui_mgr.frame(0.016, |ui| {
+                native.renderer.inner::<Pal3StatusRenderer>().render_inn(
+                    &native.ui,
+                    ui,
+                    game,
+                    view,
+                    &mut input,
+                    Default::default(),
+                )
+            })
         };
         let draws = |name: &str, rect| {
             native.recorder.calls.borrow().iter().any(|call| {
@@ -219,21 +214,19 @@ fn inn_draws_shipped_bitmap_glyphs_at_native_advances() {
         );
         let (recorder, host) = RecordingUiHost::create();
         recorder.set_display_size(800, 600);
-        let mut ctx = crate::test_imgui::context();
-        ctx.set_ini_filename(None);
-        ctx.io_mut().display_size = [800., 600.];
-        ctx.fonts().build_rgba32_texture();
+        let ui_mgr = crate::test_imgui::ui_manager();
         let mut draw = |view| {
             recorder.calls.borrow_mut().clear();
-            renderer.inner::<Pal3StatusRenderer>().render_inn(
-                &host,
-                ctx.frame(),
-                game,
-                view,
-                &mut InnUiState::default(),
-                Default::default(),
-            );
-            ctx.render();
+            ui_mgr.frame(0.016, |ui| {
+                renderer.inner::<Pal3StatusRenderer>().render_inn(
+                    &host,
+                    ui,
+                    game,
+                    view,
+                    &mut InnUiState::default(),
+                    Default::default(),
+                );
+            });
             let calls = recorder.calls.borrow();
             assert!(
                 !calls
@@ -299,24 +292,21 @@ fn inn_choice_supports_the_same_keyboard_navigation_in_both_titles() {
         let native = StatusHarness::new(None, &[]);
         native.recorder.set_display_size(800, 600);
         native.recorder.mouse_pos.replace((0., 0.));
-        let mut imgui = crate::test_imgui::context();
-        imgui.set_ini_filename(None);
-        imgui.io_mut().display_size = [800., 600.];
-        imgui.fonts().build_rgba32_texture();
+        let ui_mgr = crate::test_imgui::ui_manager();
         let labels = ["Chat", "Rest", "Leave"].map(str::to_owned);
         let mut state = InnUiState::default();
         let mut edge = |key, down| {
-            imgui.io_mut().add_key_event(key, down);
-            let action = native.renderer.inner::<Pal3StatusRenderer>().render_inn(
-                &native.ui,
-                imgui.frame(),
-                game,
-                InnView::Choice(&labels),
-                &mut state,
-                Default::default(),
-            );
-            imgui.render();
-            action
+            ui_mgr.with_io(|io| io.add_key_event(key, down));
+            ui_mgr.frame(0.016, |ui| {
+                native.renderer.inner::<Pal3StatusRenderer>().render_inn(
+                    &native.ui,
+                    ui,
+                    game,
+                    InnView::Choice(&labels),
+                    &mut state,
+                    Default::default(),
+                )
+            })
         };
         for (key, action) in [
             (Key::Enter, None),
@@ -360,10 +350,7 @@ fn inn_pad_focus_ignores_a_parked_cursor_and_mouse_can_take_back_control() {
 
     let native = StatusHarness::new(None, &[]);
     native.recorder.set_display_size(800, 600);
-    let mut imgui = crate::test_imgui::context();
-    imgui.set_ini_filename(None);
-    imgui.io_mut().display_size = [800., 600.];
-    imgui.fonts().build_rgba32_texture();
+    let ui_mgr = crate::test_imgui::ui_manager();
     let labels = ["Chat", "Rest", "Leave"].map(str::to_owned);
     let mut input = InnUiState::default();
     let bridge = SyntheticInputBridge::new(Rc::new(RefCell::new(IdleInput)));
@@ -373,18 +360,17 @@ fn inn_pad_focus_ignores_a_parked_cursor_and_mouse_can_take_back_control() {
         }
         native.recorder.mouse_pos.replace(pos);
         native.recorder.mouse_is_down.replace(down);
-        imgui
-            .io_mut()
-            .add_mouse_button_event(imgui::MouseButton::Left, down);
-        let result = native.renderer.inner::<Pal3StatusRenderer>().render_inn(
-            &native.ui,
-            imgui.frame(),
-            GameType::PAL3A,
-            view,
-            &mut input,
-            UiPadInput::read(&bridge),
-        );
-        imgui.render();
+        ui_mgr.with_io(|io| io.add_mouse_button_event(imgui::MouseButton::Left, down));
+        let result = ui_mgr.frame(0.016, |ui| {
+            native.renderer.inner::<Pal3StatusRenderer>().render_inn(
+                &native.ui,
+                ui,
+                GameType::PAL3A,
+                view,
+                &mut input,
+                UiPadInput::read(&bridge),
+            )
+        });
         bridge.end_frame();
         result
     };

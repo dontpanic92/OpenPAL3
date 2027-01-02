@@ -443,6 +443,10 @@ impl UiFrameHost for ImguiFrameHost<'_> {
         body(&surface);
     }
 
+    fn set_mouse_cursor(&self, cursor: Option<crate::ui::UiCursor>) {
+        self.ui.set_mouse_cursor(cursor.map(|c| c.to_imgui()));
+    }
+
     fn draw_inspector(
         &self,
         inspector: &mut UiInspector,

@@ -18,21 +18,17 @@ pub fn init_imgui_ini(app: &ComRc<IApplication>) {
         app.engine()
             .borrow()
             .ui_manager()
-            .imgui_context()
-            .context_mut()
             .load_ini_settings(DEFAULT_IMGUI_INI_CONTENT);
     }
 
     app.engine()
         .borrow()
         .ui_manager()
-        .imgui_context()
-        .context_mut()
-        .set_ini_filename(imgui_ini);
+        .set_ini_filename(Some(imgui_ini));
 }
 
 /// Apply the editor's persisted theme (or the built-in default) to the live
-/// imgui context. If the on-disk config has no theme recorded yet, persist
+/// UI manager. If the on-disk config has no theme recorded yet, persist
 /// the default so subsequent runs and the in-app switcher see a populated
 /// value to start from.
 pub fn init_theme(app: &ComRc<IApplication>) {
@@ -49,9 +45,5 @@ pub fn init_theme(app: &ComRc<IApplication>) {
         name.to_string()
     };
 
-    app.engine()
-        .borrow()
-        .ui_manager()
-        .imgui_context()
-        .apply_theme(&name);
+    app.engine().borrow().ui_manager().apply_theme(&name);
 }

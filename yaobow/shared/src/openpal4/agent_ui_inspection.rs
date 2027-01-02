@@ -989,9 +989,7 @@ impl AgentUiInspection {
             return;
         }
         if let Some(snapshot) = self.latest.as_ref() {
-            radiance_scripting::services::ui_host::with_ui_frame(|ui, _| {
-                radiance::ui::UiInspector::draw_passive(ui, &snapshot.nodes.frame);
-            });
+            radiance_scripting::services::ui_host::draw_ui_inspector_passive(&snapshot.nodes.frame);
         }
     }
 

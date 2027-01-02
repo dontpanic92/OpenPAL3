@@ -8,8 +8,8 @@ use crate::{
 
 use super::role_show_action::RoleActionWait;
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::ISceneManager;
+use radiance::radiance::UiManager;
 
 #[derive(Debug, Clone)]
 pub struct SceCommandRoleEndAction {
@@ -33,7 +33,7 @@ impl SceCommand for SceCommandRoleEndAction {
     fn update(
         &mut self,
         scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {

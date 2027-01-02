@@ -2,8 +2,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crosscom::ComRc;
-use imgui::StyleColor;
 use radiance::comdef::{IDirector, IDirectorImpl, IUiHost, IUiLayerImpl};
+use radiance::ui::UiStyleColor as StyleColor;
 use radiance_scripting::comdef::services::{
     IAudioSource, IConfigService, IGifAnimation, IHostContext, ITexture,
 };

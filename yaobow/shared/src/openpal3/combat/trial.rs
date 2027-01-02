@@ -2,8 +2,11 @@ use std::rc::Rc;
 
 use anyhow::{Context, Result, bail};
 use crosscom::ComRc;
-use imgui::Ui;
-use radiance::comdef::{IScene, ISceneExt, ISceneManager};
+use radiance::{
+    comdef::{IScene, ISceneExt, ISceneManager},
+    radiance::UiManager,
+    ui::{ImmediateWindowOptions, UiKey},
+};
 
 use crate::openpal3::{
     directors::SceneManagerExtensions,
@@ -84,19 +87,24 @@ impl StoryBattleTrial {
         &mut self,
         state: &mut GlobalState,
         scenes: &ComRc<ISceneManager>,
-        ui: &Ui,
+        ui: &UiManager,
         delta: f32,
     ) -> bool {
         if self.game_over {
             return true;
         }
         if let Some(reason) = &self.blocked {
-            ui.window("PAL3 combat trial stopped")
-                .size([480., 180.], imgui::Condition::FirstUseEver)
-                .build(|| {
-                    ui.text_wrapped(reason);
-                    ui.text_wrapped("Reload a save or restart. The story has not advanced.");
-                });
+            ui.with_immediate_window(
+                "PAL3 combat trial stopped",
+                ImmediateWindowOptions {
+                    size: Some([480., 180.]),
+                    ..Default::default()
+                },
+                |imm| {
+                    imm.text_wrapped(reason);
+                    imm.text_wrapped("Reload a save or restart. The story has not advanced.");
+                },
+            );
             return true;
         }
         if self.active.is_none() {
@@ -273,7 +281,7 @@ impl ActiveTrial {
     fn prepare(
         state: &mut GlobalState,
         scenes: &ComRc<ISceneManager>,
-        ui: &Ui,
+        ui: &UiManager,
         request: &StoryBattleRequest,
     ) -> Result<Self> {
         let adventure = scenes.scene().context("Missing adventure scene")?;
@@ -302,7 +310,7 @@ impl ActiveTrial {
         if request.music.is_none() {
             state.play_combat_bgm(scn.name());
         }
-        let [width, height] = ui.io().display_size;
+        let [width, height] = ui.frame_input().viewport.size;
         let (mut arena, entry) = BattleArena::load_ordinary_entry(
             &assets,
             &config,
@@ -415,7 +423,7 @@ impl ActiveTrial {
         &mut self,
         state: &mut GlobalState,
         scenes: &ComRc<ISceneManager>,
-        ui: &Ui,
+        ui: &UiManager,
         delta: f32,
     ) -> Result<Option<BattleReturn>> {
         let scene = scenes.scene().context("Battle scene was removed")?;
@@ -454,10 +462,7 @@ impl ActiveTrial {
         } else if self.host.ending().is_some() {
             self.advance_live_ending(state, &scene, ui, delta)?
         } else if let Some(result_ui) = &mut self.result_ui {
-            let textures = result_ui.textures().clone();
-            let mut textures = textures.borrow_mut();
-            let host = radiance::imgui::ImguiFrameHost::new(ui, None, Some(&mut *textures), 1.);
-            result_ui.advance_and_draw(state, &host, delta)?
+            result_ui.advance_and_draw(state, ui, delta)?
         } else {
             let (outcome, plan) = self.result.as_ref().unwrap();
             self.draw_fallback_result_window(ui, *outcome, plan)
@@ -722,7 +727,7 @@ impl ActiveTrial {
         &mut self,
         state: &mut GlobalState,
         scene: &ComRc<IScene>,
-        ui: &Ui,
+        ui: &UiManager,
     ) -> Result<bool> {
         self.host.set_turns_allowed(false);
         let outcome = match self.terminal.phase() {
@@ -797,7 +802,7 @@ impl ActiveTrial {
         &mut self,
         state: &mut GlobalState,
         scene: &ComRc<IScene>,
-        ui: &Ui,
+        ui: &UiManager,
         delta: f32,
     ) -> Result<bool> {
         scene.set_active(true);
@@ -828,11 +833,11 @@ impl ActiveTrial {
         &mut self,
         state: &mut GlobalState,
         scene: &ComRc<IScene>,
-        ui: &Ui,
+        ui: &UiManager,
         delta: f32,
     ) -> Result<bool> {
         scene.set_active(true);
-        let frame_input = radiance::imgui::frame_input(ui);
+        let frame_input = ui.frame_input();
         let input = EndingUiInput {
             pressed: if self.terminal.phase() == TerminalPhase::Defeat {
                 super::ending_ui::defeat_input_pressed(&frame_input)
@@ -871,30 +876,36 @@ impl ActiveTrial {
 
     fn draw_fallback_result_window(
         &self,
-        ui: &Ui,
+        ui: &UiManager,
         outcome: BattleOutcome,
         plan: &BattleSettlement,
     ) -> bool {
         let mut confirmed = false;
-        ui.window("PAL3 combat trial result")
-            .always_auto_resize(true)
-            .build(|| {
-                ui.text(if outcome == BattleOutcome::Victory {
+        ui.with_immediate_window(
+            "PAL3 combat trial result",
+            ImmediateWindowOptions {
+                auto_resize: true,
+                ..Default::default()
+            },
+            |imm| {
+                imm.text(if outcome == BattleOutcome::Victory {
                     "Victory"
                 } else {
                     "Defeat"
                 });
-                ui.text(format!("Money gained: {}", plan.report().money_gained));
+                imm.text(format!("Money gained: {}", plan.report().money_gained));
                 for (role, experience) in plan.report().applied_experience.iter().enumerate() {
                     if self.host.commands().battle().actor(role).is_some() {
-                        ui.text(format!("{}: +{experience} EXP", self.names[role]));
+                        imm.text(format!("{}: +{experience} EXP", self.names[role]));
                     }
                 }
                 for (id, count) in &plan.report().items {
-                    ui.text(format!("Item {id}: +{count}"));
+                    imm.text(format!("Item {id}: +{count}"));
                 }
-                confirmed = ui.button("Continue") || ui.is_key_pressed_no_repeat(imgui::Key::Enter);
-            });
+                confirmed = imm.button("continue", "Continue")
+                    || imm.is_key_pressed_no_repeat(UiKey::Enter);
+            },
+        );
         confirmed
     }
 }

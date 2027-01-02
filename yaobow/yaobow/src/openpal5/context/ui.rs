@@ -4,12 +4,11 @@ use common::store_ext::StoreExt2;
 use fileformats::pal5::uvlist::UvListFile;
 use mini_fs::MiniFs;
 use radiance::comdef::ISceneExt;
-use radiance::imgui::CachedWidgets;
 use radiance::input::Key;
 use radiance::math::Rect;
 use radiance::rendering::{ComponentFactory, Sprite};
 use radiance::scene::Viewport;
-use radiance::ui::UiDrawLayer;
+use radiance::ui::{ImmediateUi, ImmediateWindowOptions, UiDrawLayer};
 
 use super::pause_slots::{PauseSlotStyle, SlotCommand};
 use super::{ActiveBattle, ActiveChoice, Dialog, Pal5SaveData, Pal5ScriptContext};
@@ -24,7 +23,7 @@ impl Pal5ScriptContext {
         let pic = u32::try_from(pic as f32 as i32).unwrap_or_default();
         let caption_id = caption_id as f32 as i32;
         let mode = PictureDialogMode::for_script(self.game, caption_id);
-        let display = self.ui.ui().io().display_size;
+        let display = self.ui.frame_input().viewport.size;
         let variant = crate::openpal5::ui::xml::LayoutVariant::for_display(display[0], display[1]);
         let stem = mode.layout_stem();
         let vfs = self.asset_loader.vfs();
@@ -76,8 +75,7 @@ impl Pal5ScriptContext {
             .saturating_add((delta_sec * 254.0 * 3.0).max(1.0) as u8);
         let alpha = f32::from(dialog.opacity) / 255.0;
         let tint = [1.0, 1.0, 1.0, alpha];
-        let ui = self.ui.ui();
-        let display = ui.io().display_size;
+        let display = self.ui.frame_input().viewport.size;
         let (scale, ox, bottom) = dialog_canvas(display, 1024.0, 768.0);
         let origin = match &dialog.layout.art {
             PictureDialogArt::Framed { .. } => [ox, bottom * 0.5],
@@ -95,15 +93,9 @@ impl Pal5ScriptContext {
         let vfs = self.asset_loader.vfs();
         let factory = self.component_factory.as_ref();
         let mut clicked = false;
-        let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0.0, 0.0]));
-        ui.window("pal5_script_picture")
-            .position([0.0, 0.0], imgui::Condition::Always)
-            .size(display, imgui::Condition::Always)
-            .draw_background(false)
-            .no_decoration()
-            .movable(false)
-            .build(|| {
-                let draw = ui.get_window_draw_list();
+        let opts = ImmediateWindowOptions::fullscreen_overlay(display);
+        self.ui
+            .with_immediate_window("pal5_script_picture", opts, |ui| {
                 let picture_rect = match &dialog.layout.art {
                     PictureDialogArt::Framed {
                         background,
@@ -113,7 +105,7 @@ impl Pal5ScriptContext {
                         self.ui_atlas.draw_tinted(
                             vfs,
                             factory,
-                            &draw,
+                            ui,
                             background.0,
                             screen(background.1),
                             false,
@@ -126,7 +118,7 @@ impl Pal5ScriptContext {
                 self.ui_atlas.draw_tinted(
                     vfs,
                     factory,
-                    &draw,
+                    ui,
                     dialog.pic,
                     screen(picture_rect),
                     false,
@@ -136,29 +128,31 @@ impl Pal5ScriptContext {
                     && !dialog.caption.is_empty()
                 {
                     let ([x, y], [width, _]) = screen(caption.rect);
-                    let _font =
-                        radiance::imgui::native_game_font().map(|(font, _)| ui.push_font(font));
-                    with_dialog_font(ui, |base| {
-                        ui.set_window_font_scale(scale * caption.font_size / base);
-                        ui.set_cursor_pos([x, y]);
-                        let _wrap = ui.push_text_wrap_pos_with_pos(x + width);
-                        let [r, g, b, a] = caption.color;
-                        ui.text_colored([r, g, b, a * alpha], &dialog.caption);
+                    ui.with_native_game_font(|| {
+                        with_dialog_font(ui, |base| {
+                            ui.set_window_font_scale(scale * caption.font_size / base);
+                            ui.set_cursor_pos([x, y]);
+                            ui.with_text_wrap_pos(x + width, || {
+                                let [r, g, b, a] = caption.color;
+                                ui.text_raw_colored([r, g, b, a * alpha], &dialog.caption);
+                            });
+                        });
                     });
                 }
                 let (pos, size) = screen(dialog.layout.close);
                 ui.set_cursor_pos(pos);
-                clicked = ui.invisible_button("##close_picture", size);
+                let btn = ui.invisible_button("##close_picture", size);
+                clicked = btn.clicked;
                 let pics = dialog.layout.close_pics;
-                let pic = if ui.is_item_active() {
+                let pic = if btn.active {
                     pics.2
-                } else if ui.is_item_hovered() {
+                } else if btn.hovered {
                     pics.1
                 } else {
                     pics.0
                 };
                 self.ui_atlas
-                    .draw_tinted(vfs, factory, &draw, pic, (pos, size), false, tint);
+                    .draw_tinted(vfs, factory, ui, pic, (pos, size), false, tint);
             });
         if clicked {
             let sound = dialog.layout.close_sound;
@@ -185,18 +179,19 @@ impl Pal5ScriptContext {
         let (Some(flag), Some(layout)) = (self.count_dialog_flag, &self.count_dialog_layout) else {
             return;
         };
-        let ui = self.ui.ui();
-        let draw = ui.get_background_draw_list();
-        let rects = layout.digit_rects(ui.io().display_size);
+        let display = self.ui.frame_input().viewport.size;
+        let rects = layout.digit_rects(display);
         for (pic, rect) in count_picture_ids(&self.flags, flag).into_iter().zip(rects) {
             if let Ok(pic) = u32::try_from(pic) {
-                self.ui_atlas.draw(
+                self.ui_atlas.draw_on_layer(
                     self.asset_loader.vfs(),
                     self.component_factory.as_ref(),
-                    &draw,
+                    &self.ui,
+                    UiDrawLayer::Background,
                     pic,
                     rect,
                     false,
+                    [1.0; 4],
                 );
             }
         }
@@ -231,23 +226,18 @@ impl Pal5ScriptContext {
         let Some(layout) = &self.timer_dialog_layout else {
             return;
         };
-        let ui = self.ui.ui();
-        let display = ui.io().display_size;
+        let display = self.ui.frame_input().viewport.size;
         let (scale, ox, oy) = dialog_canvas(display, layout.canvas[0], layout.canvas[1]);
-        let _padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0.0, 0.0]));
-        ui.window("pal5_timer_dialog")
-            .position([0.0, 0.0], imgui::Condition::Always)
-            .size(display, imgui::Condition::Always)
-            .draw_background(false)
-            .no_decoration()
-            .no_inputs()
-            .build(|| {
-                let _font = radiance::imgui::native_game_font().map(|(font, _)| ui.push_font(font));
-                with_dialog_font(ui, |base| {
-                    layout.time.draw(ui, &caption, [ox, oy], scale, base);
-                    if let Some(label) = &layout.label {
-                        label.draw(ui, &label.text, [ox, oy], scale, base);
-                    }
+        let opts = ImmediateWindowOptions::fullscreen_overlay(display).no_inputs(true);
+        self.ui
+            .with_immediate_window("pal5_timer_dialog", opts, |ui| {
+                ui.with_native_game_font(|| {
+                    with_dialog_font(ui, |base| {
+                        layout.time.draw(ui, &caption, [ox, oy], scale, base);
+                        if let Some(label) = &layout.label {
+                            label.draw(ui, &label.text, [ox, oy], scale, base);
+                        }
+                    });
                 });
             });
     }
@@ -495,57 +485,55 @@ impl Pal5ScriptContext {
 
     fn draw_title_selection(
         &self,
-        ui: &imgui::Ui,
-        widgets: &CachedWidgets<'_>,
+        ui: &ImmediateUi<'_>,
+        disabled_color: [f32; 4],
         blocked: bool,
     ) -> Option<(i32, Option<i32>)> {
-        let _disabled = ui.begin_disabled(blocked);
-        if self.game != shared::GameType::PAL5Q || self.party.is_empty() {
-            return None;
-        }
-        let definitions = self.asset_loader.titles();
-        ui.separator();
-        widgets.text("称号");
-        if definitions.is_empty() {
-            widgets.text_colored(
-                ui.style_color(imgui::StyleColor::TextDisabled),
-                "称号资料不可用",
-            );
-        }
-        for &role in &self.party {
-            let current = self.equipped_titles.get(role);
-            let preview = match current {
-                Some(id) => definitions
-                    .get(&id)
-                    .map(|title| title.name.clone())
-                    .unwrap_or_else(|| format!("称号 #{id}")),
-                None => "未装备".into(),
-            };
-            widgets.text(self.party_member_display_name(role));
-            ui.same_line();
-            ui.set_next_item_width(180.0);
-            let selected = widgets.combo(&format!("title_role_{role}"), &preview, || {
-                if widgets.selectable("unequipped", "未装备", current.is_none()) {
-                    return Some(None);
-                }
-                for (&id, title) in definitions {
-                    if self.title_progress.can_equip(role, id, title)
-                        && widgets.selectable(
-                            &format!("title_{id}"),
-                            &title.name,
-                            current == Some(id),
-                        )
-                    {
-                        return Some(Some(id));
-                    }
-                }
-                None
-            });
-            if let Some(Some(title)) = selected {
-                return Some((role, title));
+        ui.with_disabled(blocked, || {
+            if self.game != shared::GameType::PAL5Q || self.party.is_empty() {
+                return None;
             }
-        }
-        None
+            let definitions = self.asset_loader.titles();
+            ui.separator();
+            ui.text("称号");
+            if definitions.is_empty() {
+                ui.text_colored(disabled_color, "称号资料不可用");
+            }
+            for &role in &self.party {
+                let current = self.equipped_titles.get(role);
+                let preview = match current {
+                    Some(id) => definitions
+                        .get(&id)
+                        .map(|title| title.name.clone())
+                        .unwrap_or_else(|| format!("称号 #{id}")),
+                    None => "未装备".into(),
+                };
+                ui.text(self.party_member_display_name(role));
+                ui.same_line();
+                ui.set_next_item_width(180.0);
+                let selected = ui.combo(&format!("title_role_{role}"), &preview, || {
+                    if ui.selectable("unequipped", "未装备", current.is_none()) {
+                        return Some(None);
+                    }
+                    for (&id, title) in definitions {
+                        if self.title_progress.can_equip(role, id, title)
+                            && ui.selectable(
+                                &format!("title_{id}"),
+                                &title.name,
+                                current == Some(id),
+                            )
+                        {
+                            return Some(Some(id));
+                        }
+                    }
+                    None
+                });
+                if let Some(Some(title)) = selected {
+                    return Some((role, title));
+                }
+            }
+            None
+        })
     }
 
     pub(super) fn update_pause_menu(&mut self) {
@@ -570,75 +558,55 @@ impl Pal5ScriptContext {
         };
         let frame_input = self.ui.frame_input();
         let blocked = self.pause_slots.route_inspector(frame_input.pointer.down);
-        let ui = self.ui.ui();
-        let context = self.ui.imgui_context();
-        let widgets = CachedWidgets::new(&context, ui);
-        let [w, h] = frame_input.viewport.size;
-        let result = ui
-            .window("pal5_pause_menu")
-            .position([w * 0.5, h * 0.5], imgui::Condition::Always)
-            .position_pivot([0.5, 0.5])
-            .always_auto_resize(true)
-            .movable(false)
-            .resizable(false)
-            .collapsible(false)
-            .title_bar(false)
-            .bg_alpha(0.92)
-            .build(|| {
-                let _font = radiance::imgui::native_game_font().map(|(font, _)| ui.push_font(font));
-                widgets.text("仙剑奇侠传五 — 系统菜单");
+        let opts = ImmediateWindowOptions::centered_modal(frame_input.viewport.size);
+        let ui_mgr = self.ui.clone();
+        let result = ui_mgr.with_immediate_window("pal5_pause_menu", opts, |ui| {
+            ui.with_native_game_font(|| {
+                ui.text("仙剑奇侠传五 — 系统菜单");
                 ui.separator();
-                widgets.text(format!("场景: {map_name}   主线进度: {progress}"));
-                widgets.text(format!("队伍: {party_label}   金钱: {money} 文"));
+                ui.text(format!("场景: {map_name}   主线进度: {progress}"));
+                ui.text(format!("队伍: {party_label}   金钱: {money} 文"));
                 ui.separator();
-                let style = ui.clone_style();
-                let color = |kind| {
-                    let mut rgba = ui.style_color(kind);
-                    rgba[3] *= style.alpha;
-                    rgba
-                };
+                let metrics = ui.frame_metrics();
                 let slot_style = PauseSlotStyle {
-                    padding: style.frame_padding,
-                    gap: style.item_spacing[0],
-                    line_height: ui.frame_height(),
-                    pitch: ui.frame_height_with_spacing(),
-                    rounding: style.frame_rounding,
-                    border_size: style.frame_border_size,
-                    button_color: color(imgui::StyleColor::Button),
-                    button_hovered_color: color(imgui::StyleColor::ButtonHovered),
-                    button_active_color: color(imgui::StyleColor::ButtonActive),
-                    border_color: color(imgui::StyleColor::Border),
-                    text_color: color(imgui::StyleColor::Text),
+                    padding: metrics.frame_padding,
+                    gap: metrics.item_spacing[0],
+                    line_height: metrics.frame_height,
+                    pitch: metrics.frame_height_with_spacing,
+                    rounding: metrics.frame_rounding,
+                    border_size: metrics.frame_border_size,
+                    button_color: metrics.button_color,
+                    button_hovered_color: metrics.button_hovered_color,
+                    button_active_color: metrics.button_active_color,
+                    border_color: metrics.border_color,
+                    text_color: metrics.text_color,
                 };
                 let origin = ui.cursor_screen_pos();
                 let window_hovered = ui.is_window_hovered();
-                let surface = radiance::imgui::ImguiUiSurface::new(
-                    ui,
-                    Some(&context),
-                    None,
-                    UiDrawLayer::Window,
-                    self.ui.dpi_scale(),
-                );
-                let slots = self.pause_slots.render(
-                    &surface,
-                    origin,
-                    window_hovered,
-                    frame_input,
-                    slot_style,
-                    &self.pause_slot_summaries,
-                    blocked,
-                );
+                let slots = ui.with_window_surface(|surface| {
+                    self.pause_slots.render(
+                        surface,
+                        origin,
+                        window_hovered,
+                        frame_input,
+                        slot_style,
+                        &self.pause_slot_summaries,
+                        blocked,
+                    )
+                });
                 ui.dummy(slots.size);
-                let title_selection = self.draw_title_selection(ui, &widgets, blocked);
+                let title_selection =
+                    self.draw_title_selection(ui, metrics.text_disabled_color, blocked);
                 if let Some(msg) = &self.pause_status_msg {
                     ui.separator();
-                    widgets.text_colored([0.5, 1.0, 0.5, 1.0], msg);
+                    ui.text_colored([0.5, 1.0, 0.5, 1.0], msg);
                 }
                 ui.separator();
-                let _disabled = ui.begin_disabled(blocked);
-                let close_menu = widgets.button("resume", "继续游戏 (Esc)");
+                let close_menu =
+                    ui.with_disabled(blocked, || ui.button("resume", "继续游戏 (Esc)"));
                 (title_selection, slots, close_menu)
-            });
+            })
+        });
         let Some((title_selection, slots, close_menu)) = result else {
             return;
         };
@@ -699,36 +667,28 @@ impl Pal5ScriptContext {
             }
         }
 
-        let ui = self.ui.ui();
-        let context = self.ui.imgui_context();
-        let widgets = CachedWidgets::new(&context, ui);
-        let [w, h] = ui.io().display_size;
-        ui.window("pal5_choice_dialog")
-            .position([w * 0.5, h * 0.5], imgui::Condition::Always)
-            .position_pivot([0.5, 0.5])
-            .always_auto_resize(true)
-            .movable(false)
-            .resizable(false)
-            .collapsible(false)
-            .title_bar(false)
-            .bg_alpha(0.92)
-            .build(|| {
-                let _font = radiance::imgui::native_game_font().map(|(font, _)| ui.push_font(font));
-                if !choice.prompt.is_empty() {
-                    widgets.text(&choice.prompt);
-                    ui.separator();
-                }
-                for (i, label) in choice.options.iter().enumerate() {
-                    let btn_text = if i == choice.selected {
-                        format!("> {label}")
-                    } else {
-                        format!("  {label}")
-                    };
-                    let _id = ui.push_id_usize(i);
-                    if widgets.button("option", &btn_text) {
-                        picked = Some(i + 1);
+        let display = self.ui.frame_input().viewport.size;
+        let opts = ImmediateWindowOptions::centered_modal(display);
+        self.ui
+            .with_immediate_window("pal5_choice_dialog", opts, |ui| {
+                ui.with_native_game_font(|| {
+                    if !choice.prompt.is_empty() {
+                        ui.text(&choice.prompt);
+                        ui.separator();
                     }
-                }
+                    for (i, label) in choice.options.iter().enumerate() {
+                        let btn_text = if i == choice.selected {
+                            format!("> {label}")
+                        } else {
+                            format!("  {label}")
+                        };
+                        ui.with_id(i, || {
+                            if ui.button("option", &btn_text) {
+                                picked = Some(i + 1);
+                            }
+                        });
+                    }
+                });
             });
 
         if let Some(one_based) = picked {
@@ -746,40 +706,33 @@ impl Pal5ScriptContext {
         if self.anykey_latch {
             outcome = Some(true);
         }
-        let ui = self.ui.ui();
-        let [w, h] = ui.io().display_size;
-        ui.window("pal5_battle_bridge")
-            .position([w * 0.5, h * 0.5], imgui::Condition::Always)
-            .position_pivot([0.5, 0.5])
-            .always_auto_resize(true)
-            .movable(false)
-            .resizable(false)
-            .collapsible(false)
-            .title_bar(false)
-            .bg_alpha(0.92)
-            .build(|| {
-                let _font = radiance::imgui::native_game_font().map(|(font, _)| ui.push_font(font));
-                ui.text_colored([1.0, 0.85, 0.3, 1.0], "PAL5 Battle Encounter");
-                ui.separator();
-                let title = if battle.team_name.is_empty() {
-                    format!("Team #{}", battle.team_id)
-                } else {
-                    format!("{} (Team #{})", battle.team_name, battle.team_id)
-                };
-                ui.text(&title);
-                ui.text(format!(
-                    "Arena Map #{} | Enemies: {}",
-                    battle.battle_map_id,
-                    battle.monsters.len(),
-                ));
-                ui.spacing();
-                if ui.button("Win Battle [Space / Enter]") {
-                    outcome = Some(true);
-                }
-                ui.same_line();
-                if ui.button("Lose Battle") {
-                    outcome = Some(false);
-                }
+        let display = self.ui.frame_input().viewport.size;
+        let opts = ImmediateWindowOptions::centered_modal(display);
+        self.ui
+            .with_immediate_window("pal5_battle_bridge", opts, |ui| {
+                ui.with_native_game_font(|| {
+                    ui.text_colored([1.0, 0.85, 0.3, 1.0], "PAL5 Battle Encounter");
+                    ui.separator();
+                    let title = if battle.team_name.is_empty() {
+                        format!("Team #{}", battle.team_id)
+                    } else {
+                        format!("{} (Team #{})", battle.team_name, battle.team_id)
+                    };
+                    ui.text(&title);
+                    ui.text(format!(
+                        "Arena Map #{} | Enemies: {}",
+                        battle.battle_map_id,
+                        battle.monsters.len(),
+                    ));
+                    ui.spacing();
+                    if ui.button("win", "Win Battle [Space / Enter]") {
+                        outcome = Some(true);
+                    }
+                    ui.same_line();
+                    if ui.button("lose", "Lose Battle") {
+                        outcome = Some(false);
+                    }
+                });
             });
         if let Some(won) = outcome {
             self.finish_battle(won);
@@ -795,9 +748,8 @@ impl Pal5ScriptContext {
         if timed_out {
             self.dismiss_dialog();
         }
-        let ui = self.ui.ui();
         if let Some(dialog) = &self.dialog {
-            let display = ui.io().display_size;
+            let display = self.ui.frame_input().viewport.size;
             let layout = &self.dialog_layouts[dialog_layout_index(display)];
             let (scale, ox, oy) = dialog_canvas(display, layout.canvas[0], layout.canvas[1]);
             let oy = oy - bottom_inset;
@@ -810,60 +762,49 @@ impl Pal5ScriptContext {
             };
             let vfs = self.asset_loader.vfs();
             let factory = self.component_factory.as_ref();
-            let padding = ui.push_style_var(imgui::StyleVar::WindowPadding([0.0, 0.0]));
-            let border = ui.push_style_var(imgui::StyleVar::WindowBorderSize(0.0));
-            ui.window("pal5_dialog")
-                .position([0.0, 0.0], imgui::Condition::Always)
-                .size(display, imgui::Condition::Always)
-                .draw_background(false)
-                .no_decoration()
-                .no_inputs()
-                .build(|| {
-                    let [x, y] = position(layout.panel);
-                    let [w, h] = size(layout.panel);
-                    let draw = ui.get_window_draw_list();
-                    if !self.ui_atlas.draw(
+            let opts = ImmediateWindowOptions::fullscreen_overlay(display)
+                .no_inputs(true)
+                .window_border_size(0.0);
+            self.ui.with_immediate_window("pal5_dialog", opts, |ui| {
+                let [x, y] = position(layout.panel);
+                let [w, h] = size(layout.panel);
+                if !self
+                    .ui_atlas
+                    .draw(vfs, factory, ui, layout.panel_pic, ([x, y], [w, h]), false)
+                {
+                    ui.draw_rect_filled([x, y], [w, h], [0.03, 0.04, 0.05, 0.88]);
+                }
+                if let Some((pic, side)) = dialog.portrait {
+                    let rect = layout.portrait_rect(side, self.dialog_head_size);
+                    self.ui_atlas.draw(
                         vfs,
                         factory,
-                        &draw,
-                        layout.panel_pic,
-                        ([x, y], [w, h]),
-                        false,
-                    ) {
-                        draw.add_rect([x, y], [x + w, y + h], [0.03, 0.04, 0.05, 0.88])
-                            .filled(true)
-                            .build();
-                    }
-                    if let Some((pic, side)) = dialog.portrait {
-                        let rect = layout.portrait_rect(side, self.dialog_head_size);
-                        self.ui_atlas.draw(
-                            vfs,
-                            factory,
-                            &draw,
-                            pic,
-                            (position(rect), size(rect)),
-                            side == 1,
-                        );
-                    }
-                    drop(draw);
-                    let _font =
-                        radiance::imgui::native_game_font().map(|(font, _)| ui.push_font(font));
+                        ui,
+                        pic,
+                        (position(rect), size(rect)),
+                        side == 1,
+                    );
+                }
+                ui.with_native_game_font(|| {
                     with_dialog_font(ui, |base| {
                         if !dialog.name.is_empty() {
                             ui.set_window_font_scale(scale * layout.name_size / base);
                             ui.set_cursor_pos(label_position(layout.name));
-                            ui.text_colored(layout.name_color, &dialog.name);
+                            ui.text_raw_colored(layout.name_color, &dialog.name);
                         }
                         let body_size = dialog.body_font_pixels(layout.body_size, scale);
                         ui.set_window_font_scale(body_size / base);
                         ui.set_cursor_pos(label_position(layout.body));
-                        let _spacing =
-                            ui.push_style_var(imgui::StyleVar::ItemSpacing([0.0, 6.0 * scale]));
-                        render_pal5_dialog_text(ui, dialog.text.as_str(), layout.body[2] * scale);
+                        ui.with_item_spacing([0.0, 6.0 * scale], || {
+                            render_pal5_dialog_text(
+                                ui,
+                                dialog.text.as_str(),
+                                layout.body[2] * scale,
+                            );
+                        });
                     });
                 });
-            border.pop();
-            padding.pop();
+            });
         }
     }
 
@@ -883,20 +824,22 @@ impl Pal5ScriptContext {
         let (Some(rect), Some((_, height))) = (viewport, extent) else {
             return 0.;
         };
-        let ui = self.ui.ui();
-        let [w, h] = ui.io().display_size;
+        let [w, h] = self.ui.frame_input().viewport.size;
         let scale = h / height as f32;
         let top = rect.y * scale;
         let bottom = (rect.y + rect.height) * scale;
         // Mask any bloom spilling out of the world viewport, underneath the UI.
-        let draw = ui.get_background_draw_list();
-        for (y0, y1) in [(0., top), (bottom, h)] {
-            if y1 > y0 {
-                draw.add_rect([0., y0], [w, y1], [0., 0., 0., 1.])
-                    .filled(true)
-                    .build();
+        self.ui.with_surface(UiDrawLayer::Background, |surface| {
+            for (y0, y1) in [(0., top), (bottom, h)] {
+                if y1 > y0 {
+                    surface.draw_rect_filled(
+                        radiance::ui::UiRect::new(0., y0, w, y1 - y0),
+                        [0., 0., 0., 1.],
+                        0.,
+                    );
+                }
             }
-        }
+        });
         h - bottom
     }
 
@@ -1066,7 +1009,7 @@ impl Dialog {
     }
 }
 
-pub(super) fn with_dialog_font(ui: &imgui::Ui, draw: impl FnOnce(f32)) {
+pub(super) fn with_dialog_font(ui: &ImmediateUi<'_>, draw: impl FnOnce(f32)) {
     ui.set_window_font_scale(1.0);
     draw(ui.current_font_size());
     ui.set_window_font_scale(1.0);
@@ -1296,7 +1239,7 @@ struct TimerLabel {
 }
 
 impl TimerLabel {
-    fn draw(&self, ui: &imgui::Ui, text: &str, [ox, oy]: [f32; 2], scale: f32, base: f32) {
+    fn draw(&self, ui: &ImmediateUi<'_>, text: &str, [ox, oy]: [f32; 2], scale: f32, base: f32) {
         ui.set_window_font_scale(scale * self.font_size / base);
         let [tw, th] = ui.calc_text_size(text);
         let [x, y, w, h] = self.rect;
@@ -1304,7 +1247,7 @@ impl TimerLabel {
             ox + x * scale + (w * scale - tw) * self.align_x,
             oy + y * scale + (h * scale - th) * self.align_y,
         ]);
-        ui.text_colored(self.color, text);
+        ui.text_raw_colored(self.color, text);
     }
 }
 
@@ -1490,21 +1433,21 @@ impl UiAtlas {
         &mut self,
         vfs: &MiniFs,
         factory: &dyn ComponentFactory,
-        draw: &imgui::DrawListMut<'_>,
+        ui: &ImmediateUi<'_>,
         pic: u32,
         rect: ([f32; 2], [f32; 2]),
         mirror: bool,
     ) -> bool {
-        self.draw_tinted(vfs, factory, draw, pic, rect, mirror, [1.0; 4])
+        self.draw_tinted(vfs, factory, ui, pic, rect, mirror, [1.0; 4])
     }
 
     fn draw_tinted(
         &mut self,
         vfs: &MiniFs,
         factory: &dyn ComponentFactory,
-        draw: &imgui::DrawListMut<'_>,
+        ui: &ImmediateUi<'_>,
         pic: u32,
-        ([x, y], [w, h]): ([f32; 2], [f32; 2]),
+        (pos, size): ([f32; 2], [f32; 2]),
         mirror: bool,
         tint: [f32; 4],
     ) -> bool {
@@ -1516,11 +1459,46 @@ impl UiAtlas {
         } else {
             (frame.u0, frame.u1)
         };
-        draw.add_image(sprite.imgui_texture_id(), [x, y], [x + w, y + h])
-            .uv_min([left, frame.v0])
-            .uv_max([right, frame.v1])
-            .col(tint)
-            .build();
+        ui.draw_sprite(
+            &sprite,
+            pos,
+            size,
+            [left, frame.v0],
+            [right, frame.v1],
+            tint,
+        );
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_on_layer(
+        &mut self,
+        vfs: &MiniFs,
+        factory: &dyn ComponentFactory,
+        ui_manager: &radiance::radiance::UiManager,
+        layer: UiDrawLayer,
+        pic: u32,
+        (pos, size): ([f32; 2], [f32; 2]),
+        mirror: bool,
+        tint: [f32; 4],
+    ) -> bool {
+        let Some((frame, sprite)) = self.sprite_frame(vfs, factory, pic) else {
+            return false;
+        };
+        let (left, right) = if mirror {
+            (frame.u1, frame.u0)
+        } else {
+            (frame.u0, frame.u1)
+        };
+        ui_manager.draw_sprite_on_layer(
+            layer,
+            &sprite,
+            pos,
+            size,
+            [left, frame.v0],
+            [right, frame.v1],
+            tint,
+        );
         true
     }
 }
@@ -1736,11 +1714,13 @@ mod dialog_tests {
                 .draw_background(false)
                 .build(|| {
                     let _font = font.map(|font| ui.push_font(font));
-                    with_dialog_font(ui, |base| {
-                        ui.set_window_font_scale(scale * 28.0 / base);
-                        ui.text_colored([0.0, 1.0, 0.0, 1.0], "A");
-                        ui.set_window_font_scale(dialog.body_font_pixels(25.0, scale) / base);
-                        render_pal5_dialog_text(ui, &dialog.text, 100.0);
+                    ImmediateUi::with_raw_ui_for_test(ui, |imm| {
+                        with_dialog_font(imm, |base| {
+                            imm.set_window_font_scale(scale * 28.0 / base);
+                            imm.text_raw_colored([0.0, 1.0, 0.0, 1.0], "A");
+                            imm.set_window_font_scale(dialog.body_font_pixels(25.0, scale) / base);
+                            render_pal5_dialog_text(imm, &dialog.text, 100.0);
+                        });
                     });
                 });
             let data = context.render();
@@ -1785,7 +1765,10 @@ mod dialog_tests {
             .build(|| {
                 ui.set_cursor_pos([365.0, 20.0]);
                 row_height = ui.text_line_height_with_spacing();
-                render_pal5_dialog_text(ui, &dialog.text, ui.calc_text_size("A")[0] * 2.0);
+                let width = ui.calc_text_size("A")[0] * 2.0;
+                ImmediateUi::with_raw_ui_for_test(ui, |imm| {
+                    render_pal5_dialog_text(imm, &dialog.text, width);
+                });
             });
 
         let data = context.render();
@@ -1815,7 +1798,7 @@ mod dialog_tests {
     }
 }
 
-fn render_pal5_dialog_text(ui: &imgui::Ui, text: &str, width: f32) {
+fn render_pal5_dialog_text(ui: &ImmediateUi<'_>, text: &str, width: f32) {
     let mut color = [1.0, 1.0, 1.0, 1.0];
     let mut run = String::new();
     let mut runs = Vec::new();
@@ -1857,7 +1840,7 @@ fn render_pal5_dialog_text(ui: &imgui::Ui, text: &str, width: f32) {
             for ch in visible.chars() {
                 let mut glyph = [0; 4];
                 let glyph = ch.encode_utf8(&mut glyph);
-                let glyph_width = ui.calc_text_size(&*glyph)[0];
+                let glyph_width = ui.calc_text_size(glyph)[0];
                 if x + glyph_width > width {
                     x = 0.0;
                 }
@@ -1868,12 +1851,10 @@ fn render_pal5_dialog_text(ui: &imgui::Ui, text: &str, width: f32) {
                     ui.same_line_with_spacing(0.0, 0.0);
                 }
                 let [gx, gy] = ui.cursor_screen_pos();
-                let draw = ui.get_window_draw_list();
                 for [dx, dy] in [[-1.0, 0.0], [1.0, 0.0], [0.0, -1.0], [0.0, 1.0]] {
-                    draw.add_text([gx + dx, gy + dy], [0.0, 0.0, 0.0, 1.0], &*glyph);
+                    ui.draw_text_at([gx + dx, gy + dy], [0.0, 0.0, 0.0, 1.0], glyph);
                 }
-                drop(draw);
-                ui.text_colored(color, &*glyph);
+                ui.text_raw_colored(color, glyph);
                 x += glyph_width;
             }
             if has_newline {

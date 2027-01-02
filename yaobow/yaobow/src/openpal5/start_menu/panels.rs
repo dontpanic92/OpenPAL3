@@ -10,7 +10,7 @@ use radiance::ui::{
     UiInputFrame, UiInspectionCollector, UiInspectionSpace, UiInspector, UiLayeredPointer,
     UiModalInput, UiModalRoute, UiScreenId,
 };
-use radiance_scripting::services::ui_host::{ui_framebuffer_scale, with_ui_frame};
+use radiance_scripting::services::ui_host::ui_framebuffer_scale;
 use shared::openpal5::script::ScriptIndex;
 
 pub(super) mod music;
@@ -194,7 +194,7 @@ impl Pal5StartMenuDirector {
             }
             let blocked = state.load_inspector.as_ref().is_some_and(|inspector| {
                 inspector.blocks_pointer()
-                    || with_ui_frame(|imgui, _| imgui.io().want_capture_mouse) == Some(true)
+                    || radiance_scripting::services::ui_host::ui_frame_want_capture_mouse()
             });
             pointer = state.route_load_pointer(pointer, blocked);
         }
@@ -524,14 +524,15 @@ impl Pal5StartMenuDirector {
                 inspection.map(UiInspectionCollector::finish),
                 state.load_inspector.as_mut(),
             ) {
-                with_ui_frame(|imgui, _| {
-                    inspector.draw_in_space(
-                        imgui,
+                radiance_scripting::services::ui_host::with_ui_frame_host(|host| {
+                    host.draw_inspector(
+                        inspector,
                         Some(&snapshot),
                         UiInspectionSpace::Local {
                             origin: [0.; 2],
                             scale: [ui.dpi_scale(); 2],
                         },
+                        None,
                     );
                 });
             }

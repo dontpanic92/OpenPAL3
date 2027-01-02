@@ -49,7 +49,7 @@ impl YaobowHostContext {
                         .filter(|game| !matches!(game, GameType::Gujian | GameType::Gujian2)),
                 ),
                 app_service,
-                ConfigService::create_with_imgui(config, Some(engine.ui_manager().imgui_context())),
+                ConfigService::create_with_ui(config, Some(engine.ui_manager())),
             );
             Self {
                 host,

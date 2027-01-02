@@ -3407,20 +3407,11 @@ fn shipped_live_ui_revalidates_clicks_and_physical_ai_preserves_authored_profile
         let mut host = live_admission_host(assets.clone(), 0, 3);
         assert!(host.select_source(0));
         if !stale {
-            let mut context = crate::test_imgui::context();
-            context.set_ini_filename(None);
-            context.io_mut().display_size = [800., 600.];
-            context.fonts().build_rgba32_texture();
-            host.draw_ui(
-                context.frame(),
-                &std::array::from_fn(|slot| format!("actor-{slot}")),
-            );
-            context.render();
-            host.draw_ui(
-                context.frame(),
-                &std::array::from_fn(|slot| format!("actor-{slot}")),
-            );
-            assert!(context.render().total_vtx_count > 0);
+            let ui = crate::test_imgui::ui_manager();
+            let names: [String; 4] = std::array::from_fn(|slot| format!("actor-{slot}"));
+            ui.frame(0.016, |ui| host.draw_ui(ui, &names));
+            ui.frame(0.016, |ui| host.draw_ui(ui, &names));
+            assert!(ui.imgui_context().context_mut().render().total_vtx_count > 0);
         }
         let meter = *host.commands().battle().timeline().meter(10).unwrap();
         host.advance(20.).unwrap();

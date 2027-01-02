@@ -681,7 +681,7 @@ impl Pal3StatusRenderer {
     pub(crate) fn render_inn(
         &self,
         host: &ComRc<IUiHost>,
-        ui: &imgui::Ui,
+        ui: &radiance::radiance::UiManager,
         game: crate::GameType,
         view: InnView<'_>,
         state: &mut InnUiState,
@@ -700,7 +700,7 @@ impl Pal3StatusRenderer {
             surface,
             origin: origin.map(|coord| coord as f32),
             scale: scale as f32,
-            input: UiInputFrame::from_imgui(host, ui, pad),
+            input: UiInputFrame::from_manager(host, ui, pad),
             keys: Self::inn_keyboard(ui),
         };
         self.inn
@@ -709,16 +709,16 @@ impl Pal3StatusRenderer {
             .render(frame, game, view, state)
     }
 
-    pub(crate) fn inn_keyboard(ui: &imgui::Ui) -> InnKeyboard {
-        use imgui::Key;
+    pub(crate) fn inn_keyboard(ui: &radiance::radiance::UiManager) -> InnKeyboard {
+        use radiance::ui::UiKey;
         let pressed = |key| ui.is_key_pressed_no_repeat(key);
         InnKeyboard {
-            enter: pressed(Key::Enter),
-            escape: pressed(Key::Escape),
-            space: pressed(Key::Space),
-            tab: pressed(Key::Tab),
-            up: pressed(Key::UpArrow),
-            down: pressed(Key::DownArrow),
+            enter: pressed(UiKey::Enter),
+            escape: pressed(UiKey::Escape),
+            space: pressed(UiKey::Space),
+            tab: pressed(UiKey::Tab),
+            up: pressed(UiKey::UpArrow),
+            down: pressed(UiKey::DownArrow),
         }
     }
 

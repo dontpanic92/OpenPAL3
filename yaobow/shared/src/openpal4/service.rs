@@ -1116,7 +1116,6 @@ impl IPal4ServiceImpl for Pal4Service {
                 .engine()
                 .borrow()
                 .ui_manager()
-                .imgui_context()
                 .add_native_game_font(&bytes, 13.),
             Err(error) => log::warn!("PAL4 native reward font unavailable: {error:#}"),
         }
@@ -1126,7 +1125,6 @@ impl IPal4ServiceImpl for Pal4Service {
                 .engine()
                 .borrow()
                 .ui_manager()
-                .imgui_context()
                 .add_native_game_font_at(1, &bytes, 13.),
             Err(error) => log::warn!("PAL4 native system font unavailable: {error:#}"),
         }

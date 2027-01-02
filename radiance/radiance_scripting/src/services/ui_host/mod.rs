@@ -37,8 +37,9 @@ mod text;
 mod widgets;
 
 pub use frame::{
-    ImguiFrameState, UiManagerImmediateExt, draw_overlay_image, ui_framebuffer_scale,
-    with_imgui_frame, with_ui_frame, with_ui_host,
+    ImguiFrameState, UiManagerImmediateExt, draw_overlay_image, draw_ui_inspector_in_space,
+    draw_ui_inspector_passive, ui_frame_want_capture_mouse, ui_framebuffer_scale, with_imgui_frame,
+    with_ui_frame_host, with_ui_host,
 };
 pub(crate) use text::native_text_lines;
 pub(crate) use text::spaced_text_height;

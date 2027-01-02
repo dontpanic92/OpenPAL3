@@ -3,8 +3,8 @@ use crate::{
     scripting::sce::{SceCommand, SceState},
 };
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::ISceneManager;
+use radiance::radiance::UiManager;
 
 use super::ScalarOperand;
 
@@ -45,7 +45,7 @@ impl SceCommand for SceCommandNpcOpacity {
     fn update(
         &mut self,
         manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta: f32,
     ) -> bool {
@@ -138,7 +138,7 @@ impl SceCommand for SceCommandRoleFade {
     fn update(
         &mut self,
         _: ComRc<ISceneManager>,
-        _: &Ui,
+        _: &UiManager,
         state: &mut SceState,
         delta_sec: f32,
     ) -> bool {

@@ -16,8 +16,8 @@ use crate::{
 };
 use common::store_ext::StoreExt2;
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::ISceneManager;
+use radiance::radiance::UiManager;
 
 #[derive(Debug, Clone)]
 pub struct SceCommandShowChatRest {
@@ -31,7 +31,7 @@ impl SceCommand for SceCommandShowChatRest {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
@@ -274,14 +274,13 @@ impl ChatRestState {
 
     pub(crate) fn advance_rest_dialogue(
         &mut self,
-        ui: &Ui,
+        ui: &radiance::radiance::UiManager,
         pad_confirm: bool,
         advance_page: impl FnOnce() -> bool,
     ) {
-        let left = imgui::MouseButton::Left;
         let advance = pad_confirm
-            || ui.is_mouse_clicked(left)
-            || ui.is_key_pressed_no_repeat(imgui::Key::Space);
+            || ui.is_mouse_clicked(radiance::ui::UiMouseButton::Left)
+            || ui.is_key_pressed_no_repeat(radiance::ui::UiKey::Space);
         if advance && !advance_page() {
             self.phase = Phase::PriceDelay;
         }
@@ -345,7 +344,7 @@ impl ChatRestState {
 
     pub(crate) fn advance_panel(
         &mut self,
-        ui: &Ui,
+        ui: &radiance::radiance::UiManager,
         game: GameType,
         state: &PersistentState,
         action: Option<InnAction>,
@@ -433,7 +432,10 @@ mod tests {
     use super::*;
     use crate::openpal3::loaders::{sce_loader::sce_load_from_file, stats::test_data};
 
-    fn price_keyboard_action(ui: &imgui::Ui, game: GameType) -> Option<InnAction> {
+    fn price_keyboard_action(
+        ui: &radiance::radiance::UiManager,
+        game: GameType,
+    ) -> Option<InnAction> {
         crate::openpal3::ui::Pal3StatusRenderer::inn_keyboard(ui)
             .price_answer(game)
             .map(InnAction::Answer)
@@ -690,11 +692,7 @@ mod tests {
             ChatRestEvent::BeginRestDialogue
         ));
 
-        let mut imgui = crate::test_imgui::context();
-        imgui.set_ini_filename(None);
-        imgui.io_mut().display_size = [800., 600.];
-        imgui.io_mut().delta_time = 0.25;
-        imgui.fonts().build_rgba32_texture();
+        let ui_mgr = crate::test_imgui::ui_manager();
 
         let mut pages = 0;
         for (key, down, expected_pages) in [
@@ -703,27 +701,25 @@ mod tests {
             (Key::Space, true, 1),
             (Key::Space, false, 1),
         ] {
-            imgui.io_mut().add_key_event(key, down);
-            rest.advance_rest_dialogue(imgui.frame(), false, || {
-                pages += 1;
-                pages == 1
+            ui_mgr.with_io(|io| io.add_key_event(key, down));
+            ui_mgr.frame(0.25, |ui| {
+                rest.advance_rest_dialogue(ui, false, || {
+                    pages += 1;
+                    pages == 1
+                });
             });
-            imgui.render();
             assert_eq!(pages, expected_pages);
         }
-        imgui
-            .io_mut()
-            .add_mouse_button_event(imgui::MouseButton::Left, true);
-        rest.advance_rest_dialogue(imgui.frame(), true, || {
-            pages += 1;
-            false
+        ui_mgr.with_io(|io| io.add_mouse_button_event(imgui::MouseButton::Left, true));
+        ui_mgr.frame(0.25, |ui| {
+            rest.advance_rest_dialogue(ui, true, || {
+                pages += 1;
+                false
+            });
         });
-        imgui.render();
         assert_eq!(pages, 2);
         assert_eq!(rest.phase, Phase::PriceDelay);
-        imgui
-            .io_mut()
-            .add_mouse_button_event(imgui::MouseButton::Left, false);
+        ui_mgr.with_io(|io| io.add_mouse_button_event(imgui::MouseButton::Left, false));
 
         for (frame, key) in [
             None,
@@ -739,11 +735,12 @@ mod tests {
         .enumerate()
         {
             if let Some((key, down)) = key {
-                imgui.io_mut().add_key_event(key, down);
+                ui_mgr.with_io(|io| io.add_key_event(key, down));
             }
-            let ui = imgui.frame();
-            let action = price_keyboard_action(ui, game);
-            let event = rest.advance_panel(ui, game, &persistent, action);
+            let event = ui_mgr.frame(0.25, |ui| {
+                let action = price_keyboard_action(ui, game);
+                rest.advance_panel(ui, game, &persistent, action)
+            });
             if frame == 0 {
                 let event = event.unwrap();
                 assert!(matches!(event, ChatRestEvent::OpenPricePrompt));
@@ -751,23 +748,20 @@ mod tests {
             } else {
                 assert!(event.is_none());
             }
-            imgui.render();
         }
         assert_eq!(rest.phase, Phase::ConfirmRest);
-        imgui.io_mut().add_key_event(Key::Enter, true);
-        let ui = imgui.frame();
-        let action = price_keyboard_action(ui, game);
-        assert!(matches!(
-            rest.advance_panel(ui, game, &persistent, action),
-            Some(ChatRestEvent::Enough(10))
-        ));
-        imgui.render();
+        ui_mgr.with_io(|io| io.add_key_event(Key::Enter, true));
+        let event = ui_mgr.frame(0.25, |ui| {
+            let action = price_keyboard_action(ui, game);
+            rest.advance_panel(ui, game, &persistent, action)
+        });
+        assert!(matches!(event, Some(ChatRestEvent::Enough(10))));
         assert_eq!(persistent.money(), 50);
         assert!(
-            rest.advance_panel(imgui.frame(), game, &persistent, None)
+            ui_mgr
+                .frame(0.25, |ui| rest.advance_panel(ui, game, &persistent, None))
                 .is_none()
         );
-        imgui.render();
     }
 
     #[test]
@@ -791,25 +785,21 @@ mod tests {
             rest.request_rest(game, &persistent),
             ChatRestEvent::BeginRestDialogue
         ));
-        let mut imgui = crate::test_imgui::context();
-        imgui.set_ini_filename(None);
-        imgui.io_mut().display_size = [800., 600.];
-        imgui.io_mut().delta_time = 0.25;
-        imgui.fonts().build_rgba32_texture();
+        let ui_mgr = crate::test_imgui::ui_manager();
 
-        imgui.io_mut().add_key_event(Key::Space, true);
-        rest.advance_rest_dialogue(imgui.frame(), false, || false);
-        imgui.render();
+        ui_mgr.with_io(|io| io.add_key_event(Key::Space, true));
+        ui_mgr.frame(0.25, |ui| {
+            rest.advance_rest_dialogue(ui, false, || false);
+        });
         assert_eq!(rest.phase, Phase::PriceDelay);
-        let mut advance = |rest: &mut ChatRestState, key| {
+        let advance = |rest: &mut ChatRestState, key| {
             if let Some((key, down)) = key {
-                imgui.io_mut().add_key_event(key, down);
+                ui_mgr.with_io(|io| io.add_key_event(key, down));
             }
-            let ui = imgui.frame();
-            let action = price_keyboard_action(ui, game);
-            let event = rest.advance_panel(ui, game, &persistent, action);
-            imgui.render();
-            event
+            ui_mgr.frame(0.25, |ui| {
+                let action = price_keyboard_action(ui, game);
+                rest.advance_panel(ui, game, &persistent, action)
+            })
         };
         let opened = advance(&mut rest, None).unwrap();
         assert!(matches!(opened, ChatRestEvent::OpenPricePrompt));

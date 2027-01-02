@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
-use imgui::{Condition, Ui};
 use radiance::radiance::UiManager;
+use radiance::ui::{ImmediateUi, ImmediateWindowOptions};
 
 use crate::openpal4::asset_loader::ImageSetImage;
 use crate::ui::dialog_markup::{self, Segment};
@@ -150,9 +150,7 @@ impl DialogBoxPresenter {
     }
 
     pub fn update(&self, dialog_box: &DialogBox, _delta_sec: f32) {
-        let ui = dialog_box.ui.ui();
-
-        let [window_width, window_height] = ui.io().display_size;
+        let [window_width, window_height] = dialog_box.ui.frame_input().viewport.size;
         let (dialog_x, dialog_width) = {
             if window_width / window_height > 4. / 3. {
                 let dialog_width = window_height / 3. * 4.;
@@ -182,13 +180,13 @@ impl DialogBoxPresenter {
 
         let wrap_width = (dialog_width - text_margins.0 - text_margins.1).max(1.0);
 
-        basic_dlg_box(ui, "dlg_box")
-            .draw_background(true)
-            .position([dialog_x, dialog_y], Condition::Always)
-            .size([dialog_width, dialog_height], Condition::Always)
-            .build(|| {
-                render_segments(ui, &dialog_box.segments, text_margins.0, wrap_width);
-            });
+        dialog_box.ui.with_immediate_window(
+            "dlg_box",
+            basic_dlg_options([dialog_x, dialog_y], [dialog_width, dialog_height], true),
+            |imm| {
+                render_segments(imm, &dialog_box.segments, text_margins.0, wrap_width);
+            },
+        );
 
         if let Some(avatar) = &dialog_box.avatar {
             let avatar_position = if dialog_box.avatar_position == AvatarPosition::Left {
@@ -213,16 +211,12 @@ impl DialogBoxPresenter {
                 std::mem::swap(&mut uv0[0], &mut uv1[0]);
             }
 
-            let _tok = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
-            basic_dlg_box(ui, "avatar_box")
-                .draw_background(false)
-                .position(avatar_position, Condition::Always)
-                .size(avatar_size, Condition::Always)
-                .build(|| {
-                    imgui::Image::new(avatar.sprite.imgui_texture_id(), avatar_size)
-                        .uv0(uv0)
-                        .uv1(uv1)
-                        .build(ui);
+            let mut opts = basic_dlg_options(avatar_position, avatar_size, false);
+            opts.window_padding = Some([0., 0.]);
+            dialog_box
+                .ui
+                .with_immediate_window("avatar_box", opts, |imm| {
+                    imm.image(&avatar.sprite, avatar_size, uv0, uv1, [1.0; 4]);
                 });
         }
     }
@@ -240,44 +234,53 @@ impl DialogBoxPresenter {
 /// * Per-character breaking is appropriate for PAL4's CJK-heavy
 ///   dialog: every CJK glyph is a valid break point, and ASCII runs
 ///   still wrap (without word boundaries — acceptable here).
-fn render_segments(ui: &Ui, segments: &[Segment], margin_x: f32, wrap_width: f32) {
+fn render_segments(imm: &ImmediateUi<'_>, segments: &[Segment], margin_x: f32, wrap_width: f32) {
     // Use the game-shipped font for in-game dialog text when registered,
     // so measurement (line height / glyph width) and drawing agree.
-    let _font_token =
-        radiance::imgui::game_font(radiance::imgui::GameFontSize::LARGE).map(|f| ui.push_font(f));
-    let line_height = ui.text_line_height();
-    let mut line_x = 0.0_f32;
-    let mut line_y = 0.0_f32;
+    imm.with_large_game_font(|| {
+        let line_height = imm.text_line_height();
+        let mut line_x = 0.0_f32;
+        let mut line_y = 0.0_f32;
 
-    let mut buf = [0u8; 4];
-    for segment in segments {
-        for ch in segment.text.chars() {
-            if ch == '\n' {
-                line_x = 0.0;
-                line_y += line_height;
-                continue;
+        let mut buf = [0u8; 4];
+        for segment in segments {
+            for ch in segment.text.chars() {
+                if ch == '\n' {
+                    line_x = 0.0;
+                    line_y += line_height;
+                    continue;
+                }
+                let s: &str = ch.encode_utf8(&mut buf);
+                let [w, _] = imm.calc_text_size(s);
+                if line_x > 0.0 && line_x + w > wrap_width {
+                    line_x = 0.0;
+                    line_y += line_height;
+                }
+                imm.set_cursor_pos([margin_x + line_x, line_y]);
+                imm.text_colored(segment.color, s);
+                line_x += w;
             }
-            let s: &str = ch.encode_utf8(&mut buf);
-            let [w, _] = ui.calc_text_size(s);
-            if line_x > 0.0 && line_x + w > wrap_width {
-                line_x = 0.0;
-                line_y += line_height;
-            }
-            ui.set_cursor_pos([margin_x + line_x, line_y]);
-            ui.text_colored(segment.color, s);
-            line_x += w;
         }
-    }
+    });
 }
 
-fn basic_dlg_box<'a>(ui: &'a Ui, name: &'static str) -> imgui::Window<'a, 'a, &'static str> {
-    ui.window(name)
-        .collapsible(false)
-        .title_bar(false)
-        .resizable(false)
-        .movable(false)
-        .focused(false)
-        .no_decoration()
+fn basic_dlg_options(
+    position: [f32; 2],
+    size: [f32; 2],
+    draw_background: bool,
+) -> ImmediateWindowOptions {
+    ImmediateWindowOptions {
+        position: Some(position),
+        size: Some(size),
+        collapsible: false,
+        title_bar: false,
+        resizable: false,
+        movable: false,
+        scroll_bar: false,
+        draw_background,
+        no_focus_on_appearing: true,
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 use crate::scripting::sce::{SceCommand, SceState};
 use crosscom::ComRc;
-use imgui::Ui;
 use radiance::comdef::ISceneManager;
+use radiance::radiance::UiManager;
 
 /// Native PAL3 SCE opcode `104` (`APPR_Entry` at `0x437080` + `0x44f62a`):
 /// enters Appraisal (state `8`) unless story Appraisal was already attempted (`0xd92785`),
@@ -21,7 +21,7 @@ impl SceCommand for SceCommandApprEntry {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {
@@ -52,7 +52,7 @@ impl SceCommand for SceCommandGetAppr {
     fn update(
         &mut self,
         _scene_manager: ComRc<ISceneManager>,
-        _ui: &Ui,
+        _ui: &UiManager,
         state: &mut SceState,
         _delta_sec: f32,
     ) -> bool {

@@ -1,7 +1,7 @@
 use crate::openpal3::{composition::recipe_index, states::persistent_state::PersistentState};
 use crate::scripting::sce::{SceCommand, SceState};
 use crosscom::ComRc;
-use imgui::Ui;
+use radiance::radiance::UiManager;
 use radiance::{comdef::ISceneManager, input::Key};
 
 #[derive(Debug, Clone)]
@@ -23,7 +23,13 @@ impl SceCommand for SceCommandEncampEntry {
     fn blocks_script(&self) -> bool {
         true
     }
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, _: f32) -> bool {
+    fn update(
+        &mut self,
+        _: ComRc<ISceneManager>,
+        _: &UiManager,
+        state: &mut SceState,
+        _: f32,
+    ) -> bool {
         if !self.requested {
             self.requested = true;
             state.request_encampment(self.operand);
@@ -67,7 +73,13 @@ impl SceCommand for SceCommandSpecifyCompos {
         true
     }
 
-    fn update(&mut self, _: ComRc<ISceneManager>, _: &Ui, state: &mut SceState, dt: f32) -> bool {
+    fn update(
+        &mut self,
+        _: ComRc<ISceneManager>,
+        _: &UiManager,
+        state: &mut SceState,
+        dt: f32,
+    ) -> bool {
         if recipe_index(self.operand).is_none() {
             log::warn!(
                 "Specify_Compos: unknown PAL3 composition operand {}",
