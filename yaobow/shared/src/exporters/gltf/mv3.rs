@@ -13,10 +13,10 @@
 //! model — see that module's `group_mv3_nodes` doc comment.
 //!
 //! Each remaining frame of a model becomes a **morph target** carrying
-//! `POSITION` deltas relative to frame 0. A single STEP-interpolated
+//! `POSITION` deltas relative to frame 0. A single linearly interpolated
 //! `weights` animation channel per node cycles a one-hot weight vector
-//! across the frames, so the result snaps to the original per-frame
-//! timing the same way the engine does. (`Animation.sampler.input` is
+//! across the frames, so the result blends between poses as the engine
+//! does. (`Animation.sampler.input` is
 //! given in seconds derived from the native `4800 ticks/sec`
 //! constant — see `create_animated_mesh_from_mv3`.)
 //!
@@ -92,27 +92,19 @@ pub fn export_mv3_to_glb(
             continue;
         }
 
-        // Texture selection mirrors `create_animated_mesh_from_mv3`:
-        // pick textures[model_index] if it exists, else fall back to
-        // textures[0]. Empty texture list → untextured material.
-        let texture_index = if (model_index as u32) < mv3.texture_count {
-            model_index
-        } else {
-            0
-        };
-        let texture_name = mv3
-            .textures
-            .get(texture_index)
-            .and_then(|t| t.names.get(0))
-            .and_then(|n| n.to_string().ok());
-        let material_idx = build_material(&mut b, vfs, model_dir, texture_name.as_deref());
-
         for mesh_index in 0..model.mesh_count as usize {
             let mesh = &model.meshes[mesh_index];
             let (indices, expanded_per_frame, uvs) = expand_mv3_mesh(model, mesh);
             if uvs.is_empty() || indices.is_empty() {
                 continue;
             }
+            let texture_name = mv3
+                .textures
+                .get(mesh.unknown as usize)
+                .and_then(|t| t.names.first())
+                .map(|n| n.to_string())
+                .transpose()?;
+            let material_idx = build_material(&mut b, vfs, model_dir, texture_name.as_deref());
             let vertex_count = uvs.len();
 
             let position_acc =
@@ -203,7 +195,7 @@ pub fn export_mv3_to_glb(
                 let sampler_idx = animation_samplers.len() as u32;
                 animation_samplers.push(Sampler {
                     input: time_acc,
-                    interpolation: Checked::Valid(gltf_json::animation::Interpolation::Step),
+                    interpolation: Checked::Valid(gltf_json::animation::Interpolation::Linear),
                     output: output_acc,
                     extensions: Default::default(),
                     extras: Default::default(),

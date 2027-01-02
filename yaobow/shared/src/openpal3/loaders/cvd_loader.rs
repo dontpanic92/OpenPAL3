@@ -155,7 +155,7 @@ pub fn cvd_load_from_file<P: AsRef<Path>>(
     path: P,
 ) -> Result<CvdFile, Box<dyn Error>> {
     let path = path.as_ref();
-    cvd_load_from_open_file(vfs, path, vfs.open(path).unwrap())
+    cvd_load_from_open_file(vfs, path, vfs.open(path)?)
 }
 
 pub(crate) fn cvd_load_from_open_file(
@@ -172,15 +172,15 @@ pub(crate) fn cvd_load_from_open_file(
     cvd_load_from_reader(&mut reader, has_ani)
 }
 
-pub(super) fn cvd_load_from_reader(
+pub fn cvd_load_from_reader(
     reader: &mut dyn Read,
     has_ani: bool,
 ) -> Result<CvdFile, Box<dyn Error>> {
     let mut magic = [0u8; 4];
-    reader.read_exact(&mut magic).unwrap();
+    reader.read_exact(&mut magic)?;
 
-    let version = raw::CvdVersion::from_magic(magic).expect("Not a valid cvd file");
-    let model_count = reader.read_u32::<LittleEndian>().unwrap();
+    let version = raw::CvdVersion::from_magic(magic)?;
+    let model_count = reader.read_u32::<LittleEndian>()?;
 
     let mut models = vec![];
     for _i in 0..model_count {

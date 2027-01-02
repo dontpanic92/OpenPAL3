@@ -2,6 +2,7 @@ mod appearance;
 mod asset_documents;
 mod game_library;
 mod model_preview;
+mod pal3_model;
 mod radiance_viewport;
 mod vulkan_probe;
 mod vulkan_viewport;

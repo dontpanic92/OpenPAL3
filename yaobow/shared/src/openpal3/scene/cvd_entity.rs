@@ -1,7 +1,7 @@
 use crate::openpal3::comdef::ICvdModel;
 use crate::openpal3::loaders::cvd_loader::{
-    CvdMaterial, CvdModelNode, CvdPositionKeyFrames, CvdRotationKeyFrames, CvdScaleKeyFrames,
-    CvdVertex, cvd_load_from_open_file,
+    CvdFile, CvdMaterial, CvdModelNode, CvdPositionKeyFrames, CvdRotationKeyFrames,
+    CvdScaleKeyFrames, CvdVertex, cvd_load_from_open_file,
 };
 use crate::openpal3::loaders::texture::{TextureKind, TextureRequest, TextureSource};
 use crate::openpal3::presentation::Pal3PropMaterialDef;
@@ -42,7 +42,7 @@ pub fn try_create_entity_from_cvd_model<P: AsRef<Path>>(
         component_factory,
         TextureSource::new(vfs, None),
         path,
-        vfs.open(path).unwrap(),
+        vfs.open(path)?,
         name,
         visible,
     )
@@ -58,9 +58,44 @@ pub(in crate::openpal3) fn create_cvd_entity_from_open_file(
 ) -> anyhow::Result<ComRc<IEntity>> {
     let cvd =
         cvd_load_from_open_file(source.vfs, path, file).map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(create_cvd_entity(
+        component_factory,
+        source,
+        path,
+        name,
+        visible,
+        &cvd,
+    ))
+}
+
+pub fn create_entity_from_cvd_file(
+    component_factory: Rc<dyn ComponentFactory>,
+    vfs: &MiniFs,
+    path: &Path,
+    name: String,
+    cvd: &CvdFile,
+) -> ComRc<IEntity> {
+    create_cvd_entity(
+        component_factory,
+        TextureSource::new(vfs, None),
+        path,
+        name,
+        true,
+        cvd,
+    )
+}
+
+fn create_cvd_entity(
+    component_factory: Rc<dyn ComponentFactory>,
+    source: TextureSource<'_>,
+    path: &Path,
+    name: String,
+    visible: bool,
+    cvd: &CvdFile,
+) -> ComRc<IEntity> {
     let entity = CoreEntity::create(name, visible);
     let mut mesh_component = CvdModelComponent::new(entity.clone(), component_factory.clone());
-    mesh_component.script_box = cvd.script_box;
+    mesh_component.script_box = cvd.script_box.clone();
     entity.add_component(
         ICvdModel::uuid(),
         crosscom::ComRc::from_object(mesh_component),
@@ -68,7 +103,7 @@ pub(in crate::openpal3) fn create_cvd_entity_from_open_file(
 
     attach_cvd_nodes(&entity, component_factory, source, path, &cvd.models);
 
-    Ok(entity)
+    entity
 }
 
 fn attach_cvd_nodes(
@@ -629,7 +664,7 @@ pub(in super::super) fn animation_duration(entity: &ComRc<IEntity>) -> f32 {
         .fold(own, f32::max)
 }
 
-pub(in super::super) fn set_animation_time(entity: &ComRc<IEntity>, time: f32) {
+pub fn set_animation_time(entity: &ComRc<IEntity>, time: f32) {
     // Keep the scene object's placement; only animate its CVD-local children.
     for child in entity.children() {
         if let Some(component) = child.get_component(ICvdModel::uuid()) {

@@ -28,6 +28,7 @@ use wgpu::hal::api::Vulkan;
 
 use crate::{
     model_preview::{Framing, ModelClip, ModelData},
+    pal3_model::Pal3Animation,
     vulkan_viewport::{create_target, encoder, extent, tracked_clear},
 };
 
@@ -64,6 +65,7 @@ struct Frame {
     completion: Option<Arc<AtomicU8>>,
     recorded_orbit: Option<Orbit>,
     armatures: Vec<ComRc<IArmatureComponent>>,
+    embedded_animation: Option<Pal3Animation>,
     recorded_pose: Option<ModelPose>,
     clip_error: bool,
 }
@@ -172,7 +174,7 @@ impl ModelView {
             .playing_since
             .map_or(0., |start| start.elapsed().as_secs_f32());
         Some(ModelPose {
-            time: (self.time + elapsed) % clip.duration,
+            time: (self.time + elapsed) % clip.duration(),
             clip,
         })
     }
@@ -235,8 +237,15 @@ fn surface(model: Option<ModelData>, view: Rc<RefCell<ModelView>>) -> Arc<WgpuGp
                     && !prepared.commands.is_empty()
                 {
                     view.pause();
-                    view.clip_error =
-                        Some("This animation does not match the model's bone tracks.".into());
+                    view.clip_error = Some(
+                        match pose.as_ref().map(|pose| pose.clip.as_ref()) {
+                            Some(ModelClip::Embedded { .. }) => {
+                                "The model has no embedded animation to sample."
+                            }
+                            _ => "This animation does not match the model's bone tracks.",
+                        }
+                        .into(),
+                    );
                 }
                 view.settled = prepared.commands.is_empty()
                     && frame.as_ref().is_some_and(|frame| {
@@ -331,29 +340,40 @@ fn prepare(
             }
             let frame = slot.as_mut().context("missing Radiance viewport frame")?;
             if let Some(pose) = pose {
-                if !frame
-                    .recorded_pose
-                    .as_ref()
-                    .is_some_and(|old| Rc::ptr_eq(&old.clip, &pose.clip))
-                {
-                    frame.clip_error = frame.armatures.is_empty()
-                        || frame.armatures.iter().any(|armature| {
-                            armature.inner::<ArmatureComponent>().bones().len()
-                                != pose.clip.tracks.len()
-                        });
-                    if !frame.clip_error {
-                        for armature in &frame.armatures {
-                            pose.clip.install(armature);
+                match pose.clip.as_ref() {
+                    ModelClip::Skeletal { tracks, .. } => {
+                        if !frame
+                            .recorded_pose
+                            .as_ref()
+                            .is_some_and(|old| Rc::ptr_eq(&old.clip, &pose.clip))
+                        {
+                            frame.clip_error = frame.armatures.is_empty()
+                                || frame.armatures.iter().any(|armature| {
+                                    armature.inner::<ArmatureComponent>().bones().len()
+                                        != tracks.len()
+                                });
+                            if !frame.clip_error {
+                                for armature in &frame.armatures {
+                                    ModelClip::install(tracks, armature);
+                                }
+                            }
+                        }
+                        if !frame.clip_error {
+                            for armature in &frame.armatures {
+                                armature
+                                    .inner::<ArmatureComponent>()
+                                    .seek_sampled_animation(pose.time);
+                            }
+                            frame.scene.update(0.);
                         }
                     }
-                }
-                if !frame.clip_error {
-                    for armature in &frame.armatures {
-                        armature
-                            .inner::<ArmatureComponent>()
-                            .seek_sampled_animation(pose.time);
+                    ModelClip::Embedded { .. } => {
+                        frame.clip_error = frame.embedded_animation.is_none();
+                        if let Some(animation) = &frame.embedded_animation {
+                            animation.sample(pose.time);
+                            frame.scene.update(0.);
+                        }
                     }
-                    frame.scene.update(0.);
                 }
             }
             let mut camera = frame.scene.camera_mut();
@@ -471,22 +491,23 @@ unsafe fn create_frame(
     }
     .map_err(|error| anyhow!("create Radiance viewport: {error}"))?;
     let aspect = width as f32 / height as f32;
-    let (scene, framing, armatures) = if let Some(model) = model {
+    let (scene, framing, armatures, embedded_animation) = if let Some(model) = model {
         let crate::model_preview::ModelScene {
             scene,
             framing,
             armatures,
+            embedded_animation,
         } = model.scene(&renderer)?;
         {
             let mut camera = scene.camera_mut();
             camera.set_aspect(aspect);
             camera.set_perspective_vertical_half_tan(0.42);
         }
-        (scene, Some(framing), armatures)
+        (scene, Some(framing), armatures, embedded_animation)
     } else {
         let scene = cube(&renderer, aspect);
         TextureStore::evict_named_prefix(CUBE_TEXTURE_NAMESPACE);
-        (scene?, None, vec![])
+        (scene?, None, vec![], None)
     };
     renderer.finish_initialization();
     Ok(Frame {
@@ -500,6 +521,7 @@ unsafe fn create_frame(
         completion: None,
         recorded_orbit: None,
         armatures,
+        embedded_animation,
         recorded_pose: None,
         clip_error: false,
     })
@@ -580,11 +602,9 @@ mod tests {
     use super::*;
     use std::{path::Path, time::Duration};
 
-    #[test]
-    #[ignore = "requires a local PAL4 installation and Vulkan"]
-    fn static_and_skinned_models_render_before_and_after_resize() -> Result<()> {
-        let root = std::env::var_os("YAOBOW_TEST_PAL4").context("set YAOBOW_TEST_PAL4")?;
-        let (game, vfs) = crate::game_library::GameSession::open(Path::new(&root))?;
+    fn model_drawer() -> Result<
+        impl Fn(&ModelData, &mut Option<Frame>, i32, i32, Option<&ModelPose>) -> Result<Vec<u8>>,
+    > {
         let (device, queue) = gpui::block_on(async {
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends: wgpu::Backends::VULKAN,
@@ -599,64 +619,73 @@ mod tests {
                 .context("create Vulkan test device")
         })?;
 
-        let draw = |model: &ModelData,
-                    slot: &mut Option<Frame>,
-                    width: i32,
-                    height: i32,
-                    pose: Option<&ModelPose>|
-         -> Result<Vec<u8>> {
-            let prepared = prepare(
-                &device,
-                gpui::size(DevicePixels(width), DevicePixels(height)),
-                slot,
-                0.,
-                Some(model),
-                Orbit::default(),
-                pose,
-            )?;
-            let frame = slot.as_ref().context("missing test frame")?;
-            assert_eq!(frame.texture.size().width, width as u32);
-            assert_eq!(frame.texture.size().height, height as u32);
-            let bytes_per_row = width as u32 * 4;
-            let readback = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("model viewport regression readback"),
-                size: u64::from(bytes_per_row) * height as u64,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            let mut copy = encoder(&device, "read model viewport");
-            copy.copy_texture_to_buffer(
-                frame.texture.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &readback,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(bytes_per_row),
-                        rows_per_image: None,
-                    },
-                },
-                frame.texture.size(),
-            );
-            let submission = queue
-                .submit(prepared.commands.into_iter().chain([copy.finish()]))
-                .context("submit model viewport readback")?;
-            if let Some(complete) = prepared.on_complete {
-                queue.on_submitted_work_done(complete);
-            }
-            let (send, receive) = std::sync::mpsc::channel();
-            readback
-                .slice(..)
-                .map_async(wgpu::MapMode::Read, move |result| {
-                    let _ = send.send(result);
+        Ok(
+            move |model: &ModelData,
+                  slot: &mut Option<Frame>,
+                  width: i32,
+                  height: i32,
+                  pose: Option<&ModelPose>|
+                  -> Result<Vec<u8>> {
+                let prepared = prepare(
+                    &device,
+                    gpui::size(DevicePixels(width), DevicePixels(height)),
+                    slot,
+                    0.,
+                    Some(model),
+                    Orbit::default(),
+                    pose,
+                )?;
+                let frame = slot.as_ref().context("missing test frame")?;
+                assert_eq!(frame.texture.size().width, width as u32);
+                assert_eq!(frame.texture.size().height, height as u32);
+                let bytes_per_row = width as u32 * 4;
+                let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("model viewport regression readback"),
+                    size: u64::from(bytes_per_row) * height as u64,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
                 });
-            device.poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
-                timeout: Some(Duration::from_secs(10)),
-            })?;
-            receive.recv_timeout(Duration::from_secs(10))??;
-            Ok(readback.slice(..).get_mapped_range()?.to_vec())
-        };
+                let mut copy = encoder(&device, "read model viewport");
+                copy.copy_texture_to_buffer(
+                    frame.texture.as_image_copy(),
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &readback,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(bytes_per_row),
+                            rows_per_image: None,
+                        },
+                    },
+                    frame.texture.size(),
+                );
+                let submission = queue
+                    .submit(prepared.commands.into_iter().chain([copy.finish()]))
+                    .context("submit model viewport readback")?;
+                if let Some(complete) = prepared.on_complete {
+                    queue.on_submitted_work_done(complete);
+                }
+                let (send, receive) = std::sync::mpsc::channel();
+                readback
+                    .slice(..)
+                    .map_async(wgpu::MapMode::Read, move |result| {
+                        let _ = send.send(result);
+                    });
+                device.poll(wgpu::PollType::Wait {
+                    submission_index: Some(submission),
+                    timeout: Some(Duration::from_secs(10)),
+                })?;
+                receive.recv_timeout(Duration::from_secs(10))??;
+                Ok(readback.slice(..).get_mapped_range()?.to_vec())
+            },
+        )
+    }
 
+    #[test]
+    #[ignore = "requires a local PAL4 installation and Vulkan"]
+    fn static_and_skinned_models_render_before_and_after_resize() -> Result<()> {
+        let root = std::env::var_os("YAOBOW_TEST_PAL4").context("set YAOBOW_TEST_PAL4")?;
+        let (game, vfs) = crate::game_library::GameSession::open(Path::new(&root))?;
+        let draw = model_drawer()?;
         for path in [
             "/gamedata/PALActor/101/101.dff",
             "/gamedata/palweapon/WTC/WTC.dff",
@@ -695,7 +724,7 @@ mod tests {
                     time: 0.,
                 };
                 let later = ModelPose {
-                    time: clip.duration * 0.47,
+                    time: clip.duration() * 0.47,
                     clip,
                 };
                 let first = draw(&model, &mut slot, 320, 320, Some(&first))?;
@@ -713,6 +742,54 @@ mod tests {
                 assert!(
                     before == draw(&model, &mut slot, 320, 320, None)?,
                     "clearing the animation did not restore bind pose"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires local PAL3/PAL3A installations and Vulkan"]
+    fn pal3_models_render_and_keep_their_pose_and_textures_across_resize() -> Result<()> {
+        use crate::{game_library::GameSession, pal3_model::Pal3ModelFormat};
+        let draw = model_drawer()?;
+        for (fixture, paths) in crate::pal3_model::tests::RETAIL_MODELS {
+            let root = std::env::var_os(fixture).with_context(|| format!("set {fixture}"))?;
+            let (game, vfs) = GameSession::open(Path::new(&root))?;
+            for path in paths {
+                let format = Pal3ModelFormat::from_path(game.installation.title, path).unwrap();
+                let model = ModelData::load_pal3(&vfs, path, format)?;
+                let clip = model.embedded_clip().map(Rc::new);
+                let initial = clip.as_ref().map(|clip| ModelPose {
+                    clip: clip.clone(),
+                    time: 0.,
+                });
+                let later = clip.map(|clip| ModelPose {
+                    time: clip.duration() * 0.47,
+                    clip,
+                });
+                let mut slot = None;
+                let first = draw(&model, &mut slot, 320, 320, initial.as_ref())
+                    .with_context(|| format!("render {fixture} {path}"))?;
+                let colors: std::collections::HashSet<_> = first.chunks_exact(4).collect();
+                assert!(
+                    colors.len() > 20,
+                    "expected a textured model for {fixture} {path}, got {} colors",
+                    colors.len()
+                );
+                let later_pixels = draw(&model, &mut slot, 320, 320, later.as_ref())?;
+                if !path.ends_with(".pol") {
+                    assert_ne!(
+                        first.as_slice(),
+                        later_pixels.as_slice(),
+                        "{fixture} {path} did not animate"
+                    );
+                }
+                draw(&model, &mut slot, 384, 256, later.as_ref())?;
+                let rebuilt = draw(&model, &mut slot, 320, 320, later.as_ref())?;
+                assert!(
+                    later_pixels == rebuilt,
+                    "{fixture} {path} changed after resizing"
                 );
             }
         }

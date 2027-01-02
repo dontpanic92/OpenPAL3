@@ -25,21 +25,33 @@ checkout; Kit's alternate GPUI Fast backend is not built.
 It does not modify the source lockfile or the existing editor. The viewport
 requires Vulkan and does not fall back to Metal, OpenGL, or D3D11.
 
-The editor opens to the Game Library. Choose **Add PAL4 installation** and
-select the game directory containing `gamedata`. Editor Next remembers the
-validated installation in its own application settings. Reopen it from the
+The editor opens to the Game Library. Choose **Add installation**, then
+choose a title or use auto-detection for Chinese Paladin 3, 3 Side Story
+(PAL3A), or 4. Select the game root, not a data subfolder (`basedata` for
+PAL3/PAL3A or `gamedata` for PAL4 should be inside the selected folder).
+For Chinese Paladin 5 and 5 Prequel, choose the exact title so the editor uses
+the corresponding PKG reader configuration. For Xuan-Yuan Sword 5, Clouds of
+the Han, and Clouds Faraway, choose the exact title to label the installation;
+all three use the same FMB, IMD, and SFB readers. Editor Next remembers the
+installation and its title. Reopen it from the
 library to browse the mounted files in **Files**, or use the adjacent
 **Search** tab to search by filename or path and filter by asset type. These
 segmented tabs share the selection and inspector. Click an asset to open it in the
 reusable preview tab, or double-click to pin it. Texture previews support PNG, TGA, BMP, JPEG,
-and supported DDS encodings, with independent zoom per tab. Open a PAL4 DFF to
-see its model and textures in the Radiance viewport. Use the orbit and zoom
-buttons to inspect the model; pinned tabs remember their camera. The Animation
-menu lists `.anm` clips in the model's folder. Select a compatible clip to loop
+and supported DDS encodings, with independent zoom per tab. PAL3 DDS previews
+correct the atlas orientation, and SWD previews support IMD textures exposed as
+`.png` entries. All supported titles share the same browser, generic previews,
+and original export.
+
+The Radiance viewport previews PAL3 and PAL3A MV3, POL, and CVD models.
+Embedded MV3 and CVD animation loops automatically and can be paused or
+resumed. Use the orbit and zoom buttons to inspect a model; pinned tabs
+remember their camera. For PAL4 DFF models, the Animation menu lists `.anm`
+clips in the model's folder. Select a compatible clip to loop
 it, pause or resume with the playback button, or choose Bind pose to stop and
 restore the original pose. BSP files show the static world geometry in the
 same orbit viewport; placed objects, actors, and scripts aren't loaded.
-Audio previews support WAV, MP3, and Ogg. Bink movies play with their
+Audio previews support WAV, MP3, Ogg, and SMP music. Bink movies play with their
 first audio track when present. Switching tabs pauses playback. Open ANM
 files to inspect their actions or AMF files to inspect their event timing.
 Common text files such as INI, TXT, Lua, and XML open in a read-only editor
@@ -64,10 +76,14 @@ previews render through Radiance's shared Vulkan viewport.
 
 Use the inspector's **Export** menu to copy the selected asset as-is with
 **Export Original…**, including files inside CPK archives. Supported non-PNG
-textures can be converted to PNG, and previewable text can be exported as a
-UTF-8 `.txt` file. Static PAL4 DFF models export to a self-contained `.glb`
-with their frame transforms and embedded base textures. Skeletal meshes,
-animation, and game-specific material effects are not exported.
+textures and SWD `.png` entries can be converted to standard PNG with the
+same orientation and transparency as the preview. Previewable text can be
+exported as a UTF-8 `.txt` file. **Export as GLB** embeds base textures for
+PAL3/PAL3A MV3, POL, and CVD models. MV3 and CVD vertex animation uses morph
+weights; CVD also exports node translation, rotation, and scale channels.
+POL exports static geometry. GLB does not carry CVD animated UVs, oriented
+scale pivots, or external ANI tracks. PAL4 DFF export remains static and
+does not export skeletal meshes or game-specific material effects.
 Export does not overwrite existing files
 or write into registered game installations. Browsing, previewing, and
 exporting do not require a project.

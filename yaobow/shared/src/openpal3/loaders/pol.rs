@@ -421,8 +421,46 @@ pub(in crate::openpal3) fn create_pol_entity_from_open_file(
     name: String,
     visible: bool,
 ) -> anyhow::Result<ComRc<IEntity>> {
-    let entity = CoreEntity::create(name, visible);
     let (geometries, bounds, script_box, mesh_count) = load_pol_model(source, path, file)?;
+    Ok(create_pol_entity(
+        component_factory,
+        name,
+        visible,
+        geometries,
+        bounds,
+        script_box,
+        mesh_count,
+    ))
+}
+
+pub fn create_entity_from_pol_file(
+    component_factory: &Rc<dyn ComponentFactory>,
+    vfs: &MiniFs,
+    path: &Path,
+    name: String,
+    pol: &PolFile,
+) -> ComRc<IEntity> {
+    create_pol_entity(
+        component_factory,
+        name,
+        true,
+        pol_geometries(TextureSource::new(vfs, None), path, pol),
+        model_bounds(pol),
+        native_model_box(pol),
+        pol.meshes.len(),
+    )
+}
+
+fn create_pol_entity(
+    component_factory: &Rc<dyn ComponentFactory>,
+    name: String,
+    visible: bool,
+    geometries: Vec<Geometry>,
+    bounds: Option<(Vec3, Vec3)>,
+    script_box: Option<ScriptPathBox>,
+    mesh_count: usize,
+) -> ComRc<IEntity> {
+    let entity = CoreEntity::create(name, visible);
     let mesh_component =
         StaticMeshComponent::new(entity.clone(), geometries, component_factory.clone());
     // The native multi-mesh POL root has no geometry. SetBlend (unlike
@@ -440,7 +478,7 @@ pub(in crate::openpal3) fn create_pol_entity_from_open_file(
         IStaticMeshComponent::uuid(),
         crosscom::ComRc::from_object(mesh_component),
     );
-    Ok(entity)
+    entity
 }
 
 /// Returns the load-time native box, without applying the entity's scene pose.
@@ -544,6 +582,15 @@ fn load_pol_model(
     let script_box = native_model_box(&pol);
     // Original 0x10015ed9 loads these bounds; 0x429c5d caches GetTotalOBBox.
     let bounds = model_bounds(&pol);
+    Ok((
+        pol_geometries(source, path, &pol),
+        bounds,
+        script_box,
+        pol.meshes.len(),
+    ))
+}
+
+fn pol_geometries(source: TextureSource<'_>, path: &Path, pol: &PolFile) -> Vec<Geometry> {
     let mut geometries = vec![];
     for mesh in &pol.meshes {
         for material in &mesh.material_info {
@@ -566,7 +613,7 @@ fn load_pol_model(
         }
     }
 
-    Ok((geometries, bounds, script_box, pol.meshes.len()))
+    geometries
 }
 
 #[cfg(any(vulkan, vitagl, wgpu_web))]
@@ -746,35 +793,18 @@ fn load_texture_animation(
     source: TextureSource<'_>,
     textures: &[TextureRequest],
 ) -> Option<(TextureAnimation, bool)> {
-    use std::num::NonZeroU32;
-
     let (slot, texture) = match textures {
         [texture] => (0, texture),
         [_, texture] => (1, texture),
         _ => return None,
     };
-    let prefix = texture
-        .authored()
-        .file_stem()?
-        .to_str()?
-        .strip_suffix("01")?;
-    let cfg_path = texture
-        .authored()
-        .with_file_name(format!("{prefix}_cfg.txt"));
+    let (prefix, cfg_path) = texture_animation_config(texture.authored())?;
     let cfg = source.vfs.read_to_end(cfg_path).ok()?;
-    let mut fields = std::str::from_utf8(&cfg).ok()?.split_ascii_whitespace();
-    let count: u16 = fields.next()?.parse().ok()?;
-    let frame_ms: NonZeroU32 = fields.next()?.parse().ok()?;
-    if count == 0 {
-        return None;
-    }
-
+    let (count, frame_ms) = parse_texture_animation_config(&cfg)?;
     let dxt3 = texture.is_dxt3(source.vfs).ok()?;
     let frames = (2..=count)
         .map(|index| {
-            let tga = texture
-                .authored()
-                .with_file_name(format!("{prefix}{index:02}.tga"));
+            let tga = texture_animation_frame(texture.authored(), prefix, index);
             let frame = TextureRequest::dds_first(tga)
                 .load(source, TextureKind::Geom, true)
                 .ok()?;
@@ -790,6 +820,61 @@ fn load_texture_animation(
         },
         dxt3,
     ))
+}
+
+#[cfg(any(vulkan, vitagl))]
+fn texture_animation_config(path: &Path) -> Option<(&str, PathBuf)> {
+    let prefix = path.file_stem()?.to_str()?.strip_suffix("01")?;
+    Some((prefix, path.with_file_name(format!("{prefix}_cfg.txt"))))
+}
+
+#[cfg(any(vulkan, vitagl))]
+fn parse_texture_animation_config(bytes: &[u8]) -> Option<(u16, std::num::NonZeroU32)> {
+    let mut fields = std::str::from_utf8(bytes).ok()?.split_ascii_whitespace();
+    let count = fields.next()?.parse().ok()?;
+    let frame_ms = fields.next()?.parse().ok()?;
+    (count != 0).then_some((count, frame_ms))
+}
+
+#[cfg(any(vulkan, vitagl))]
+fn texture_animation_frame(path: &Path, prefix: &str, index: u16) -> PathBuf {
+    path.with_file_name(format!("{prefix}{index:02}.tga"))
+}
+
+/// Visit the texture paths a POL preview may open, including optional lightmap
+/// animation sidecars. The callback can retain the files for later rendering.
+#[cfg(any(vulkan, vitagl))]
+pub fn visit_pol_texture_paths(
+    pol: &PolFile,
+    path: &Path,
+    mut visit: impl FnMut(&Path) -> anyhow::Result<Option<std::sync::Arc<[u8]>>>,
+) -> anyhow::Result<()> {
+    let dir = path.parent().unwrap_or_else(|| Path::new(""));
+    for material in pol.meshes.iter().flat_map(|mesh| &mesh.material_info) {
+        let textures = material
+            .texture_names
+            .iter()
+            .map(|name| name.as_str().map(|name| dir.join(name)))
+            .collect::<Result<Vec<_>, _>>()?;
+        for texture in &textures {
+            if visit(&texture.with_extension("dds"))?.is_none() {
+                visit(texture)?;
+            }
+        }
+        if let [texture] | [_, texture] = textures.as_slice()
+            && let Some((prefix, config)) = texture_animation_config(texture)
+            && let Some(bytes) = visit(&config)?
+            && let Some((count, _)) = parse_texture_animation_config(&bytes)
+        {
+            for index in 2..=count {
+                let frame = texture_animation_frame(texture, prefix, index);
+                if visit(&frame.with_extension("dds"))?.is_none() && visit(&frame)?.is_none() {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn create_geometry(

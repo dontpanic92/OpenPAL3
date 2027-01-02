@@ -59,6 +59,10 @@ pub fn export_cvd_to_glb(
         );
         root_nodes.push(idx);
     }
+    anyhow::ensure!(
+        !b.root.meshes.is_empty(),
+        "CVD produced no exportable geometry"
+    );
 
     let scene_idx = b.root.push(Scene {
         nodes: root_nodes,
@@ -98,7 +102,14 @@ fn build_node(
             gltf_node.scale = Some([model.scale_factor; 3]);
         }
 
-        if !model.mesh.frames.is_empty() && !model.mesh.materials.is_empty() {
+        if !model.mesh.frames.is_empty()
+            && model.mesh.materials.iter().any(|material| {
+                material
+                    .triangles
+                    .as_ref()
+                    .is_some_and(|triangles| !triangles.is_empty())
+            })
+        {
             mesh_idx = Some(build_mesh(b, vfs, model_dir, &model.mesh));
         }
     }
@@ -123,6 +134,24 @@ fn build_node(
 
     // Wire TRS animation channels for this node, if any.
     if let Some(model) = &node.model {
+        let frame_count = model.mesh.frames.len();
+        if mesh_idx.is_some() && frame_count > 1 {
+            let target_count = frame_count - 1;
+            let mut weights = vec![0.; frame_count * target_count];
+            for key in 1..frame_count {
+                weights[key * target_count + key - 1] = 1.;
+            }
+            push_anim_channel(
+                b,
+                node_idx,
+                Property::MorphTargetWeights,
+                &model.mesh.unknown_data,
+                &weights,
+                AccType::Scalar,
+                channels,
+                samplers,
+            );
+        }
         if let Some(pkf) = &model.position_keyframes {
             push_translation_anim(b, node_idx, pkf, channels, samplers);
         }
@@ -342,8 +371,22 @@ fn push_anim_channel(
     channels: &mut Vec<Channel>,
     samplers: &mut Vec<Sampler>,
 ) {
-    let input_acc = b.push_f32_accessor(times, AccType::Scalar, true);
-    let output_acc = b.push_f32_accessor(values, output_ty, false);
+    let first = times[0];
+    let stride = values.len() / times.len();
+    let mut key_times = Vec::with_capacity(times.len());
+    let mut key_values = Vec::with_capacity(values.len());
+    for (time, value) in times.iter().zip(values.chunks_exact(stride)) {
+        let time = time - first;
+        if key_times.last() == Some(&time) {
+            // Both runtime samplers select the last key at a repeated timestamp.
+            key_values.truncate(key_values.len() - stride);
+        } else {
+            key_times.push(time);
+        }
+        key_values.extend_from_slice(value);
+    }
+    let input_acc = b.push_f32_accessor(&key_times, AccType::Scalar, true);
+    let output_acc = b.push_f32_accessor(&key_values, output_ty, false);
 
     let sampler_index = gltf_json::Index::new(samplers.len() as u32);
     samplers.push(Sampler {

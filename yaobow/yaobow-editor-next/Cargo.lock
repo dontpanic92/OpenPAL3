@@ -2132,6 +2132,7 @@ dependencies = [
  "half",
  "lazy_static",
  "log",
+ "lzokay",
  "md5",
  "minilzo-rs",
  "miniz_oxide 0.7.4",
@@ -4814,6 +4815,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lzokay"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "953d350dc065718bb00b61ea2118274ffe2fdf6488f32f720422bcd1c9d6025f"
+dependencies = [
+ "zerocopy",
+]
+
+[[package]]
 name = "mac"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6082,10 +6092,13 @@ dependencies = [
  "cfg_aliases",
  "common",
  "encoding_rs",
+ "fileformats",
  "log",
+ "md5",
  "memmap",
  "mini-fs",
  "minilzo-rs",
+ "miniz_oxide 0.7.4",
  "thiserror 2.0.30",
  "xxtea",
  "ypk",
@@ -10401,6 +10414,7 @@ dependencies = [
  "packfs",
  "radiance",
  "send_wrapper",
+ "serde",
  "serde_json",
  "shared",
  "tempfile",

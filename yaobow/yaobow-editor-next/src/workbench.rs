@@ -28,8 +28,9 @@ use radiance::video::{VideoStream as _, VideoStreamState};
 
 use crate::{
     asset_documents::{self, AssetReader, AudioPreview, Document, Preview, VideoPreview},
-    game_library::{self, AssetKind, Entry, GameSession, PAL4, ROOT},
+    game_library::{self, AssetKind, Entry, GameSession, GameTitle, Installation, ROOT},
     model_preview::{ModelClip, ModelData},
+    pal3_model::Pal3ModelFormat,
     radiance_viewport::{self, ModelView, Orbit},
 };
 
@@ -138,7 +139,7 @@ impl Workspace {
 
 pub struct Workbench {
     settings: Option<PathBuf>,
-    games: Vec<PathBuf>,
+    games: Vec<Installation>,
     workspace: Option<Workspace>,
     audio_engine: Option<std::rc::Rc<SoftwareAudioEngine>>,
     search: Entity<InputState>,
@@ -190,7 +191,7 @@ impl Workbench {
         }
     }
 
-    fn add_game(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn add_game(&mut self, title: Option<GameTitle>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(settings) = self.settings.clone() else {
             return;
         };
@@ -202,7 +203,14 @@ impl Workbench {
             directories: true,
             multiple: false,
             starting_directory: None,
-            prompt: Some("Choose the PAL4 installation".into()),
+            prompt: Some(
+                title
+                    .map_or_else(
+                        || "Choose a PAL3, PAL3A, or PAL4 installation".to_owned(),
+                        |title| format!("Choose the {} installation", title.name()),
+                    )
+                    .into(),
+            ),
         });
         self.busy = true;
         cx.notify();
@@ -215,7 +223,7 @@ impl Workbench {
                 match response {
                     Ok(Some(paths)) => {
                         if let Some(path) = paths.into_iter().next() {
-                            this.open_game(path, Some(settings), window, cx);
+                            this.open_game(path, title, Some(settings), window, cx);
                         }
                     }
                     Ok(None) => {}
@@ -230,6 +238,7 @@ impl Workbench {
     fn open_game(
         &mut self,
         path: PathBuf,
+        title: Option<GameTitle>,
         save_to: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -248,14 +257,22 @@ impl Workbench {
         let mut games = self.games.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = async {
-                let (game, reader) = AssetReader::open(path).await?;
-                if let Some(settings) = save_to
-                    && !games.contains(&game.root)
+                let (game, reader) = AssetReader::open(path, title).await?;
+                let mut changed = false;
+                if let Some(saved) = games
+                    .iter_mut()
+                    .find(|saved| saved.root == game.installation.root)
                 {
-                    games.push(game.root.clone());
-                    let saved = games.clone();
+                    changed = *saved != game.installation;
+                    *saved = game.installation.clone();
+                } else if save_to.is_some() {
+                    games.push(game.installation.clone());
+                    changed = true;
+                }
+                if changed && let Some(settings) = save_to {
+                    let installations = games.clone();
                     cx.background_executor()
-                        .spawn(async move { game_library::save_games(&settings, &saved) })
+                        .spawn(async move { game_library::save_games(&settings, &installations) })
                         .await?;
                 }
                 Ok::<_, anyhow::Error>((game, reader, games))
@@ -300,11 +317,19 @@ impl Workbench {
             let texture = asset_documents::texture_format(&path);
             let text = asset_documents::is_text(&path);
             let audio = asset_documents::audio_codec(&path);
-            let data = asset_documents::DataFormat::from_path(&path);
+            let title = work.game.installation.title;
+            let pal4 = title == GameTitle::Pal4;
+            let data = if pal4 {
+                asset_documents::DataFormat::from_path(&path)
+            } else {
+                None
+            };
             let model_ext = path
                 .rsplit_once('.')
                 .map(|(_, ext)| ext.to_ascii_lowercase());
-            let geometry = matches!(model_ext.as_deref(), Some("dff" | "bsp"));
+            let pal3_model = Pal3ModelFormat::from_path(title, &path);
+            let geometry =
+                pal3_model.is_some() || pal4 && matches!(model_ext.as_deref(), Some("dff" | "bsp"));
             let video = model_ext.as_deref() == Some("bik");
             if texture.is_some() || text || geometry || audio.is_some() || data.is_some() || video {
                 document.preview = Preview::Loading;
@@ -312,7 +337,9 @@ impl Workbench {
                 document.task = Some(cx.spawn_in(window, async move |this, cx| {
                     let result = if let Some(format) = texture {
                         reader
-                            .run(move |vfs| asset_documents::preview_texture(vfs, &path, format))
+                            .run(move |vfs| {
+                                asset_documents::preview_texture(vfs, title, &path, format)
+                            })
                             .await
                             .map(Preview::Texture)
                     } else if text {
@@ -357,11 +384,17 @@ impl Workbench {
                         }
                     } else {
                         reader
-                            .run(move |vfs| ModelData::load(vfs, &path))
+                            .run(move |vfs| match pal3_model {
+                                Some(format) => ModelData::load_pal3(vfs, &path, format),
+                                None => ModelData::load(vfs, &path),
+                            })
                             .await
                             .map(|model| {
-                                let view =
-                                    std::rc::Rc::new(std::cell::RefCell::new(ModelView::default()));
+                                let mut view = ModelView::default();
+                                if let Some(clip) = model.embedded_clip() {
+                                    view.set_clip(Some(("Embedded animation".into(), clip)));
+                                }
+                                let view = std::rc::Rc::new(std::cell::RefCell::new(view));
                                 let surface = radiance_viewport::model_surface(model, view.clone());
                                 Preview::Model { surface, view }
                             })
@@ -531,10 +564,11 @@ impl Workbench {
         let suggested_name = format.suggested_name(&asset.name);
         let prompt = cx.prompt_for_new_path(&directory, Some(&suggested_name));
         let path = asset.path.clone();
+        let title = work.game.installation.title;
         let reader = work.reader.clone();
-        let mut roots = self.games.clone();
-        if !roots.contains(&work.game.root) {
-            roots.push(work.game.root.clone());
+        let mut roots: Vec<_> = self.games.iter().map(|game| game.root.clone()).collect();
+        if !roots.contains(&work.game.installation.root) {
+            roots.push(work.game.installation.root.clone());
         }
         self.busy = true;
         cx.notify();
@@ -560,7 +594,7 @@ impl Workbench {
                 let label = output.display().to_string();
                 reader
                     .run(move |vfs| {
-                        asset_documents::export_asset(vfs, &path, &output, &roots, format)
+                        asset_documents::export_asset(vfs, title, &path, &output, &roots, format)
                     })
                     .await?;
                 Ok::<_, anyhow::Error>(Some(label))
@@ -869,14 +903,15 @@ impl Workbench {
                                             },
                                         )),
                                 )
-                                .when(!clip_options.is_empty(), |panel| {
+                                .when(!clip_options.is_empty() || clip_name.is_some(), |panel| {
                                     let label = if clip_loading { "Loading animation…".into() } else {
                                         clip_name.clone().unwrap_or_else(|| "Bind pose".into())
                                     };
                                     panel.child(Toolbar::new("animation-toolbar")
                                         .flex_shrink_0()
                                         .content("Animation")
-                                        .content(Button::new("animation-clips").small().label(label)
+                                        .when(clip_options.is_empty(), |toolbar| toolbar.content(label.clone()))
+                                        .when(!clip_options.is_empty(), |toolbar| toolbar.content(Button::new("animation-clips").small().label(label)
                                             .dropdown_caret(true)
                                             .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
                                                 std::iter::once((None, "Bind pose".to_owned()))
@@ -888,7 +923,7 @@ impl Workbench {
                                                             let _ = this.update(cx, |this, cx| this.select_clip(id, clip, window, cx));
                                                         }))
                                                     })
-                                            }))
+                                            })))
                                         .child(Button::new("animation-play").small()
                                             .label(if playing { "Pause" } else { "Play" }).disabled(!can_play)
                                             .on_click(cx.listener({
@@ -943,28 +978,48 @@ impl Workbench {
             .p_6()
             .id("game-library")
             .overflow_y_scroll()
-            .child(
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Open a PAL4 installation to explore it. No project required."),
-            )
+            .child(div().text_color(cx.theme().muted_foreground).child(
+                "Browse Chinese Paladin and Xuan-Yuan Sword installations. No project required.",
+            ))
             .when(self.settings.is_some(), |panel| {
                 panel.child(
                     Button::new("add-game")
                         .primary()
                         .disabled(self.busy)
-                        .label("Add PAL4 installation…")
-                        .on_click(cx.listener(|this, _, window, cx| this.add_game(window, cx))),
+                        .label("Add installation")
+                        .dropdown_caret(true)
+                        .dropdown_menu_with_anchor(Anchor::TopLeft, {
+                            let this = cx.weak_entity();
+                            move |menu, _, _| {
+                                std::iter::once((None, "Auto-detect PAL3, PAL3A, or PAL4"))
+                                    .chain(
+                                        GameTitle::SELECTABLE
+                                            .map(|title| (Some(title), title.name())),
+                                    )
+                                    .fold(menu, |menu, (title, label)| {
+                                        let this = this.clone();
+                                        menu.item(PopupMenuItem::new(label).on_click(
+                                            move |_, window, cx| {
+                                                let _ = this.update(cx, |this, cx| {
+                                                    this.add_game(title, window, cx)
+                                                });
+                                            },
+                                        ))
+                                    })
+                            }
+                        }),
                 )
             })
             .when(self.games.is_empty(), |panel| {
                 panel.child(empty_state(
                     "No installations registered",
-                    "Add a PAL4 installation to browse its original assets.",
+                    "Add a supported installation to browse its original assets.",
                 ))
             })
-            .children(self.games.iter().enumerate().map(|(index, path)| {
-                let path = path.clone();
+            .children(self.games.iter().enumerate().map(|(index, game)| {
+                let path = game.root.clone();
+                let game_title = game.title;
+                let title = game_title.name();
                 div()
                     .flex()
                     .flex_wrap()
@@ -975,7 +1030,7 @@ impl Workbench {
                     .border_1()
                     .border_color(cx.theme().border)
                     .child(
-                        div().flex_1().min_w_0().child(div().child(PAL4)).child(
+                        div().flex_1().min_w_0().child(div().child(title)).child(
                             div()
                                 .id(("game-path", index))
                                 .truncate()
@@ -994,10 +1049,16 @@ impl Workbench {
                     .child(
                         Button::new(("game", index))
                             .label("Open")
-                            .accessibility_label(format!("Open {PAL4} at {}", path.display()))
+                            .accessibility_label(format!("Open {title} at {}", path.display()))
                             .disabled(self.busy)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_game(path.clone(), None, window, cx);
+                                this.open_game(
+                                    path.clone(),
+                                    Some(game_title),
+                                    this.settings.clone(),
+                                    window,
+                                    cx,
+                                );
                             })),
                     )
             }))
@@ -1149,7 +1210,7 @@ impl Workbench {
             .border_b_1()
             .border_color(cx.theme().border)
             .map(|header| match &self.workspace {
-                Some(_) => header
+                Some(work) => header
                     .child(
                         Button::new("back")
                             .small()
@@ -1173,7 +1234,13 @@ impl Workbench {
                                 }
                             })),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(PAL4)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(work.game.installation.title.name()),
+                    ),
                 None => header.child(div().flex_1().min_w_0().truncate().child("Game Library")),
             })
             .child(crate::appearance::menu(cx))
@@ -1299,7 +1366,7 @@ impl Workbench {
                                                                     {
                                                                         let this = cx.weak_entity();
                                                                         let id = work.selected;
-                                                                        let converted = asset_documents::ExportFormat::converted(&asset.path);
+                                                                        let converted = asset_documents::ExportFormat::converted(work.game.installation.title, &asset.path);
                                                                         move |menu, _, _| std::iter::once(asset_documents::ExportFormat::Original)
                                                                             .chain(converted)
                                                                             .fold(menu, |menu, format| {

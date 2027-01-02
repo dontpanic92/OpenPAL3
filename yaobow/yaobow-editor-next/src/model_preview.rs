@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     io::Read,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -12,13 +13,16 @@ use fileformats::rwbs::{
 };
 use mini_fs::{MiniFs, StoreExt};
 use radiance::{
-    comdef::{IArmatureComponent, IEntity, IScene, ISkinnedMeshComponent, IStaticMeshComponent},
+    comdef::{
+        IAnimatedMeshComponent, IArmatureComponent, IEntity, IScene, ISkinnedMeshComponent,
+        IStaticMeshComponent,
+    },
     components::mesh::{
         StaticMeshComponent, armature::ArmatureComponent, skinned_mesh::AnimKeyFrame,
     },
     math::{Vec3, transform_aabb},
     rendering::{HostSceneRenderer, MipmapMode, SamplerDef, TextureStore},
-    scene::{CoreEntity, CoreScene, IEntityExt},
+    scene::{CoreEntity, CoreScene, IEntityExt, ISceneExt, SceneLight, SceneLighting},
 };
 use shared::loaders::{
     Pal4TextureResolver, TextureResolver,
@@ -26,12 +30,25 @@ use shared::loaders::{
     dff::{DffLoaderConfig, create_entity_from_dff_chunks_ref},
 };
 
-pub struct ModelClip {
-    pub tracks: Vec<Vec<AnimKeyFrame>>,
-    pub duration: f32,
+use crate::pal3_model::{Pal3Animation, Pal3ModelFormat, Pal3Preview};
+
+pub enum ModelClip {
+    Skeletal {
+        tracks: Vec<Vec<AnimKeyFrame>>,
+        duration: f32,
+    },
+    Embedded {
+        duration: f32,
+    },
 }
 
 impl ModelClip {
+    pub fn duration(&self) -> f32 {
+        match self {
+            Self::Skeletal { duration, .. } | Self::Embedded { duration } => *duration,
+        }
+    }
+
     pub fn load(vfs: &MiniFs, path: &str) -> Result<Self> {
         let data = crate::asset_documents::read_bounded(vfs, path, 32 * 1024 * 1024)?;
         let actions = read_anm(&data).with_context(|| format!("Decode animation {path}"))?;
@@ -80,12 +97,12 @@ impl ModelClip {
             duration.is_finite() && duration > 0.,
             "This animation has no playable duration."
         );
-        Ok(Self { tracks, duration })
+        Ok(Self::Skeletal { tracks, duration })
     }
 
-    pub fn install(&self, armature: &ComRc<IArmatureComponent>) {
+    pub fn install(tracks: &[Vec<AnimKeyFrame>], armature: &ComRc<IArmatureComponent>) {
         let armature = armature.inner::<ArmatureComponent>();
-        armature.set_animation(self.tracks.clone(), vec![]);
+        armature.set_animation(tracks.to_vec(), vec![]);
         armature.set_bones_external_clock(true);
     }
 }
@@ -100,6 +117,7 @@ pub struct ModelData {
 enum ModelGeometry {
     Dff(Vec<Clump>),
     Bsp(Box<World>),
+    Pal3(Box<Pal3Preview>),
 }
 
 #[derive(Default)]
@@ -120,6 +138,23 @@ impl TextureResolver for PreviewTextures {
 }
 
 impl ModelData {
+    pub fn load_pal3(vfs: &MiniFs, path: &str, format: Pal3ModelFormat) -> Result<Self> {
+        Ok(Self {
+            path: path.into(),
+            geometry: ModelGeometry::Pal3(Box::new(Pal3Preview::load(vfs, path, format)?)),
+            textures: PreviewTextures::default(),
+            texture_namespace: format!("/{}", Self::next_namespace()),
+        })
+    }
+
+    pub fn embedded_clip(&self) -> Option<ModelClip> {
+        let ModelGeometry::Pal3(preview) = &self.geometry else {
+            return None;
+        };
+        let duration = preview.duration();
+        (duration.is_finite() && duration > 0.).then_some(ModelClip::Embedded { duration })
+    }
+
     pub fn load(vfs: &MiniFs, path: &str) -> Result<Self> {
         if path
             .rsplit_once('.')
@@ -170,12 +205,16 @@ impl ModelData {
         ))
     }
 
-    fn prepare(vfs: &MiniFs, path: PathBuf, mut geometry: ModelGeometry) -> Self {
+    fn next_namespace() -> String {
         static NEXT_PREVIEW: AtomicU64 = AtomicU64::new(0);
-        let texture_namespace = format!(
+        format!(
             "editor-next:model:{}:",
             NEXT_PREVIEW.fetch_add(1, Ordering::Relaxed)
-        );
+        )
+    }
+
+    fn prepare(vfs: &MiniFs, path: PathBuf, mut geometry: ModelGeometry) -> Self {
+        let texture_namespace = Self::next_namespace();
         let mut textures = PreviewTextures::default();
         let materials: Box<dyn Iterator<Item = &mut Material>> = match &mut geometry {
             ModelGeometry::Dff(chunks) => Box::new(
@@ -185,6 +224,7 @@ impl ModelData {
                     .flat_map(|geometry| &mut geometry.materials),
             ),
             ModelGeometry::Bsp(world) => Box::new(world.materials.iter_mut()),
+            ModelGeometry::Pal3(_) => unreachable!("PAL3 previews prepare their own textures"),
         };
         for material in materials {
             for texture in [
@@ -222,9 +262,12 @@ impl ModelData {
         let vfs = MiniFs::new(false);
         let name = self.path.display().to_string();
         let config = DffLoaderConfig::new(&self.textures);
-        let model = match &self.geometry {
-            ModelGeometry::Dff(chunks) => create_entity_from_dff_chunks_ref(
-                &factory, &vfs, &self.path, name, true, &config, chunks,
+        let (model, embedded_animation) = match &self.geometry {
+            ModelGeometry::Dff(chunks) => (
+                create_entity_from_dff_chunks_ref(
+                    &factory, &vfs, &self.path, name, true, &config, chunks,
+                ),
+                None,
             ),
             ModelGeometry::Bsp(world) => {
                 let entity = CoreEntity::create(name, true);
@@ -236,7 +279,14 @@ impl ModelData {
                     &config,
                     world,
                 );
-                entity
+                (entity, None)
+            }
+            ModelGeometry::Pal3(preview) => {
+                let result = preview.entity(&factory, &self.path, &self.texture_namespace);
+                if result.is_err() {
+                    TextureStore::evict_named_prefix(&self.texture_namespace);
+                }
+                result?
             }
         };
         // Vulkan consumes the decoded pixels. Keep the definitions for this
@@ -256,6 +306,9 @@ impl ModelData {
             let has_drawable_mesh = entity
                 .get_component(ISkinnedMeshComponent::uuid())
                 .is_some()
+                || entity
+                    .get_component(IAnimatedMeshComponent::uuid())
+                    .is_some()
                 || entity
                     .get_component(IStaticMeshComponent::uuid())
                     .is_some_and(|mesh| {
@@ -277,10 +330,21 @@ impl ModelData {
             scene.unload();
             anyhow::bail!("The preview could not find a drawable mesh with valid bounds.");
         };
+        if matches!(&self.geometry, ModelGeometry::Pal3(_)) {
+            let offset = Vec3::new(framing.radius, framing.radius * 1.5, framing.radius);
+            let key = SceneLight::new(Vec3::add(&framing.center, &offset), [0.55; 3]);
+            let mut lighting = SceneLighting::new([0.85; 3], vec![key]);
+            lighting.emissive_scale = 1.;
+            scene.set_lighting(lighting);
+            scene
+                .inner::<CoreScene>()
+                .set_scene_preparer(Rc::new(shared::openpal3::presentation::Pal3ScenePreparer));
+        }
         Ok(ModelScene {
             scene,
             framing,
             armatures,
+            embedded_animation,
         })
     }
 }
@@ -289,6 +353,7 @@ pub struct ModelScene {
     pub scene: ComRc<IScene>,
     pub framing: Framing,
     pub armatures: Vec<ComRc<IArmatureComponent>>,
+    pub embedded_animation: Option<Pal3Animation>,
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 use crate::openpal3::asset_manager::AssetManager;
 use crate::openpal3::comdef::IRoleController;
 use crate::openpal3::presentation::Pal3ActorMaterialDef;
+use anyhow::Context as _;
 use crosscom::ComRc;
 use dashmap::DashMap;
 use dashmap::mapref::one::Ref;
@@ -2610,8 +2611,27 @@ pub(crate) fn create_mv3_animation_from_open_file(
     file: mini_fs::File,
 ) -> anyhow::Result<ComRc<IAnimatedMeshComponent>> {
     let mv3file = read_mv3(&mut BufReader::new(file))?;
+    create_animated_mesh_from_mv3_file(entity, component_factory, vfs, path, &mv3file)
+}
+
+pub fn create_animated_mesh_from_mv3_file(
+    entity: ComRc<IEntity>,
+    component_factory: &Rc<dyn ComponentFactory>,
+    vfs: &MiniFs,
+    path: &Path,
+    mv3file: &Mv3File,
+) -> anyhow::Result<ComRc<IAnimatedMeshComponent>> {
+    let first_model = mv3file.models.first().context("MV3 contains no models")?;
+    anyhow::ensure!(
+        first_model.frame_count > 0
+            && mv3file
+                .models
+                .iter()
+                .all(|model| model.frame_count >= first_model.frame_count),
+        "MV3 models have missing animation frames"
+    );
     let mut frames = vec![];
-    let bounds = mv3_model_bounds(&mv3file);
+    let bounds = mv3_model_bounds(mv3file);
     let light_sample = bounds.map(|(min, max)| {
         [
             0.5 * (min.x + max.x),
@@ -2680,7 +2700,7 @@ pub(crate) fn create_mv3_animation_from_open_file(
 
     let mut hold_time = 0.;
     let mut events = Vec::with_capacity(mv3file.action_desc.len());
-    for anim in mv3file.action_desc {
+    for anim in &mv3file.action_desc {
         let name = anim.name.as_str()?;
         if name.starts_with("hold") {
             hold_time = anim.tick as f32 / MV3_TICKS_PER_SECOND;

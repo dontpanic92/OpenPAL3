@@ -218,6 +218,11 @@ impl AnimatedMeshComponent {
         self.playback_paused.set(paused);
     }
 
+    /// Sample a pose without advancing playback or emitting animation events.
+    pub fn sample_morph_pose(&self, time: f32) {
+        self.render_pose(time);
+    }
+
     pub fn set_playback_rate(&self, rate: f32) -> bool {
         if !rate.is_finite() || rate < 0. {
             return false;
