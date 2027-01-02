@@ -167,6 +167,7 @@ pub enum ExportFormat {
     Original,
     Png,
     Utf8,
+    Glb,
 }
 
 impl ExportFormat {
@@ -175,6 +176,11 @@ impl ExportFormat {
             Some(Self::Png)
         } else if is_text(path) {
             Some(Self::Utf8)
+        } else if Path::new(path)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("dff"))
+        {
+            Some(Self::Glb)
         } else {
             None
         }
@@ -185,6 +191,7 @@ impl ExportFormat {
             Self::Original => "Export Original…",
             Self::Png => "Export as PNG…",
             Self::Utf8 => "Export as UTF-8 Text…",
+            Self::Glb => "Export as GLB (Static Model)…",
         }
     }
 
@@ -197,6 +204,10 @@ impl ExportFormat {
                 .into_owned(),
             Self::Utf8 => Path::new(name)
                 .with_extension("utf8.txt")
+                .to_string_lossy()
+                .into_owned(),
+            Self::Glb => Path::new(name)
+                .with_extension("glb")
                 .to_string_lossy()
                 .into_owned(),
         }
@@ -238,6 +249,15 @@ pub fn export_asset(
             ensure!(is_text(asset), "unsupported source text format");
             temp.write_all(read_text(vfs, asset)?.as_bytes())
                 .with_context(|| format!("encode {asset} as UTF-8"))?;
+        }
+        ExportFormat::Glb => {
+            let bytes = read_bounded(vfs, asset, 128 * 1024 * 1024)?;
+            let chunks = fileformats::rwbs::read_dff(&bytes)
+                .with_context(|| format!("parse DFF {asset}"))?;
+            let glb =
+                shared::exporters::gltf::export_pal4_dff_to_glb(&chunks, vfs, Path::new(asset))
+                    .with_context(|| format!("convert {asset} to GLB"))?;
+            temp.write_all(&glb).context("write GLB")?;
         }
     }
     temp.persist_noclobber(parent.join(name)).with_context(|| {
@@ -348,6 +368,71 @@ mod tests {
         let broken = files.path().join("broken.utf8.txt");
         assert!(export_asset(&vfs, "/broken.ini", &broken, &[], ExportFormat::Utf8).is_err());
         assert!(!broken.exists());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires a local PAL4 installation"]
+    fn exports_a_textured_static_dff_as_a_self_contained_glb() -> Result<()> {
+        let root = std::env::var_os("YAOBOW_TEST_PAL4").context("set YAOBOW_TEST_PAL4")?;
+        let (game, vfs) = GameSession::open(Path::new(&root))?;
+        let dest = tempfile::tempdir()?;
+        let output = dest.path().join("prop.glb");
+        let roots = [game.root];
+        export_asset(
+            &vfs,
+            "/gamedata/palobject/YM11/YM11.dff",
+            &output,
+            &roots,
+            ExportFormat::Glb,
+        )?;
+        let bytes = fs::read(&output)?;
+        assert_eq!(&bytes[..8], b"glTF\x02\0\0\0");
+        let length =
+            |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+        assert_eq!(length(8), bytes.len());
+        let bin_offset = 20 + length(12);
+        assert_eq!(&bytes[bin_offset + 4..bin_offset + 8], b"BIN\0");
+        let json: serde_json::Value = serde_json::from_slice(&bytes[20..bin_offset])?;
+        let primitive = json["meshes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|mesh| mesh["primitives"].as_array().unwrap())
+            .find(|primitive| primitive["attributes"]["TEXCOORD_0"].is_u64())
+            .context("export has no textured primitive")?;
+        assert!(primitive["attributes"]["POSITION"].is_u64());
+        assert!(primitive["attributes"]["TEXCOORD_0"].is_u64());
+        assert!(primitive["indices"].is_u64());
+        assert!(json["nodes"][0]["matrix"].is_array());
+        let material = &json["materials"][primitive["material"].as_u64().unwrap() as usize];
+        let texture = &json["textures"]
+            [material["pbrMetallicRoughness"]["baseColorTexture"]["index"]
+                .as_u64()
+                .context("material does not reference a base texture")? as usize];
+        let embedded = &json["images"][texture["source"].as_u64().unwrap() as usize];
+        assert_eq!(embedded["mimeType"], "image/png");
+        assert!(embedded["uri"].is_null());
+        let view = &json["bufferViews"][embedded["bufferView"].as_u64().unwrap() as usize];
+        let start = bin_offset + 8 + view["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let end = start + view["byteLength"].as_u64().unwrap() as usize;
+        assert!(
+            image::load_from_memory_with_format(&bytes[start..end], image::ImageFormat::Png)?
+                .width()
+                > 0
+        );
+
+        let rejected = dest.path().join("actor.glb");
+        let error = export_asset(
+            &vfs,
+            "/gamedata/PALActor/101/101.dff",
+            &rejected,
+            &roots,
+            ExportFormat::Glb,
+        )
+        .expect_err("static export must not silently strip the actor's skeleton");
+        assert!(format!("{error:#}").contains("Skinned DFF"));
+        assert!(!rejected.exists());
         Ok(())
     }
 

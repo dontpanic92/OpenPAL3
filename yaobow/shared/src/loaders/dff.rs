@@ -4344,7 +4344,7 @@ fn decode_texture(
 /// mask resolution differs from the main texture, sample with a nearest
 /// lookup; mismatched resolutions are rare and a coarse sample is good
 /// enough for cutout / blend classification.
-fn apply_mask_alpha(main: &mut image::RgbaImage, mask: &image::RgbaImage) {
+pub(crate) fn apply_mask_alpha(main: &mut image::RgbaImage, mask: &image::RgbaImage) {
     let (mw, mh) = (main.width(), main.height());
     let (kw, kh) = (mask.width(), mask.height());
     if kw == 0 || kh == 0 {

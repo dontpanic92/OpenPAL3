@@ -58,7 +58,10 @@ previews render through Radiance's shared Vulkan viewport.
 Use the inspector's **Export** menu to copy the selected asset as-is with
 **Export Original…**, including files inside CPK archives. Supported non-PNG
 textures can be converted to PNG, and previewable text can be exported as a
-UTF-8 `.txt` file. Export does not overwrite existing files
+UTF-8 `.txt` file. Static PAL4 DFF models export to a self-contained `.glb`
+with their frame transforms and embedded base textures. Skeletal meshes,
+animation, and game-specific material effects are not exported.
+Export does not overwrite existing files
 or write into registered game installations. Browsing, previewing, and
 exporting do not require a project.
 Opening an installation and exporting a file show a modal progress dialog

@@ -10,7 +10,7 @@ pub mod comdef {
     pub use radiance_scripting::comdef::services;
 }
 pub mod config_service;
-#[cfg(feature = "tools")]
+#[cfg(feature = "gltf-export")]
 pub mod exporters;
 pub mod game_registry;
 #[cfg(feature = "tools")]
