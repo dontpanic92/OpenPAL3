@@ -8,6 +8,10 @@ use anyhow::{Context, Result, ensure};
 use fileformats::rwbs::{self, anm::AnmAction, clump::Clump, world::World};
 use mini_fs::{MiniFs, StoreExt};
 use shared::GameType;
+use shared::loaders::cegui::{
+    layout::{LayoutFile, looks_like_gui_layout, parse_layout_bytes},
+    ui_layout_handle::compose_static_artwork,
+};
 use texture_image as image;
 
 use crate::pal3::Pal3ModelFormat;
@@ -334,14 +338,70 @@ pub fn is_text(path: &str) -> bool {
     })
 }
 
-pub fn read_text(vfs: &MiniFs, path: &str) -> Result<String> {
-    let bytes = read_bounded(vfs, path, 512 * 1024)?;
-    let text = if encoding_rs::Encoding::for_bom(&bytes).is_some() {
-        decode_unicode(&bytes)
-    } else {
-        decode_unicode(&bytes).or_else(|| {
-            encoding_rs::GBK.decode_without_bom_handling_and_without_replacement(&bytes)
+const TEXT_LIMIT: u64 = 512 * 1024;
+const LAYOUT_PREFIX: usize = 512;
+
+pub enum TextPreview {
+    Plain(String),
+    Layout(LayoutFile),
+}
+
+pub fn is_ui_layout(vfs: &MiniFs, path: &str) -> Result<bool> {
+    let mut prefix = Vec::new();
+    vfs.open(path)
+        .with_context(|| format!("open {path}"))?
+        .take(LAYOUT_PREFIX as u64)
+        .read_to_end(&mut prefix)
+        .with_context(|| format!("read the XML header of {path}"))?;
+    Ok(layout_header(path, &prefix))
+}
+
+pub fn read_ui_layout(vfs: &MiniFs, path: &str) -> Result<Option<LayoutFile>> {
+    read_layout(path, &read_bounded(vfs, path, 4 * 1024 * 1024)?)
+}
+
+pub fn read_layout_artwork(
+    vfs: &MiniFs,
+    path: &str,
+    layout: &LayoutFile,
+) -> Result<Option<image::RgbaImage>> {
+    compose_static_artwork(vfs, path, layout)?
+        .map(|rgba| {
+            image::RgbaImage::from_raw(rgba.width(), rgba.height(), rgba.into_raw())
+                .context("invalid CEGUI artwork pixel data")
         })
+        .transpose()
+}
+
+pub fn read_text_preview(vfs: &MiniFs, path: &str) -> Result<TextPreview> {
+    let bytes = read_bounded(vfs, path, TEXT_LIMIT)?;
+    match read_layout(path, &bytes)? {
+        Some(layout) => Ok(TextPreview::Layout(layout)),
+        None => decode_text(path, &bytes).map(TextPreview::Plain),
+    }
+}
+
+fn layout_header(path: &str, bytes: &[u8]) -> bool {
+    extension(path).as_deref() == Some("xml")
+        && looks_like_gui_layout(&bytes[..bytes.len().min(LAYOUT_PREFIX)])
+}
+
+fn read_layout(path: &str, bytes: &[u8]) -> Result<Option<LayoutFile>> {
+    layout_header(path, bytes)
+        .then(|| parse_layout_bytes(bytes).with_context(|| format!("parse CEGUI layout {path}")))
+        .transpose()
+}
+
+pub fn read_text(vfs: &MiniFs, path: &str) -> Result<String> {
+    decode_text(path, &read_bounded(vfs, path, TEXT_LIMIT)?)
+}
+
+fn decode_text(path: &str, bytes: &[u8]) -> Result<String> {
+    let text = if encoding_rs::Encoding::for_bom(bytes).is_some() {
+        decode_unicode(bytes)
+    } else {
+        decode_unicode(bytes)
+            .or_else(|| encoding_rs::GBK.decode_without_bom_handling_and_without_replacement(bytes))
     }
     .with_context(|| format!("{path} is not valid UTF-8, BOM-marked Unicode, or GBK text"))?;
     ensure!(!text.contains('\0'), "{path} contains binary data");
@@ -377,6 +437,74 @@ pub fn read_legacy_text(vfs: &MiniFs, path: &str) -> Result<String> {
 mod tests {
     use super::*;
     use mini_fs::LocalFs;
+
+    #[test]
+    fn static_layout_artwork_blends_in_draw_order_and_clips_to_canvas() -> Result<()> {
+        let files = tempfile::tempdir()?;
+        let sets = files.path().join("ui/imagesets");
+        std::fs::create_dir_all(&sets)?;
+        std::fs::write(
+            sets.join("atlas.imageset"),
+            r#"
+            <Imageset Name="atlas" Imagefile="atlas.png" NativeHorzRes="2" NativeVertRes="1">
+                <Image Name="base" XPos="0" YPos="0" Width="1" Height="1"/>
+                <Image Name="overlay" XPos="1" YPos="0" Width="1" Height="1"/>
+            </Imageset>"#,
+        )?;
+        image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 128])
+            .context("create synthetic atlas")?
+            .save(sets.join("atlas.png"))?;
+        let layout = parse_layout_bytes(
+            br#"
+            <GUILayout><Window Type="DefaultWindow" Name="Root">
+                <Property Name="Image" Value="set:atlas image:base"/>
+                <Window Type="StaticImage" Name="Overlay">
+                    <Property Name="Image" Value="set:atlas image:overlay"/>
+                    <Property Name="UnifiedAreaRect" Value="{{0,-1},{0,0},{0,1},{0,1}}"/>
+                </Window>
+                <Window Type="StaticImage" Name="Hidden">
+                    <Property Name="Image" Value="set:atlas image:overlay"/>
+                    <Property Name="Visible" Value="False"/>
+                </Window>
+            </Window></GUILayout>"#,
+        )?;
+        let vfs = MiniFs::new(false).mount("/", LocalFs::new(files.path()));
+        let art = read_layout_artwork(&vfs, "/ui/layouts/sample.xml", &layout)?
+            .context("expected composited artwork")?;
+        assert_eq!(art.dimensions(), (2, 1));
+        assert_eq!(art.get_pixel(1, 0).0, [255, 0, 0, 255]);
+        let [red, green, blue, alpha] = art.get_pixel(0, 0).0;
+        assert!(red.abs_diff(127) <= 1 && blue.abs_diff(128) <= 1);
+        assert_eq!(green, 0);
+        assert!(alpha >= 254);
+        Ok(())
+    }
+
+    #[test]
+    fn xml_preview_distinguishes_layouts_from_text_and_reports_broken_layouts() -> Result<()> {
+        let files = tempfile::tempdir()?;
+        let layout = r#"<?xml version="1.0"?><!-- header -->
+            <GUILayout><Window Type="DefaultWindow" Name="Root">
+            <Window Type="StaticText" Name="Label"><Property Name="Text" Value="Hello"/>
+            </Window></Window></GUILayout>"#;
+        std::fs::write(files.path().join("valid.XML"), layout)?;
+        std::fs::write(files.path().join("other.xml"), "<Imageset/>")?;
+        std::fs::write(files.path().join("broken.xml"), "<GUILayout><Window>")?;
+        let vfs = MiniFs::new(false).mount("/", LocalFs::new(files.path()));
+        assert!(is_ui_layout(&vfs, "/valid.XML")?);
+        assert!(!is_ui_layout(&vfs, "/other.xml")?);
+        let TextPreview::Layout(parsed) = read_text_preview(&vfs, "/valid.XML")? else {
+            anyhow::bail!("expected a layout");
+        };
+        assert_eq!(parsed.windows[1].parent, Some(0));
+        assert_eq!(parsed.windows[1].text.as_deref(), Some("Hello"));
+        assert!(
+            matches!(read_text_preview(&vfs, "/other.xml")?, TextPreview::Plain(text) if text == "<Imageset/>")
+        );
+        assert!(read_ui_layout(&vfs, "/broken.xml").is_err());
+        assert_eq!(read_text(&vfs, "/valid.XML")?, layout);
+        Ok(())
+    }
 
     #[test]
     fn preview_policies_preserve_frontend_capabilities() {

@@ -27,7 +27,9 @@ use radiance::audio::{AudioEngine, AudioSourceState, SoftwareAudioEngine};
 use radiance::video::{VideoStream as _, VideoStreamState};
 
 use crate::{
-    asset_documents::{self, AssetReader, AudioPreview, Document, Preview, VideoPreview},
+    asset_documents::{
+        self, AssetReader, AudioPreview, Document, LayoutPreview, Preview, VideoPreview,
+    },
     game_library::{self, GameSession, Installation, title_label},
     model_preview::{ModelClip, ModelData},
     radiance_viewport::{self, ModelView, Orbit},
@@ -35,7 +37,11 @@ use crate::{
 use editor_core::{
     assets::{AssetKind, Entry, ROOT},
     installation::SELECTABLE_TITLES,
-    preview::{ModelFormat, PreviewKind, PreviewPolicy, classify},
+    preview::{
+        ModelFormat, PreviewKind, PreviewPolicy, TextPreview, classify, read_layout_artwork,
+        read_text_preview,
+    },
+    scene::Pal4SceneBlock,
 };
 use shared::GameType;
 
@@ -324,7 +330,12 @@ impl Workbench {
             let path = work.game.index.assets[id].path.clone();
             let title = work.game.installation.title;
             let kind = classify(title, &path, PreviewPolicy::Library);
-            if !matches!(kind, PreviewKind::Unsupported) {
+            if title == GameType::PAL4 && Pal4SceneBlock::from_path(&path).is_some() {
+                let model = ModelData::pal4_field(work.game.installation.root.clone(), &path);
+                let view = std::rc::Rc::new(std::cell::RefCell::new(ModelView::default()));
+                let surface = radiance_viewport::model_surface(model, view.clone());
+                document.preview = Preview::Model { surface, view };
+            } else if !matches!(kind, PreviewKind::Unsupported) {
                 document.preview = Preview::Loading;
                 let reader = work.reader.clone();
                 document.task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -336,16 +347,28 @@ impl Workbench {
                             .await
                             .map(Preview::Texture),
                         PreviewKind::Text => reader
-                            .run(move |vfs| asset_documents::read_text(vfs, &path))
+                            .run(move |vfs| {
+                                let preview = read_text_preview(vfs, &path)?;
+                                let artwork = match &preview {
+                                    TextPreview::Layout(layout) => {
+                                        read_layout_artwork(vfs, &path, layout)
+                                    }
+                                    TextPreview::Plain(_) => Ok(None),
+                                };
+                                Ok((preview, artwork))
+                            })
                             .await
-                            .and_then(|text| {
-                                cx.update(|window, cx| {
+                            .and_then(|(preview, artwork)| match preview {
+                                TextPreview::Plain(text) => cx.update(|window, cx| {
                                     Preview::Text(cx.new(|cx| {
                                         EditorState::new(window, cx)
                                             .line_number(true)
                                             .default_value(text)
                                     }))
-                                })
+                                }),
+                                TextPreview::Layout(layout) => {
+                                    Ok(Preview::Layout(LayoutPreview::new(layout, artwork)))
+                                }
                             }),
                         PreviewKind::Data(format) => reader
                             .run(move |vfs| format.read(vfs, &path))
@@ -757,6 +780,7 @@ impl Workbench {
                                 }).flex_1().min_h_0(),
                             ))
                     }
+                    Preview::Layout(layout) => panel.child(layout_document(doc.asset, layout, cx)),
                     Preview::Video(video) => {
                         let (image, state, error) = {
                             let mut video = video.borrow_mut();
@@ -840,9 +864,12 @@ impl Workbench {
                     )),
                     Preview::Model { surface, view } => {
                         if let Some(error) = &view.borrow().error {
+                            let path = &work.game.index.assets[doc.asset].path;
+                            let scene = work.game.installation.title == GameType::PAL4
+                                && Pal4SceneBlock::from_path(path).is_some();
                             panel.child(
                                 Alert::error("model-error", error.clone())
-                                    .title("Could not display model preview"),
+                                    .title(if scene { "Could not display PAL4 scene" } else { "Could not display model preview" }),
                             )
                         } else {
                             let surface = surface.clone();
@@ -861,6 +888,7 @@ impl Workbench {
                             let clip_error = model_view.clip_error.clone();
                             let playing = model_view.playing();
                             let clip_loading = model_view.clip_loading;
+                            let outline = model_view.outline.clone();
                             drop(model_view);
                             let can_play = clip_name.is_some() && clip_error.is_none();
                             let this = cx.weak_entity();
@@ -937,7 +965,7 @@ impl Workbench {
                                     panel.child(Alert::error("animation-error", error).title("Could not play animation"))
                                 })
                                 .child(
-                                    gpui::canvas(|_, _, _| (), {
+                                    div().flex().flex_1().min_h_0().child(gpui::canvas(|_, _, _| (), {
                                         let view = view.clone();
                                         move |bounds, _, window, _| {
                                             window.paint_gpu_surface(bounds, surface);
@@ -951,7 +979,10 @@ impl Workbench {
                                     })
                                     .flex_1()
                                     .min_h_0()
-                                    .w_full(),
+                                    .min_w_0())
+                                    .when_some(outline, |row, outline| {
+                                        row.child(scene_inspector(id, outline, view.clone(), cx))
+                                    }),
                                 )
                         }
                     }
@@ -1530,6 +1561,200 @@ fn row_button(row: usize, label: String, selected: bool, cx: &gpui::App) -> Stat
         .when(selected, |row| row.bg(cx.theme().list_active))
         .hover(move |row| row.bg(hover))
         .child(div().min_w_0().truncate().child(label))
+}
+
+fn scene_inspector(
+    id: usize,
+    outline: std::rc::Rc<[crate::model_preview::SceneEntry]>,
+    view: std::rc::Rc<std::cell::RefCell<ModelView>>,
+    cx: &gpui::App,
+) -> gpui::Div {
+    let active = view.borrow().selected_entity;
+    let current = outline.get(active).map(|node| {
+        let info = &node.info;
+        div()
+            .p_3()
+            .text_sm()
+            .child(div().child(node.name.clone()))
+            .child(div().child(format!(
+                "Parent: {}",
+                node.parent.map_or("—", |id| outline[id].name.as_str())
+            )))
+            .child(div().child(format!(
+                "Children: {} · Visible: {}",
+                info.children, info.visible
+            )))
+            .child(div().child(format!(
+                "Position: {:.2}, {:.2}, {:.2}",
+                info.position.x, info.position.y, info.position.z
+            )))
+            .child(div().child(format!(
+                "Rotation (°): {:.1}, {:.1}, {:.1}",
+                info.rotation_euler_deg.x, info.rotation_euler_deg.y, info.rotation_euler_deg.z
+            )))
+    });
+    div()
+        .w(px(250.))
+        .flex_shrink_0()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .border_l_1()
+        .border_color(cx.theme().border)
+        .child(heading(format!("Scene entities ({})", outline.len()), cx))
+        .child(
+            uniform_list(
+                ("scene-entities", id),
+                outline.len(),
+                move |range, _, cx| {
+                    range
+                        .map(|index| {
+                            let node = &outline[index];
+                            let view = view.clone();
+                            let name = if node.name.is_empty() {
+                                format!("Entity {}", index + 1)
+                            } else {
+                                node.name.clone()
+                            };
+                            let selected = index == view.borrow().selected_entity;
+                            row_button(index, name, selected, cx)
+                                .pl(px(8. + 12. * node.depth.min(12) as f32))
+                                .on_click(move |_, window, _| {
+                                    view.borrow_mut().selected_entity = index;
+                                    window.refresh();
+                                })
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+            .flex_1()
+            .min_h_0(),
+        )
+        .children(current)
+}
+
+fn layout_document(id: usize, preview: &LayoutPreview, cx: &gpui::App) -> gpui::Div {
+    let artwork = preview.show_artwork.get();
+    let show_artwork = preview.show_artwork.clone();
+    let body = if artwork {
+        let mut panel = div().flex_1().min_h_0().p_3();
+        panel = match &preview.artwork {
+            Ok(Some(image)) => panel.child(
+                img(image.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            ),
+            Ok(None) => panel.child(empty_state(
+                "No artwork",
+                "No imageset artwork was resolved for this layout.",
+            )),
+            Err(error) => panel.child(div().text_sm().child(error.clone())),
+        };
+        panel
+    } else {
+        layout_inspector(id, preview, cx)
+    };
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .child(
+            Toolbar::new("layout-toolbar").flex_shrink_0().child(
+                Button::new("layout-mode")
+                    .small()
+                    .label(if artwork {
+                        "Inspect windows"
+                    } else {
+                        "Show artwork"
+                    })
+                    .on_click(move |_, window, _| {
+                        show_artwork.set(!artwork);
+                        window.refresh();
+                    }),
+            ),
+        )
+        .child(body)
+}
+
+fn layout_inspector(id: usize, preview: &LayoutPreview, cx: &gpui::App) -> gpui::Div {
+    let active = preview.selection.get();
+    let Some(node) = preview.layout.windows.get(active) else {
+        return div().child(empty_state(
+            "No windows",
+            "This layout has no windows to inspect.",
+        ));
+    };
+    let layout = preview.layout.clone();
+    let depth = preview.depth.clone();
+    let selection = preview.selection.clone();
+    let row_count = layout.windows.len();
+    div()
+        .flex()
+        .flex_1()
+        .min_h_0()
+        .child(
+            div()
+                .w_1_2()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .border_r_1()
+                .border_color(cx.theme().border)
+                .child(heading(format!("Layout windows ({row_count})"), cx))
+                .child(
+                    uniform_list(("layout-windows", id), row_count, move |range, _, cx| {
+                        range
+                            .map(|index| {
+                                let node = &layout.windows[index];
+                                let label = if node.name.is_empty() {
+                                    node.window_type.clone()
+                                } else {
+                                    node.name.clone()
+                                };
+                                let selection = selection.clone();
+                                row_button(index, label, selection.get() == index, cx)
+                                    .pl(px(8. + 12. * depth[index].min(12) as f32))
+                                    .on_click(move |_, window, _| {
+                                        selection.set(index);
+                                        window.refresh();
+                                    })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .flex_1()
+                    .min_h_0(),
+                ),
+        )
+        .child(
+            div()
+                .id(("layout-properties", id))
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(heading("Window properties", cx))
+                .child(
+                    div()
+                        .p_3()
+                        .text_sm()
+                        .child(format!("{} ({})", node.name, node.window_type))
+                        .child(div().child(format!(
+                            "Visible: {} · Disabled: {}",
+                            node.visible, node.disabled
+                        ))),
+                )
+                .children(node.properties.iter().map(|property| {
+                    div()
+                        .flex()
+                        .gap_3()
+                        .px_3()
+                        .py_1()
+                        .text_sm()
+                        .child(div().w_1_2().min_w_0().child(property.name.clone()))
+                        .child(div().flex_1().min_w_0().child(property.value.clone()))
+                })),
+        )
 }
 
 fn search_result_row(

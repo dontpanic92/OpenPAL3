@@ -323,6 +323,8 @@ impl AudioEngine for SoundEngine {
     }
 }
 
+pub(super) const FIELD_WORLD_ROOT: &str = "world";
+
 impl AssetLoader {
     pub fn new(
         component_factory: Rc<dyn ComponentFactory>,
@@ -331,7 +333,31 @@ impl AssetLoader {
         vfs: MiniFs,
     ) -> Rc<Self> {
         let portraits = load_portraits(&component_factory, &vfs);
-        let vfs = Rc::new(vfs);
+        Self::with_portraits(
+            component_factory,
+            audio_engine,
+            input,
+            Rc::new(vfs),
+            portraits,
+        )
+    }
+
+    pub fn new_for_scene_preview(
+        component_factory: Rc<dyn ComponentFactory>,
+        audio_engine: Rc<dyn AudioEngine>,
+        input: Rc<RefCell<dyn InputEngine>>,
+        vfs: Rc<MiniFs>,
+    ) -> Rc<Self> {
+        Self::with_portraits(component_factory, audio_engine, input, vfs, HashMap::new())
+    }
+
+    fn with_portraits(
+        component_factory: Rc<dyn ComponentFactory>,
+        audio_engine: Rc<dyn AudioEngine>,
+        input: Rc<RefCell<dyn InputEngine>>,
+        vfs: Rc<MiniFs>,
+        portraits: HashMap<String, ImageSetImage>,
+    ) -> Rc<Self> {
         let audio_mix = audio_engine.audio_mix().unwrap_or_else(|| {
             let cfg = crate::config::YaobowConfig::load();
             std::sync::Arc::new(radiance::audio::AudioMix::new(
@@ -1361,7 +1387,7 @@ impl AssetLoader {
         let result = self.load_world_bsp(
             &base_dir,
             block_name,
-            "world".to_string(),
+            FIELD_WORLD_ROOT.to_string(),
             camera_collision,
             true,
         )?;

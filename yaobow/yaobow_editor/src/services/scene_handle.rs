@@ -11,6 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crosscom::ComRc;
+use editor_core::scene::{Pal4SceneBlock, SceneNode};
 use radiance::comdef::{IEntity, IEntityExt, IScene, ISceneExt};
 use radiance::math::{Vec3, transform_aabb};
 use radiance::rendering::ComponentFactory;
@@ -27,17 +28,8 @@ use crate::services::preview_registry::{
 };
 use shared::openpal4::asset_loader::AssetLoader as Pal4AssetLoader;
 
-/// Flat-node-tree representation of the loaded scene. `nodes[i].parent`
-/// is `-1` for root entities; otherwise it indexes into the same `Vec`.
-pub struct SceneNode {
-    pub name: String,
-    pub parent: i32,
-    pub kind: i32,
-    pub entity: ComRc<IEntity>,
-}
-
 pub struct SceneHandle {
-    nodes: RefCell<Vec<SceneNode>>,
+    nodes: Vec<SceneNode>,
     scene: RefCell<Option<ComRc<IScene>>>,
     factory: Rc<dyn ComponentFactory>,
     targets: RenderTargetRegistrar,
@@ -64,28 +56,14 @@ impl SceneHandle {
         targets: RenderTargetRegistrar,
         registry: Rc<PreviewRegistry>,
     ) -> Option<ComRc<ISceneHandle>> {
-        let (scene_name, block_name) = parse_pal4_scene_path(vfs_path)?;
-
-        use shared::openpal4::scene::Pal4Scene;
-        let pal4_scene = match Pal4Scene::load(loader, input, &scene_name, &block_name, "", None) {
+        let block = Pal4SceneBlock::from_path(vfs_path)?;
+        let scene = match block.load(loader, input) {
             Ok(s) => s,
             Err(e) => {
-                log::warn!(
-                    "SceneHandle: failed to load PAL4 scene {}/{}: {:#}",
-                    scene_name,
-                    block_name,
-                    e
-                );
+                log::warn!("SceneHandle: failed to load PAL4 scene {vfs_path}: {e:#}",);
                 return None;
             }
         };
-
-        // `Pal4Scene` keeps several private fields, but the underlying
-        // `ComRc<IScene>` is reachable via `into_scene()` if exposed —
-        // otherwise we drop the wrapper and only keep the IScene we
-        // can reach. The wrapper's other fields (events, gob, etc.)
-        // are gameplay-only and not needed for a read-only preview.
-        let scene = pal4_scene_take_scene(pal4_scene);
 
         // `Pal4Scene::load` adds entities to the scene while the scene
         // itself is unloaded, so `IScene::add_entity` short-circuits
@@ -97,13 +75,8 @@ impl SceneHandle {
         // becomes active; for our offscreen path we drive it here.
         scene.load();
 
-        let mut nodes: Vec<SceneNode> = Vec::new();
-        for root in scene.root_entities() {
-            collect_nodes(&root, -1, &mut nodes);
-        }
-
         Some(ComRc::from_object(Self {
-            nodes: RefCell::new(nodes),
+            nodes: SceneNode::outline(&scene),
             scene: RefCell::new(Some(scene)),
             factory,
             targets,
@@ -121,74 +94,6 @@ impl SceneHandle {
         *self.last_string.borrow_mut() = s;
         unsafe { (*self.last_string.as_ptr()).as_str() }
     }
-}
-
-fn collect_nodes(entity: &ComRc<IEntity>, parent: i32, out: &mut Vec<SceneNode>) {
-    let idx = out.len() as i32;
-    let name = entity.name();
-    let kind = if parent < 0 { 0 } else { 1 };
-    out.push(SceneNode {
-        name,
-        parent,
-        kind,
-        entity: entity.clone(),
-    });
-    for child in entity.children() {
-        collect_nodes(&child, idx, out);
-    }
-}
-
-/// Extract the underlying `IScene` from a `Pal4Scene`. The wrapper's
-/// `scene` field is `pub(crate)`, so we go through the `IScene` clone
-/// path via the manager: load the scene, then mirror its
-/// `add_entity` semantics through a fresh root the editor owns. For
-/// v1 we keep it simple and *transmute* via a small accessor module —
-/// see the helper below.
-fn pal4_scene_take_scene(scene: shared::openpal4::scene::Pal4Scene) -> ComRc<IScene> {
-    // We deliberately drop the rest of `Pal4Scene`. The `IScene` ref-
-    // count is preserved through the accessor.
-    shared::openpal4::scene_editor_access::take_scene(scene)
-}
-
-fn parse_pal4_scene_path(vfs_path: &str) -> Option<(String, String)> {
-    // PAL4's `AssetLoader::load_scene` rebuilds the BSP path as
-    // `/gamedata/PALWorld/<scene>/<block>/<block>.bsp`. We accept any
-    // `.bsp` path that fits that layout (case-insensitive PALWorld
-    // segment), and require the filename stem to match the block name
-    // so we don't try to load, say, a sub-mesh BSP that happens to
-    // live under the scene directory.
-    let ext = std::path::Path::new(vfs_path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_lowercase());
-    if ext.as_deref() != Some("bsp") {
-        return None;
-    }
-    let trimmed = vfs_path.trim_start_matches('/');
-    let parts: Vec<&str> = trimmed.split('/').collect();
-    // Expected: ["gamedata", "PALWorld", "<scene>", "<block>", "<block>.bsp"]
-    if parts.len() < 5 {
-        return None;
-    }
-    if !parts[0].eq_ignore_ascii_case("gamedata") {
-        return None;
-    }
-    if !parts[1].eq_ignore_ascii_case("palworld") {
-        return None;
-    }
-    let scene = parts[2].to_string();
-    let block = parts[3].to_string();
-    let file_stem = std::path::Path::new(parts[4])
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
-    if scene.is_empty() || block.is_empty() {
-        return None;
-    }
-    if !file_stem.eq_ignore_ascii_case(&block) {
-        return None;
-    }
-    Some((scene, block))
 }
 
 /// Walk the scene's render objects, union their world-space AABBs and
@@ -349,27 +254,26 @@ impl ISceneHandleImpl for SceneHandle {
         Some(ScenePreviewSession::create(
             state,
             target_com,
-            self.nodes.borrow().clone_for_view(),
+            self.nodes.clone(),
             gizmo,
         ))
     }
 
     fn node_count(&self) -> i32 {
-        self.nodes.borrow().len() as i32
+        self.nodes.len() as i32
     }
 
     fn node_parent(&self, id: i32) -> i32 {
         self.nodes
-            .borrow()
             .get(id as usize)
-            .map(|n| n.parent)
+            .and_then(|n| n.parent)
+            .map(|parent| parent as i32)
             .unwrap_or(-1)
     }
 
     fn node_name(&self, id: i32) -> &str {
         let name = self
             .nodes
-            .borrow()
             .get(id as usize)
             .map(|n| n.name.clone())
             .unwrap_or_default();
@@ -378,39 +282,9 @@ impl ISceneHandleImpl for SceneHandle {
 
     fn node_kind(&self, id: i32) -> i32 {
         self.nodes
-            .borrow()
             .get(id as usize)
-            .map(|n| n.kind)
+            .map(|n| i32::from(n.parent.is_some()))
             .unwrap_or(0)
-    }
-}
-
-/// View of the node tree shared with the preview session. We can't
-/// hand out the `RefCell` directly without inviting borrow cycles, so
-/// we clone the (name, parent, kind) triplets and keep weak entity
-/// pointers via the original ComRc — entities are kept alive by the
-/// preview scene.
-pub struct NodeView {
-    pub name: String,
-    pub parent: i32,
-    pub kind: i32,
-    pub entity: ComRc<IEntity>,
-}
-
-trait CloneForView {
-    fn clone_for_view(&self) -> Vec<NodeView>;
-}
-
-impl CloneForView for Vec<SceneNode> {
-    fn clone_for_view(&self) -> Vec<NodeView> {
-        self.iter()
-            .map(|n| NodeView {
-                name: n.name.clone(),
-                parent: n.parent,
-                kind: n.kind,
-                entity: n.entity.clone(),
-            })
-            .collect()
     }
 }
 
@@ -421,7 +295,7 @@ impl CloneForView for Vec<SceneNode> {
 pub struct ScenePreviewSession {
     state: Rc<PreviewState>,
     target_com: ComRc<IRenderTarget>,
-    nodes: Vec<NodeView>,
+    nodes: Vec<SceneNode>,
     selection: Cell<i32>,
     gizmo_axes: Cell<bool>,
     gizmo_aabb: Cell<bool>,
@@ -435,7 +309,7 @@ impl ScenePreviewSession {
     pub fn create(
         state: Rc<PreviewState>,
         target_com: ComRc<IRenderTarget>,
-        nodes: Vec<NodeView>,
+        nodes: Vec<SceneNode>,
         gizmo: Gizmo,
     ) -> ComRc<IScenePreviewSession> {
         ComRc::from_object(Self {
@@ -525,22 +399,24 @@ pub struct InspectorView {
 ComObject_InspectorView!(super::InspectorView);
 
 impl InspectorView {
-    pub fn create(node: Option<&NodeView>) -> ComRc<IInspectorView> {
+    pub fn create(node: Option<&SceneNode>) -> ComRc<IInspectorView> {
         let fields = match node {
             None => vec![("(no selection)".to_string(), "".to_string())],
             Some(n) => {
                 let mut f = Vec::with_capacity(8);
                 f.push(("name".to_string(), n.name.clone()));
-                f.push(("kind".to_string(), kind_label(n.kind).to_string()));
-                f.push(("parent".to_string(), n.parent.to_string()));
                 f.push((
-                    "children".to_string(),
-                    n.entity.children().len().to_string(),
+                    "kind".to_string(),
+                    if n.parent.is_some() { "child" } else { "root" }.into(),
                 ));
-                let transform = n.entity.transform();
-                let t = transform.borrow();
-                let p = t.position();
-                let e = t.euler();
+                f.push((
+                    "parent".to_string(),
+                    n.parent.map_or(-1, |id| id as i32).to_string(),
+                ));
+                let info = n.inspect();
+                f.push(("children".to_string(), info.children.to_string()));
+                let p = info.position;
+                let e = info.rotation_euler_deg;
                 f.push((
                     "position".to_string(),
                     format!("{:.3}, {:.3}, {:.3}", p.x, p.y, p.z),
@@ -549,7 +425,7 @@ impl InspectorView {
                     "rotation_euler_deg".to_string(),
                     format!("{:.1}, {:.1}, {:.1}", e.x, e.y, e.z),
                 ));
-                f.push(("visible".to_string(), n.entity.visible().to_string()));
+                f.push(("visible".to_string(), info.visible.to_string()));
                 f
             }
         };
@@ -567,20 +443,6 @@ impl InspectorView {
         };
         *self.last_string.borrow_mut() = s;
         unsafe { (*self.last_string.as_ptr()).as_str() }
-    }
-}
-
-fn kind_label(kind: i32) -> &'static str {
-    match kind {
-        0 => "root",
-        1 => "child",
-        2 => "actor",
-        3 => "skybox",
-        4 => "water",
-        5 => "floor",
-        6 => "wall",
-        7 => "npc",
-        _ => "?",
     }
 }
 

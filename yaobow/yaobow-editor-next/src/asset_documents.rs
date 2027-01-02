@@ -1,5 +1,7 @@
 use std::{
+    cell::Cell,
     path::PathBuf,
+    rc::Rc,
     sync::{Arc, mpsc},
     thread,
 };
@@ -8,7 +10,7 @@ use anyhow::{Context as _, Result};
 use editor_core::preview::decode_texture;
 pub use editor_core::{
     export::{ExportFormat, export_asset},
-    preview::{StructuredPreview, read_audio, read_bounded, read_text},
+    preview::{StructuredPreview, read_audio, read_bounded},
 };
 use futures_channel::oneshot;
 use gpui::RenderImage;
@@ -19,6 +21,7 @@ use texture_image as image;
 
 use crate::{game_library::GameSession, radiance_viewport::ModelView};
 use shared::GameType;
+use shared::loaders::cegui::layout::LayoutFile;
 
 type Job = Box<dyn FnOnce(&MiniFs) + Send>;
 
@@ -78,11 +81,42 @@ pub enum Preview {
     Audio(AudioPreview),
     Video(std::rc::Rc<std::cell::RefCell<VideoPreview>>),
     Data(StructuredPreview),
+    Layout(LayoutPreview),
     Model {
         surface: Arc<gpui_renderer_wgpu::WgpuGpuSurface>,
         view: std::rc::Rc<std::cell::RefCell<ModelView>>,
     },
     Failed(String),
+}
+
+pub struct LayoutPreview {
+    pub layout: Arc<LayoutFile>,
+    pub depth: Arc<[usize]>,
+    pub selection: Rc<Cell<usize>>,
+    pub show_artwork: Rc<Cell<bool>>,
+    pub artwork: Result<Option<Arc<RenderImage>>, String>,
+}
+
+impl LayoutPreview {
+    pub fn new(layout: LayoutFile, artwork: Result<Option<image::RgbaImage>>) -> Self {
+        let mut depth = Vec::with_capacity(layout.windows.len());
+        for window in &layout.windows {
+            depth.push(window.parent.map_or(0, |parent| depth[parent as usize] + 1));
+        }
+        Self {
+            layout: Arc::new(layout),
+            depth: depth.into(),
+            selection: Rc::new(Cell::new(0)),
+            show_artwork: Rc::new(Cell::new(false)),
+            artwork: artwork
+                .and_then(|image| {
+                    image
+                        .map(|rgba| RenderImage::from_rgba(rgba).map(Arc::new))
+                        .transpose()
+                })
+                .map_err(|error| format!("{error:#}")),
+        }
+    }
 }
 
 pub struct AudioPreview {
@@ -188,6 +222,33 @@ impl Document {
 mod tests {
     #[test]
     #[ignore = "requires a local PAL4 installation"]
+    fn inspects_stock_cegui_layout() -> anyhow::Result<()> {
+        use editor_core::preview::{TextPreview, read_layout_artwork, read_text_preview};
+
+        let root = std::env::var_os("YAOBOW_TEST_PAL4").context("set YAOBOW_TEST_PAL4")?;
+        let (_, vfs) = GameSession::open(Path::new(&root))?;
+        let path = "/gamedata/ui/layouts/portrait.xml";
+        let TextPreview::Layout(layout) = read_text_preview(&vfs, path)? else {
+            anyhow::bail!("expected a CEGUI layout");
+        };
+        let artwork =
+            read_layout_artwork(&vfs, path, &layout)?.context("missing layout artwork")?;
+        assert!(artwork.pixels().any(|pixel| pixel.0[3] != 0));
+        let preview = LayoutPreview::new(layout, Ok(Some(artwork)));
+        assert!(matches!(preview.artwork, Ok(Some(_))));
+        assert!(preview.depth.iter().any(|depth| *depth > 0));
+        assert!(
+            preview
+                .layout
+                .windows
+                .iter()
+                .any(|node| !node.properties.is_empty())
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires a local PAL4 installation"]
     fn pal4_media_and_animation_data_previews() -> anyhow::Result<()> {
         use super::*;
         use radiance::{audio::AudioEngine, video::VideoStreamState};
@@ -268,7 +329,7 @@ mod tests {
     }
 
     use super::*;
-    use editor_core::preview::{DataFormat, audio_codec, texture_format};
+    use editor_core::preview::{DataFormat, audio_codec, read_text, texture_format};
     use mini_fs::{LocalFs, StoreExt};
     use std::{
         fs,

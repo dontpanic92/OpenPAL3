@@ -1,4 +1,5 @@
 use std::{
+    cell::OnceCell,
     path::{Path, PathBuf},
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
@@ -7,8 +8,10 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use crosscom::ComRc;
 use editor_core::{
+    installation::mount_library_assets,
     preview::read_anm_tracks,
     renderware::{RenderwareGeometry, RenderwarePreview},
+    scene::{NodeInspection, Pal4SceneBlock, SceneNode},
 };
 use mini_fs::MiniFs;
 use radiance::{
@@ -78,6 +81,7 @@ pub struct ModelData {
 enum ModelGeometry {
     Renderware(RenderwarePreview),
     Pal3(Box<Pal3Preview>),
+    Pal4Field(PathBuf),
 }
 
 struct PreviewTextures<'a>(&'a RenderwarePreview);
@@ -97,6 +101,14 @@ impl TextureResolver for PreviewTextures<'_> {
 }
 
 impl ModelData {
+    pub fn pal4_field(root: PathBuf, path: &str) -> Self {
+        Self {
+            path: path.into(),
+            geometry: ModelGeometry::Pal4Field(root),
+            texture_namespace: String::new(),
+        }
+    }
+
     pub fn load_pal3(vfs: &MiniFs, path: &str, format: Pal3ModelFormat) -> Result<Self> {
         Ok(Self {
             path: path.into(),
@@ -134,7 +146,52 @@ impl ModelData {
         )
     }
 
-    pub fn scene(&self, renderer: &HostSceneRenderer) -> Result<ModelScene> {
+    pub fn scene(
+        &self,
+        renderer: &HostSceneRenderer,
+        field_mount: &OnceCell<Rc<MiniFs>>,
+    ) -> Result<ModelScene> {
+        if let ModelGeometry::Pal4Field(root) = &self.geometry {
+            let vfs = match field_mount.get() {
+                Some(vfs) => vfs.clone(),
+                None => {
+                    let mounts = mount_library_assets(root, Some(shared::GameType::PAL4))?;
+                    field_mount.get_or_init(|| Rc::new(mounts.vfs)).clone()
+                }
+            };
+            let path = self.path.to_string_lossy();
+            let block = Pal4SceneBlock::from_path(&path).context("Not a PAL4 field scene block")?;
+            return TextureStore::with_isolated_cache(|| {
+                let scene = block
+                    .load_read_only(renderer.factory(), vfs)
+                    .with_context(|| format!("load PAL4 field scene {path}"))?;
+                scene.load();
+                scene.update(0.);
+                let Some(framing) = Pal4SceneBlock::world_root(&scene)
+                    .as_ref()
+                    .and_then(Framing::of)
+                else {
+                    scene.unload();
+                    anyhow::bail!("The PAL4 field scene has no drawable world geometry.");
+                };
+                let mut outline: Vec<SceneEntry> = Vec::new();
+                for node in SceneNode::outline(&scene) {
+                    outline.push(SceneEntry {
+                        depth: node.parent.map_or(0, |id| outline[id].depth + 1),
+                        parent: node.parent,
+                        info: node.inspect(),
+                        name: node.name,
+                    });
+                }
+                Ok(ModelScene {
+                    scene,
+                    framing,
+                    outline: Some(outline.into()),
+                    armatures: vec![],
+                    embedded_animation: None,
+                })
+            });
+        }
         let scene = CoreScene::create();
         let factory = renderer.factory();
         let vfs = MiniFs::new(false);
@@ -169,6 +226,7 @@ impl ModelData {
                 }
                 result?
             }
+            ModelGeometry::Pal4Field(_) => unreachable!("field scenes are prepared above"),
         };
         // Vulkan consumes the decoded pixels. Keep the definitions for this
         // scene, not in the global cache where the next renderer would find them.
@@ -224,6 +282,7 @@ impl ModelData {
         Ok(ModelScene {
             scene,
             framing,
+            outline: None,
             armatures,
             embedded_animation,
         })
@@ -233,8 +292,16 @@ impl ModelData {
 pub struct ModelScene {
     pub scene: ComRc<IScene>,
     pub framing: Framing,
+    pub outline: Option<Rc<[SceneEntry]>>,
     pub armatures: Vec<ComRc<IArmatureComponent>>,
     pub embedded_animation: Option<Pal3Animation>,
+}
+
+pub struct SceneEntry {
+    pub depth: usize,
+    pub parent: Option<usize>,
+    pub name: String,
+    pub info: NodeInspection,
 }
 
 #[cfg(test)]

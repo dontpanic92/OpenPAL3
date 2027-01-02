@@ -77,6 +77,9 @@ impl ComponentFactory for MockFactory {
 }
 
 fn pal4_root() -> Option<PathBuf> {
+    if let Some(root) = std::env::var_os("PAL4_ASSET_ROOT") {
+        return Some(PathBuf::from(root));
+    }
     for cand in [
         r"F:\SteamLibrary\steamapps\common\Chinese Paladin 4",
         r"F:\pal4",
@@ -106,7 +109,15 @@ fn try_layout(vfs: &mini_fs::MiniFs) -> Option<ComRc<IUiLayoutHandle>> {
     let cache = Rc::new(RefCell::new(ImguiTextureCache::new(factory)));
     for p in &layout_paths {
         eprintln!("=== attempting layout: {} ===", p);
-        if let Some(h) = UiLayoutHandle::try_create(vfs, p, cache.clone()) {
+        let layout = match editor_core::preview::read_ui_layout(vfs, p) {
+            Ok(Some(layout)) => layout,
+            Ok(None) => continue,
+            Err(error) => {
+                eprintln!("{error:#}");
+                continue;
+            }
+        };
+        if let Some(h) = UiLayoutHandle::create_from_layout(vfs, p, cache.clone(), layout) {
             return Some(h);
         }
     }

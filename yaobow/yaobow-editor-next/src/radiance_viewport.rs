@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     rc::Rc,
     sync::{
         Arc,
@@ -13,6 +13,7 @@ use ash::vk;
 use crosscom::ComRc;
 use gpui::{DevicePixels, Pixels, Size};
 use gpui_renderer_wgpu::{PreparedGpuSurface, WgpuGpuSurface};
+use mini_fs::MiniFs;
 use radiance::{
     comdef::{IArmatureComponent, IScene},
     components::mesh::armature::ArmatureComponent,
@@ -27,7 +28,7 @@ use send_wrapper::SendWrapper;
 use wgpu::hal::api::Vulkan;
 
 use crate::{
-    model_preview::{Framing, ModelClip, ModelData},
+    model_preview::{Framing, ModelClip, ModelData, SceneEntry},
     pal3_model::Pal3Animation,
     vulkan_viewport::{create_target, encoder, extent, tracked_clear},
 };
@@ -58,6 +59,7 @@ struct Frame {
     renderer: HostSceneRenderer,
     scene: ComRc<IScene>,
     framing: Option<Framing>,
+    outline: Option<Rc<[SceneEntry]>>,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     device: wgpu::Device,
@@ -111,6 +113,8 @@ impl Default for Orbit {
 pub struct ModelView {
     orbit: Orbit,
     pub error: Option<String>,
+    pub outline: Option<Rc<[SceneEntry]>>,
+    pub selected_entity: usize,
     last_paint_size: Option<(Size<Pixels>, f32)>,
     settled: bool,
     pub clip_name: Option<String>,
@@ -202,9 +206,9 @@ fn surface(model: Option<ModelData>, view: Rc<RefCell<ModelView>>) -> Arc<WgpuGp
     let start = Instant::now();
     // GPUI's desktop window renderer invokes and releases the retained
     // surface on the UI thread. Radiance scene state must stay there.
-    let state = SendWrapper::new((RefCell::new(None), model, view));
+    let state = SendWrapper::new((RefCell::new(None), OnceCell::new(), model, view));
     Arc::new(WgpuGpuSurface(Box::new(move |device, size| {
-        let (frame, model, view) = &*state;
+        let (frame, field_mount, model, view) = &*state;
         let (orbit, pose) = {
             let view = view.borrow();
             (view.orbit, view.pose())
@@ -213,6 +217,7 @@ fn surface(model: Option<ModelData>, view: Rc<RefCell<ModelView>>) -> Arc<WgpuGp
             device,
             size,
             &mut frame.borrow_mut(),
+            field_mount,
             start.elapsed().as_secs_f32(),
             model.as_ref(),
             orbit,
@@ -233,6 +238,7 @@ fn surface(model: Option<ModelData>, view: Rc<RefCell<ModelView>>) -> Arc<WgpuGp
             Ok(prepared) if model.is_some() => {
                 let frame = frame.borrow();
                 let mut view = view.borrow_mut();
+                view.outline = frame.as_ref().and_then(|frame| frame.outline.clone());
                 if frame.as_ref().is_some_and(|frame| frame.clip_error)
                     && !prepared.commands.is_empty()
                 {
@@ -266,6 +272,7 @@ fn prepare(
     device: &wgpu::Device,
     size: Size<DevicePixels>,
     slot: &mut Option<Frame>,
+    field_mount: &OnceCell<Rc<MiniFs>>,
     seconds: f32,
     model: Option<&ModelData>,
     orbit: Orbit,
@@ -336,7 +343,14 @@ fn prepare(
                 .context("Radiance viewport encoder is not Vulkan")?
                 .raw_handle();
             if slot.is_none() {
-                *slot = Some(create_frame(device, width, height, commands, model)?);
+                *slot = Some(create_frame(
+                    device,
+                    width,
+                    height,
+                    commands,
+                    model,
+                    field_mount,
+                )?);
             }
             let frame = slot.as_mut().context("missing Radiance viewport frame")?;
             if let Some(pose) = pose {
@@ -456,6 +470,7 @@ unsafe fn create_frame(
     height: u32,
     commands: vk::CommandBuffer,
     model: Option<&ModelData>,
+    field_mount: &OnceCell<Rc<MiniFs>>,
 ) -> Result<Frame> {
     let usage = if cfg!(test) {
         wgpu::TextureUsages::COPY_SRC
@@ -491,29 +506,31 @@ unsafe fn create_frame(
     }
     .map_err(|error| anyhow!("create Radiance viewport: {error}"))?;
     let aspect = width as f32 / height as f32;
-    let (scene, framing, armatures, embedded_animation) = if let Some(model) = model {
+    let (scene, framing, outline, armatures, embedded_animation) = if let Some(model) = model {
         let crate::model_preview::ModelScene {
             scene,
             framing,
+            outline,
             armatures,
             embedded_animation,
-        } = model.scene(&renderer)?;
+        } = model.scene(&renderer, field_mount)?;
         {
             let mut camera = scene.camera_mut();
             camera.set_aspect(aspect);
             camera.set_perspective_vertical_half_tan(0.42);
         }
-        (scene, Some(framing), armatures, embedded_animation)
+        (scene, Some(framing), outline, armatures, embedded_animation)
     } else {
         let scene = cube(&renderer, aspect);
         TextureStore::evict_named_prefix(CUBE_TEXTURE_NAMESPACE);
-        (scene?, None, vec![], None)
+        (scene?, None, None, vec![], None)
     };
     renderer.finish_initialization();
     Ok(Frame {
         renderer,
         scene,
         framing,
+        outline,
         texture,
         view,
         device: device.clone(),
@@ -618,6 +635,7 @@ mod tests {
                 .await
                 .context("create Vulkan test device")
         })?;
+        let field_mount = OnceCell::new();
 
         Ok(
             move |model: &ModelData,
@@ -630,6 +648,7 @@ mod tests {
                     &device,
                     gpui::size(DevicePixels(width), DevicePixels(height)),
                     slot,
+                    &field_mount,
                     0.,
                     Some(model),
                     Orbit::default(),
@@ -678,6 +697,62 @@ mod tests {
                 Ok(readback.slice(..).get_mapped_range()?.to_vec())
             },
         )
+    }
+
+    #[test]
+    #[ignore = "requires a local PAL4 installation and Vulkan"]
+    fn pal4_field_scene_renders_and_keeps_its_outline_after_resize() -> Result<()> {
+        let root = std::env::var_os("YAOBOW_TEST_PAL4").context("set YAOBOW_TEST_PAL4")?;
+        let (game, _) = crate::game_library::GameSession::open(Path::new(&root))?;
+        let path = "/gamedata/PALWorld/Q01/Q01/Q01.bsp";
+        assert!(
+            game.index
+                .assets
+                .iter()
+                .any(|asset| asset.path.eq_ignore_ascii_case(path))
+        );
+        let model = ModelData::pal4_field(game.installation.root, path);
+        let draw = model_drawer()?;
+        let mut slot = None;
+        let before = draw(&model, &mut slot, 320, 320, None)?;
+        assert!(
+            before
+                .chunks_exact(4)
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                > 100
+        );
+        let outline = slot
+            .as_ref()
+            .and_then(|frame| frame.outline.clone())
+            .context("missing scene outline")?;
+        assert!(outline.iter().any(|node| node.parent.is_some()));
+        assert!(
+            outline.len() > 5,
+            "expected the full scene, not only BSP geometry"
+        );
+        draw(&model, &mut slot, 384, 256, None)?;
+        let after = draw(&model, &mut slot, 320, 320, None)?;
+        let rebuilt = slot
+            .as_ref()
+            .and_then(|frame| frame.outline.as_ref())
+            .context("missing rebuilt outline")?;
+        assert!(
+            outline
+                .iter()
+                .map(|n| (&n.name, n.parent))
+                .eq(rebuilt.iter().map(|n| (&n.name, n.parent)))
+        );
+        let changed = before
+            .chunks_exact(4)
+            .zip(after.chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            changed < 320 * 320 / 20,
+            "scene changed after resize: {changed} pixels"
+        );
+        Ok(())
     }
 
     #[test]

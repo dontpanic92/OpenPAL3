@@ -10,3 +10,5 @@ pub mod pal3;
 pub mod preview;
 #[cfg(feature = "preview")]
 pub mod renderware;
+#[cfg(feature = "preview")]
+pub mod scene;

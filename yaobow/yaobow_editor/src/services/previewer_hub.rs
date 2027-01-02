@@ -132,39 +132,6 @@ fn extension(path: &str) -> Option<String> {
         .map(|e| e.to_lowercase())
 }
 
-/// Peek the first ~512 bytes of an .xml file and return KIND_UI_LAYOUT
-/// when the root element is `<GUILayout>`. Returns KIND_UNSUPPORTED
-/// otherwise. Cheap: the open + small read costs <1ms on local disk
-/// and is only triggered on the explicit click that opens the file.
-fn classify_xml(vfs: &mini_fs::MiniFs, path: &str) -> i32 {
-    use std::io::Read;
-    let mut file = match vfs.open(path) {
-        Ok(f) => f,
-        Err(e) => {
-            log::info!(
-                "classify_xml: vfs.open({}) failed: {} — treating as Unsupported",
-                path,
-                e
-            );
-            return KIND_UNSUPPORTED;
-        }
-    };
-    let mut buf = [0u8; 512];
-    let n = file.read(&mut buf).unwrap_or(0);
-    let is_layout = shared::loaders::cegui::layout::looks_like_gui_layout(&buf[..n]);
-    log::info!(
-        "classify_xml({}): read {} bytes, is_gui_layout={}",
-        path,
-        n,
-        is_layout
-    );
-    if is_layout {
-        KIND_UI_LAYOUT
-    } else {
-        KIND_UNSUPPORTED
-    }
-}
-
 fn jsonify<T: ?Sized + serde::Serialize>(t: &T) -> String {
     serde_json::to_string_pretty(t).unwrap_or_else(|_| "Cannot serialize into Json".to_string())
 }
@@ -178,7 +145,16 @@ impl IPreviewerHubImpl for PreviewerHub {
             PreviewKind::Video => KIND_VIDEO,
             PreviewKind::Model(_) => KIND_MODEL,
             PreviewKind::Structured => KIND_STRUCTURED,
-            _ if extension(vfs_path).as_deref() == Some("xml") => classify_xml(&self.vfs, vfs_path),
+            _ if extension(vfs_path).as_deref() == Some("xml") => {
+                match preview::is_ui_layout(&self.vfs, vfs_path) {
+                    Ok(true) => KIND_UI_LAYOUT,
+                    Ok(false) => KIND_UNSUPPORTED,
+                    Err(error) => {
+                        log::warn!("UI layout classification failed for {vfs_path}: {error:#}");
+                        KIND_UNSUPPORTED
+                    }
+                }
+            }
             _ => KIND_UNSUPPORTED,
         }
     }
@@ -335,27 +311,10 @@ impl IPreviewerHubImpl for PreviewerHub {
     }
 
     fn open_ui_layout(&self, vfs_path: &str) -> Option<ComRc<IUiLayoutHandle>> {
-        log::info!("open_ui_layout({}): begin", vfs_path);
-        // Only accept files our classifier flagged as <GUILayout>.
-        // Saves the parser the bother of failing on, say, an unrelated
-        // .scheme XML the user may right-click.
-        let kind = self.classify(vfs_path);
-        if kind != KIND_UI_LAYOUT {
-            log::info!(
-                "open_ui_layout({}): classify returned {} (not KIND_UI_LAYOUT={}), aborting",
-                vfs_path,
-                kind,
-                KIND_UI_LAYOUT
-            );
-            return None;
-        }
-        let h = UiLayoutHandle::try_create(&self.vfs, vfs_path, self.cache.clone());
-        log::info!(
-            "open_ui_layout({}): result={}",
-            vfs_path,
-            if h.is_some() { "ok" } else { "None" }
-        );
-        h
+        let layout = preview::read_ui_layout(&self.vfs, vfs_path)
+            .map_err(|error| log::warn!("UI layout preview failed for {vfs_path}: {error:#}"))
+            .ok()??;
+        UiLayoutHandle::create_from_layout(&self.vfs, vfs_path, self.cache.clone(), layout)
     }
 
     fn resources(&self) -> ComRc<IResourceManager> {

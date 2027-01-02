@@ -32,24 +32,7 @@ pub fn open_library(root: &Path, title: Option<GameType>) -> Result<LibraryInsta
     let root = root
         .canonicalize()
         .with_context(|| format!("open installation {}", root.display()))?;
-    let mut directories = Vec::new();
-    let extensions: &[_] = match title {
-        Some(GameType::PAL5 | GameType::PAL5Q) => &["pkg"],
-        Some(GameType::SWD5 | GameType::SWDHC | GameType::SWDCF) => &["sfb", "fmb", "imd"],
-        None | Some(GameType::PAL3 | GameType::PAL3A | GameType::PAL4) => {
-            directories = cpk_directories(&root)?;
-            &["cpk"]
-        }
-        Some(title) => anyhow::bail!("The game library does not support {}", title.config_key()),
-    };
-    let mut mounts = try_mount_assets(
-        &root,
-        title.and_then(|title| title.pkg_key()),
-        MountProfile::Scoped {
-            extensions,
-            directories: &directories,
-        },
-    )?;
+    let mut mounts = mount_library_assets(&root, title)?;
     let index = AssetIndex::read(&mounts.vfs, BrowseProfile::Library, &mut mounts.warnings)?;
     let title = check_layout(&index, title).with_context(|| match mounts.warnings.first() {
         Some(warning) => format!(
@@ -64,6 +47,27 @@ pub fn open_library(root: &Path, title: Option<GameType>) -> Result<LibraryInsta
         mounts,
         index,
     })
+}
+
+pub fn mount_library_assets(root: &Path, title: Option<GameType>) -> Result<MountedAssets> {
+    let mut directories = Vec::new();
+    let extensions: &[_] = match title {
+        Some(GameType::PAL5 | GameType::PAL5Q) => &["pkg"],
+        Some(GameType::SWD5 | GameType::SWDHC | GameType::SWDCF) => &["sfb", "fmb", "imd"],
+        None | Some(GameType::PAL3 | GameType::PAL3A | GameType::PAL4) => {
+            directories = cpk_directories(root)?;
+            &["cpk"]
+        }
+        Some(title) => anyhow::bail!("The game library does not support {}", title.config_key()),
+    };
+    try_mount_assets(
+        root,
+        title.and_then(|title| title.pkg_key()),
+        MountProfile::Scoped {
+            extensions,
+            directories: &directories,
+        },
+    )
 }
 
 fn cpk_directories(root: &Path) -> Result<Vec<PathBuf>> {

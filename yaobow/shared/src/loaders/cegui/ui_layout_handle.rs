@@ -85,6 +85,14 @@ struct ResolvedSet {
     tex_h: u32,
 }
 
+struct PreparedLayout {
+    draws: Vec<DrawCmd>,
+    native_w: u32,
+    native_h: u32,
+    resolved_sets: HashMap<String, ResolvedSet>,
+    bitmap_fonts: HashMap<String, (BitmapFont, String)>,
+}
+
 pub struct UiLayoutHandle {
     layout: LayoutFile,
     draws: Vec<DrawCmd>,
@@ -132,258 +140,44 @@ impl UiLayoutHandle {
                 return None;
             }
         };
-        log::info!(
-            "UiLayoutHandle::try_create({}): parsed {} window(s)",
-            vfs_path,
-            layout.windows.len()
-        );
+        Self::create_prepared(vfs, vfs_path, cache, layout, extra_sets)
+    }
 
-        let imageset_dir = imageset_dir_for(vfs_path);
-        log::info!(
-            "UiLayoutHandle({}): imageset_dir={}",
-            vfs_path,
-            imageset_dir
-        );
-        let sequence_dir = format!(
-            "{}/sequence_images",
-            imageset_dir.trim_end_matches("/imagesets")
-        );
-        let mut imageset_index = ImagesetIndex::new(imageset_dir);
+    pub fn create_from_layout(
+        vfs: &MiniFs,
+        vfs_path: &str,
+        cache: Rc<RefCell<ImguiTextureCache>>,
+        layout: LayoutFile,
+    ) -> Option<ComRc<IUiLayoutHandle>> {
+        Self::create_prepared(vfs, vfs_path, cache, layout, &[])
+    }
 
-        let mut resolved_sets: HashMap<String, ResolvedSet> = HashMap::new();
-        let mut uploaded_com_ids: Vec<i64> = Vec::new();
-
-        // First pass: collect every `set:` referenced by any of the
-        // state images (Image / olNormal / olHighlight / olPushed /
-        // olDisabled) in document order so the upload order is
-        // deterministic.
-        let mut unique_sets: Vec<String> = Vec::new();
-        let mut hover_animations = HashMap::new();
-        for window in &layout.windows {
-            if let Some(property) = window.properties.iter().find(|p| p.name == "HoverSegImage") {
-                let path = format!("{}/{}.seqimage", sequence_dir, property.value);
-                let animation = (|| {
-                    let bytes = vfs.read_to_end(&path)?;
-                    SequenceAnimation::parse(&bytes)
-                })();
-                match animation {
-                    Ok(sequence) => {
-                        hover_animations.insert(window.id, sequence);
-                    }
-                    Err(error) => {
-                        log::warn!("UI hover sequence {path}: {error:#}");
-                    }
-                }
-            }
-        }
-        {
-            let mut seen: std::collections::HashSet<String> = Default::default();
-            for window in &layout.windows {
-                for property in &window.properties {
-                    if let Some(reference) = cegui_layout::parse_image_ref(&property.value) {
-                        if seen.insert(reference.set.to_lowercase()) {
-                            unique_sets.push(reference.set);
-                        }
-                    }
-                }
-                let selected = window
-                    .properties
-                    .iter()
-                    .find(|p| p.name == "olSelectedImage")
-                    .and_then(|p| cegui_layout::parse_image_ref(&p.value));
-                let candidates: [&Option<crate::loaders::cegui::layout::ImageRef>; 6] = [
-                    &window.image,
-                    &window.overlay_normal_image,
-                    &window.overlay_highlight_image,
-                    &window.overlay_pushed_image,
-                    &window.overlay_disabled_image,
-                    &selected,
-                ];
-                for slot in candidates {
-                    if let Some(refr) = slot {
-                        let key = refr.set.to_lowercase();
-                        if seen.insert(key.clone()) {
-                            unique_sets.push(refr.set.clone());
-                        }
-                        if let Some(sequence) = hover_animations.get(&window.id) {
-                            for (reference, _) in &sequence.frames {
-                                if seen.insert(reference.set.to_lowercase()) {
-                                    unique_sets.push(reference.set.clone());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            for &set in extra_sets {
-                if seen.insert(set.to_lowercase()) {
-                    unique_sets.push(set.to_owned());
-                }
-            }
-        }
-        log::info!(
-            "UiLayoutHandle({}): {} unique imageset reference(s): {:?}",
-            vfs_path,
-            unique_sets.len(),
-            unique_sets
-        );
-
-        let font_dir = format!(
-            "{}/fonts",
-            imageset_index.dir.trim_end_matches("/imagesets")
-        );
-        let requested_fonts: std::collections::HashSet<_> = layout
-            .windows
-            .iter()
-            .flat_map(|window| &window.properties)
-            .filter(|property| property.name == "Font")
-            .map(|property| property.value.to_lowercase())
-            .collect();
-        let mut bitmap_fonts = HashMap::new();
-        let mut font_atlases = HashMap::new();
-        if let Ok(entries) = vfs.entries(&font_dir) {
-            for entry in entries.flatten() {
-                if !matches!(entry.kind, EntryKind::File) {
-                    continue;
-                }
-                if !entry
-                    .name
-                    .to_string_lossy()
-                    .to_lowercase()
-                    .ends_with(".font")
-                {
-                    continue;
-                }
-                let basename = std::path::Path::new(&entry.name).file_name().unwrap();
-                let path = format!("{}/{}", font_dir, basename.to_string_lossy());
-                let loaded = (|| -> anyhow::Result<()> {
-                    let Some(font) = BitmapFont::parse(&vfs.read_to_end(&path)?)? else {
-                        return Ok(());
-                    };
-                    if !requested_fonts.contains(&font.name.to_lowercase()) {
-                        return Ok(());
-                    }
-                    let (imageset, bytes) = font.load_atlas(vfs, &path)?;
-                    let set = imageset.name.to_lowercase();
-                    if !unique_sets
-                        .iter()
-                        .any(|name| name.eq_ignore_ascii_case(&set))
-                    {
-                        unique_sets.push(set.clone());
-                    }
-                    font_atlases.insert(set.clone(), (imageset, bytes));
-                    bitmap_fonts.insert(font.name.to_lowercase(), (font, set));
-                    Ok(())
-                })();
-                if let Err(error) = loaded {
-                    log::warn!("UI bitmap font {path}: {error:#}");
-                }
-            }
-        }
-        for set_name in &unique_sets {
-            match font_atlases
-                .remove(&set_name.to_lowercase())
-                .map(Ok)
-                .unwrap_or_else(|| imageset_index.load(vfs, set_name))
-            {
-                Ok((imageset, png_bytes)) => {
-                    log::info!(
-                        "UiLayoutHandle({}): set:{} resolved to imageset Name='{}' atlas_declared='{}', png_bytes={}",
-                        vfs_path,
-                        set_name,
-                        imageset.name,
-                        imageset.image_path,
-                        png_bytes.len()
-                    );
-                    let dyn_image = match image::load_from_memory(&png_bytes) {
-                        Ok(img) => img,
-                        Err(e) => {
-                            log::warn!(
-                                "imageset {} PNG decode failed for layout {}: {:#}",
-                                set_name,
-                                vfs_path,
-                                e
-                            );
-                            continue;
-                        }
-                    };
-                    let rgba = dyn_image.to_rgba8();
-                    let (tex_w, tex_h) = rgba.dimensions();
-                    let com_id = next_handle_com_id();
-                    {
-                        let mut c = cache.borrow_mut();
-                        if c.upload_pixels(com_id, &rgba.into_raw(), tex_w, tex_h)
-                            .is_none()
-                        {
-                            log::warn!(
-                                "imageset {} texture upload failed for layout {}",
-                                set_name,
-                                vfs_path
-                            );
-                            continue;
-                        }
-                    }
-                    log::info!(
-                        "UiLayoutHandle({}): set:{} uploaded as com_id={} ({}x{})",
-                        vfs_path,
-                        set_name,
-                        com_id,
-                        tex_w,
-                        tex_h
-                    );
-                    uploaded_com_ids.push(com_id);
-                    resolved_sets.insert(
-                        set_name.to_lowercase(),
-                        ResolvedSet {
-                            com_id,
-                            imageset,
-                            tex_w,
-                            tex_h,
-                        },
-                    );
-                }
-                Err(e) => {
-                    log::warn!(
-                        "UiLayoutHandle({}): set:{} not found: {:#}",
-                        vfs_path,
-                        set_name,
-                        e
-                    );
-                }
-            }
-        }
-
-        // Determine native canvas size: prefer the first resolved
-        // imageset's native res (CEGUI layout coordinates are
-        // expressed in the imageset's native canvas); fall back to
-        // 800x600.
-        let (native_w, native_h) = resolved_sets
-            .values()
-            .next()
-            .map(|s| (s.imageset.native_horz_res, s.imageset.native_vert_res))
-            .unwrap_or((800, 600));
-
-        // Pre-order walk that builds resolved (x,y,w,h) per window
-        // against the inherited parent area, while emitting draw cmds
-        // for any window with an `Image` property.
-        let mut draws = build_draws(&layout, &resolved_sets, native_w as f32, native_h as f32);
-        for draw in &mut draws {
-            draw.hover_animation = hover_animations.remove(&draw.window_id);
-        }
-        let window_rects = resolve_window_rects(&layout, native_w as f32, native_h as f32);
-        log::info!(
-            "UiLayoutHandle({}): produced {} draw cmd(s), native={}x{}",
-            vfs_path,
-            draws.len(),
+    fn create_prepared(
+        vfs: &MiniFs,
+        vfs_path: &str,
+        cache: Rc<RefCell<ImguiTextureCache>>,
+        layout: LayoutFile,
+        extra_sets: &[&str],
+    ) -> Option<ComRc<IUiLayoutHandle>> {
+        let mut uploaded_com_ids = Vec::new();
+        let PreparedLayout {
+            draws,
             native_w,
-            native_h
-        );
-
+            native_h,
+            resolved_sets,
+            bitmap_fonts,
+        } = prepare_layout(vfs, vfs_path, &layout, extra_sets, |rgba| {
+            let id = next_handle_com_id();
+            cache
+                .borrow_mut()
+                .upload_pixels(id, rgba.as_raw(), rgba.width(), rgba.height())?;
+            uploaded_com_ids.push(id);
+            Some(id)
+        });
+        let window_rects = resolve_window_rects(&layout, native_w as f32, native_h as f32);
         let text_dump = serde_json::to_string_pretty(&layout)
             .unwrap_or_else(|_| "Cannot serialize layout into JSON".to_string());
-
         let pending_forgets = cache.borrow().pending_forgets_sink();
-
         Some(ComRc::from_object(Self {
             layout,
             draws,
@@ -400,6 +194,317 @@ impl UiLayoutHandle {
             type_scratch: RefCell::new(String::new()),
             text_scratch: RefCell::new(String::new()),
         }))
+    }
+}
+
+fn prepare_layout(
+    vfs: &MiniFs,
+    vfs_path: &str,
+    layout: &LayoutFile,
+    extra_sets: &[&str],
+    mut store_atlas: impl FnMut(image::RgbaImage) -> Option<i64>,
+) -> PreparedLayout {
+    log::info!(
+        "UiLayoutHandle::try_create({}): parsed {} window(s)",
+        vfs_path,
+        layout.windows.len()
+    );
+
+    let imageset_dir = imageset_dir_for(vfs_path);
+    log::info!(
+        "UiLayoutHandle({}): imageset_dir={}",
+        vfs_path,
+        imageset_dir
+    );
+    let sequence_dir = format!(
+        "{}/sequence_images",
+        imageset_dir.trim_end_matches("/imagesets")
+    );
+    let mut imageset_index = ImagesetIndex::new(imageset_dir);
+
+    let mut resolved_sets: HashMap<String, ResolvedSet> = HashMap::new();
+
+    // First pass: collect every `set:` referenced by any of the
+    // state images (Image / olNormal / olHighlight / olPushed /
+    // olDisabled) in document order so the upload order is
+    // deterministic.
+    let mut unique_sets: Vec<String> = Vec::new();
+    let mut hover_animations = HashMap::new();
+    for window in &layout.windows {
+        if let Some(property) = window.properties.iter().find(|p| p.name == "HoverSegImage") {
+            let path = format!("{}/{}.seqimage", sequence_dir, property.value);
+            let animation = (|| {
+                let bytes = vfs.read_to_end(&path)?;
+                SequenceAnimation::parse(&bytes)
+            })();
+            match animation {
+                Ok(sequence) => {
+                    hover_animations.insert(window.id, sequence);
+                }
+                Err(error) => {
+                    log::warn!("UI hover sequence {path}: {error:#}");
+                }
+            }
+        }
+    }
+    {
+        let mut seen: std::collections::HashSet<String> = Default::default();
+        for window in &layout.windows {
+            for property in &window.properties {
+                if let Some(reference) = cegui_layout::parse_image_ref(&property.value) {
+                    if seen.insert(reference.set.to_lowercase()) {
+                        unique_sets.push(reference.set);
+                    }
+                }
+            }
+            let selected = window
+                .properties
+                .iter()
+                .find(|p| p.name == "olSelectedImage")
+                .and_then(|p| cegui_layout::parse_image_ref(&p.value));
+            let candidates: [&Option<crate::loaders::cegui::layout::ImageRef>; 6] = [
+                &window.image,
+                &window.overlay_normal_image,
+                &window.overlay_highlight_image,
+                &window.overlay_pushed_image,
+                &window.overlay_disabled_image,
+                &selected,
+            ];
+            for slot in candidates {
+                if let Some(refr) = slot {
+                    let key = refr.set.to_lowercase();
+                    if seen.insert(key.clone()) {
+                        unique_sets.push(refr.set.clone());
+                    }
+                    if let Some(sequence) = hover_animations.get(&window.id) {
+                        for (reference, _) in &sequence.frames {
+                            if seen.insert(reference.set.to_lowercase()) {
+                                unique_sets.push(reference.set.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for &set in extra_sets {
+            if seen.insert(set.to_lowercase()) {
+                unique_sets.push(set.to_owned());
+            }
+        }
+    }
+    log::info!(
+        "UiLayoutHandle({}): {} unique imageset reference(s): {:?}",
+        vfs_path,
+        unique_sets.len(),
+        unique_sets
+    );
+
+    let font_dir = format!(
+        "{}/fonts",
+        imageset_index.dir.trim_end_matches("/imagesets")
+    );
+    let requested_fonts: std::collections::HashSet<_> = layout
+        .windows
+        .iter()
+        .flat_map(|window| &window.properties)
+        .filter(|property| property.name == "Font")
+        .map(|property| property.value.to_lowercase())
+        .collect();
+    let mut bitmap_fonts = HashMap::new();
+    let mut font_atlases = HashMap::new();
+    if let Ok(entries) = vfs.entries(&font_dir) {
+        for entry in entries.flatten() {
+            if !matches!(entry.kind, EntryKind::File) {
+                continue;
+            }
+            if !entry
+                .name
+                .to_string_lossy()
+                .to_lowercase()
+                .ends_with(".font")
+            {
+                continue;
+            }
+            let basename = std::path::Path::new(&entry.name).file_name().unwrap();
+            let path = format!("{}/{}", font_dir, basename.to_string_lossy());
+            let loaded = (|| -> anyhow::Result<()> {
+                let Some(font) = BitmapFont::parse(&vfs.read_to_end(&path)?)? else {
+                    return Ok(());
+                };
+                if !requested_fonts.contains(&font.name.to_lowercase()) {
+                    return Ok(());
+                }
+                let (imageset, bytes) = font.load_atlas(vfs, &path)?;
+                let set = imageset.name.to_lowercase();
+                if !unique_sets
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(&set))
+                {
+                    unique_sets.push(set.clone());
+                }
+                font_atlases.insert(set.clone(), (imageset, bytes));
+                bitmap_fonts.insert(font.name.to_lowercase(), (font, set));
+                Ok(())
+            })();
+            if let Err(error) = loaded {
+                log::warn!("UI bitmap font {path}: {error:#}");
+            }
+        }
+    }
+    for set_name in &unique_sets {
+        match font_atlases
+            .remove(&set_name.to_lowercase())
+            .map(Ok)
+            .unwrap_or_else(|| imageset_index.load(vfs, set_name))
+        {
+            Ok((imageset, png_bytes)) => {
+                log::info!(
+                    "UiLayoutHandle({}): set:{} resolved to imageset Name='{}' atlas_declared='{}', png_bytes={}",
+                    vfs_path,
+                    set_name,
+                    imageset.name,
+                    imageset.image_path,
+                    png_bytes.len()
+                );
+                let dyn_image = match image::load_from_memory(&png_bytes) {
+                    Ok(img) => img,
+                    Err(e) => {
+                        log::warn!(
+                            "imageset {} PNG decode failed for layout {}: {:#}",
+                            set_name,
+                            vfs_path,
+                            e
+                        );
+                        continue;
+                    }
+                };
+                let rgba = dyn_image.to_rgba8();
+                let (tex_w, tex_h) = rgba.dimensions();
+                let Some(com_id) = store_atlas(rgba) else {
+                    log::warn!("imageset {set_name} could not be stored for layout {vfs_path}");
+                    continue;
+                };
+                resolved_sets.insert(
+                    set_name.to_lowercase(),
+                    ResolvedSet {
+                        com_id,
+                        imageset,
+                        tex_w,
+                        tex_h,
+                    },
+                );
+            }
+            Err(e) => {
+                log::warn!(
+                    "UiLayoutHandle({}): set:{} not found: {:#}",
+                    vfs_path,
+                    set_name,
+                    e
+                );
+            }
+        }
+    }
+
+    // Determine native canvas size: prefer the first resolved
+    // imageset's native res (CEGUI layout coordinates are
+    // expressed in the imageset's native canvas); fall back to
+    // 800x600.
+    let (native_w, native_h) = unique_sets
+        .iter()
+        .find_map(|name| resolved_sets.get(&name.to_lowercase()))
+        .map(|s| (s.imageset.native_horz_res, s.imageset.native_vert_res))
+        .unwrap_or((800, 600));
+
+    // Pre-order walk that builds resolved (x,y,w,h) per window
+    // against the inherited parent area, while emitting draw cmds
+    // for any window with an `Image` property.
+    let mut draws = build_draws(layout, &resolved_sets, native_w as f32, native_h as f32);
+    for draw in &mut draws {
+        draw.hover_animation = hover_animations.remove(&draw.window_id);
+    }
+    log::info!(
+        "UiLayoutHandle({}): produced {} draw cmd(s), native={}x{}",
+        vfs_path,
+        draws.len(),
+        native_w,
+        native_h
+    );
+
+    PreparedLayout {
+        draws,
+        native_w,
+        native_h,
+        resolved_sets,
+        bitmap_fonts,
+    }
+}
+
+/// Compose the authored normal-state artwork without creating runtime handles
+/// or GPU textures. Text and interactive states stay in the runtime renderer.
+pub fn compose_static_artwork(
+    vfs: &MiniFs,
+    vfs_path: &str,
+    layout: &LayoutFile,
+) -> anyhow::Result<Option<image::RgbaImage>> {
+    let mut atlases = Vec::new();
+    let PreparedLayout {
+        draws,
+        native_w,
+        native_h,
+        ..
+    } = prepare_layout(vfs, vfs_path, layout, &[], |rgba| {
+        atlases.push(rgba);
+        Some(atlases.len() as i64)
+    });
+    if draws.iter().all(|draw| draw.base.get().texture_com_id == 0) {
+        return Ok(None);
+    }
+    anyhow::ensure!(
+        (1..=4096).contains(&native_w) && (1..=4096).contains(&native_h),
+        "CEGUI artwork canvas is outside the supported size: {native_w}x{native_h}",
+    );
+    let mut canvas = image::RgbaImage::new(native_w, native_h);
+    for draw in &draws {
+        let base = draw.base.get();
+        if base.texture_com_id != 0 {
+            paint_static_draw(
+                &mut canvas,
+                &atlases[base.texture_com_id as usize - 1],
+                draw,
+                base,
+            );
+        }
+    }
+    Ok(Some(canvas))
+}
+
+fn paint_static_draw(
+    canvas: &mut image::RgbaImage,
+    atlas: &image::RgbaImage,
+    draw: &DrawCmd,
+    base: StateImage,
+) {
+    use image::Pixel;
+
+    if ![draw.x, draw.y, draw.w, draw.h]
+        .into_iter()
+        .all(f32::is_finite)
+        || draw.w <= 0.
+        || draw.h <= 0.
+    {
+        return;
+    }
+    let start = |position: f32, limit: u32| ((position - 0.5).ceil() as u32).min(limit);
+    let sample = |position: u32, origin: f32, size: f32, lo: f32, hi: f32, limit: u32| {
+        let t = (position as f32 + 0.5 - origin) / size;
+        (((lo + (hi - lo) * t) * limit as f32) as u32).min(limit - 1)
+    };
+    for y in start(draw.y, canvas.height())..start(draw.y + draw.h, canvas.height()) {
+        let sy = sample(y, draw.y, draw.h, base.v0, base.v1, atlas.height());
+        for x in start(draw.x, canvas.width())..start(draw.x + draw.w, canvas.width()) {
+            let sx = sample(x, draw.x, draw.w, base.u0, base.u1, atlas.width());
+            canvas.get_pixel_mut(x, y).blend(atlas.get_pixel(sx, sy));
+        }
     }
 }
 

@@ -1,5 +1,5 @@
-use std::num::NonZero;
 use std::sync::{Arc, Mutex, RwLock};
+use std::{cell::RefCell, num::NonZero};
 
 use image::RgbaImage;
 use lru::LruCache;
@@ -246,8 +246,27 @@ fn premultiply_alpha(image: &mut RgbaImage) {
     }
 }
 
+type Cache = Arc<RwLock<LruCache<String, Arc<TextureDef>>>>;
+
+fn new_cache() -> Cache {
+    Arc::new(RwLock::new(LruCache::new(NonZero::new(4096).unwrap())))
+}
+
 lazy_static::lazy_static! {
-    static ref TEXTURE_STORE: RwLock<LruCache<String, Arc<TextureDef>>> = RwLock::new(LruCache::new(NonZero::new(4096).unwrap()));
+    static ref TEXTURE_STORE: Cache = new_cache();
+}
+
+thread_local! {
+    static LOCAL_CACHE: RefCell<Option<Cache>> = const { RefCell::new(None) };
+}
+
+fn active_cache() -> Cache {
+    LOCAL_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| TEXTURE_STORE.clone())
+    })
 }
 
 pub struct TextureStore;
@@ -269,11 +288,25 @@ pub enum ResolvedTexture {
 }
 
 impl TextureStore {
+    /// Build resources for an independent renderer without sharing definitions
+    /// whose CPU upload payload may have been consumed by another renderer.
+    pub fn with_isolated_cache<T>(build: impl FnOnce() -> T) -> T {
+        struct Restore(Option<Cache>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                LOCAL_CACHE.with(|cache| cache.replace(self.0.take()));
+            }
+        }
+        let _restore = Restore(LOCAL_CACHE.with(|cache| cache.replace(Some(new_cache()))));
+        build()
+    }
+
     /// Evict definitions in a caller-owned texture namespace. Existing materials
     /// keep their definitions, but future lookups load fresh pixels for upload.
     pub fn evict_named_prefix(prefix: &str) {
         assert!(!prefix.is_empty(), "texture namespace must not be empty");
-        let mut store = TEXTURE_STORE.write().unwrap();
+        let cache = active_cache();
+        let mut store = cache.write().unwrap();
         let keys: Vec<_> = store
             .iter()
             .filter(|(_, texture)| texture.name().starts_with(prefix))
@@ -301,7 +334,8 @@ impl TextureStore {
     }
 
     fn contains_inner(name: &str, alpha: AlphaHandling) -> bool {
-        let store = TEXTURE_STORE.read().unwrap();
+        let cache = active_cache();
+        let store = cache.read().unwrap();
         let cache_key = format!("{}:{name}", alpha as u8);
         store.contains(&cache_key)
     }
@@ -361,7 +395,8 @@ impl TextureStore {
         load: impl FnOnce() -> anyhow::Result<Vec<RgbaImage>>,
     ) -> anyhow::Result<Arc<TextureDef>> {
         let cache_key = format!("raw-mip-chain:{name}");
-        let mut store = TEXTURE_STORE.write().unwrap();
+        let cache = active_cache();
+        let mut store = cache.write().unwrap();
         if let Some(texture) = store.get(&cache_key) {
             return Ok(texture.clone());
         }
@@ -405,7 +440,8 @@ impl TextureStore {
             AlphaHandling::Classify
         };
         let cache_key = format!("resolved:{}:{request_key}", alpha as u8);
-        let mut store = TEXTURE_STORE.write().unwrap();
+        let cache = active_cache();
+        let mut store = cache.write().unwrap();
         if let Some(texture) = store.get(&cache_key) {
             return Ok(texture.clone());
         }
@@ -441,7 +477,8 @@ impl TextureStore {
         update: impl FnOnce() -> Option<RgbaImage>,
         alpha: AlphaHandling,
     ) -> Arc<TextureDef> {
-        let mut store = TEXTURE_STORE.write().unwrap();
+        let cache = active_cache();
+        let mut store = cache.write().unwrap();
         let cache_key = format!("{}:{name}", alpha as u8);
 
         if let Some(t) = store.get(&cache_key) {
@@ -463,6 +500,26 @@ impl TextureStore {
 mod tests {
     use super::*;
     use image::Rgba;
+
+    #[test]
+    fn isolated_builds_do_not_reuse_or_replace_another_renderers_textures() {
+        let name = "test::isolated-texture-build";
+        let outer = TextureStore::get_or_update(name, || Some(RgbaImage::new(1, 1)));
+        let inner = TextureStore::with_isolated_cache(|| {
+            assert!(!TextureStore::contains(name));
+            let first = TextureStore::get_or_update(name, || Some(RgbaImage::new(2, 2)));
+            assert!(Arc::ptr_eq(
+                &first,
+                &TextureStore::get_or_update(name, || None)
+            ));
+            first
+        });
+        assert!(!Arc::ptr_eq(&outer, &inner));
+        assert!(Arc::ptr_eq(
+            &outer,
+            &TextureStore::get_or_update(name, || None)
+        ));
+    }
 
     #[test]
     fn alpha_encodings_do_not_alias_in_either_loading_order() {
