@@ -16,7 +16,7 @@ use fileformats::{
     rwbs::{clump::Clump, extension::Extension, frame::Frame, read_dff, uva::UvAnimDict},
     swd5::{
         atp::{AtpEntry, AtpEntryData4, AtpFile},
-        fld::{Fld, FldStaticModel},
+        fld::{Fld, FldStaticModel, FldTrap},
         flf::FieldFog,
         gll::GllFile,
         gui::GuiLayout,
@@ -68,6 +68,7 @@ pub struct AssetLoader {
     music_banks: Option<anyhow::Result<Vec<(PathBuf, usize)>>>,
     texture_resolver: Swd5TextureResolver,
     motion_cache: RefCell<HashMap<String, Vec<Vec<AnimKeyFrame>>>>,
+    trap_definitions: RefCell<HashMap<i32, Option<FldTrap>>>,
 }
 
 impl AssetLoader {
@@ -99,6 +100,7 @@ impl AssetLoader {
             music_banks,
             texture_resolver: Swd5TextureResolver {},
             motion_cache: RefCell::new(HashMap::new()),
+            trap_definitions: RefCell::new(HashMap::new()),
         })
     }
 
@@ -345,6 +347,37 @@ impl AssetLoader {
                 None
             }
         }
+    }
+
+    pub(super) fn find_transferred_trap(&self, id: i32) -> Option<FldTrap> {
+        if matches!(
+            self.atp_entry(id).and_then(|entry| entry.data4.as_ref()),
+            Some(AtpEntryData4::Data1(_))
+        ) {
+            return None;
+        }
+        self.trap_definitions
+            .borrow_mut()
+            .entry(id)
+            .or_insert_with(|| {
+                self.maps
+                    .iter()
+                    .find_map(|map| match self.load_fld(i32::from(map.id)) {
+                        Ok(fld) => fld
+                            .contents
+                            .traps
+                            .into_iter()
+                            .find(|trap| trap.instance_id == id),
+                        Err(error) => {
+                            log::debug!(
+                                "Skipping field {} while locating trap {id}: {error:#}",
+                                map.id
+                            );
+                            None
+                        }
+                    })
+            })
+            .clone()
     }
 
     pub(super) fn load_role_dff(

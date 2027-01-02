@@ -54,7 +54,7 @@ pub struct FldContents {
     pub triggers: Vec<FldTrigger>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FldTrap {
     pub instance_id: i32,
     pub resource_id: i32,

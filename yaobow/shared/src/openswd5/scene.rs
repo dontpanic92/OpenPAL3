@@ -287,15 +287,7 @@ impl Swd5Scene {
 
         let mut field = Self::new(scene, fld.contents.triggers, walkmesh);
         for record in fld.contents.traps {
-            let id = record.instance_id;
-            let trap = Swd5Trap::from_field(record, asset_loader);
-            if let Some(previous) = field.traps.remove(&id).and_then(|trap| trap.entity) {
-                field.scene.remove_entity(&previous);
-            }
-            if let Some(entity) = &trap.entity {
-                field.scene.add_entity(entity.clone());
-            }
-            field.traps.insert(id, trap);
+            field.add_field_trap(record, asset_loader);
         }
         asset_loader.add_static_field_models(&field.scene, &fld.contents.static_models);
         Ok(field)
@@ -1059,6 +1051,33 @@ impl Swd5Scene {
         }
     }
 
+    fn add_field_trap(&mut self, record: FldTrap, asset_loader: &AssetLoader) {
+        let id = record.instance_id;
+        let trap = Swd5Trap::from_field(record, asset_loader);
+        self.remove_field_trap(id);
+        if let Some(entity) = &trap.entity {
+            self.scene.add_entity(entity.clone());
+        }
+        self.traps.insert(id, trap);
+    }
+
+    pub(super) fn remove_field_trap(&mut self, id: i32) {
+        if let Some(entity) = self.traps.remove(&id).and_then(|trap| trap.entity) {
+            self.scene.remove_entity(&entity);
+        }
+    }
+
+    pub(super) fn place_field_object(&mut self, loader: &AssetLoader, id: i32, pos: Vec3) {
+        if self.traps.contains_key(&id) {
+            self.set_trap_pos(id, pos);
+        } else if let Some(mut record) = loader.find_transferred_trap(id) {
+            record.position = [pos.x, pos.y, pos.z];
+            self.add_field_trap(record, loader);
+        } else {
+            self.spawn_or_move_role(loader, id, pos);
+        }
+    }
+
     pub fn set_trap_visible(&mut self, trap_id: i32, visible: bool) {
         if let Some(trap) = self.traps.get_mut(&trap_id) {
             trap.visible = visible;
@@ -1437,6 +1456,42 @@ mod tests {
         scene.set_trap_dir(2, 45.);
         scene.set_trap_visible(3, false);
         assert!(scene.traps.is_empty());
+    }
+
+    #[cfg(not(target_os = "vita"))]
+    #[test]
+    #[ignore = "requires retail SWDCF assets and Vulkan; set SWDCF_ASSET_ROOT"]
+    fn stock_swdcf_opening_transfers_and_animates_dream_trap() {
+        use radiance::rendering::HeadlessSceneRenderer;
+
+        let renderer = HeadlessSceneRenderer::try_new(320, 240).unwrap();
+        let root = std::env::var("SWDCF_ASSET_ROOT").unwrap();
+        let loader = AssetLoader::new(
+            renderer.factory(),
+            Rc::new(packfs::init_virtual_fs(root, None)),
+            GameType::SWDCF,
+        );
+        let mut dream = Swd5Scene::load(&loader, 10).unwrap();
+        assert!(!dream.traps.contains_key(&7201));
+        dream.place_field_object(&loader, 7201, Vec3::new(50., -1000., 0.));
+        dream.set_trap_visible(7201, false);
+        let role_position = Vec3::new(398., 0., 401.);
+        dream.set_trap_pos(7201, role_position);
+        dream.set_trap_visible(7201, true);
+        let pos = dream.get_trap_pos(7201);
+        assert_eq!([pos.x, pos.y, pos.z], [398., 0., 401.]);
+        assert!(dream.traps[&7201].entity.as_ref().unwrap().visible());
+        dream.set_trap_motion(&loader, 7201, 1);
+        assert!(dream.is_trap_motion(7201));
+        dream.remove_field_trap(7201);
+        assert!(!dream.traps.contains_key(&7201));
+
+        let mut destination = Swd5Scene::load(&loader, 310).unwrap();
+        assert_eq!(destination.traps[&7201].resource_id, 22342);
+        let return_pos = Vec3::new(50., -1000., 0.);
+        destination.place_field_object(&loader, 7201, return_pos);
+        let pos = destination.get_trap_pos(7201);
+        assert_eq!([pos.x, pos.y, pos.z], [50., -1000., 0.]);
     }
 
     #[cfg(not(target_os = "vita"))]

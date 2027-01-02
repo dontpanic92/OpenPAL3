@@ -8,10 +8,50 @@ const STORY_WIDTH: f32 = 1024.;
 #[derive(Default)]
 pub(super) struct StoryPresentation {
     backdrop: Option<Sprite>,
-    next_backdrop: Option<Sprite>,
-    backdrop_duration: f32,
-    backdrop_fade: Option<InterpValue<f32>>,
+    pending_backdrop: Option<BackdropTransition>,
+    backdrop_transition: Option<BackdropTransition>,
     pictures: Vec<StoryPicture>,
+}
+
+struct BackdropTransition {
+    next: Option<Sprite>,
+    effect: BackdropEffect,
+    keep_pictures: bool,
+}
+
+enum BackdropEffect {
+    Crossfade(InterpValue<f32>),
+    ThroughMask { mask: Sprite, fade: MaskFade },
+}
+
+struct MaskFade {
+    alpha: f32,
+    step: f32,
+    revealing: bool,
+}
+
+enum FadeEvent {
+    Continue,
+    Swap,
+    Finish,
+}
+
+impl MaskFade {
+    fn advance(&mut self) -> FadeEvent {
+        if self.revealing {
+            self.alpha = (self.alpha - self.step).max(0.);
+            if self.alpha == 0. {
+                return FadeEvent::Finish;
+            }
+        } else {
+            self.alpha = (self.alpha + self.step).min(255.);
+            if self.alpha == 255. {
+                self.revealing = true;
+                return FadeEvent::Swap;
+            }
+        }
+        FadeEvent::Continue
+    }
 }
 
 struct StoryPicture {
@@ -45,11 +85,25 @@ impl StoryPresentation {
     }
 
     pub(super) fn update(&mut self, delta_sec: f32) {
-        if let Some(fade) = &mut self.backdrop_fade {
-            fade.update(delta_sec);
-            if fade.elapsed >= fade.duration_sec {
-                self.backdrop = self.next_backdrop.take();
-                self.backdrop_fade = None;
+        if let Some(transition) = &mut self.backdrop_transition {
+            match &mut transition.effect {
+                BackdropEffect::ThroughMask { fade, .. } => match fade.advance() {
+                    FadeEvent::Continue => (),
+                    FadeEvent::Swap => {
+                        self.backdrop = transition.next.take();
+                        if !transition.keep_pictures {
+                            self.pictures.clear();
+                        }
+                    }
+                    FadeEvent::Finish => self.backdrop_transition = None,
+                },
+                BackdropEffect::Crossfade(fade) => {
+                    fade.update(delta_sec);
+                    if fade.elapsed >= fade.duration_sec {
+                        self.backdrop = transition.next.take();
+                        self.backdrop_transition = None;
+                    }
+                }
             }
         }
         for picture in &mut self.pictures {
@@ -74,7 +128,12 @@ impl StoryPresentation {
         imm.draw_rect_filled([0., 0.], display, [0., 0., 0., 1.]);
         imm.with_clip_rect(origin, end, false, || {
             paint_picture(imm, backdrop, origin, end, 1.);
-            if let (Some(next), Some(fade)) = (&self.next_backdrop, &self.backdrop_fade) {
+            if let Some(BackdropTransition {
+                next: Some(next),
+                effect: BackdropEffect::Crossfade(fade),
+                ..
+            }) = &self.backdrop_transition
+            {
                 paint_picture(imm, next, origin, end, fade.value());
             }
             for picture in &self.pictures {
@@ -87,6 +146,13 @@ impl StoryPresentation {
                     min[1] + picture.sprite.height() as f32 * scale,
                 ];
                 paint_picture(imm, &picture.sprite, min, max, picture.alpha);
+            }
+            if let Some(BackdropTransition {
+                effect: BackdropEffect::ThroughMask { mask, fade },
+                ..
+            }) = &self.backdrop_transition
+            {
+                paint_picture(imm, mask, origin, end, fade.alpha.trunc() / 255.);
             }
         });
     }
@@ -182,24 +248,80 @@ impl SWD5Context {
             .any(|picture| picture.id == id as i32 && picture.fade.is_some())) as i32
     }
 
-    pub(super) fn setchbg(&mut self, id: f64, _kind: f64, time: f64, _direction: f64) {
-        // Use a crossfade until the retail transition styles are implemented.
-        self.story_presentation.next_backdrop = load_picture(&self.asset_loader, id as i32);
-        self.story_presentation.backdrop_duration = time.max(0.) as f32 * 0.1;
+    pub(super) fn setchbg(&mut self, id: f64, kind: f64, step: f64, keep_pictures: f64) {
+        self.story_presentation.pending_backdrop = None;
+        let Some(next) = load_picture(&self.asset_loader, id as i32) else {
+            return;
+        };
+        let mask_id = match kind as i32 {
+            3 => Some(9995),
+            4 => Some(9996),
+            _ => None,
+        };
+        let effect = if let Some(mask_id) = mask_id {
+            if !step.is_finite() || step <= 0. {
+                log::warn!("Invalid SWDCF backdrop alpha step {step}");
+                return;
+            }
+            let Some(mask) = load_picture(&self.asset_loader, mask_id) else {
+                return;
+            };
+            BackdropEffect::ThroughMask {
+                mask,
+                fade: MaskFade {
+                    alpha: 0.,
+                    step: step as f32,
+                    revealing: false,
+                },
+            }
+        } else {
+            // Other retail effects are not used by the opening.
+            BackdropEffect::Crossfade(InterpValue::new(0., 1., step.max(0.) as f32 * 0.1))
+        };
+        self.story_presentation.pending_backdrop = Some(BackdropTransition {
+            next: Some(next),
+            effect,
+            keep_pictures: keep_pictures != 0.,
+        });
     }
 
     pub(super) fn playchbg(&mut self) {
         let story = &mut self.story_presentation;
-        if story.next_backdrop.is_some() {
+        if let Some(mut transition) = story.pending_backdrop.take() {
             if story.backdrop.is_some() {
-                story.backdrop_fade = Some(InterpValue::new(0., 1., story.backdrop_duration));
+                story.backdrop_transition = Some(transition);
             } else {
-                story.backdrop = story.next_backdrop.take();
+                story.backdrop = transition.next.take();
             }
         }
     }
 
     pub(super) fn ischbgend(&mut self) -> i32 {
-        self.story_presentation.backdrop_fade.is_none() as i32
+        self.story_presentation.backdrop_transition.is_none() as i32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FadeEvent, MaskFade};
+
+    #[test]
+    fn backdrop_mask_swaps_only_at_full_opacity_and_reveals_before_finishing() {
+        let mut fade = MaskFade {
+            alpha: 0.,
+            step: 7.,
+            revealing: false,
+        };
+        for _ in 0..36 {
+            assert!(matches!(fade.advance(), FadeEvent::Continue));
+        }
+        assert_eq!(fade.alpha, 252.);
+        assert!(matches!(fade.advance(), FadeEvent::Swap));
+        assert_eq!(fade.alpha, 255.);
+        for _ in 0..36 {
+            assert!(matches!(fade.advance(), FadeEvent::Continue));
+        }
+        assert_eq!(fade.alpha, 3.);
+        assert!(matches!(fade.advance(), FadeEvent::Finish));
     }
 }

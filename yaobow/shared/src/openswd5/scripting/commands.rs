@@ -63,15 +63,10 @@ impl SWD5Context {
         let scene = Swd5Scene::load(&self.asset_loader, map_id);
         match scene {
             Ok(mut scene) => {
-                // Place main role and any roles previously assigned to this map.
                 scene.spawn_or_move_role(&self.asset_loader, self.main_role_id, player_pos);
                 self.role_locations
                     .insert(self.main_role_id, (map_id, player_pos));
-                for (&role_id, &(role_map, pos)) in &self.role_locations {
-                    if role_id != self.main_role_id && role_map == map_id {
-                        scene.spawn_or_move_role(&self.asset_loader, role_id, pos);
-                    }
-                }
+                self.apply_field_placements(&mut scene, map_id);
 
                 self.scene_manager.pop_scene();
                 self.scene_manager.push_scene(scene.scene.clone());
@@ -142,9 +137,24 @@ impl SWD5Context {
         let map_id = map_id as i32;
         let pos = Vec3::new(x as f32, y as f32, z as f32);
         self.role_locations.insert(role_id, (map_id, pos));
-        if map_id == self.current_map_id {
-            if let Some(scene) = self.scene.as_mut() {
-                scene.spawn_or_move_role(&self.asset_loader, role_id, pos);
+        if let Some(scene) = self.scene.as_mut() {
+            if map_id == self.current_map_id {
+                scene.place_field_object(&self.asset_loader, role_id, pos);
+            } else {
+                scene.remove_field_trap(role_id);
+            }
+        }
+    }
+
+    pub(super) fn apply_field_placements(&self, scene: &mut Swd5Scene, map_id: i32) {
+        for (&id, &(destination, pos)) in &self.role_locations {
+            if id == self.main_role_id {
+                continue;
+            }
+            if destination == map_id {
+                scene.place_field_object(&self.asset_loader, id, pos);
+            } else {
+                scene.remove_field_trap(id);
             }
         }
     }

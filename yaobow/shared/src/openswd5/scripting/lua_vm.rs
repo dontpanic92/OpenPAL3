@@ -146,7 +146,7 @@ pub fn create_lua_vm(
         def_func!(vm, setalph_pic, id: number, from: number, to: number, step: number, ticks: number);
         def_func!(vm, play_pic, id: number);
         def_func!(vm, isplayend, id: number -> number);
-        def_func!(vm, setchbg, id: number, kind: number, time: number, direction: number);
+        def_func!(vm, setchbg, id: number, kind: number, step: number, keep_pictures: number);
         def_func!(vm, playchbg);
         def_func!(vm, ischbgend -> number);
     }

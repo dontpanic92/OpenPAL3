@@ -9371,9 +9371,21 @@ narration and dialogue with Space. A press during an animation on a
 visible line is queued until the script is ready to advance it.
 For automation, call `POST /v1/menu/new_game`, advance while `dialog.open`
 is true, and watch `movie_playing` go true and then false without using
-fast-forward. The illustrated backdrop transitions currently use a crossfade
-instead of the different retail transition styles. The post-movie trap `7201`
-is not rendered.
+fast-forward.
+
+The opening's illustrated backdrop changes use SWDCF's white (kind `3`, ATP
+`9995`) and black (kind `4`, ATP `9996`) masks. Both advance by the Lua alpha
+step each story update, swap the backdrop at full opacity, and reveal the new
+backdrop before releasing the script wait. A zero fourth argument clears
+story picture overlays at the swap; a nonzero value keeps them (retail
+`0x4c16d0`, `0x4c1880`). Styles not used by the opening still use a crossfade.
+
+The dream trap `7201` is authored in map 310's FLD, but the opening transfers
+it to map 10 before the narration. After the movie, still on map 10, the
+script places it at role `18`, reveals it, and plays motion `1`. The shared
+field transfer path resolves the trap by instance ID from the installed
+field data and applies the scripted destination and position. It does not
+look up a role model using the trap's instance ID.
 
 SWDCF numbers music cues across `Music.sfb` and the numbered `MusicNNN.sfb`
 banks in suffix order (retail discovery `0x55a0c0`, lookup `0x55a4f0`).

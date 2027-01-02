@@ -110,7 +110,7 @@ pub struct SWD5Context {
     flags: HashSet<i32>,
     /// Active main role id (default `1` = Yanfeng in SWDHC).
     main_role_id: i32,
-    /// Script-recorded `(map_id, position)` for roles placed via `chang_role_map`.
+    /// Script-recorded `(map_id, position)` for objects placed via `chang_role_map`.
     role_locations: HashMap<i32, (i32, Vec3)>,
     player_locked: bool,
     main_menu_allowed: bool,
@@ -357,11 +357,7 @@ impl SWD5Context {
             scene.set_role_dir(self.main_role_id, data.player_yaw, false);
             self.role_locations
                 .insert(self.main_role_id, (data.map_id, player_pos));
-            for (&role_id, &(role_map, pos)) in &self.role_locations {
-                if role_id != self.main_role_id && role_map == data.map_id {
-                    scene.spawn_or_move_role(&self.asset_loader, role_id, pos);
-                }
-            }
+            self.apply_field_placements(&mut scene, data.map_id);
             scene.set_follow_camera(
                 player_pos,
                 self.follow_cam_yaw,
