@@ -2,6 +2,7 @@ use std::ffi::CString;
 
 use crosscom::{ComRc, IAction};
 use radiance::comdef::IUiHostImpl;
+use radiance::imgui::CachedWidgets;
 
 use super::ImguiUiHost;
 use super::frame::{
@@ -58,6 +59,61 @@ fn positioned_text_advance(frame: &ImguiFrameState<'_>, size: f32, text: &str) -
         || frame.ui.calc_text_size(text)[0] * size / frame.ui.current_font_size(),
         |bounds| bounds[0],
     )
+}
+
+fn flow_text(frame: &ImguiFrameState<'_>, text: &str) {
+    if let Some(context) = &frame.imgui_context {
+        CachedWidgets::new(context, frame.ui).text(text);
+    } else {
+        frame.ui.text(text);
+    }
+}
+
+fn flow_button(frame: &ImguiFrameState<'_>, label: &str, w: f32, h: f32) -> bool {
+    let size = frame.scaled_size(w, h);
+    if let Some(context) = &frame.imgui_context {
+        CachedWidgets::new(context, frame.ui).button_with_size(label, size)
+    } else {
+        frame.ui.button_with_size(label, size)
+    }
+}
+
+fn draw_game_font_text(
+    frame: &ImguiFrameState<'_>,
+    font_slot: usize,
+    [x, y]: [f32; 2],
+    color: [f32; 4],
+    text: &str,
+) {
+    let font = radiance::imgui::game_font(font_slot).unwrap_or_else(|| frame.ui.fonts().fonts()[0]);
+    let _font = frame.ui.push_font(font);
+    let scale = if frame.dpi_scale > 0. {
+        frame.dpi_scale
+    } else {
+        1.
+    };
+    let position = [x * scale, y * scale];
+    // ImGui's current font size already includes the active scaling.
+    if !text.is_ascii()
+        && frame.imgui_context.as_ref().is_some_and(|context| {
+            context.draw_cached_text(
+                frame.ui,
+                frame.positioned_layer,
+                position,
+                frame.ui.current_font_size(),
+                0.,
+                color,
+                text,
+            )
+        })
+    {
+        return;
+    }
+    frame.positioned_layer.draw_list(frame.ui).add_text(
+        position,
+        imgui::ImColor32::from(color),
+        text,
+    );
 }
 
 fn draw_sized_text(
@@ -416,7 +472,7 @@ impl IUiHostImpl for ImguiUiHost {
     }
 
     fn text(&self, s: &str) {
-        let _ = with_frame("text", |f| f.ui.text(s));
+        let _ = with_frame("text", |f| flow_text(f, s));
     }
 
     fn text_with_font(&self, font_idx: i32, s: &str) {
@@ -426,25 +482,19 @@ impl IUiHostImpl for ImguiUiHost {
                 .get(font_idx as usize)
                 .copied()
                 .unwrap_or_else(|| f.ui.fonts().fonts()[0]);
-            let token = f.ui.push_font(font);
-            f.ui.text(s);
-            token.pop();
+            let _font = f.ui.push_font(font);
+            flow_text(f, s);
         });
     }
 
     fn button(&self, label: &str, w: f32, h: f32) -> bool {
-        with_frame("button", |f| {
-            let [w, h] = f.scaled_size(w, h);
-            f.ui.button_with_size(label, [w, h])
-        })
-        .unwrap_or(false)
+        with_frame("button", |f| flow_button(f, label, w, h)).unwrap_or(false)
     }
 
     fn button_enabled(&self, label: &str, w: f32, h: f32, enabled: bool) -> bool {
         with_frame("button_enabled", |f| {
-            let [w, h] = f.scaled_size(w, h);
             let _disabled = f.ui.begin_disabled(!enabled);
-            f.ui.button_with_size(label, [w, h])
+            flow_button(f, label, w, h)
         })
         .unwrap_or(false)
     }
@@ -1093,19 +1143,13 @@ impl IUiHostImpl for ImguiUiHost {
 
     fn text_at(&self, x: f32, y: f32, r: f32, g: f32, b: f32, a: f32, s: &str) {
         let _ = with_frame("text_at", |f| {
-            // Prefer the registered LARGE game font (the PAL3 in-game
-            // dialog font); fall back to the default atlas font when no
-            // game font was registered. The pushed font is read by the
-            // draw list's `add_text` at submission time.
-            let font = radiance::imgui::game_font(radiance::imgui::GameFontSize::LARGE)
-                .unwrap_or_else(|| f.ui.fonts().fonts()[0]);
-            let token = f.ui.push_font(font);
-            let scale = if f.dpi_scale > 0.0 { f.dpi_scale } else { 1.0 };
-            let color = imgui::ImColor32::from_rgba_f32s(r, g, b, a);
-            f.positioned_layer
-                .draw_list(f.ui)
-                .add_text([x * scale, y * scale], color, s);
-            token.pop();
+            draw_game_font_text(
+                f,
+                radiance::imgui::GameFontSize::LARGE,
+                [x, y],
+                [r, g, b, a],
+                s,
+            );
         });
     }
 
@@ -1131,18 +1175,13 @@ impl IUiHostImpl for ImguiUiHost {
 
     fn text_at_small(&self, x: f32, y: f32, r: f32, g: f32, b: f32, a: f32, s: &str) {
         let _ = with_frame("text_at_small", |f| {
-            // Same as `text_at` but with the SMALL game-font face (the
-            // PAL3 in-game dialog size). Falls back to the default atlas
-            // font when no game font was registered.
-            let font = radiance::imgui::game_font(radiance::imgui::GameFontSize::SMALL)
-                .unwrap_or_else(|| f.ui.fonts().fonts()[0]);
-            let token = f.ui.push_font(font);
-            let scale = if f.dpi_scale > 0.0 { f.dpi_scale } else { 1.0 };
-            let color = imgui::ImColor32::from_rgba_f32s(r, g, b, a);
-            f.positioned_layer
-                .draw_list(f.ui)
-                .add_text([x * scale, y * scale], color, s);
-            token.pop();
+            draw_game_font_text(
+                f,
+                radiance::imgui::GameFontSize::SMALL,
+                [x, y],
+                [r, g, b, a],
+                s,
+            );
         });
     }
 

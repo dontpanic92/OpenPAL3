@@ -41,6 +41,11 @@ game fonts. The Vulkan and VitaGL paths allocate up to four 512×512 Alpha8
 pages (1 MiB of texel data, excluding driver overhead and staging).
 
 Positioned text uses font-outline metrics without baking glyphs for layout.
+`IUiHost::text`, `text_with_font`, `button`, and `button_enabled` also use
+the cache for non-ASCII text in the current ImGui window. ASCII text
+and button labels still take the native ImGui path.
+`IUiHost::text_at` and `text_at_small` likewise cache non-ASCII text using
+their existing large and small game font selections.
 This includes captions in PAL5/PAL5Q retained canvases, including the
 foreground PAL5Q gameplay difficulty picker, and text in PAL5/PAL5Q's
 system menu and choice prompts. Those menus still use native ImGui controls

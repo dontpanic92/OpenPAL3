@@ -1,10 +1,10 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use imgui::TextureId;
 use radiance::rendering::{
-    ComponentFactory, MaterialDef, RenderObjectHandle, RenderTarget, RenderTargetError,
-    RenderingComponent, Texture, TextureDef, VertexBuffer, VideoPlayer,
+    ComponentFactory, GlyphAtlasPage, MaterialDef, RenderObjectHandle, RenderTarget,
+    RenderTargetError, RenderingComponent, Texture, TextureDef, VertexBuffer, VideoPlayer,
 };
 use radiance_scripting::services::render_target::RenderTargetRegistrar;
 use radiance_scripting::services::sprite::SpriteUploader;
@@ -25,7 +25,31 @@ struct MockFactory {
     uploads: Cell<usize>,
 }
 
+struct MockGlyphPage;
+
+impl GlyphAtlasPage for MockGlyphPage {
+    fn texture_id(&self) -> TextureId {
+        TextureId::new(100)
+    }
+
+    fn upload(
+        &mut self,
+        _: [u16; 2],
+        _: [u16; 2],
+        _: &[u8],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        Ok(())
+    }
+}
+
 impl ComponentFactory for MockFactory {
+    fn create_glyph_atlas_page(
+        &self,
+        _: [u16; 2],
+    ) -> Result<Box<dyn GlyphAtlasPage>, Box<dyn std::error::Error>> {
+        Ok(Box::new(MockGlyphPage))
+    }
+
     fn create_texture(&self, _texture_def: &TextureDef) -> Box<dyn Texture> {
         Box::new(DummyTexture)
     }
@@ -91,6 +115,126 @@ fn resolve_is_idempotent_after_upload() {
     assert_eq!(first.id(), second.id());
     assert_eq!(Some(first.id()), cache.resolve(42).map(|id| id.id()));
     assert_eq!(factory.uploads.get(), 1);
+}
+
+#[test]
+fn host_text_and_buttons_draw_cjk_without_baking_it() {
+    use imgui::{Condition, DrawCmd, FontConfig, FontSource, sys};
+    use radiance::radiance::UiManager;
+    use radiance_scripting::services::ui_host::UiManagerImmediateExt;
+
+    let factory = Rc::new(MockFactory {
+        uploads: Cell::new(0),
+    });
+    let manager = UiManager::new_headless();
+    manager.set_texture_resolver(Rc::new(RefCell::new(ImguiTextureCache::new(
+        factory.clone(),
+    ))));
+    let context = manager.imgui_context();
+    {
+        let mut ctx = context.context_mut();
+        ctx.io_mut().display_size = [360., 300.];
+        ctx.fonts().clear();
+        for size_pixels in [14., 22.] {
+            ctx.fonts().add_font(&[FontSource::DefaultFontData {
+                config: Some(FontConfig {
+                    size_pixels,
+                    ..FontConfig::default()
+                }),
+            }]);
+        }
+        ctx.fonts().build_alpha8_texture();
+        ctx.fonts().tex_id = TextureId::new(1);
+    }
+    context.enable_cached_text(factory);
+
+    let _frame = manager.update(1. / 60., |ui| {
+        manager
+            .with_ui_host(|host| {
+                host.text_at(40., 50., 1., 0., 0., 1., "永");
+                host.text_at_small(90., 100., 0., 1., 0., 1., "永");
+                host.text_at_small(140., 150., 0., 0., 1., 1., "A");
+            })
+            .unwrap();
+        ui.window("host glyphs")
+            .position([0., 0.], Condition::Always)
+            .size([340., 280.], Condition::Always)
+            .title_bar(false)
+            .build(|| {
+                assert!(unsafe {
+                    sys::ImFont_FindGlyphNoFallback(sys::igGetFont(), '永' as u32).is_null()
+                });
+                manager
+                    .with_ui_host(|host| {
+                        let font_size = ui.current_font_size();
+                        let wrap_at = ui.cursor_pos()[0] + font_size + 1.;
+                        {
+                            let _wrap = ui.push_text_wrap_pos_with_pos(wrap_at);
+                            host.text("永国");
+                            assert_eq!(ui.item_rect_size()[1], font_size * 2.);
+                        }
+                        host.text_with_font(1, "永");
+                        assert_eq!(ui.item_rect_size()[1], 22.);
+                        assert_eq!(ui.current_font_size(), font_size);
+
+                        host.button("永##confirm", 110., 30.);
+                        assert_eq!(ui.item_rect_size(), [110., 30.]);
+                        assert_eq!(unsafe { sys::igGetItemID() }, unsafe {
+                            sys::igGetID_Str(c"永##confirm".as_ptr())
+                        });
+                        let expected_width = (ui.content_region_avail()[0] - 20.).max(4.);
+                        assert!(!host.button_enabled("国###cancel", -20., 0., false));
+                        assert_eq!(ui.item_rect_size(), [expected_width, ui.frame_height()],);
+                        assert_eq!(unsafe { sys::igGetItemID() }, unsafe {
+                            sys::igGetID_Str(c"永###cancel".as_ptr())
+                        });
+                        host.text("ASCII");
+                    })
+                    .unwrap();
+            });
+    });
+    let mut ctx = context.context_mut();
+    let draw = ctx.render();
+    let background = draw.draw_lists().next().unwrap();
+    let positioned: Vec<_> = background
+        .commands()
+        .filter_map(|cmd| match cmd {
+            DrawCmd::Elements { count, cmd_params } => Some((cmd_params.texture_id.id(), count)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(positioned, [(100, 12), (1, 6)]);
+    let vertices = background.vtx_buffer();
+    assert_eq!(vertices[0].col, [255, 0, 0, 255]);
+    assert_eq!(vertices[4].col, [0, 255, 0, 255]);
+    assert_eq!(
+        std::array::from_fn::<_, 2, _>(|axis| vertices[4].pos[axis] - vertices[0].pos[axis]),
+        [50., 50.],
+    );
+
+    let mut alphas = Vec::new();
+    for list in draw.draw_lists().skip(1) {
+        for cmd in list.commands() {
+            if let DrawCmd::Elements { count, cmd_params } = cmd
+                && cmd_params.texture_id == TextureId::new(100)
+            {
+                let offsets = list.idx_buffer()[cmd_params.idx_offset..][..count].chunks_exact(6);
+                alphas.extend(offsets.map(|quad| {
+                    list.vtx_buffer()[cmd_params.vtx_offset + usize::from(quad[0])].col[3]
+                }));
+            }
+        }
+    }
+    assert_eq!(
+        alphas.len(),
+        5,
+        "only the five CJK glyphs should use the cache"
+    );
+    assert_eq!(&alphas[..4], &[255; 4]);
+    assert!(
+        alphas[4] > 0 && alphas[4] < 255,
+        "disabled label must be dimmed"
+    );
 }
 
 #[test]
