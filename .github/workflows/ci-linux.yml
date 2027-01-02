@@ -26,6 +26,37 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config nasm glslc libshaderc-dev libudev-dev libasound2-dev
           pkg-config --modversion shaderc
+      - name: Enforce production UI dependency boundary
+        run: |
+          cargo metadata --locked --no-deps --format-version 1 | python3 -c '
+          import json
+          import sys
+
+          game_crates = {"shared", "yaobow", "yaobow_editor"}
+          ui_crates = {"radiance", "radiance_scripting"}
+          for package in json.load(sys.stdin)["packages"]:
+              if package["name"] not in game_crates:
+                  continue
+              ui_dependencies = set()
+              for dep in package["dependencies"]:
+                  if dep["kind"] == "dev":
+                      continue
+                  if dep["name"] in ui_crates:
+                      ui_dependencies.add(dep["rename"] or dep["name"])
+                  if dep["name"].startswith("imgui") or (
+                      dep["name"] in ui_crates and "test-support" in dep["features"]
+                  ):
+                      sys.exit("{}: forbidden production UI dependency {} ({})".format(
+                          package["name"], dep["name"], dep["features"]
+                      ))
+              for feature, enables in package["features"].items():
+                  for entry in enables:
+                      dependency, _, enabled = entry.partition("/")
+                      if dependency.rstrip("?") in ui_dependencies and enabled == "test-support":
+                          sys.exit("{}: {} forwards forbidden UI feature {}".format(
+                              package["name"], feature, entry
+                          ))
+          '
       - name: Build
         run: cargo build --workspace --release --verbose
       - name: Check isolated game builds

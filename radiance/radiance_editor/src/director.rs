@@ -1,7 +1,8 @@
 use crosscom::ComRc;
-use imgui::Condition;
+use imgui::{Condition, Ui};
 use radiance::{
     comdef::{IDirector, IDirectorImpl, ISceneManager},
+    imgui::backend,
     input::InputEngine,
     radiance::UiManager,
 };
@@ -30,13 +31,8 @@ impl MainPageDirector {
             scene_manager,
         })
     }
-}
 
-impl IDirectorImpl for MainPageDirector {
-    fn activate(&self) {}
-
-    fn update(&self, delta_sec: f32) -> Option<ComRc<IDirector>> {
-        let ui = self.ui.ui();
+    fn render(&self, ui: &Ui, delta_sec: f32) {
         let [window_width, window_height] = ui.io().display_size;
         let style = ui.push_style_var(imgui::StyleVar::WindowPadding([0., 0.]));
 
@@ -92,6 +88,14 @@ impl IDirectorImpl for MainPageDirector {
             });
 
         style.pop();
+    }
+}
+
+impl IDirectorImpl for MainPageDirector {
+    fn activate(&self) {}
+
+    fn update(&self, delta_sec: f32) -> Option<ComRc<IDirector>> {
+        backend::with_current_ui(&self.ui, |ui| self.render(ui, delta_sec));
         None
     }
 

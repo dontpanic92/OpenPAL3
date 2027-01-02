@@ -93,3 +93,23 @@ On Vulkan, retained additive, cutout, and dissolve sprites inherit the
 submitting surface's clip and draw in order with ordinary sprites and text
 on that surface. The explicit legacy overlay calls still draw before or
 after the retained and window draw lists, as requested by their callers.
+
+## UI backend boundary
+
+Game UI uses the scoped surface and window APIs on `UiManager`. New retained
+custom painters use `UiTree::paint_frame_scoped` (or `present_tree_scoped`
+when collecting inspection), drawing in node-local coordinates on the
+supplied scope rather than capturing the manager. `ImmediateUi` is a
+migration facade; extend it only when an existing screen cannot migrate
+without a missing capability.
+
+The scripting and editor adapters borrow an active ImGui frame through
+`radiance::imgui::backend::with_current_ui`; the raw frame reference cannot
+leave that callback. Raw frame-driving, context and immediate-mode test
+helpers are available through the engine and scripting crates' `test-support`
+features, enabled by dev-dependencies rather than by game builds.
+
+Video decoders publish opaque frame handles, and glyph layout returns
+renderer-local atlas bindings. The ImGui adapters translate these handles
+to draw-list texture IDs; production game crates do not depend directly on
+ImGui. Linux CI enforces that dependency boundary.

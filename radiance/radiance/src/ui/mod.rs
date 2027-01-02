@@ -77,7 +77,8 @@ pub use text::{
 };
 pub use tree::{
     CaptionStyle, ControlKind, ScrollBarPart, UiControlState, UiEvent, UiNode, UiNodeInspection,
-    UiPaintContext, UiPainter, UiParticipation, UiPointer, UiTree, UiTreeFrame, UiTreeObject,
+    UiPaintContext, UiPainter, UiParticipation, UiPointer, UiScopedPainter, UiTree, UiTreeFrame,
+    UiTreeObject,
 };
 pub use widgets::{
     ListBoxRow, ListBoxStyle, PANEL_TEXT_COLOR, PANEL_TEXT_HIGHLIGHT_COLOR, PanelTextStyle,

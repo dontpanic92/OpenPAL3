@@ -262,13 +262,15 @@ fn with_ui_host_on_layer<R>(
     coordinate_scale: f32,
     body: impl FnOnce(&ComRc<IUiHost>) -> R,
 ) -> R {
-    let ui = ui_manager.ui();
-    let fonts: Vec<imgui::FontId> = ui.fonts().fonts().to_vec();
-    let mut frame = ImguiFrameState::new(ui, textures, &fonts, coordinate_scale)
-        .with_context(ui_manager.imgui_context());
-    frame.positioned_layer = layer;
-    let ui_host = ImguiUiHost::create();
-    with_imgui_frame(&mut frame, || body(&ui_host))
+    use radiance::imgui::backend;
+    backend::with_current_ui(ui_manager, |ui| {
+        let fonts: Vec<imgui::FontId> = ui.fonts().fonts().to_vec();
+        let mut frame = ImguiFrameState::new(ui, textures, &fonts, coordinate_scale)
+            .with_context(backend::context(ui_manager));
+        frame.positioned_layer = layer;
+        let ui_host = ImguiUiHost::create();
+        with_imgui_frame(&mut frame, || body(&ui_host))
+    })
 }
 
 /// Ergonomic immediate-mode UI composition on the engine-owned texture

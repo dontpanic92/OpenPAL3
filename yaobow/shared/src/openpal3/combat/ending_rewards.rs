@@ -236,12 +236,11 @@ impl EndingNoticeView {
             bail!("{} texture is unavailable", self.name);
         }
         let frame = self.tree.artwork_frame(origin, scale, None, None);
-        let painter = |surface: &dyn UiSurface, ctx: UiPaintContext| {
-            let scope = ctx.painter(surface);
+        let painter = |scope: &UiPaintScope<'_>, ctx: UiPaintContext| {
             let uv = bitmap_uv([sprite.width(), sprite.height()], ctx.logical_size);
             scope.sprite(UiSprite::new(texture, uv), ctx.local_bounds());
             draw_notice_text(
-                &scope,
+                scope,
                 text,
                 self.rect,
                 [ctx.logical_bounds.x, ctx.logical_bounds.y],
@@ -250,15 +249,11 @@ impl EndingNoticeView {
         if let Some(inspection) = inspection {
             let layer =
                 inspection.ensure_layer(ENDING_BACKGROUND_LAYER, ENDING_BACKGROUND_NAME, false);
-            inspection.layer_mut(layer).present_tree(
-                self.id,
-                surface,
-                &self.tree,
-                &frame,
-                Some(&painter),
-            );
+            inspection
+                .layer_mut(layer)
+                .present_tree_scoped(self.id, surface, &self.tree, &frame, &painter);
         } else {
-            self.tree.paint_frame_with(surface, &frame, &painter);
+            self.tree.paint_frame_scoped(surface, &frame, &painter);
         }
         Ok(())
     }

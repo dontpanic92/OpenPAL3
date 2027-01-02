@@ -195,6 +195,7 @@ impl ImmediateWindowOptions {
 
 /// Scoped immediate-mode UI builder exposed inside
 /// [`UiManager::with_immediate_window`](crate::radiance::UiManager::with_immediate_window).
+/// This is a migration facade; add capabilities only to unblock existing migrations.
 pub struct ImmediateUi<'a> {
     ui: &'a Ui,
     context: Option<&'a ImguiContext>,
@@ -206,6 +207,7 @@ pub struct ImmediateUi<'a> {
 impl<'a> ImmediateUi<'a> {
     /// Construct a temporary [`ImmediateUi`] backed directly by a raw `imgui::Ui`
     /// for unit tests that build an ephemeral `imgui::Context`.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_raw_ui_for_test<R>(ui: &'a Ui, body: impl FnOnce(&ImmediateUi<'a>) -> R) -> R {
         let scope = ImmediateUi {
             ui,

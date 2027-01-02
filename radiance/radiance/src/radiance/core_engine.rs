@@ -48,10 +48,10 @@ impl CoreRadianceEngine {
         scene_manager: ComRc<ISceneManager>,
     ) -> Self {
         if std::env::var_os("YAOBOW_CACHED_UI_TEXT").is_some_and(|value| value == "1")
-            || ui_manager.imgui_context().minimal_atlas()
+            || ui_manager.backend_context().minimal_atlas()
         {
             ui_manager
-                .imgui_context()
+                .backend_context()
                 .enable_cached_text(rendering_engine.borrow().component_factory());
         }
         Self {
@@ -193,7 +193,7 @@ impl CoreRadianceEngine {
         // `ui_manager.update` starts a new imgui frame (which asserts the
         // atlas is built).
         {
-            let imgui_context = self.ui_manager.imgui_context();
+            let imgui_context = self.ui_manager.backend_context();
             // Apply any font registration deferred from the previous
             // frame's `director.update` (queued there to avoid a
             // `Context` double-borrow while `draw_ui` is mid-frame). This
@@ -216,7 +216,7 @@ impl CoreRadianceEngine {
         // engine methods doesn't double-borrow `ui_renderer`.
         let ui_renderer = self.ui_renderer.borrow().clone();
         let phase_start = crate::platform_time::Instant::now();
-        let ui_frame = self.ui_manager.update(delta_sec, |ui| {
+        let ui_frame = self.ui_manager.run_frame(delta_sec, |_| {
             // Drive the registered UI layers *before*
             // scene_manager.update so their `render` runs in
             // render-then-update order. A transition produced by
@@ -275,8 +275,6 @@ impl CoreRadianceEngine {
                     eye[0], eye[1], eye[2],
                 ));
             }
-
-            let _ = ui;
         });
         crate::perf::count(
             "engine.ui_manager_update_total_ns",

@@ -8,7 +8,7 @@ use super::{
     descriptor_managers::DescriptorManager, image::Image, image_view::ImageView,
     imgui::ImguiRenderer,
 };
-use crate::rendering::{GlyphAtlasPage, factory::check_glyph_upload};
+use crate::rendering::{GlyphAtlasPage, GlyphAtlasTextureId, factory::check_glyph_upload};
 
 pub(super) struct VulkanGlyphAtlasPage {
     id: TextureId,
@@ -58,8 +58,8 @@ impl VulkanGlyphAtlasPage {
 }
 
 impl GlyphAtlasPage for VulkanGlyphAtlasPage {
-    fn texture_id(&self) -> TextureId {
-        self.id
+    fn texture_id(&self) -> GlyphAtlasTextureId {
+        GlyphAtlasTextureId::from_raw(self.id.id())
     }
 
     fn upload(

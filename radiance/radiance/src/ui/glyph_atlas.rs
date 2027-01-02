@@ -6,7 +6,7 @@
 use std::{collections::HashMap, error::Error, num::NonZeroU64};
 
 use super::glyph_rasterizer::{GlyphFace, RasterError, RasterGlyph, RasterSize};
-use crate::rendering::{ComponentFactory, GlyphAtlasPage};
+use crate::rendering::{ComponentFactory, GlyphAtlasPage, GlyphAtlasTextureId};
 
 /// A rasterization identity, not a text layout key. Distinct rasterizer settings must use
 /// distinct font instance IDs.
@@ -56,7 +56,7 @@ pub struct RenderedGlyphAtlas {
 
 #[derive(Clone, Copy, Debug)]
 pub struct RenderedGlyph {
-    pub texture: imgui::TextureId,
+    pub texture: GlyphAtlasTextureId,
     pub uv: [f32; 4],
     pub offset: [i32; 2],
     pub extent: [u16; 2],

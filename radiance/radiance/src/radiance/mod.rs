@@ -55,13 +55,14 @@ pub fn create_radiance_engine(
     #[cfg(vulkan)]
     let rendering_engine = Rc::new(RefCell::new(crate::rendering::VulkanRenderingEngine::new(
         &window,
-        &ui_manager.imgui_context(),
+        &ui_manager.backend_context(),
         options,
     )?));
 
     #[cfg(wgpu_web)]
     let rendering_engine = Rc::new(RefCell::new(crate::rendering::WgpuRenderingEngine::new(
-        &ui_manager.imgui_context(), options,
+        &ui_manager.backend_context(),
+        options,
     )?));
 
     #[cfg(vita)]

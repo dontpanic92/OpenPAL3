@@ -31,16 +31,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use imgui::TextureId;
 use lazy_static::lazy_static;
 use log::{debug, error, warn};
 use radiance::{
     audio::AudioEngine,
     rendering::{ComponentFactory, Texture},
+    ui::VideoFrameHandle,
     utils::SeekRead,
 };
 
-use radiance::video::{VideoStream, VideoStreamState};
+use radiance::video::{VideoStream, VideoStreamState, upload_frame_texture};
 
 const OUTPUT_AUDIO_BUFFER_MAX: usize = 20;
 
@@ -409,7 +409,7 @@ impl VideoStream for VideoStreamFFmpeg {
         }
     }
 
-    fn get_texture(&mut self, texture_id: Option<TextureId>) -> Option<TextureId> {
+    fn get_texture(&mut self, previous: Option<VideoFrameHandle>) -> Option<VideoFrameHandle> {
         if let Some(video_state) = self.video_state.as_ref() {
             let video_state = video_state.lock().unwrap();
             let video = video_state.video.lock().unwrap();
@@ -417,18 +417,19 @@ impl VideoStream for VideoStreamFFmpeg {
                 let frame = &frame_data.0;
                 let (w, h) = (frame.width(), frame.height());
                 let buffer_width = (frame.stride(0) as u64 / 4) as u32;
-                let (texture, texture_id) = self.factory.create_imgui_texture(
+                let (texture, handle) = upload_frame_texture(
+                    self.factory.as_ref(),
                     frame.data(0),
                     buffer_width,
                     w,
                     h,
-                    texture_id,
+                    previous,
                 );
 
                 // should keep current texture valid until
                 self.current_texture = Some(texture);
 
-                return Some(texture_id);
+                return Some(handle);
             }
         }
 

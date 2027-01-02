@@ -1,4 +1,3 @@
-use std::borrow::BorrowMut;
 use std::cell::RefCell;
 
 use crosscom::ComRc;
@@ -25,15 +24,10 @@ ComObject_EditorApplicationLoaderComponent!(super::EditorApplicationLoader);
 
 impl IComponentImpl for EditorApplicationLoader {
     fn on_loading(&self) {
-        self.app
-            .engine()
-            .borrow()
-            .ui_manager()
-            .imgui_context()
-            .context_mut()
-            .borrow_mut()
-            .io_mut()
-            .config_windows_move_from_title_bar_only = true;
+        let ui_manager = self.app.engine().borrow().ui_manager();
+        radiance::imgui::backend::with_context_mut(&ui_manager, |context| {
+            context.io_mut().config_windows_move_from_title_bar_only = true;
+        });
 
         unsafe {
             (*imgui::sys::igGetIO()).FontDefault = std::slice::from_raw_parts_mut(

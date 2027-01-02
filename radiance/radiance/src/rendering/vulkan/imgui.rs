@@ -34,7 +34,7 @@ impl ImguiRenderer {
         let device = runner.device();
         let minimal_atlas = context.minimal_atlas();
         {
-            let mut context = context.context_mut();
+            let mut context = context.raw_context_mut();
             context
                 .io_mut()
                 .backend_flags
@@ -106,7 +106,7 @@ impl ImguiRenderer {
     }
 
     fn upload_font_atlas(&mut self, context: &ImguiContext) -> Result<(), Box<dyn Error>> {
-        let mut context = context.context_mut();
+        let mut context = context.raw_context_mut();
         let atlas = context.fonts();
         let pixels = atlas.build_rgba32_texture();
         let extent = [pixels.width, pixels.height];

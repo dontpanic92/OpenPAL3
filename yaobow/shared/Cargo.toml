@@ -60,7 +60,6 @@ gltf = { version = "1.4", default-features = false, features = ["utils", "extras
 gltf-json = { version = "1.4", features = ["extras"], optional = true }
 image = { workspace = true }
 infinitier_bik_decoder = { version = "0.1.0", optional = true }
-imgui = { workspace = true }
 lazy_static = "1.2.0"
 lua50-32-sys = { git = "https://github.com/dontpanic92/lua50-32-sys", optional = true }
 log = { version = "0.4.13" }
@@ -84,6 +83,9 @@ wavefront_obj = { version = "5.1.0", optional = true }
 xxtea = "0.2.0"
 
 [dev-dependencies]
+imgui = { workspace = true }
+radiance = { path = "../../radiance/radiance", features = ["test-support"] }
+radiance_scripting = { path = "../../radiance/radiance_scripting", default-features = false, features = ["test-support"] }
 radiance-shader-build = { path = "../../radiance/shader-build" }
 serde_json = "1.0"
 

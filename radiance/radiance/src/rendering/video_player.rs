@@ -1,9 +1,8 @@
 use std::rc::Rc;
 
-use imgui::TextureId;
-
 use crate::{
     audio::AudioEngine,
+    ui::VideoFrameHandle,
     utils::SeekRead,
     video::{Codec, VideoStream, VideoStreamState, create_stream},
 };
@@ -66,8 +65,8 @@ impl VideoPlayer {
         self.size
     }
 
-    pub fn get_texture(&mut self, texture_id: Option<TextureId>) -> Option<TextureId> {
-        self.stream.as_mut().and_then(|f| f.get_texture(texture_id))
+    pub fn get_texture(&mut self, previous: Option<VideoFrameHandle>) -> Option<VideoFrameHandle> {
+        self.stream.as_mut().and_then(|f| f.get_texture(previous))
     }
 
     pub fn get_state(&self) -> VideoStreamState {

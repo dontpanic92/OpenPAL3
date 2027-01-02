@@ -31,7 +31,7 @@ impl Sprite {
         Self::load_from_image(image, factory)
     }
 
-    pub fn imgui_texture_id(&self) -> imgui::TextureId {
+    pub(crate) fn imgui_texture_id(&self) -> imgui::TextureId {
         self.texture_id
     }
 

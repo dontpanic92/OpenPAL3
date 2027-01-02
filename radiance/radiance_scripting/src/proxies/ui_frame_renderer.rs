@@ -67,23 +67,25 @@ impl UiFrameRenderer for ImguiUiFrameRenderer {
         // native window inside a layer can resolve sprites through it too.
         self.textures.borrow_mut().advance_frame();
 
-        let ui = self.ui_manager.ui();
-        let fonts: Vec<imgui::FontId> = ui.fonts().fonts().to_vec();
-        let mut tex = self.textures.clone();
-        let mut frame = ImguiFrameState::new(ui, &mut tex, &fonts, self.ui_manager.dpi_scale())
-            .with_context(self.ui_manager.imgui_context());
-        with_imgui_frame(&mut frame, || {
-            for layer in &layers {
-                let render_start = radiance::platform_time::Instant::now();
-                layer.render(self.ui_host.clone(), dt);
-                radiance::perf::count(
-                    "ui.layer_render_total_ns",
-                    render_start.elapsed().as_nanos() as u64,
-                );
-            }
-            // Perf overlay submits last so it draws on top of every
-            // layer. No-op when the env flag isn't set.
-            self.perf_overlay.render(ui);
+        use radiance::imgui::backend;
+        backend::with_current_ui(&self.ui_manager, |ui| {
+            let fonts: Vec<imgui::FontId> = ui.fonts().fonts().to_vec();
+            let mut tex = self.textures.clone();
+            let mut frame = ImguiFrameState::new(ui, &mut tex, &fonts, self.ui_manager.dpi_scale())
+                .with_context(backend::context(&self.ui_manager));
+            with_imgui_frame(&mut frame, || {
+                for layer in &layers {
+                    let render_start = radiance::platform_time::Instant::now();
+                    layer.render(self.ui_host.clone(), dt);
+                    radiance::perf::count(
+                        "ui.layer_render_total_ns",
+                        render_start.elapsed().as_nanos() as u64,
+                    );
+                }
+                // Perf overlay submits last so it draws on top of every
+                // layer. No-op when the env flag isn't set.
+                self.perf_overlay.render(ui);
+            });
         });
         radiance::perf::count(
             "ui.render_frame_total_ns",

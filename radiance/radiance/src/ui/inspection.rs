@@ -1,6 +1,6 @@
 //! Snapshots of composed retained screens, independent of rendering and transport.
 
-use super::{UiNodeInspection, UiPainter, UiRect, UiSurface, UiTree, UiTreeFrame};
+use super::{UiNodeInspection, UiPainter, UiRect, UiScopedPainter, UiSurface, UiTree, UiTreeFrame};
 
 /// Identity of a logical screen instance. Keep it across frame updates; assign
 /// a new one when the screen owner is replaced.
@@ -322,6 +322,24 @@ impl UiLayerInspection {
         painter: Option<&UiPainter<'_>>,
     ) {
         self.push_tree(UiTreeInspection::present(id, surface, tree, frame, painter));
+    }
+
+    /// Paint and record a tree whose custom nodes draw through scoped painters.
+    pub fn present_tree_scoped(
+        &mut self,
+        id: UiTreeId,
+        surface: &dyn UiSurface,
+        tree: &UiTree,
+        frame: &UiTreeFrame,
+        painter: &UiScopedPainter<'_>,
+    ) {
+        self.present_tree(
+            id,
+            surface,
+            tree,
+            frame,
+            Some(&|surface, ctx| painter(&ctx.painter(surface), ctx)),
+        );
     }
 
     pub fn capture_tree(

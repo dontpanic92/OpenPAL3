@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use crosscom::ComRc;
 use imgui::TextureId;
 use radiance::rendering::{ComponentFactory, Texture as RenderingTexture};
+use radiance::ui::VideoFrameHandle;
 
 use crate::comdef::services::ITexture;
 use crate::services::texture_resolver::TextureResolver;
@@ -20,6 +21,17 @@ struct CachedTexture {
 }
 
 pub(crate) type PixelUploadQueue = Rc<RefCell<Vec<(i64, Vec<u8>, u32, u32)>>>;
+type ExternalTextureUpdates = Rc<RefCell<Vec<(i64, TextureId)>>>;
+
+/// Publish a video frame binding without borrowing the texture cache.
+pub struct VideoFrameUpdates(ExternalTextureUpdates);
+
+impl VideoFrameUpdates {
+    pub fn publish(&self, com_id: i64, frame: VideoFrameHandle) {
+        let id = radiance::imgui::backend::video_frame_texture(frame);
+        self.0.borrow_mut().push((com_id, id));
+    }
+}
 
 pub struct ImguiTextureCache {
     factory: Rc<dyn ComponentFactory>,
@@ -45,7 +57,7 @@ pub struct ImguiTextureCache {
     /// access — which always precedes a `resolve(com_id)` because
     /// `image*` widgets call `resolve` through the same exclusive
     /// borrow held by the pump.
-    pending_external_updates: Rc<RefCell<Vec<(i64, TextureId)>>>,
+    pending_external_updates: ExternalTextureUpdates,
     /// Monotonic presented-frame counter, advanced once per frame by
     /// [`advance_frame`](Self::advance_frame). Drives the frame-gated
     /// deletion queue.
@@ -98,8 +110,12 @@ impl ImguiTextureCache {
     /// Shared queue handle for `set_external`-equivalent updates that
     /// must happen mid-frame (when the cache is borrowed by the
     /// imgui pump). See `pending_external_updates` field doc.
-    pub fn pending_external_updates_sink(&self) -> Rc<RefCell<Vec<(i64, TextureId)>>> {
+    pub(crate) fn pending_external_updates_sink(&self) -> ExternalTextureUpdates {
         self.pending_external_updates.clone()
+    }
+
+    pub fn video_frame_updates(&self) -> VideoFrameUpdates {
+        VideoFrameUpdates(self.pending_external_updates_sink())
     }
 
     fn drain_pending(&mut self) {

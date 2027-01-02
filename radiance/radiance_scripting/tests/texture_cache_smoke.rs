@@ -3,8 +3,9 @@ use std::rc::Rc;
 
 use imgui::TextureId;
 use radiance::rendering::{
-    ComponentFactory, GlyphAtlasPage, MaterialDef, RenderObjectHandle, RenderTarget,
-    RenderTargetError, RenderingComponent, Texture, TextureDef, VertexBuffer, VideoPlayer,
+    ComponentFactory, GlyphAtlasPage, GlyphAtlasTextureId, MaterialDef, RenderObjectHandle,
+    RenderTarget, RenderTargetError, RenderingComponent, Texture, TextureDef, VertexBuffer,
+    VideoPlayer,
 };
 use radiance_scripting::services::render_target::RenderTargetRegistrar;
 use radiance_scripting::services::sprite::SpriteUploader;
@@ -27,9 +28,32 @@ struct MockFactory {
 
 struct MockGlyphPage;
 
+#[test]
+fn video_frames_can_replace_a_binding_while_the_cache_is_borrowed() {
+    let factory = Rc::new(MockFactory {
+        uploads: Cell::new(0),
+    });
+    let cache = RefCell::new(ImguiTextureCache::new(factory.clone()));
+    let updates = cache.borrow().video_frame_updates();
+    let mut cache = cache.borrow_mut();
+    let pixels = [0; 4];
+    let upload = |previous| {
+        radiance::video::upload_frame_texture(factory.as_ref(), &pixels, 1, 1, 1, previous)
+    };
+    let com_id = -1;
+
+    let (_first, first_frame) = upload(None);
+    updates.publish(com_id, first_frame);
+    assert_eq!(cache.resolve(com_id), Some(TextureId::new(1)));
+
+    let (_second, second_frame) = upload(Some(first_frame));
+    updates.publish(com_id, second_frame);
+    assert_eq!(cache.resolve(com_id), Some(TextureId::new(2)));
+}
+
 impl GlyphAtlasPage for MockGlyphPage {
-    fn texture_id(&self) -> TextureId {
-        TextureId::new(100)
+    fn texture_id(&self) -> GlyphAtlasTextureId {
+        GlyphAtlasTextureId::from_raw(100)
     }
 
     fn upload(

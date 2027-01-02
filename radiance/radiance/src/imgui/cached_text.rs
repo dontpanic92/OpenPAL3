@@ -112,11 +112,15 @@ impl CachedText {
         let draw = layer.draw_list(ui);
         for quad in quads {
             let [u0, v0, u1, v1] = quad.uv;
-            draw.add_image(quad.texture, quad.min, quad.max)
-                .uv_min([u0, v0])
-                .uv_max([u1, v1])
-                .col(color)
-                .build();
+            draw.add_image(
+                imgui::TextureId::new(quad.texture.raw()),
+                quad.min,
+                quad.max,
+            )
+            .uv_min([u0, v0])
+            .uv_max([u1, v1])
+            .col(color)
+            .build();
         }
         true
     }
@@ -125,6 +129,7 @@ impl CachedText {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rendering::GlyphAtlasTextureId;
     use crate::ui::glyph_rasterizer::{GlyphFace, RasterSize};
 
     #[test]
@@ -190,12 +195,12 @@ mod tests {
     }
 
     struct MockGlyphPage {
-        id: imgui::TextureId,
+        id: GlyphAtlasTextureId,
         uploads: Rc<std::cell::Cell<usize>>,
     }
 
     impl crate::rendering::GlyphAtlasPage for MockGlyphPage {
-        fn texture_id(&self) -> imgui::TextureId {
+        fn texture_id(&self) -> GlyphAtlasTextureId {
             self.id
         }
 
@@ -218,7 +223,7 @@ mod tests {
             let id = self.next_tex.get() + 1;
             self.next_tex.set(id);
             Ok(Box::new(MockGlyphPage {
-                id: imgui::TextureId::from(id),
+                id: GlyphAtlasTextureId::from_raw(id),
                 uploads: self.uploads.clone(),
             }))
         }

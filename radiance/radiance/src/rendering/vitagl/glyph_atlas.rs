@@ -1,9 +1,8 @@
 use std::{error::Error, ptr::NonNull};
 
-use imgui::TextureId;
 use vitagl_sys::*;
 
-use crate::rendering::{GlyphAtlasPage, factory::check_glyph_upload};
+use crate::rendering::{GlyphAtlasPage, GlyphAtlasTextureId, factory::check_glyph_upload};
 
 pub(super) struct VitaGlyphAtlasPage {
     texture: u32,
@@ -56,8 +55,8 @@ impl VitaGlyphAtlasPage {
 }
 
 impl GlyphAtlasPage for VitaGlyphAtlasPage {
-    fn texture_id(&self) -> TextureId {
-        TextureId::new(self.texture as usize)
+    fn texture_id(&self) -> GlyphAtlasTextureId {
+        GlyphAtlasTextureId::from_raw(self.texture as usize)
     }
 
     fn upload(

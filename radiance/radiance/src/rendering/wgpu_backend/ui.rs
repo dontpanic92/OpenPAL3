@@ -99,7 +99,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1
         }
     }
     pub fn font(&mut self, f: &GpuFactory, ctx: &ImguiContext) {
-        let mut context = ctx.context_mut();
+        let mut context = ctx.raw_context_mut();
         let atlas = context.fonts();
         let data = atlas.build_rgba32_texture();
         let (_, id) =

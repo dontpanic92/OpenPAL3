@@ -12,7 +12,7 @@ use std::{
 };
 
 use crate::{
-    rendering::{ComponentFactory, GlyphAtlasPage, UploadBatchGuard},
+    rendering::{ComponentFactory, GlyphAtlasPage, GlyphAtlasTextureId, UploadBatchGuard},
     ui::{
         glyph_atlas::{GlyphKey, InsertError, RenderGlyphError, RenderedGlyph, RenderedGlyphAtlas},
         glyph_rasterizer::{GlyphFace, RasterSize},
@@ -59,7 +59,7 @@ impl TextLayout {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UiGlyphQuad {
-    pub texture: imgui::TextureId,
+    pub texture: GlyphAtlasTextureId,
     pub uv: [f32; 4],
     pub min: [f32; 2],
     pub max: [f32; 2],
@@ -543,14 +543,14 @@ mod tests {
     use std::cell::Cell;
 
     struct MockPage {
-        id: imgui::TextureId,
+        id: GlyphAtlasTextureId,
         uploads: Rc<Cell<usize>>,
         active_batch: Rc<Cell<usize>>,
         batched_uploads: Rc<Cell<usize>>,
     }
 
     impl GlyphAtlasPage for MockPage {
-        fn texture_id(&self) -> imgui::TextureId {
+        fn texture_id(&self) -> GlyphAtlasTextureId {
             self.id
         }
 
@@ -586,7 +586,7 @@ mod tests {
             let id = self.next_tex.get() + 1;
             self.next_tex.set(id);
             Ok(Box::new(MockPage {
-                id: imgui::TextureId::from(id),
+                id: GlyphAtlasTextureId::from_raw(id),
                 uploads: self.uploads.clone(),
                 active_batch: self.active_batch.clone(),
                 batched_uploads: self.batched_uploads.clone(),

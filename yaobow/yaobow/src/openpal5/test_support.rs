@@ -2,8 +2,8 @@ use std::{cell::Cell, error::Error};
 
 use imgui::TextureId;
 use radiance::rendering::{
-    ComponentFactory, GlyphAtlasPage, MaterialDef, RenderObjectHandle, RenderingComponent, Texture,
-    TextureDef, VertexBuffer, VideoPlayer,
+    ComponentFactory, GlyphAtlasPage, GlyphAtlasTextureId, MaterialDef, RenderObjectHandle,
+    RenderingComponent, Texture, TextureDef, VertexBuffer, VideoPlayer,
 };
 
 #[derive(Default)]
@@ -13,10 +13,10 @@ pub(super) struct TestFactory {
 
 pub(super) const FIRST_GLYPH_TEXTURE: usize = 100;
 
-struct GlyphPage(TextureId);
+struct GlyphPage(GlyphAtlasTextureId);
 
 impl GlyphAtlasPage for GlyphPage {
-    fn texture_id(&self) -> TextureId {
+    fn texture_id(&self) -> GlyphAtlasTextureId {
         self.0
     }
 
@@ -32,7 +32,7 @@ impl ComponentFactory for TestFactory {
     ) -> Result<Box<dyn GlyphAtlasPage>, Box<dyn Error>> {
         let index = self.next_glyph_texture.get();
         self.next_glyph_texture.set(index + 1);
-        Ok(Box::new(GlyphPage(TextureId::new(
+        Ok(Box::new(GlyphPage(GlyphAtlasTextureId::from_raw(
             FIRST_GLYPH_TEXTURE + index,
         ))))
     }

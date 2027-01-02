@@ -11,6 +11,7 @@ crate-type = ["lib"]
 [features]
 default = ["protosept"]
 protosept = ["dep:p7", "dep:crosscom-protosept", "dep:script-package"]
+test-support = []
 
 [dependencies]
 crosscom = { path = "../../crosscom/runtime/rust" }
@@ -29,4 +30,6 @@ crosscom-ccidl = { path = "../../crosscom/ccidl-rs" }
 script-package = { path = "../script-package", features = ["build"], optional = true }
 
 [dev-dependencies]
+radiance = { path = "../radiance", features = ["test-support"] }
+radiance_scripting = { path = ".", default-features = false, features = ["test-support"] }
 script-package = { path = "../script-package", features = ["build"] }

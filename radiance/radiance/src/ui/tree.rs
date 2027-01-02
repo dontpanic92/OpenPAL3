@@ -905,7 +905,11 @@ impl UiPaintContext {
     }
 }
 
+/// Legacy painter for widgets that still submit screen-space primitives.
 pub type UiPainter<'a> = dyn Fn(&dyn UiSurface, UiPaintContext) + 'a;
+
+/// Custom painter bound to the node's drawing surface and local coordinates.
+pub type UiScopedPainter<'a> = dyn Fn(&super::UiPaintScope<'_>, UiPaintContext) + 'a;
 
 enum WidgetFrame {
     ScrollBar(ScrollBarFrame),
@@ -1576,8 +1580,8 @@ impl UiTree {
         }
     }
 
-    /// Paint marked custom nodes after their own visuals and before their
-    /// children. The callback draws only; input and sounds remain in update.
+    /// Legacy entry point for custom painters that require a raw surface.
+    /// Prefer [`Self::paint_frame_scoped`] for node-local painting.
     pub fn paint_frame_with(
         &self,
         surface: &dyn UiSurface,
@@ -1585,6 +1589,19 @@ impl UiTree {
         painter: &UiPainter<'_>,
     ) {
         self.paint_prepared(surface, frame, Some(painter));
+    }
+
+    /// Paint marked custom nodes after their own visuals and before their
+    /// children, using only the scope constructed for the node.
+    pub fn paint_frame_scoped(
+        &self,
+        surface: &dyn UiSurface,
+        frame: &UiTreeFrame,
+        painter: &UiScopedPainter<'_>,
+    ) {
+        self.paint_frame_with(surface, frame, &|surface, ctx| {
+            painter(&ctx.painter(surface), ctx);
+        });
     }
 
     /// Present a prepared tree and optionally append the same tree's inspection.
@@ -3016,6 +3033,7 @@ mod tests {
             ControlKind::Panel,
         );
         panel.custom_paint = true;
+        panel.clip_custom_paint = true;
         panel.visual = UiVisual::Symbol(1);
         let mut child = UiNode::new(
             2,
@@ -3031,16 +3049,19 @@ mod tests {
         let (frame, events) =
             tree.update_frame(&surface, [4., 8.], [2., 3.], UiPointer::disabled(), None);
         assert!(events.is_empty());
-        let paint = |surface: &dyn UiSurface, ctx: UiPaintContext| {
+        let sprite = crate::ui::UiSprite::new(crate::ui::UiTextureId(2), [0., 0., 1., 1.]);
+        let paint = |scope: &crate::ui::UiPaintScope<'_>, ctx: UiPaintContext| {
             assert_eq!(ctx.id, 1);
-            assert_eq!(ctx.scale, [2., 3.]);
-            surface.draw_symbol(2, ctx.bounds);
+            assert_eq!(scope.scale(), [2., 3.]);
+            scope.sprite(sprite, UiRect::new(2., 4., 10., 5.));
         };
-        tree.paint_frame_with(&surface, &frame, &paint);
-        tree.paint_frame_with(&surface, &frame, &paint);
+        tree.paint_frame_scoped(&surface, &frame, &paint);
+        tree.paint_frame_scoped(&surface, &frame, &paint);
         let expected = [
             DrawOp::Symbol(1, UiRect::new(24., 68., 100., 120.)),
-            DrawOp::Symbol(2, UiRect::new(24., 68., 100., 120.)),
+            DrawOp::ClipStart(UiRect::new(24., 68., 100., 120.)),
+            DrawOp::Sprite(sprite, UiRect::new(28., 80., 20., 15.)),
+            DrawOp::ClipEnd,
             DrawOp::Symbol(3, UiRect::new(28., 80., 40., 30.)),
         ];
         assert_eq!(surface.ops(), [&expected[..], &expected[..]].concat());

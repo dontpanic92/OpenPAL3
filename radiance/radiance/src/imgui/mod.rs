@@ -6,6 +6,7 @@ mod cached_text;
 mod clipboard;
 
 pub mod additive;
+pub mod backend;
 mod mouse;
 #[cfg(windows)]
 pub(crate) mod native_cursor;
@@ -100,9 +101,9 @@ pub struct ImguiContext {
     /// to be rebuilt. Drained by the renderer via [`take_atlas_dirty`].
     atlas_dirty: Cell<bool>,
     /// Game font registration deferred to the top of the next
-    /// [`draw_ui`] (raw TTF/TTC bytes + extra scale). `create_director`
+    /// frame (raw TTF/TTC bytes + extra scale). `create_director`
     /// registers the game font from inside `director.update`, which the
-    /// engine runs while `draw_ui` already holds the `Context` borrow;
+    /// engine runs while the UI frame holds the `Context` borrow;
     /// applying it immediately would re-enter that borrow and panic
     /// ("RefCell already borrowed"). Mirrors `pending_theme`.
     pending_game_font: RefCell<Option<(Vec<u8>, f32)>>,
@@ -429,12 +430,6 @@ impl ImguiContext {
     #[cfg(vita)]
     pub fn add_native_game_font_at(&self, _slot: usize, _data: &[u8], _pixel_size: f32) {}
 
-    /// `FontId` of the registered game font for the given [`GameFontSize`]
-    /// slot, or `None` if no game font has been registered.
-    pub fn game_font(&self, size: usize) -> Option<imgui::FontId> {
-        game_font(size)
-    }
-
     /// Returns whether the font atlas needs a GPU rebuild and clears the
     /// flag. Called by the renderer once per frame.
     pub fn take_atlas_dirty(&self) -> bool {
@@ -468,7 +463,7 @@ impl ImguiContext {
         self.current_theme.borrow().clone()
     }
 
-    pub fn draw_ui<F: FnOnce(&Ui)>(&self, delta_sec: f32, draw: F) -> ImguiFrame {
+    pub(crate) fn run_frame<F: FnOnce(&Ui)>(&self, delta_sec: f32, draw: F) -> ImguiFrame {
         struct FinishTextFrame<'a>(&'a RefCell<Option<cached_text::CachedText>>);
         impl Drop for FinishTextFrame<'_> {
             fn drop(&mut self) {
@@ -509,8 +504,20 @@ impl ImguiContext {
         ImguiFrame { frame_begun: true }
     }
 
-    pub fn context_mut(&self) -> RefMut<'_, Context> {
+    #[cfg(any(test, feature = "test-support"))]
+    /// Drive an isolated backend frame in a test fixture.
+    pub fn draw_ui(&self, delta_sec: f32, draw: impl FnOnce(&Ui)) -> ImguiFrame {
+        self.run_frame(delta_sec, draw)
+    }
+
+    pub(crate) fn raw_context_mut(&self) -> RefMut<'_, Context> {
         self.context.borrow_mut()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    /// Inspect or configure a test fixture's raw ImGui context.
+    pub fn context_mut(&self) -> RefMut<'_, Context> {
+        self.raw_context_mut()
     }
 
     pub fn mouse_input(&self) -> Rc<RefCell<SyntheticMouseInput>> {

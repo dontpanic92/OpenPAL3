@@ -3,7 +3,7 @@
 //!
 //! `CoreRadianceEngine` holds an `Option<Rc<dyn UiFrameRenderer>>` and
 //! invokes it exactly once per [`CoreRadianceEngine::update`], inside the
-//! active [`UiManager::update`] callback (so [`UiManager::ui()`] is live)
+//! active ImGui frame (accessible to adapters via [`with_current_ui`])
 //! and *before* `scene_manager.update`, so a transition produced by a
 //! layer's owning director first appears on the next frame.
 //!
@@ -16,8 +16,7 @@
 //! `render` on each layer in order.
 //!
 //! [`CoreRadianceEngine::update`]: super::core_engine::CoreRadianceEngine::update
-//! [`UiManager::update`]: super::ui_manager::UiManager::update
-//! [`UiManager::ui()`]: super::ui_manager::UiManager::ui
+//! [`with_current_ui`]: crate::imgui::backend::with_current_ui
 
 use crosscom::ComRc;
 

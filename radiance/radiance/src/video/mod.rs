@@ -1,9 +1,12 @@
 use std::rc::Rc;
 
+use crate::{
+    audio::AudioEngine,
+    rendering::{ComponentFactory, Texture},
+    ui::VideoFrameHandle,
+    utils::SeekRead,
+};
 use dashmap::DashMap;
-use imgui::TextureId;
-
-use crate::{audio::AudioEngine, rendering::ComponentFactory, utils::SeekRead};
 
 #[derive(PartialEq, Copy, Clone, Debug)]
 pub enum VideoStreamState {
@@ -27,7 +30,7 @@ pub trait VideoStream {
     fn pause(&mut self);
     fn resume(&mut self);
 
-    fn get_texture(&mut self, texture_id: Option<TextureId>) -> Option<TextureId>;
+    fn get_texture(&mut self, previous: Option<VideoFrameHandle>) -> Option<VideoFrameHandle>;
     fn get_state(&self) -> VideoStreamState;
 
     /// Whether playback has not reached its terminal frame, for input-driven skips.
@@ -66,6 +69,26 @@ pub trait VideoStream {
         self.seek_ms(0);
         self.resume();
     }
+}
+
+/// Upload a decoded RGBA frame, optionally replacing its previous texture binding.
+/// The decoder must keep the returned texture alive while the handle is in use.
+pub fn upload_frame_texture(
+    factory: &dyn ComponentFactory,
+    rgba: &[u8],
+    buffer_width: u32,
+    width: u32,
+    height: u32,
+    previous: Option<VideoFrameHandle>,
+) -> (Box<dyn Texture>, VideoFrameHandle) {
+    let (texture, id) = factory.create_imgui_texture(
+        rgba,
+        buffer_width,
+        width,
+        height,
+        previous.map(|frame| frame.0),
+    );
+    (texture, VideoFrameHandle(id))
 }
 
 type DecoderConstructor = fn(Rc<dyn ComponentFactory>, Rc<dyn AudioEngine>) -> Box<dyn VideoStream>;

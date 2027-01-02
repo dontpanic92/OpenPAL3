@@ -5,15 +5,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use radiance::platform_time::Instant;
 
-use imgui::TextureId;
 use infinitier_bik_decoder::{
     AudioDecoder, AudioTrack, BikHeader, VideoDecoder, VideoFrame, parse_header,
 };
 use log::{error, warn};
 use radiance::audio::{AudioCustomDecoderSource, AudioEngine, AudioSourceState, Decoder, Samples};
 use radiance::rendering::{ComponentFactory, Texture};
+use radiance::ui::VideoFrameHandle;
 use radiance::utils::SeekRead;
-use radiance::video::{VideoStream, VideoStreamState};
+use radiance::video::{VideoStream, VideoStreamState, upload_frame_texture};
 
 pub struct VideoStreamBink {
     reader: Option<Box<dyn SeekRead>>,
@@ -294,21 +294,22 @@ impl VideoStream for VideoStreamBink {
         }
     }
 
-    fn get_texture(&mut self, texture_id: Option<TextureId>) -> Option<TextureId> {
+    fn get_texture(&mut self, previous: Option<VideoFrameHandle>) -> Option<VideoFrameHandle> {
         if let Err(error) = self.update_frame() {
             error!("failed to decode Bink video: {error:#}");
         }
         let factory = self.factory.as_ref()?;
         let frame = self.playback.as_ref()?.current_frame.as_ref()?;
-        let (texture, id) = factory.create_imgui_texture(
+        let (texture, handle) = upload_frame_texture(
+            factory.as_ref(),
             &frame.pixels,
             frame.width,
             frame.width,
             frame.height,
-            texture_id,
+            previous,
         );
         self.current_texture = Some(texture);
-        Some(id)
+        Some(handle)
     }
 
     fn get_state(&self) -> VideoStreamState {

@@ -322,21 +322,21 @@ impl ExpPanelOverlay {
             ];
             let tree = &self.cards[row.role];
             let frame = tree.artwork_frame(origin, scale, None, None);
-            let painter = |surface: &dyn UiSurface, ctx: UiPaintContext| {
-                self.paint_card(&ctx.painter(surface), &textures, row);
+            let painter = |scope: &UiPaintScope<'_>, _: UiPaintContext| {
+                self.paint_card(scope, &textures, row);
             };
             if let Some(inspection) = inspection.as_deref_mut() {
                 let layer =
                     inspection.ensure_layer(ENDING_BACKGROUND_LAYER, ENDING_BACKGROUND_NAME, false);
-                inspection.layer_mut(layer).present_tree(
+                inspection.layer_mut(layer).present_tree_scoped(
                     UiTreeId(row.role as u64 + 1),
                     surface,
                     tree,
                     &frame,
-                    Some(&painter),
+                    &painter,
                 );
             } else {
-                tree.paint_frame_with(surface, &frame, &painter);
+                tree.paint_frame_scoped(surface, &frame, &painter);
             }
         }
         Ok(())

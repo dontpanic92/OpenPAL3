@@ -161,10 +161,10 @@ impl UiInputFrame {
         manager: &crate::radiance::UiManager,
         pad: UiPadInput,
     ) -> Self {
-        Self::from_imgui(host, manager.ui(), pad)
+        manager.with_active_ui(|ui| Self::from_imgui(host, ui, pad))
     }
 
-    pub fn from_imgui(host: &ComRc<IUiHost>, ui: &imgui::Ui, pad: UiPadInput) -> Self {
+    fn from_imgui(host: &ComRc<IUiHost>, ui: &imgui::Ui, pad: UiPadInput) -> Self {
         use imgui::{Key, MouseButton};
         Self {
             pointer: UiPointer {

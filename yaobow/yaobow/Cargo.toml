@@ -64,6 +64,7 @@ features = ["max_level_debug", "release_max_level_debug"]
 
 [dev-dependencies]
 imgui = { workspace = true }
+radiance = { path = "../../radiance/radiance", features = ["test-support"] }
 p7 = { path = "../../radiance/protosept/p7" }
 shared = { path = "../shared", default-features = false, features = ["protosept"] }
 

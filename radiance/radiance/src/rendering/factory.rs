@@ -55,9 +55,23 @@ impl std::fmt::Display for UploadBatchError {
 
 impl std::error::Error for UploadBatchError {}
 
+/// Renderer-local binding for a glyph atlas page, not a script texture ID.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GlyphAtlasTextureId(usize);
+
+impl GlyphAtlasTextureId {
+    pub const fn from_raw(id: usize) -> Self {
+        Self(id)
+    }
+
+    pub const fn raw(self) -> usize {
+        self.0
+    }
+}
+
 /// One fixed-size Alpha8 texture, sampled as white RGB with coverage as alpha.
 pub trait GlyphAtlasPage {
-    fn texture_id(&self) -> TextureId;
+    fn texture_id(&self) -> GlyphAtlasTextureId;
 
     /// Write tightly packed Alpha8 coverage without replacing the texture.
     /// The backend orders the write against prior and subsequent sampling.

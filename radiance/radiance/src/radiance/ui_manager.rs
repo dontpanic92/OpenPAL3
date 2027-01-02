@@ -1,4 +1,9 @@
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    ptr::NonNull,
+    rc::Rc,
+};
 
 use crosscom::ComRc;
 use imgui::Ui;
@@ -17,7 +22,7 @@ use crate::{
 
 pub struct UiManager {
     imgui_context: Rc<ImguiContext>,
-    ui: RefCell<Option<&'static Ui>>,
+    active_ui: Cell<Option<NonNull<Ui>>>,
     dpi_scale: f32,
     layers: Rc<RefCell<UiLayerStack>>,
     /// Engine-owned imgui texture resolver, installed alongside the UI
@@ -50,15 +55,21 @@ impl UiManager {
     fn from_context(imgui_context: ImguiContext, dpi_scale: f32) -> Self {
         Self {
             imgui_context: Rc::new(imgui_context),
-            ui: RefCell::new(None),
+            active_ui: Cell::new(None),
             dpi_scale,
             layers: Rc::new(RefCell::new(UiLayerStack::default())),
             texture_resolver: RefCell::new(None),
         }
     }
 
-    pub fn imgui_context(&self) -> Rc<ImguiContext> {
+    pub(crate) fn backend_context(&self) -> Rc<ImguiContext> {
         self.imgui_context.clone()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    /// Access the backend context of a test fixture.
+    pub fn imgui_context(&self) -> Rc<ImguiContext> {
+        self.backend_context()
     }
 
     /// Register a game-shipped font (raw TTF/TTC bytes) for in-game text.
@@ -103,13 +114,13 @@ impl UiManager {
 
     /// Load serialized UI layout settings (used by editor tooling).
     pub fn load_ini_settings(&self, ini: &str) {
-        self.imgui_context.context_mut().load_ini_settings(ini);
+        self.imgui_context.raw_context_mut().load_ini_settings(ini);
     }
 
     /// Configure the file path used to persist UI layout settings (or `None`
     /// to disable persistence).
     pub fn set_ini_filename(&self, path: Option<PathBuf>) {
-        self.imgui_context.context_mut().set_ini_filename(path);
+        self.imgui_context.raw_context_mut().set_ini_filename(path);
     }
 
     /// Synthetic mouse input bridge for headless/agent automation.
@@ -121,7 +132,7 @@ impl UiManager {
     /// atlas so tests can drive frames without touching backend internals.
     pub fn prepare_headless_frame(&self, display_size: [f32; 2]) {
         self.imgui_context.apply_pending_game_font();
-        let mut context = self.imgui_context.context_mut();
+        let mut context = self.imgui_context.raw_context_mut();
         context.io_mut().display_size = display_size;
         context.fonts().build_rgba32_texture();
         context.set_ini_filename(None);
@@ -157,28 +168,40 @@ impl UiManager {
         });
     }
 
-    /// `FontId` of the registered game font for the given
-    /// [`crate::imgui::GameFontSize`] slot, or `None` if none registered.
-    pub fn game_font(&self, size: usize) -> Option<imgui::FontId> {
-        self.imgui_context.game_font(size)
-    }
+    pub(crate) fn run_frame(&self, delta_sec: f32, draw_func: impl FnOnce(&Ui)) -> ImguiFrame {
+        struct ClearActiveUi<'a>(&'a Cell<Option<NonNull<Ui>>>);
+        impl Drop for ClearActiveUi<'_> {
+            fn drop(&mut self) {
+                self.0.set(None);
+            }
+        }
 
-    pub fn update(&self, delta_sec: f32, draw_func: impl FnOnce(&Ui)) -> ImguiFrame {
-        let context = self.imgui_context.clone();
-        let frame = context.draw_ui(delta_sec, |ui| {
-            // Leak it. This is safe because we're only using it for the duration of this function.
-            self.ui.replace(unsafe { Some(&*(ui as *const Ui)) });
+        assert!(self.active_ui.get().is_none(), "UI frame is already active");
+        self.imgui_context.run_frame(delta_sec, |ui| {
+            self.active_ui.set(Some(NonNull::from(ui)));
+            let _clear = ClearActiveUi(&self.active_ui);
             draw_func(ui);
-            self.ui.replace(None);
-        });
-
-        frame
+        })
     }
 
-    pub fn ui(&self) -> &'static Ui {
-        self.ui
-            .borrow()
-            .expect("UI is not available outside of the update function")
+    #[cfg(any(test, feature = "test-support"))]
+    /// Drive the manager's frame without booting the engine in a test.
+    pub fn update(&self, delta_sec: f32, draw_func: impl FnOnce(&Ui)) -> ImguiFrame {
+        self.run_frame(delta_sec, draw_func)
+    }
+
+    pub(crate) fn with_active_ui<R>(&self, body: impl FnOnce(&Ui) -> R) -> R {
+        body(self.ui())
+    }
+
+    fn ui(&self) -> &Ui {
+        let ui = self
+            .active_ui
+            .get()
+            .expect("UI is not available outside of the update function");
+        // Only used during the draw callback, while the context's frame is
+        // borrowed. ClearActiveUi removes the pointer before that loan ends.
+        unsafe { ui.as_ref() }
     }
 
     pub fn dpi_scale(&self) -> f32 {
@@ -734,13 +757,13 @@ impl UiManager {
             .no_decoration()
             .movable(false)
             .build(|| {
-                if let Some(id) = video_player.get_texture(texture.map(|handle| handle.0)) {
+                if let Some(frame) = video_player.get_texture(texture) {
                     ui.set_cursor_pos([
                         (window_size[0] - target_size[0]) * 0.5,
                         (window_size[1] - target_size[1]) * 0.5,
                     ]);
-                    imgui::Image::new(id, target_size).build(ui);
-                    next = Some(crate::ui::VideoFrameHandle(id));
+                    imgui::Image::new(frame.0, target_size).build(ui);
+                    next = Some(frame);
                 }
             });
         next
@@ -868,5 +891,38 @@ impl UiFrameHost for UiManager {
 
     fn draw_passive_inspector(&self, frame: &UiInspectionFrame) {
         UiManager::draw_passive_inspector(self, frame);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::imgui::backend;
+
+    #[test]
+    fn active_frame_is_cleared_on_return_and_unwind() {
+        let manager = UiManager::new_headless();
+        backend::with_context_mut(&manager, |context| {
+            context.set_ini_filename(None);
+            context.fonts().build_rgba32_texture();
+            context.io_mut().display_size = [64., 64.];
+        });
+
+        manager.run_frame(1. / 60., |ui| {
+            backend::with_current_ui(&manager, |active| assert!(std::ptr::eq(ui, active)));
+        });
+        assert!(manager.active_ui.get().is_none());
+        backend::with_context_mut(&manager, |context| {
+            context.render();
+        });
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            manager.run_frame(1. / 60., |_| std::panic::panic_any(42));
+        }));
+        assert_eq!(result.unwrap_err().downcast_ref::<i32>(), Some(&42));
+        assert!(manager.active_ui.get().is_none());
+        backend::with_context_mut(&manager, |context| {
+            context.render();
+        });
     }
 }
