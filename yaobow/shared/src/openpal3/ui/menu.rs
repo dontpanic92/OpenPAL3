@@ -705,7 +705,7 @@ impl Menu {
     }
 
     pub fn paint(&mut self, c: &Canvas, game: &ComRc<IPal3MenuState>, mut p: Pointer) -> bool {
-        if self.tab == 7 && !game.is_pal3a() {
+        if self.tab == 7 {
             p = self.browser.inspector_pointer(p);
         }
         let right_click = c.ui.mouse_clicked(1);

@@ -89,12 +89,16 @@ impl BrowserLayer {
     }
 
     fn advance(&mut self, canvas: &Canvas, pointer: Pointer, enabled: bool) -> Vec<UiEvent> {
-        let tree = Rc::make_mut(self.tree.as_mut().expect("browser layout"));
-        for node in tree.roots_mut() {
+        for node in Rc::make_mut(self.tree.as_mut().expect("browser layout")).roots_mut() {
             if matches!(node.kind, ControlKind::Button { .. }) {
                 node.set_enabled(enabled);
             }
         }
+        self.update_pointer(canvas, pointer, enabled)
+    }
+
+    fn update_pointer(&mut self, canvas: &Canvas, pointer: Pointer, enabled: bool) -> Vec<UiEvent> {
+        let tree = Rc::make_mut(self.tree.as_mut().expect("browser layout"));
         if !enabled {
             tree.reset_pointer();
         }
@@ -119,6 +123,14 @@ impl BrowserLayer {
         );
         self.frame = Some(frame);
         events
+    }
+
+    fn pressed(&self, id: u32) -> bool {
+        self.frame
+            .as_ref()
+            .expect("browser input frame")
+            .root_control_state(self.tree.as_ref().unwrap().node(id).expect("browser node"))
+            .pressed
     }
 
     fn click(&mut self, canvas: &Canvas, pointer: Pointer, enabled: bool, id: u32) -> bool {
@@ -171,6 +183,15 @@ struct BrowserTrees {
 }
 
 impl BrowserTrees {
+    fn use_layout(&mut self, standalone: bool) {
+        if self.standalone != standalone {
+            *self = Self {
+                standalone,
+                ..Default::default()
+            };
+        }
+    }
+
     fn reset_pointer(&mut self) {
         for tree in [&mut self.chrome, &mut self.footer, &mut self.notice]
             .into_iter()
@@ -183,6 +204,7 @@ impl BrowserTrees {
     fn bind_rows(
         &mut self,
         [left, top, right, bottom]: [f64; 4],
+        row_height: f64,
         first: i32,
         count: i32,
         enabled: bool,
@@ -191,7 +213,7 @@ impl BrowserTrees {
             Rc::new(UiTree::from_roots(
                 (0..5)
                     .map(|row| {
-                        let y = top + f64::from(row) * 92.;
+                        let y = top + f64::from(row) * row_height;
                         let mut node = UiNode::new(
                             row,
                             "Save slot",
@@ -199,7 +221,7 @@ impl BrowserTrees {
                                 left as f32,
                                 y as f32,
                                 (right - left) as f32,
-                                (bottom - y).min(92.) as f32,
+                                (bottom - y).min(row_height) as f32,
                             ),
                             ControlKind::Button {
                                 hover_sound: None,
@@ -307,15 +329,13 @@ enum ModalCommand {
 }
 
 struct PreparedSaveBrowser<'a> {
-    body: Option<PreparedBrowserBody>,
+    body: PreparedBrowserBody,
     modal: Option<PreparedBrowserModal<'a>>,
 }
 
 impl PreparedSaveBrowser<'_> {
     fn present(&self, canvas: &Canvas, inspection: &mut Option<UiInspectionCollector>) {
-        if let Some(body) = &self.body {
-            body.present(canvas, inspection);
-        }
+        self.body.present(canvas, inspection);
         if let Some(modal) = &self.modal {
             modal.present(canvas, inspection);
         }
@@ -397,7 +417,6 @@ pub(super) struct Browser {
     pub confirmation: i32,
     pub feedback: String,
     first: i32,
-    held: i32,
     selected: i32,
     pal3: bool,
     click_cycle: i32,
@@ -433,7 +452,6 @@ impl Browser {
             confirmation: 0,
             feedback: String::new(),
             first: 0,
-            held: -1,
             selected: 1,
             pal3,
             click_cycle: 0,
@@ -469,7 +487,6 @@ impl Browser {
         self.slots = Some(slots);
         self.saving = saving;
         self.first = 0;
-        self.held = -1;
         self.confirmation = 0;
         self.notice = false;
         self.confirmation_action = SlotAction::Load;
@@ -498,6 +515,9 @@ impl Browser {
     }
 
     pub fn begin_adventure(&mut self, slots: ComRc<IPal3SaveSlots>, pal3a: bool, saving: bool) {
+        if self.pal3 == pal3a {
+            self.trees = BrowserTrees::default();
+        }
         self.pal3 = !pal3a;
         self.begin(slots, saving);
     }
@@ -569,7 +589,6 @@ impl Browser {
         } else {
             self.confirmation = slot;
         }
-        self.held = -1;
         self.reset_clicks();
         Some(SaveBrowserSound::Dialog)
     }
@@ -615,112 +634,185 @@ impl Browser {
         self.selected = (group.clamp(0, 9) * 10 + 1).min(count);
         self.first = (self.selected - 1).min((count - 5).max(0));
         self.scroll_value = self.first as f32;
-        self.held = -1;
     }
 
-    fn paint_pal3a(&mut self, c: &Canvas, p: Pointer, interactive: bool, standalone: bool) -> i32 {
-        let slots = self.slots.clone().unwrap();
+    fn prepare_pal3a_body(
+        &mut self,
+        c: &Canvas,
+        slots: &ComRc<IPal3SaveSlots>,
+        p: Pointer,
+        interactive: bool,
+        standalone: bool,
+        cues: &mut Vec<SaveBrowserSound>,
+    ) -> (PreparedBrowserBody, i32) {
+        self.trees.use_layout(standalone);
+        const BACKGROUND: u32 = 0;
+        const TITLE: u32 = 1;
+        const TOP_BAR: u32 = 2;
+        const BOTTOM_BAR: u32 = 3;
+        const GROUP: u32 = 4;
+        const THUMB: u32 = 14;
         let count = slots.slot_count();
         let maximum = (count - 5).max(0);
         let group = (self.selected - 1) / 10;
-        let mut action = 0;
         let dx = if standalone { 0. } else { -80. };
         let dy = if standalone { 0. } else { -18. };
-        if standalone {
-            c.blit("ui/Menu/background.tga", 0., 0., 800., 600.);
-            c.blit_pos("ui/Menu/JDHY/wz_jdhy.tga", [522., 7., 188., 47.]);
-        }
-        c.blit(&format!("{ROOT}TopBar.tga"), 92. + dx, 47. + dy, 619., 32.);
-        c.blit(
-            &format!("{ROOT}BottomBar.tga"),
-            83. + dx,
-            520. + dy,
-            632.,
-            28.,
-        );
-        for i in 0..10 {
-            let x = 92. + dx + f64::from(i) * 59.;
-            let over = interactive && p.over(x, 42. + dy, 60., 42.);
-            c.blit(
-                &format!(
-                    "{ROOT}sz{i}{}.tga",
-                    if group == i {
-                        "dx"
-                    } else if over {
-                        "zc"
-                    } else {
-                        "ys"
-                    }
-                ),
-                x,
-                42. + dy,
-                60.,
-                42.,
-            );
-            if interactive && p.button(&mut self.held, 200 + i, over) {
-                self.select_group(i);
-            }
-        }
-        if interactive && p.over(83. + dx, 79. + dy, 632., 441.) && self.held != 107 {
-            let wheel = c.ui.mouse_wheel();
-            if wheel > 0. {
-                self.first = (self.first - 1).max(0);
-            } else if wheel < 0. {
-                self.first = (self.first + 1).min(maximum);
-            }
-            self.scroll_value = self.first as f32;
-        }
         let track_top = 96. + dy;
-        let thumb_y = track_top + 385. * f64::from(self.scroll_value) / f64::from(maximum.max(1));
-        let over_thumb = interactive && p.over(686. + dx, thumb_y, 22., 26.);
-        if over_thumb && p.press && self.click_cycle == 1 {
-            self.held = 107;
-            self.scroll_grab = p.y - thumb_y;
+        let thumb_top = |value| track_top + 385. * f64::from(value) / f64::from(maximum.max(1));
+        let row_clip = [83. + dx, 79. + dy, 681. + dx, 520. + dy];
+        let title = "ui/Menu/JDHY/wz_jdhy.tga";
+        let (title_x, title_y) = c.pos(title, (522., 7.));
+        let mut chrome = BrowserLayer::layout(&mut self.trees.chrome, || {
+            std::array::from_fn::<_, 15, _>(|id| {
+                let (name, bounds, button) = match id as u32 {
+                    BACKGROUND => ("Save browser backdrop", [0., 0., 800., 600.], false),
+                    TITLE => ("Save browser title", [title_x, title_y, 188., 47.], false),
+                    TOP_BAR => ("Top bar", [92. + dx, 47. + dy, 619., 32.], false),
+                    BOTTOM_BAR => ("Bottom bar", [83. + dx, 520. + dy, 632., 28.], false),
+                    THUMB => ("Scroll thumb", [686. + dx, track_top, 22., 26.], true),
+                    id => (
+                        "Slot group",
+                        [92. + dx + f64::from(id - GROUP) * 59., 42. + dy, 60., 42.],
+                        true,
+                    ),
+                };
+                (id as u32, name, bounds, button)
+            })
+        });
+        chrome.node_mut(BACKGROUND).set_visible(standalone);
+        chrome.node_mut(TITLE).set_visible(standalone);
+        chrome.record(BACKGROUND, c, |c, [x, y, w, h]| {
+            if standalone {
+                c.blit("ui/Menu/background.tga", x, y, w, h);
+            }
+        });
+        chrome.record(TITLE, c, |c, bounds| {
+            if standalone {
+                c.blit_pos(title, bounds);
+            }
+        });
+        chrome.record(TOP_BAR, c, |c, [x, y, w, h]| {
+            c.blit(&format!("{ROOT}TopBar.tga"), x, y, w, h);
+        });
+        chrome.record(BOTTOM_BAR, c, |c, [x, y, w, h]| {
+            c.blit(&format!("{ROOT}BottomBar.tga"), x, y, w, h);
+        });
+        for i in 0..10 {
+            let id = GROUP + i as u32;
+            let selected = group == i;
+            let node = chrome.node_mut(id);
+            node.set_selected(selected);
+            node.set_binding_key(Some(i as u64));
+            let over = interactive && chrome.over(id, p);
+            chrome.record(id, c, |c, [x, y, w, h]| {
+                let suffix = if selected {
+                    "dx"
+                } else if over {
+                    "zc"
+                } else {
+                    "ys"
+                };
+                c.blit(&format!("{ROOT}sz{i}{suffix}.tga"), x, y, w, h);
+            });
         }
-        if interactive && self.held == 107 && p.down {
+        let mut wheel_step = 0;
+        if interactive && p.over(row_clip[0], row_clip[1], 632., 441.) {
+            let wheel = c.ui.mouse_wheel();
+            let step = i32::from(wheel < 0.) - i32::from(wheel > 0.);
+            if step != 0 {
+                // The wheel moves the thumb before hit testing, unless it was already captured.
+                let tree = Rc::make_mut(chrome.tree.as_mut().unwrap());
+                let origin = [c.x as f32, c.y as f32];
+                let position = [(c.x + p.x * c.scale) as f32, (c.y + p.y * c.scale) as f32];
+                let previous = tree.artwork_frame(origin, c.scale as f32, None, None);
+                let frame = tree.refresh_frame(c.ui, &previous, position);
+                if !frame.root_control_state(tree.node(THUMB).unwrap()).pressed {
+                    wheel_step = step;
+                    self.first = (self.first + wheel_step).clamp(0, maximum);
+                    self.scroll_value = self.first as f32;
+                }
+            }
+        }
+        let thumb_y = thumb_top(self.scroll_value);
+        chrome.node_mut(THUMB).rect.y = thumb_y as f32;
+        let over_thumb = interactive && chrome.over(THUMB, p);
+        let routed = Pointer {
+            press: p.press && (!over_thumb || self.click_cycle == 1),
+            ..p
+        };
+        for event in chrome.advance(c, routed, interactive) {
+            if p.release
+                && let UiEvent::Clicked { id, .. } = event
+                && (GROUP..THUMB).contains(&id)
+            {
+                self.select_group((id - GROUP) as i32);
+                // A group jump on the same frame precedes the native wheel step.
+                self.first = (self.first + wheel_step).clamp(0, maximum);
+                self.scroll_value = self.first as f32;
+            }
+        }
+        let dragging = chrome.pressed(THUMB);
+        if dragging && p.down {
+            if p.press {
+                self.scroll_grab = p.y - thumb_y;
+            }
             self.first = (((p.y - self.scroll_grab - track_top) / 385.).clamp(0., 1.)
                 * f64::from(maximum))
             .round() as i32;
             self.scroll_value = self.first as f32;
         }
-        c.blit(
-            &format!(
-                "ui/GameMainUI/Communal/Scroll/scrollbar{}.tga",
-                variant(over_thumb, self.held == 107 && p.down)
-            ),
-            686. + dx,
-            track_top + 385. * f64::from(self.scroll_value) / f64::from(maximum.max(1)),
-            22.,
-            26.,
+        chrome.node_mut(THUMB).rect.y = thumb_top(self.scroll_value) as f32;
+        chrome.record(THUMB, c, |c, [x, y, w, h]| {
+            c.blit(
+                &format!(
+                    "ui/GameMainUI/Communal/Scroll/scrollbar{}.tga",
+                    variant(over_thumb, dragging && p.down)
+                ),
+                x,
+                y,
+                w,
+                h,
+            );
+        });
+        let group_pressed = (GROUP..THUMB).any(|id| chrome.pressed(id));
+        let tree = self.trees.bind_rows(
+            row_clip,
+            88.,
+            self.first,
+            count,
+            interactive && !dragging && !group_pressed,
         );
-        if interactive
-            && self.held == -1
-            && p.press
+        let hovered = tree.pointer_target([0.; 2], 1., p.x as f32, p.y as f32);
+        if p.press
             && self.click_cycle == 1
-            && p.over(83. + dx, 79. + dy, 598., 440.)
+            && let Some(slot) = hovered.and_then(|id| tree.node(id)?.binding_key())
         {
-            self.selected = (self.first + ((p.y - 79. - dy) / 88.).floor() as i32 + 1).min(count);
-            self.sounds.push(SaveBrowserSound::Select);
+            self.selected = slot as i32;
+            cues.push(SaveBrowserSound::Select);
         }
-        c.clip([83. + dx, 79. + dy, 681. + dx, 520. + dy], |c| {
-            for row in 0..5 {
-                let slot = self.first + row + 1;
+        let mut rows = BrowserLayer::reuse(&mut self.trees.rows);
+        rows.hovered = hovered;
+        for row in 0..5 {
+            let slot = self.first + row + 1;
+            let selected = slot == self.selected;
+            if selected {
+                rows.selected = Some(row as u32);
+            }
+            rows.record(row as u32, c, |c, [x, y, ..]| {
                 if slot > count {
-                    continue;
+                    return;
                 }
-                let y = 79. + dy + f64::from(row) * 88.;
-                let selected = slot == self.selected;
                 c.blit(
                     &format!(
                         "ui/GameMainUI/Communal/Note{}.tga",
                         if selected { 2 } else { 0 }
                     ),
-                    83. + dx,
+                    x,
                     y,
                     598.,
                     89.,
                 );
-                self.row_text(c, 86. + dx, y + 27., &slot.to_string());
+                self.row_text(c, x + 3., y + 27., &slot.to_string());
                 if slots.status(slot) == 1 {
                     let mut member = 0;
                     for i in 0..5 {
@@ -728,7 +820,7 @@ impl Browser {
                         if !(0..5).contains(&role) {
                             continue;
                         }
-                        let x = 106. + dx + f64::from(member) * 64.;
+                        let x = x + 23. + f64::from(member) * 64.;
                         let portrait = if slot == 99 {
                             format!(
                                 "{ROOT}{}{}.tga",
@@ -746,9 +838,9 @@ impl Browser {
                         self.row_text(c, x, y + 64., &slots.role_level(slot, role).to_string());
                         member += 1;
                     }
-                    self.row_details(c, &slots, slot, 380. + dx, y);
+                    self.row_details(c, slots, slot, x + 297., y);
                     if selected {
-                        let thumbnail = [569. + dx, y + 5., 674. + dx, y + 84.];
+                        let thumbnail = [x + 486., y + 5., x + 591., y + 84.];
                         let special = "ui/GameMainUI/System/PAL3_0098.tga";
                         if slot == 99 && c.atlas.is_some_and(|atlas| atlas.has_sprite(special)) {
                             c.blit(special, thumbnail[0], thumbnail[1], 105., 79.);
@@ -757,60 +849,104 @@ impl Browser {
                         }
                     }
                 } else if slots.status(slot) != 0 {
-                    self.row_text(c, 380. + dx, y + 29., "存档损坏或不完整");
+                    self.row_text(c, x + 297., y + 29., "存档损坏或不完整");
                 }
-            }
-        });
-        let buttons: &[(i32, f64, &str, SlotAction)] = if standalone {
-            &[
-                (109, 98., "load", SlotAction::Load),
-                (110, 548., "scjd", SlotAction::Delete),
-            ]
-        } else {
-            &[
-                (109, 18., "load", SlotAction::Load),
-                (111, 242., "save", SlotAction::Save),
-                (110, 466., "scjd", SlotAction::Delete),
-            ]
-        };
+            });
+        }
+        const LOAD: u32 = 0;
+        const SAVE: u32 = 1;
+        const DELETE: u32 = 2;
+        const RETURN: u32 = 3;
+        const FEEDBACK: u32 = 4;
         let button_y = if standalone { 523. } else { 504. };
-        for &(id, x, name, kind) in buttons {
+        let (exit_x, exit_y) = c.pos("ui/Menu/Sub_Exit0.tga", (745., 539.));
+        let mut footer = BrowserLayer::layout(&mut self.trees.footer, || {
+            [
+                (
+                    LOAD,
+                    "Load",
+                    [if standalone { 98. } else { 18. }, button_y, 118., 33.],
+                    true,
+                ),
+                (SAVE, "Save", [242., button_y, 118., 33.], true),
+                (
+                    DELETE,
+                    "Delete",
+                    [if standalone { 548. } else { 466. }, button_y, 118., 33.],
+                    true,
+                ),
+                (RETURN, "Return", [exit_x, exit_y, 56., 62.], true),
+                (
+                    FEEDBACK,
+                    "Save feedback",
+                    if standalone {
+                        [240., 555., 390., 18.]
+                    } else {
+                        [395., 4., 390., 18.]
+                    },
+                    false,
+                ),
+            ]
+        });
+        footer.node_mut(SAVE).set_visible(!standalone);
+        footer.node_mut(RETURN).set_visible(standalone);
+        let buttons = [
+            (LOAD, "load", SlotAction::Load),
+            (SAVE, "save", SlotAction::Save),
+            (DELETE, "scjd", SlotAction::Delete),
+        ];
+        for (id, name, kind) in buttons {
             // PAL3A System handlers reserve retail record index 98 (shown as slot 99).
             let enabled = (1..=count.min(98)).contains(&self.selected)
                 && (kind == SlotAction::Save || slots.status(self.selected) == 1);
-            let over = interactive && enabled && p.over(x, button_y, 118., 33.);
-            c.blit(
-                &format!(
-                    "{ROOT}{name}{}.tga",
-                    if !enabled { "3" } else { variant(over, p.down) }
-                ),
-                x,
-                button_y,
-                118.,
-                33.,
-            );
-            if interactive && p.button(&mut self.held, id, over) {
-                let cue = self.activate_as(self.selected, kind);
-                self.sounds.extend(cue);
+            footer.node_mut(id).set_enabled(interactive && enabled);
+            let over = interactive && enabled && footer.over(id, p);
+            footer.record(id, c, |c, [x, y, w, h]| {
+                if id != SAVE || !standalone {
+                    let suffix = if enabled { variant(over, p.down) } else { "3" };
+                    c.blit(&format!("{ROOT}{name}{suffix}.tga"), x, y, w, h);
+                }
+            });
+        }
+        let back = standalone && interactive && footer.over(RETURN, p);
+        footer.node_mut(RETURN).set_enabled(interactive);
+        footer.record(RETURN, c, |c, bounds| {
+            if standalone {
+                c.blit_pos(
+                    &format!("ui/Menu/Sub_Exit{}.tga", variant(back, p.down)),
+                    bounds,
+                );
+            }
+        });
+        let mut action = 0;
+        for event in footer.update_pointer(c, p, interactive) {
+            if p.release
+                && let UiEvent::Clicked { id, .. } = event
+            {
+                if id == RETURN {
+                    cues.push(SaveBrowserSound::Select);
+                    action = -1;
+                } else if let Some((_, _, kind)) = buttons.iter().find(|button| button.0 == id) {
+                    cues.extend(self.activate_as(self.selected, *kind));
+                }
             }
         }
-        if standalone {
-            let (ex, ey) = c.pos("ui/Menu/Sub_Exit0.tga", (745., 539.));
-            let back = interactive && p.over(ex, ey, 56., 62.);
-            c.blit_pos(
-                &format!("ui/Menu/Sub_Exit{}.tga", variant(back, p.down)),
-                [ex, ey, 56., 62.],
-            );
-            if interactive && p.button(&mut self.held, 104, back) {
-                self.sounds.push(SaveBrowserSound::Select);
-                action = -1;
+        let show_feedback = !self.feedback.is_empty() && !self.is_modal();
+        footer.node_mut(FEEDBACK).set_visible(show_feedback);
+        footer.record(FEEDBACK, c, |c, [x, y, ..]| {
+            if show_feedback {
+                c.system_text(x, y, &self.feedback, false);
             }
-        }
-        if !self.feedback.is_empty() && !self.is_modal() {
-            let (x, y) = if standalone { (240., 555.) } else { (395., 4.) };
-            c.system_text(x, y, &self.feedback, false);
-        }
-        action
+        });
+        (
+            PreparedBrowserBody {
+                chrome: chrome.prepare(c, &mut self.trees.chrome),
+                rows: rows.prepare(c, &mut self.trees.rows),
+                footer: footer.prepare(c, &mut self.trees.footer),
+                row_clip,
+            },
+            action,
+        )
     }
 
     fn reset_clicks(&mut self) {
@@ -839,7 +975,6 @@ impl Browser {
         let suppress = self.inspector_press || captured;
         self.inspector_press = suppress && p.down;
         if suppress {
-            self.held = -1;
             self.trees.reset_pointer();
             self.reset_clicks();
             Pointer {
@@ -855,9 +990,7 @@ impl Browser {
     }
 
     pub(super) fn inspector_pointer(&mut self, p: Pointer) -> Pointer {
-        if self.pal3
-            && let Some(inspector) = &self.inspector
-        {
+        if let Some(inspector) = &self.inspector {
             let captured = inspector.blocks_pointer()
                 || with_ui_frame(|ui, _| ui.io().want_capture_mouse) == Some(true);
             self.route_pointer(p, captured)
@@ -867,7 +1000,7 @@ impl Browser {
     }
 
     pub fn paint(&mut self, c: &Canvas, standalone: bool, p: Pointer, blocked: bool) -> i32 {
-        let mut inspection = if self.pal3 && self.inspector.is_some() {
+        let mut inspection = if self.inspector.is_some() {
             self.inspection_frame += 1;
             Some(UiInspectionCollector::new(
                 UiScreenId(if standalone { 1 } else { 2 }),
@@ -944,6 +1077,7 @@ impl Browser {
                         self.scroll_value = self.first as f32;
                     }
                 } else if !self.pal3 && (keys.left || keys.right) {
+                    self.trees.reset_pointer();
                     self.select_group((self.selected - 1) / 10 + if keys.left { -1 } else { 1 });
                 } else if self.pal3 && keys.confirm {
                     cues.extend(self.activate(self.selected));
@@ -958,25 +1092,14 @@ impl Browser {
         } else {
             self.reset_clicks();
         }
-        if blocked {
-            self.held = -1;
-        }
-        let body = if self.pal3 {
-            let (body, pointer_action) =
-                self.prepare_pal3_body(c, &slots, p, interactive, standalone, &mut cues);
-            if pointer_action != 0 {
-                action = pointer_action;
-            }
-            Some(body)
+        let (body, pointer_action) = if self.pal3 {
+            self.prepare_pal3_body(c, &slots, p, interactive, standalone, &mut cues)
         } else {
-            c.clip([0., 0., 800., 600.], |c| {
-                let pointer_action = self.paint_pal3a(c, p, interactive, standalone);
-                if pointer_action != 0 {
-                    action = pointer_action;
-                }
-            });
-            None
+            self.prepare_pal3a_body(c, &slots, p, interactive, standalone, &mut cues)
         };
+        if pointer_action != 0 {
+            action = pointer_action;
+        }
         let (modal, command) = self.prepare_modal(
             c,
             &slots,
@@ -987,9 +1110,6 @@ impl Browser {
         PreparedSaveBrowser { body, modal }.present(c, inspection);
         if let Some(modal_action) = command.and_then(|command| self.commit_modal(command)) {
             action = modal_action;
-        }
-        if !p.down {
-            self.held = -1;
         }
         self.sounds.extend(cues);
         if self.first != previous_first {
@@ -1008,12 +1128,7 @@ impl Browser {
         standalone: bool,
         cues: &mut Vec<SaveBrowserSound>,
     ) -> (PreparedBrowserBody, i32) {
-        if self.trees.standalone != standalone {
-            self.trees = BrowserTrees {
-                standalone,
-                ..Default::default()
-            };
-        }
+        self.trees.use_layout(standalone);
         let dx = if standalone { 68. } else { 0. };
         let top = if standalone { 62. } else { 40. };
         let bottom = if standalone { 526. } else { 500. };
@@ -1130,12 +1245,7 @@ impl Browser {
             }
         }
         self.first = self.first.clamp(0, maximum);
-        let dragging = chrome
-            .frame
-            .as_ref()
-            .unwrap()
-            .root_control_state(chrome.tree.as_ref().unwrap().node(THUMB).unwrap())
-            .pressed;
+        let dragging = chrome.pressed(THUMB);
         if dragging && p.down {
             if thumb_press {
                 self.scroll_grab = p.y - initial_thumb_top;
@@ -1148,6 +1258,7 @@ impl Browser {
         });
         let tree = self.trees.bind_rows(
             row_clip,
+            92.,
             self.first,
             slots.slot_count(),
             interactive && !dragging,
@@ -1356,11 +1467,8 @@ impl Browser {
                 )
             });
             let pointer_ready = ready && key.is_none();
-            let clicked = if self.pal3 {
-                notice.click(c, p, pointer_ready, ACKNOWLEDGE)
-            } else {
-                pointer_ready && p.button(&mut self.held, 108, over)
-            };
+            let clicked =
+                notice.click(c, p, pointer_ready, ACKNOWLEDGE) && (self.pal3 || p.release);
             let command =
                 (clicked || (ready && key == Some(true))).then_some(ModalCommand::DismissNotice);
             (
@@ -1404,7 +1512,6 @@ impl Browser {
             ModalCommand::DismissNotice => {
                 self.notice = false;
                 self.feedback.clear();
-                self.held = -1;
                 if let Some(tree) = &mut self.trees.notice {
                     Rc::make_mut(tree).reset_pointer();
                 }
@@ -1419,7 +1526,6 @@ impl Browser {
                 self.confirmation_dialog.reset();
                 if shortcut {
                     self.feedback.clear();
-                    self.held = -1;
                 }
             }
         }
@@ -2021,10 +2127,7 @@ mod tests {
             let (modal, command) =
                 browser.prepare_modal(&canvas, &slots, release, true, (slot == 1).then_some(true));
             assert_eq!(command, Some(expected));
-            let prepared = PreparedSaveBrowser {
-                body: Some(body),
-                modal,
-            };
+            let prepared = PreparedSaveBrowser { body, modal };
             prepared.present(&canvas, &mut None);
             let normal = std::mem::take(&mut *recorder.calls.borrow_mut());
             let mut inspection = Some(UiInspectionCollector::new(
@@ -2049,6 +2152,146 @@ mod tests {
             assert!(!browser.is_modal());
             assert!(browser.take_sounds().is_empty());
         }
+    }
+
+    #[test]
+    fn retained_ui_acceptance_pal3a_replays_and_rebinds_the_save_browser() {
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(800, 600);
+        let canvas = Canvas::fitted(&ui, None).unwrap();
+        let slots = ComRc::<IPal3SaveSlots>::from_object(Slots(99, 1));
+        let mut browser = Browser::new(false);
+        browser.begin(slots.clone(), false);
+        let idle = Pointer {
+            x: 20.,
+            y: 80.,
+            press: false,
+            release: false,
+            down: false,
+        };
+        let capture = || {
+            Some(UiInspectionCollector::new(
+                UiScreenId(1),
+                1,
+                UiRect::new(0., 0., 800., 600.),
+                [1.; 2],
+            ))
+        };
+        let mut cues = Vec::new();
+        let (mut body, action) =
+            browser.prepare_pal3a_body(&canvas, &slots, idle, true, false, &mut cues);
+        assert_eq!(action, 0);
+        body.present(&canvas, &mut None);
+        let normal = std::mem::take(&mut *recorder.calls.borrow_mut());
+        let mut inspection = capture();
+        body.present(&canvas, &mut inspection);
+        assert_eq!(normal, std::mem::take(&mut *recorder.calls.borrow_mut()));
+        let before = inspection.unwrap().finish();
+        let row = before.pick([20., 80.], UiInspectionSpace::Screen).unwrap();
+        assert_eq!(row.binding, Some(1));
+
+        Rc::make_mut(&mut body.rows.tree).roots_mut()[0].rect.x += 32.;
+        let mut inspection = capture();
+        body.present(&canvas, &mut inspection);
+        let moved = inspection.unwrap().finish();
+        assert_ne!(moved.pick([20., 80.], UiInspectionSpace::Screen), Some(row));
+        assert_eq!(moved.pick([52., 80.], UiInspectionSpace::Screen), Some(row));
+        let thumbnail_x = |calls: &[UiCall]| {
+            calls
+                .iter()
+                .find_map(|call| match call {
+                    UiCall::ImageRect {
+                        texture_com_id: -12345,
+                        x0,
+                        ..
+                    } => Some(*x0),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            thumbnail_x(&recorder.calls.borrow()) - thumbnail_x(&normal),
+            32.
+        );
+        drop(body);
+        let mut inspection = capture();
+        browser.keys.right = true;
+        browser.paint_frame(&canvas, false, idle, false, &mut inspection);
+        let rebound = inspection.unwrap().finish();
+        assert!(rebound.node(row).is_none());
+        assert_eq!(
+            rebound
+                .pick([20., 80.], UiInspectionSpace::Screen)
+                .unwrap()
+                .binding,
+            Some(11)
+        );
+    }
+
+    #[test]
+    fn retained_ui_acceptance_pal3a_delete_shields_the_outgoing_confirmation() {
+        let (recorder, ui) = RecordingUiHost::create();
+        recorder.set_display_size(800, 600);
+        let canvas = Canvas::fitted(&ui, None).unwrap();
+        let mut browser = Browser::new(false);
+        browser.begin(ComRc::from_object(Slots(99, 1)), false);
+        frame_in(&canvas, &mut browser, false, 500., 515., 1);
+        frame_in(&canvas, &mut browser, false, 500., 515., -1);
+        assert_eq!(browser.confirmation_action, SlotAction::Delete);
+        assert_eq!(browser.delete_requested, 0);
+        browser.keys.space = true;
+        let mut inspection = Some(UiInspectionCollector::new(
+            UiScreenId(2),
+            1,
+            UiRect::new(0., 0., 800., 600.),
+            [1.; 2],
+        ));
+        let press = Pointer {
+            x: 20.,
+            y: 180.,
+            press: true,
+            release: false,
+            down: true,
+        };
+        assert_eq!(
+            browser.paint_frame(&canvas, false, press, false, &mut inspection),
+            0
+        );
+        let outgoing = inspection.unwrap().finish();
+        let modal = outgoing.layers.last().unwrap();
+        assert_eq!(modal.name, "Save confirmation");
+        assert!(modal.modal);
+        assert!(
+            outgoing
+                .pick([20., 180.], UiInspectionSpace::Screen)
+                .is_none()
+        );
+        assert_eq!(browser.selected, 1);
+        assert_eq!(browser.delete_requested, 1);
+        assert!(!browser.is_modal());
+        browser.delete_requested = 0;
+        frame_in(&canvas, &mut browser, false, 500., 515., -1);
+        assert_eq!(browser.delete_requested, 0);
+        assert!(!browser.is_modal());
+
+        let delete_press = Pointer {
+            x: 500.,
+            y: 515.,
+            ..press
+        };
+        let captured = browser.route_pointer(delete_press, true);
+        browser.paint_frame(&canvas, false, captured, false, &mut None);
+        let captured_release = browser.route_pointer(
+            Pointer {
+                press: false,
+                release: true,
+                down: false,
+                ..delete_press
+            },
+            false,
+        );
+        browser.paint_frame(&canvas, false, captured_release, false, &mut None);
+        assert!(!browser.is_modal(), "the inspector owns the entire gesture");
     }
 
     #[test]
@@ -2364,10 +2607,6 @@ mod tests {
             browser.keys.space = true;
             assert_eq!(frame(&c, &mut browser, 100., 100., 1), i32::from(!pal3));
             assert_eq!(browser.is_modal(), pal3);
-            assert_eq!(
-                browser.held, -1,
-                "modal input must not arm a background control"
-            );
             browser.keys.cancel = true;
             frame(&c, &mut browser, 0., 0., 0);
             browser.activate(2);
