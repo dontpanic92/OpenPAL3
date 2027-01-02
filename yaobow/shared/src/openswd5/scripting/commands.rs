@@ -173,7 +173,7 @@ impl SWD5Context {
 
     pub(super) fn set_walks(&mut self, role_id: f64, speed: f64) {
         if let Some(scene) = self.scene.as_mut() {
-            scene.set_role_walk_speed(role_id as i32, speed as f32);
+            scene.set_role_move_rate(role_id as i32, speed as i64 as i32);
         }
     }
 
@@ -195,13 +195,17 @@ impl SWD5Context {
             .map_or(0, |s| s.is_role_rotating(role_id as i32) as i32)
     }
 
-    pub(super) fn role_goto(&mut self, role_id: f64, x: f64, y: f64, z: f64, _mode: f64) {
+    pub(super) fn role_goto(&mut self, role_id: f64, x: f64, y: f64, z: f64, mode: f64) {
         let role_id = role_id as i32;
         let target = Vec3::new(x as f32, y as f32, z as f32);
         self.role_locations
             .insert(role_id, (self.current_map_id, target));
         if let Some(scene) = self.scene.as_mut() {
-            scene.role_goto(role_id, target);
+            scene.role_goto(
+                role_id,
+                target,
+                mode as i64 as i32 == 0 && role_id != self.main_role_id,
+            );
         }
     }
 
@@ -695,6 +699,7 @@ impl SWD5Context {
     pub(super) fn anykey(&mut self) -> i32 {
         if self.script_owns_dialog_dismissal() {
             let pressed = std::mem::take(&mut self.anykey_down);
+            self.anykey_waiting = !pressed;
             if pressed {
                 self.story_msg = None;
                 self.talk_msg = None;
@@ -702,7 +707,9 @@ impl SWD5Context {
             }
             return pressed as i32;
         }
-        (self.anykey_down || self.anykey_down()) as i32
+        let pressed = self.anykey_down || self.anykey_down();
+        self.anykey_waiting = !pressed;
+        pressed as i32
     }
 
     pub(super) fn resetkeypress(&mut self) {

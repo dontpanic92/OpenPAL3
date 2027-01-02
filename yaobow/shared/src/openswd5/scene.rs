@@ -1,9 +1,13 @@
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, VecDeque},
+    rc::Rc,
+};
 
 use crosscom::ComRc;
 use fileformats::swd5::{
     fld::{FldTrap, FldTrigger},
     msk::MskFile,
+    nav::NavGraph,
 };
 use radiance::{
     comdef::{
@@ -18,8 +22,9 @@ use radiance::{
 };
 
 use super::{
-    asset_loader::AssetLoader,
+    asset_loader::{AssetLoader, FieldCollision, Swd5BodySphere},
     head_watch::{HeadWatch, watch_move_point},
+    navigation::{advance_recovery, recovery_waypoints},
 };
 use crate::{GameType, loaders::dff::DffMaterialDraw};
 
@@ -29,8 +34,101 @@ pub const SWDHC_MOTION_WALK: i32 = 103;
 pub const SWDHC_MOTION_RUN: i32 = 104;
 pub const SWDHC_FACE_MOTION_NORMAL: i32 = 300;
 pub const SWDHC_FACE_MOTION_BLINK: i32 = 302;
-const DEFAULT_WALK_SPEED: f32 = 5.0;
+const DEFAULT_MOVE_RATE: f32 = 30.0;
+pub(super) const WAYPOINT_ARRIVAL_DISTANCE: f32 = 0.1;
 const ROLE_ROTATE_DEG_PER_SEC: f32 = 240.0;
+const EXPANSION_RUN_MAX_STEP: f32 = 0.5;
+pub(super) const RUN_GROUND_PROBE: f32 = 3.5;
+const EXPANSION_RUN_SPHERE_HEIGHT: f32 = 7.0;
+const EXPANSION_RUN_SPHERE_RADIUS: f32 = 3.5;
+const EXPANSION_RUN_FALLBACK_DEPTH: f32 = 10.0;
+
+fn probe_ground(collision: &FieldCollision, x: f32, z: f32, top: f32, depth: f32) -> Option<f32> {
+    collision
+        .meshes()
+        .filter_map(|mesh| mesh.sample_ground_y(x, z, Some(top), 0.0, depth))
+        .reduce(f32::max)
+}
+
+fn resolve_expansion_run_step(
+    collision: &FieldCollision,
+    [x, y, z]: [f32; 3],
+    [dx, dz]: [f32; 2],
+) -> Option<[f32; 3]> {
+    let try_step = |dx, dz| {
+        let (x, z) = (x + dx, z + dz);
+        let top = y + RUN_GROUND_PROBE;
+        let ground = probe_ground(collision, x, z, top, top - y)
+            // The native miss path builds waypoints; retain a bounded descent until it is modeled.
+            .or_else(|| probe_ground(collision, x, z, y, EXPANSION_RUN_FALLBACK_DEPTH))?;
+        let center = [x, ground + EXPANSION_RUN_SPHERE_HEIGHT, z];
+        (!collision
+            .meshes()
+            .any(|mesh| mesh.overlaps_sphere(center, EXPANSION_RUN_SPHERE_RADIUS)))
+        .then_some([x, ground, z])
+    };
+    try_step(dx, dz).or_else(|| MskFile::try_projected_slide([dx, dz], try_step))
+}
+
+#[derive(Debug, PartialEq)]
+enum Swd5RunStep {
+    Move([f32; 3]),
+    Recover([f32; 3]),
+    Blocked,
+}
+
+fn resolve_swd5_run_step(
+    walkmesh: &MskFile,
+    [x, y, z]: [f32; 3],
+    [dx, dy, dz]: [f32; 3],
+    sphere: Swd5BodySphere,
+) -> Swd5RunStep {
+    let (next_x, candidate_y, next_z) = (x + dx, y + dy, z + dz);
+    let top = candidate_y + RUN_GROUND_PROBE;
+    let target = [next_x, candidate_y, next_z];
+    let Some(ground) = walkmesh.sample_ground_y(next_x, next_z, Some(top), 0.0, top - candidate_y)
+    else {
+        return Swd5RunStep::Recover(target);
+    };
+    if (ground - y).abs() > RUN_GROUND_PROBE {
+        return Swd5RunStep::Recover(target);
+    }
+    let center = [next_x, candidate_y + sphere.center_height, next_z];
+    if walkmesh.overlaps_sphere(center, sphere.radius) {
+        Swd5RunStep::Blocked
+    } else {
+        Swd5RunStep::Move([next_x, ground, next_z])
+    }
+}
+
+fn resolve_player_move(
+    collision: &FieldCollision,
+    game: GameType,
+    mut pos: [f32; 3],
+    [dx, dy, dz]: [f32; 3],
+) -> [f32; 3] {
+    let Some(walkmesh) = collision.primary() else {
+        return [pos[0] + dx, pos[1] + dy, pos[2] + dz];
+    };
+    let mut remaining = dx.hypot(dz);
+    if !matches!(game, GameType::SWDHC | GameType::SWDCF) {
+        return walkmesh.resolve_move(pos, [dx, dz]).unwrap_or(pos);
+    }
+    if remaining == 0.0 {
+        return pos;
+    }
+
+    let (ux, uz) = (dx / remaining, dz / remaining);
+    while remaining > 0.0 {
+        let step = remaining.min(EXPANSION_RUN_MAX_STEP);
+        let Some(next) = resolve_expansion_run_step(collision, pos, [ux * step, uz * step]) else {
+            break;
+        };
+        pos = next;
+        remaining -= step;
+    }
+    pos
+}
 
 pub struct Swd5Role {
     pub entity: ComRc<IEntity>,
@@ -41,8 +139,9 @@ pub struct Swd5Role {
     pub head_bone: Option<ComRc<IEntity>>,
     pub position: Vec3,
     pub direction_deg: f32,
-    pub walk_speed: f32,
-    pub move_target: Option<Vec3>,
+    move_rate: f32,
+    movement: Option<ScriptMovement>,
+    body_sphere: Option<Swd5BodySphere>,
     pub rot_target: Option<f32>,
     pub visible: bool,
     pub motion_looping: bool,
@@ -52,6 +151,12 @@ pub struct Swd5Role {
     weapons: [RoleWeapon; 2],
     head_watch: HeadWatch,
     face_pose_observer: Option<Rc<dyn Fn()>>,
+}
+
+enum ScriptMovement {
+    Direct(Vec3),
+    Waypoints(VecDeque<Vec3>),
+    Recovery(VecDeque<Vec3>),
 }
 
 #[derive(Default)]
@@ -157,31 +262,77 @@ impl Swd5Role {
         }
     }
 
-    /// Returns `true` if a `move_target` was active and finished this tick.
-    fn update(&mut self, delta_sec: f32) -> bool {
+    /// Returns `true` when the current movement request finishes.
+    fn update(
+        &mut self,
+        delta_sec: f32,
+        waypoint_collision: Option<&FieldCollision>,
+        recovery_mesh: Option<&MskFile>,
+    ) -> bool {
         let mut dirty = false;
         let mut arrived = false;
 
-        if let Some(target) = self.move_target {
+        if let Some(ScriptMovement::Recovery(route)) = &mut self.movement {
+            arrived = recovery_mesh.is_none_or(|mesh| {
+                advance_recovery(
+                    mesh,
+                    route,
+                    &mut self.position,
+                    &mut self.direction_deg,
+                    self.move_rate * delta_sec.max(0.),
+                )
+            });
+            if arrived {
+                self.movement = None;
+            }
+            dirty = true;
+        } else if let Some(movement) = &mut self.movement {
+            let (target, waypoint) = match movement {
+                ScriptMovement::Direct(target) => (*target, false),
+                ScriptMovement::Waypoints(queue) => (queue[0], true),
+                ScriptMovement::Recovery(_) => unreachable!(),
+            };
             let dx = target.x - self.position.x;
             let dy = target.y - self.position.y;
             let dz = target.z - self.position.z;
             let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-            let step = self.walk_speed.max(1.0) * delta_sec;
-            if dx.abs() > 1e-4 || dz.abs() > 1e-4 {
-                self.direction_deg = yaw_deg_to(self.position, target);
-            }
-            if dist <= step || step <= 0. {
-                self.position = target;
-                self.move_target = None;
+            let step = self.move_rate * delta_sec.max(0.0);
+            if let ScriptMovement::Waypoints(queue) = movement
+                && dist <= WAYPOINT_ARRIVAL_DISTANCE
+            {
+                queue.pop_front();
+                arrived = queue.is_empty();
+            } else if !waypoint && dist == 0.0 {
                 arrived = true;
-            } else {
-                let inv = step / dist;
-                self.position.x += dx * inv;
-                self.position.y += dy * inv;
-                self.position.z += dz * inv;
+            } else if step != 0.0 {
+                if dx.abs() > 1e-4 || dz.abs() > 1e-4 {
+                    self.direction_deg = yaw_deg_to(self.position, target);
+                }
+                let next = if dist <= step {
+                    target
+                } else {
+                    let inv = step / dist;
+                    Vec3::new(
+                        self.position.x + dx * inv,
+                        self.position.y + dy * inv,
+                        self.position.z + dz * inv,
+                    )
+                };
+                // The waypoint segment admits the step; it does not replace the authored Y.
+                if !waypoint
+                    || waypoint_collision.is_none_or(|collision| {
+                        let top = next.y + RUN_GROUND_PROBE;
+                        probe_ground(collision, next.x, next.z, top, top - next.y).is_some()
+                    })
+                {
+                    self.position = next;
+                    arrived = !waypoint && dist <= step;
+                }
+                dirty = true;
             }
-            dirty = true;
+            if arrived {
+                self.movement = None;
+            }
         }
 
         if let Some(target_deg) = self.rot_target {
@@ -204,19 +355,29 @@ impl Swd5Role {
         arrived
     }
 
-    /// Returns `true` if a `move_target` was cancelled/snapped to completion.
+    /// Returns `true` if movement was snapped to completion.
     fn finish_anims(&mut self) -> bool {
         let mut dirty = false;
         let mut finished_move = false;
-        if let Some(target) = self.move_target.take() {
-            if (target.x - self.position.x).abs() > 1e-4
-                || (target.z - self.position.z).abs() > 1e-4
-            {
-                self.direction_deg = yaw_deg_to(self.position, target);
+        if let Some(movement) = self.movement.take() {
+            let target = match movement {
+                ScriptMovement::Direct(target) => Some(target),
+                ScriptMovement::Waypoints(mut queue) => queue.pop_back(),
+                recovery @ ScriptMovement::Recovery(_) => {
+                    self.movement = Some(recovery);
+                    None
+                }
+            };
+            if let Some(target) = target {
+                if (target.x - self.position.x).abs() > 1e-4
+                    || (target.z - self.position.z).abs() > 1e-4
+                {
+                    self.direction_deg = yaw_deg_to(self.position, target);
+                }
+                self.position = target;
+                dirty = true;
+                finished_move = true;
             }
-            self.position = target;
-            dirty = true;
-            finished_move = true;
         }
         if let Some(target_deg) = self.rot_target.take() {
             self.direction_deg = target_deg;
@@ -260,7 +421,8 @@ pub struct Swd5Scene {
     roles: HashMap<i32, Swd5Role>,
     traps: HashMap<i32, Swd5Trap>,
     triggers: Vec<FldTrigger>,
-    walkmesh: Option<MskFile>,
+    collision: FieldCollision,
+    nav: Option<NavGraph>,
 }
 
 impl Swd5Scene {
@@ -268,7 +430,7 @@ impl Swd5Scene {
         let fld = asset_loader.load_fld(map_id)?;
         let map = asset_loader.load_map(fld.map_file.to_string())?;
         let swdcf = asset_loader.game() == GameType::SWDCF;
-        let (scene, walkmesh) = asset_loader.load_map_scene(&map, asset_loader.load_msk(map_id));
+        let (scene, collision) = asset_loader.load_map_scene(&map, asset_loader.load_msk(map_id));
         {
             let mut camera = scene.camera_mut();
             if swdcf {
@@ -285,7 +447,8 @@ impl Swd5Scene {
             scene.set_lighting(lighting);
         }
 
-        let mut field = Self::new(scene, fld.contents.triggers, walkmesh);
+        let mut field = Self::new(scene, fld.contents.triggers, collision);
+        field.nav = asset_loader.load_swd5_nav(map_id);
         for record in fld.contents.traps {
             field.add_field_trap(record, asset_loader);
         }
@@ -293,7 +456,7 @@ impl Swd5Scene {
         Ok(field)
     }
 
-    fn new(scene: ComRc<IScene>, triggers: Vec<FldTrigger>, walkmesh: Option<MskFile>) -> Self {
+    fn new(scene: ComRc<IScene>, triggers: Vec<FldTrigger>, collision: FieldCollision) -> Self {
         Self {
             scene,
             camera_look_at: Vec3::new(0., 0., 0.),
@@ -305,13 +468,14 @@ impl Swd5Scene {
             roles: HashMap::new(),
             traps: HashMap::new(),
             triggers,
-            walkmesh,
+            collision,
+            nav: None,
         }
     }
 
     pub fn ground_y(&self, x: f32, z: f32, ref_y: Option<f32>) -> Option<f32> {
-        self.walkmesh
-            .as_ref()?
+        self.collision
+            .primary()?
             .sample_ground_y(x, z, ref_y, 6.0, 10.0)
     }
 
@@ -361,26 +525,56 @@ impl Swd5Scene {
         best
     }
 
-    /// Player-driven movement in free-roam mode. Resolves `delta` against the
-    /// scene's walkmesh (snapping Y to ground height and sliding along
-    /// boundaries/walls), faces `yaw_deg`, and returns the new world position.
-    pub fn move_role_player(&mut self, role_id: i32, delta: Vec3, yaw_deg: f32) -> Option<Vec3> {
+    /// Player-driven movement in free-roam mode. Resolves input against the
+    /// scene's walkmesh, faces `yaw_deg`, and plays the direct-run motion.
+    pub fn move_role_player(
+        &mut self,
+        asset_loader: &AssetLoader,
+        role_id: i32,
+        direction: Vec3,
+        yaw_deg: f32,
+        delta_sec: f32,
+    ) -> Option<Vec3> {
         let role = self.roles.get_mut(&role_id)?;
-        role.move_target = None;
+        if role.movement.is_some() {
+            return None;
+        }
+        let step = role.move_rate * delta_sec.max(0.0);
+        if step == 0.0 {
+            return None;
+        }
         role.rot_target = None;
         role.direction_deg = yaw_deg;
 
-        if let Some(msk) = self.walkmesh.as_ref() {
-            let from = [role.position.x, role.position.y, role.position.z];
-            if let Some([nx, ny, nz]) = msk.resolve_move(from, [delta.x, delta.z]) {
-                role.position = Vec3::new(nx, ny, nz);
-            }
-        } else {
-            role.position = Vec3::add(&role.position, &delta);
-        }
+        let from = [role.position.x, role.position.y, role.position.z];
+        let delta = [direction.x * step, direction.y * step, direction.z * step];
+        let mut motion = SWDHC_MOTION_RUN;
+        let [nx, ny, nz] =
+            if let (Some(sphere), Some(mesh)) = (role.body_sphere, self.collision.primary()) {
+                match resolve_swd5_run_step(mesh, from, delta, sphere) {
+                    Swd5RunStep::Move(position) => position,
+                    Swd5RunStep::Recover(target) => {
+                        if let Some(route) = self
+                            .nav
+                            .as_ref()
+                            .and_then(|nav| recovery_waypoints(nav, mesh, from, target))
+                        {
+                            role.movement = Some(ScriptMovement::Recovery(route));
+                            motion = SWDHC_MOTION_WALK;
+                        }
+                        from
+                    }
+                    Swd5RunStep::Blocked => from,
+                }
+            } else {
+                resolve_player_move(&self.collision, asset_loader.game(), from, delta)
+            };
+        role.position = Vec3::new(nx, ny, nz);
 
         role.apply_transform();
-        Some(role.position)
+        let position = role.position;
+        self.set_role_locomotion_motion(asset_loader, role_id, motion);
+        Some(position)
     }
 
     /// Position the third-person follow camera around `target_pos` (at chest
@@ -397,19 +591,36 @@ impl Swd5Scene {
         self.set_camera_delta(yaw_deg, pitch_deg, distance);
     }
 
-    pub fn update(&mut self, asset_loader: &AssetLoader, delta_sec: f32) {
+    pub fn update(&mut self, asset_loader: &AssetLoader, delta_sec: f32, waypoint_bypass: bool) {
+        let game = asset_loader.game();
+        let waypoint_collision = (!waypoint_bypass
+            && matches!(game, GameType::SWDHC | GameType::SWDCF)
+            && self.collision.primary().is_some())
+        .then_some(&self.collision);
         let mut motion_transitions: Vec<(i32, i32)> = Vec::new();
         for (&role_id, role) in &mut self.roles {
-            let was_moving = role.move_target.is_some();
-            let arrived = role.update(delta_sec);
-            role.update_head_watch(asset_loader.game());
-            if arrived {
+            let was_waypoint = matches!(
+                role.movement,
+                Some(ScriptMovement::Waypoints(_) | ScriptMovement::Recovery(_))
+            );
+            let arrived = role.update(delta_sec, waypoint_collision, self.collision.primary());
+            role.update_head_watch(game);
+            let walking_or_running = matches!(
+                role.current_motion_id,
+                Some(SWDHC_MOTION_WALK | SWDHC_MOTION_RUN)
+            );
+            if arrived && (!was_waypoint || walking_or_running) {
                 motion_transitions.push((role_id, SWDHC_MOTION_IDLE));
-            } else if was_moving
-                && !matches!(
-                    role.current_motion_id,
-                    Some(SWDHC_MOTION_WALK) | Some(SWDHC_MOTION_RUN)
-                )
+            } else if role.movement.is_some()
+                && if was_waypoint {
+                    if game == GameType::SWDCF {
+                        role.current_motion_id == Some(SWDHC_MOTION_IDLE)
+                    } else {
+                        role.current_motion_id != Some(SWDHC_MOTION_WALK)
+                    }
+                } else {
+                    !walking_or_running
+                }
             {
                 motion_transitions.push((role_id, SWDHC_MOTION_WALK));
             }
@@ -610,18 +821,17 @@ impl Swd5Scene {
         };
     }
 
-    pub fn spawn_or_move_role(&mut self, asset_loader: &AssetLoader, role_id: i32, mut pos: Vec3) {
-        if let Some(msk) = self.walkmesh.as_ref() {
-            pos.y = msk.snap_spawn_y([pos.x, pos.y, pos.z]);
-        }
+    pub fn spawn_or_move_role(&mut self, asset_loader: &AssetLoader, role_id: i32, pos: Vec3) {
         if let Some(role) = self.roles.get_mut(&role_id) {
             role.position = pos;
+            role.movement = None;
             role.apply_transform();
             return;
         }
 
         match asset_loader.load_role_dff(role_id) {
-            Ok((entity, face_material)) => {
+            Ok(model) => {
+                let entity = model.entity;
                 let armature = find_armature(&entity);
                 let head_bone = armature
                     .as_ref()
@@ -683,14 +893,15 @@ impl Swd5Scene {
                     head_bone,
                     position: pos,
                     direction_deg: 0.,
-                    walk_speed: DEFAULT_WALK_SPEED,
-                    move_target: None,
+                    move_rate: DEFAULT_MOVE_RATE,
+                    movement: None,
+                    body_sphere: model.body_sphere,
                     rot_target: None,
                     visible: true,
                     motion_looping: true,
                     current_motion_id: None,
                     current_face_motion_id: None,
-                    face_material,
+                    face_material: model.face_material,
                     weapons: Default::default(),
                     head_watch: HeadWatch::default(),
                     face_pose_observer,
@@ -897,31 +1108,39 @@ impl Swd5Scene {
         }
     }
 
-    pub fn set_role_walk_speed(&mut self, role_id: i32, speed: f32) {
+    pub fn set_role_move_rate(&mut self, role_id: i32, rate: i32) {
         if let Some(role) = self.roles.get_mut(&role_id) {
-            role.walk_speed = if speed > 0. {
-                (speed * 4.0).max(2.0)
-            } else {
-                DEFAULT_WALK_SPEED
-            };
+            role.move_rate = rate as f32;
         }
     }
 
-    pub fn role_goto(&mut self, role_id: i32, target: Vec3) {
+    pub fn role_goto(&mut self, role_id: i32, target: Vec3, waypoint: bool) {
         if let Some(role) = self.roles.get_mut(&role_id) {
-            role.move_target = Some(target);
+            role.movement = match role.movement.take() {
+                Some(ScriptMovement::Waypoints(mut queue)) if waypoint => {
+                    if !queue
+                        .back()
+                        .is_some_and(|p| p.x == target.x && p.y == target.y && p.z == target.z)
+                    {
+                        queue.push_back(target);
+                    }
+                    Some(ScriptMovement::Waypoints(queue))
+                }
+                _ if waypoint => Some(ScriptMovement::Waypoints(VecDeque::from([target]))),
+                _ => Some(ScriptMovement::Direct(target)),
+            };
         }
     }
 
     pub fn is_role_moving(&self, role_id: i32) -> bool {
         self.roles
             .get(&role_id)
-            .is_some_and(|r| r.move_target.is_some())
+            .is_some_and(|r| r.movement.is_some())
     }
 
     pub fn stop_role_goto(&mut self, asset_loader: &AssetLoader, role_id: i32) {
         let was_moving = if let Some(role) = self.roles.get_mut(&role_id) {
-            role.move_target.take().is_some()
+            role.movement.take().is_some()
         } else {
             false
         };
@@ -933,7 +1152,7 @@ impl Swd5Scene {
     pub fn set_role_pos(&mut self, role_id: i32, pos: Vec3) {
         if let Some(role) = self.roles.get_mut(&role_id) {
             role.position = pos;
-            role.move_target = None;
+            role.movement = None;
             role.apply_transform();
         }
     }
@@ -1177,7 +1396,7 @@ pub(super) fn swd_heading_deg(game: GameType, source: Vec3, target: Vec3) -> f64
     }
 }
 
-fn yaw_deg_to(src: Vec3, dst: Vec3) -> f32 {
+pub(super) fn yaw_deg_to(src: Vec3, dst: Vec3) -> f32 {
     let dx = dst.x - src.x;
     let dz = dst.z - src.z;
     if dx.abs() < 1e-6 && dz.abs() < 1e-6 {
@@ -1248,6 +1467,418 @@ fn move_toward(current: f32, target: f32, max_delta: f32) -> f32 {
 mod tests {
     use super::*;
 
+    fn level_floor(x_min: f32, x_max: f32, y: f32) -> [[[f32; 3]; 3]; 2] {
+        let a = [x_min, y, -10.];
+        let b = [x_max, y, -10.];
+        let c = [x_max, y, 10.];
+        let d = [x_min, y, 10.];
+        [[a, b, c], [a, c, d]]
+    }
+
+    fn mask1(triangles: impl IntoIterator<Item = [[f32; 3]; 3]>) -> FieldCollision {
+        FieldCollision {
+            msk: Some(MskFile::from_triangles(triangles).unwrap()),
+            dff_mask: None,
+        }
+    }
+
+    #[test]
+    fn swd5_run_checks_the_role_sphere_before_turning_ground_into_position() {
+        let wall = [[4., 0., -10.], [4., 10., 0.], [4., 0., 10.]];
+        let geometry = mask1(level_floor(-10., 10., 0.).into_iter().chain([wall]));
+        let mesh = geometry.primary().unwrap();
+        let sphere = Swd5BodySphere {
+            center_height: 5.,
+            radius: 3.,
+        };
+        let start = [0., 0., 0.];
+        let delta = [2., 0., 1.];
+        assert_eq!(
+            resolve_swd5_run_step(mesh, start, delta, sphere),
+            Swd5RunStep::Blocked
+        );
+        assert_eq!(
+            resolve_swd5_run_step(
+                mesh,
+                start,
+                delta,
+                Swd5BodySphere {
+                    radius: 1.,
+                    ..sphere
+                },
+            ),
+            Swd5RunStep::Move([2., 0., 1.])
+        );
+    }
+
+    #[test]
+    fn swd5_run_miss_queues_a_grounded_walk_instead_of_snapping_downhill() {
+        let floors = mask1(
+            level_floor(-2., 0., 0.)
+                .into_iter()
+                .chain(level_floor(0., 1., -2.))
+                .chain(level_floor(1., 2., -4.)),
+        );
+        let floors = floors.primary().unwrap();
+        let start = [-0.5, 0., 0.];
+        let target = [0.5, 0., 0.];
+        assert_eq!(
+            resolve_swd5_run_step(
+                floors,
+                start,
+                [1., 0., 0.],
+                Swd5BodySphere {
+                    center_height: 5.,
+                    radius: 3.,
+                },
+            ),
+            Swd5RunStep::Recover(target)
+        );
+        let nav = NavGraph { nodes: vec![] };
+        let mut route = recovery_waypoints(&nav, floors, start, target).unwrap();
+        assert_eq!(route.len(), 1);
+        assert_eq!([route[0].x, route[0].y, route[0].z], [0.5, -2., 0.]);
+        let mut position = Vec3::new(-0.5, 0., 0.);
+        let mut yaw = 0.;
+        assert!(!advance_recovery(
+            floors,
+            &mut route,
+            &mut position,
+            &mut yaw,
+            0.5
+        ));
+        assert_eq!(position.y, 0.);
+        assert!(advance_recovery(
+            floors,
+            &mut route,
+            &mut position,
+            &mut yaw,
+            3.
+        ));
+        assert_eq!([position.x, position.y, position.z], [0.5, -2., 0.]);
+        assert!(route.is_empty());
+        assert!(recovery_waypoints(&nav, floors, start, [3., 0., 0.]).is_none());
+        let steep = MskFile::from_triangles(
+            level_floor(-2., 0., 0.)
+                .into_iter()
+                .chain(level_floor(0., 2., -4.)),
+        )
+        .unwrap();
+        assert!(recovery_waypoints(&nav, &steep, start, target).is_none());
+        let mut invalid_route = VecDeque::from([Vec3::new(0.5, -4., 0.)]);
+        let mut position = Vec3::new(0., 0., 0.);
+        assert!(advance_recovery(
+            &steep,
+            &mut invalid_route,
+            &mut position,
+            &mut yaw,
+            1.
+        ));
+        assert_eq!([position.x, position.y, position.z], [0., 0., 0.]);
+    }
+
+    #[test]
+    fn swd5_recovery_follows_authored_links_when_the_direct_segment_is_blocked() {
+        use fileformats::swd5::nav::NavNode;
+
+        let wall = [[0., 0., -3.], [0., 12., 0.], [0., 0., 3.]];
+        let field = mask1(level_floor(-10., 10., 0.).into_iter().chain([wall]));
+        let mesh = field.primary().unwrap();
+        let nav = NavGraph {
+            nodes: vec![
+                NavNode {
+                    position: [-4., 7., 0.],
+                    links: vec![(1, 8.), (4, 100.)],
+                },
+                NavNode {
+                    position: [-4., 7., 8.],
+                    links: vec![(2, 8.)],
+                },
+                NavNode {
+                    position: [4., 7., 8.],
+                    links: vec![(3, 8.)],
+                },
+                NavNode {
+                    position: [4., 7., 0.],
+                    links: vec![(2, 8.)],
+                },
+                NavNode {
+                    position: [-4., 7., -8.],
+                    links: vec![(3, 100.)],
+                },
+            ],
+        };
+        let route = recovery_waypoints(&nav, mesh, [-4., 0., 0.], [4., 0., 0.]).unwrap();
+        let points: Vec<_> = route.iter().map(|p| [p.x, p.y, p.z]).collect();
+        assert_eq!(points, [[-4., 0., 8.], [4., 0., 8.], [4., 0., 0.]]);
+    }
+
+    #[cfg(not(target_os = "vita"))]
+    #[test]
+    #[ignore = "requires retail SWD5 assets and Vulkan; set SWD5_ASSET_ROOT"]
+    fn stock_swd5_run_uses_body_bounds_on_the_opening_field() {
+        use radiance::rendering::HeadlessSceneRenderer;
+
+        let renderer = HeadlessSceneRenderer::try_new(320, 240).unwrap();
+        let loader = AssetLoader::new(
+            renderer.factory(),
+            Rc::new(packfs::init_virtual_fs(
+                std::env::var("SWD5_ASSET_ROOT").unwrap(),
+                None,
+            )),
+            GameType::SWD5,
+        );
+        let mut field = Swd5Scene::load(&loader, 14036).unwrap();
+        let (x, z) = (307.17, 172.09);
+        let y = field.ground_y(x, z, None).unwrap();
+        field.spawn_or_move_role(&loader, 1, Vec3::new(x, y, z));
+        let sphere = field.roles[&1].body_sphere.unwrap();
+        assert!(
+            sphere.radius > 0. && sphere.center_height > sphere.radius,
+            "radius={}, center offset={}",
+            sphere.radius,
+            sphere.center_height
+        );
+        let pos = field
+            .move_role_player(&loader, 1, Vec3::new(0., 0., 1.), 0., 1. / 30.)
+            .unwrap();
+        assert_eq!(pos.z, z + 1.);
+        assert!((pos.y - field.ground_y(pos.x, pos.z, Some(pos.y)).unwrap()).abs() < 0.001);
+        let nav = field
+            .nav
+            .as_ref()
+            .expect("opening field uses an authored NAV");
+        let mesh = field.collision.primary().unwrap();
+        let (start, delta) = nav
+            .nodes
+            .iter()
+            .filter(|node| !node.links.is_empty())
+            .find_map(|node| {
+                let [x, y, z] = node.position;
+                let floor = mesh.sample_ground_y(x, z, Some(y + 3.5), 0., 15.)?;
+                let start = [x, floor, z];
+                for delta in [[1., 0., 0.], [-1., 0., 0.], [0., 0., 1.], [0., 0., -1.]] {
+                    if let Swd5RunStep::Recover(target) =
+                        resolve_swd5_run_step(mesh, start, delta, sphere)
+                        && recovery_waypoints(nav, mesh, start, target)
+                            .is_some_and(|route| route.len() == 1 && route[0].y < floor - 0.01)
+                    {
+                        return Some((start, delta));
+                    }
+                }
+                None
+            })
+            .expect("authored opening field has a walkable downhill probe miss");
+        field.set_role_pos(1, start.into());
+        let queued = field
+            .move_role_player(&loader, 1, delta.into(), 0., 1. / 30.)
+            .unwrap();
+        assert_eq!([queued.x, queued.y, queued.z], start);
+        assert!(field.is_role_moving(1));
+        assert_eq!(field.roles[&1].current_motion_id, Some(SWDHC_MOTION_WALK));
+        field.finish_role_anims(&loader);
+        assert!(field.is_role_moving(1));
+        for _ in 0..8 {
+            field.update(&loader, 1. / 60., false);
+        }
+        let landed = field.get_role_pos(1).unwrap();
+        assert!(landed.y < start[1] - 0.01);
+        assert!((landed.x - start[0] - delta[0]).hypot(landed.z - start[2] - delta[2]) <= 0.1);
+        assert!(!field.is_role_moving(1));
+    }
+
+    #[test]
+    fn expansion_run_queries_both_mask_sources() {
+        let mut collision = mask1(level_floor(-10., 10., 1.));
+        let wall = [[4., 0., -10.], [4., 12., 0.], [4., 0., 10.]];
+        collision.dff_mask =
+            MskFile::from_triangles(level_floor(-10., 10., 2.).into_iter().chain([wall]));
+        for game in [GameType::SWDHC, GameType::SWDCF] {
+            let start = [-1., 1., 0.];
+            let delta = [0.5, 0., 0.];
+            let [x, y, z] = resolve_player_move(&collision, game, start, delta);
+            assert_eq!([x, z], [-0.5, 0.]);
+            assert!((y - 2.).abs() < 1e-5);
+            let near_wall = [0.25, 2., 0.];
+            assert_eq!(
+                resolve_player_move(&collision, game, near_wall, delta),
+                near_wall
+            );
+        }
+    }
+
+    #[test]
+    fn expansion_run_probes_from_above_and_can_follow_a_downslope() {
+        let stacked = mask1(
+            level_floor(-2., 2., 0.)
+                .into_iter()
+                .chain(level_floor(0.25, 2., 2.)),
+        );
+        let slope = mask1([
+            [[-1., 1., -2.], [1., -1., -2.], [1., -1., 2.]],
+            [[-1., 1., -2.], [1., -1., 2.], [-1., 1., 2.]],
+        ]);
+        for game in [GameType::SWDHC, GameType::SWDCF] {
+            assert_eq!(
+                resolve_player_move(&stacked, game, [0., 0., 0.], [0.5, 0., 0.]),
+                [0.5, 2., 0.]
+            );
+            assert_eq!(
+                resolve_player_move(&slope, game, [0., 0., 0.], [0.5, 0., 0.]),
+                [0.5, -0.5, 0.]
+            );
+        }
+    }
+
+    #[test]
+    fn expansion_run_wall_contact_uses_the_raised_sphere() {
+        let with_wall = |height| {
+            let a = [4., 0., -10.];
+            let b = [4., 0., 10.];
+            let c = [4., height, 10.];
+            let d = [4., height, -10.];
+            mask1(
+                level_floor(-10., 10., 0.)
+                    .into_iter()
+                    .chain([[a, b, c], [a, c, d]]),
+            )
+        };
+        let tall_wall = with_wall(12.);
+        let low_wall = with_wall(3.);
+        for game in [GameType::SWDHC, GameType::SWDCF] {
+            let start = [0.25, 0., 0.];
+            assert_eq!(
+                resolve_player_move(&tall_wall, game, start, [0.5, 0., 0.]),
+                start
+            );
+            let slid = resolve_player_move(&tall_wall, game, start, [0.4, 0., 0.2]);
+            assert!(slid[0] < 0.5 && slid[2] > 0.);
+            assert_eq!(
+                resolve_player_move(&low_wall, game, [3.75, 0., 0.], [0.5, 0., 0.]),
+                [4.25, 0., 0.]
+            );
+        }
+    }
+
+    #[test]
+    fn expansion_run_checks_ground_between_the_start_and_destination() {
+        let mesh = mask1([
+            [[-1., 0., -1.], [0.125, 0., -1.], [0.125, 0., 1.]],
+            [[-1., 0., -1.], [0.125, 0., 1.], [-1., 0., 1.]],
+            [[1., 0., -1.], [2., 0., -1.], [2., 0., 1.]],
+            [[1., 0., -1.], [2., 0., 1.], [1., 0., 1.]],
+        ]);
+        let start = [0., 0., 0.];
+        let delta = [1.25, 0., 0.];
+        assert_eq!(
+            resolve_player_move(&mesh, GameType::SWD5, start, delta),
+            [1.25, 0., 0.]
+        );
+        for game in [GameType::SWDHC, GameType::SWDCF] {
+            assert_eq!(resolve_player_move(&mesh, game, start, delta), start);
+            assert_eq!(
+                resolve_player_move(&mesh, game, [1.75, 0., 0.], [-0.625, 0., 0.]),
+                [1.125, 0., 0.]
+            );
+        }
+    }
+
+    #[cfg(not(target_os = "vita"))]
+    #[test]
+    #[ignore = "requires retail SWD assets and Vulkan; set SWD5_ASSET_ROOT, SWDHC_ASSET_ROOT and SWDCF_ASSET_ROOT"]
+    fn stock_swd_movement_uses_shared_rate_and_native_waypoint_gait() {
+        use radiance::{rendering::HeadlessSceneRenderer, scene::CoreScene};
+
+        let renderer = HeadlessSceneRenderer::try_new(320, 240).unwrap();
+        for (game, root_var) in [
+            (GameType::SWD5, "SWD5_ASSET_ROOT"),
+            (GameType::SWDHC, "SWDHC_ASSET_ROOT"),
+            (GameType::SWDCF, "SWDCF_ASSET_ROOT"),
+        ] {
+            let loader = AssetLoader::new(
+                renderer.factory(),
+                Rc::new(packfs::init_virtual_fs(
+                    std::env::var(root_var).unwrap(),
+                    None,
+                )),
+                game,
+            );
+            let mut field = Swd5Scene::new(CoreScene::create(), vec![], FieldCollision::default());
+            field.spawn_or_move_role(&loader, 1, Vec3::new(0., 0., 0.));
+            field.set_role_motion(&loader, 1, SWDHC_MOTION_WALK);
+            assert_eq!(field.roles[&1].current_motion_id, Some(SWDHC_MOTION_WALK));
+            let position = field
+                .move_role_player(&loader, 1, Vec3::new(0., 0., 1.), 0., 0.5)
+                .unwrap();
+            assert_eq!(position.z, 15.);
+            assert_eq!(
+                field.roles[&1].current_motion_id,
+                Some(SWDHC_MOTION_RUN),
+                "{game:?}: direct movement must play the authored run"
+            );
+
+            field.set_role_move_rate(1, 12);
+            let position = field
+                .move_role_player(&loader, 1, Vec3::new(0., 0., 1.), 0., 0.5)
+                .unwrap();
+            assert_eq!(position.z, 21.);
+            let first = Vec3::new(0., 12., 21.);
+            let second = Vec3::new(0., 24., 21.);
+            field.role_goto(1, first, true);
+            field.role_goto(1, first, true);
+            field.role_goto(1, second, true);
+            field.update(&loader, 0., false);
+            assert_eq!(field.get_role_pos(1).unwrap().y, 0.);
+            assert!(field.is_role_moving(1));
+            assert_eq!(
+                field.roles[&1].current_motion_id,
+                Some(if game == GameType::SWDCF {
+                    SWDHC_MOTION_RUN
+                } else {
+                    SWDHC_MOTION_WALK
+                })
+            );
+            field.update(&loader, 0.5, false);
+            assert_eq!(field.get_role_pos(1).unwrap().y, 6.);
+            field.update(&loader, 0.5, false);
+            assert_eq!(field.get_role_pos(1).unwrap().y, 12.);
+            field.update(&loader, 0.5, false);
+            field.update(&loader, 0.5, false);
+            assert_eq!(field.get_role_pos(1).unwrap().y, 18.);
+            field.stop_role_goto(&loader, 1);
+            field.update(&loader, 1., false);
+            assert_eq!(field.get_role_pos(1).unwrap().y, 18.);
+
+            field.set_role_move_rate(1, 0);
+            field.role_goto(1, second, false);
+            field.update(&loader, 1., false);
+            assert_eq!(field.get_role_pos(1).unwrap().y, 18.);
+            assert!(field.is_role_moving(1));
+
+            field.collision = mask1([[[-1., 1., -1.], [1., 1., -1.], [0., 1., 1.]]]);
+            field.spawn_or_move_role(&loader, 1, Vec3::new(0., 0., 0.));
+            assert_eq!(field.get_role_pos(1).unwrap().y, 0.);
+            assert!(!field.is_role_moving(1));
+
+            field.set_role_move_rate(1, 1);
+            field.role_goto(1, Vec3::new(0., 0., 2.), true);
+            field.update(&loader, 0.5, false);
+            let position = field.get_role_pos(1).unwrap();
+            assert_eq!(position.z, 0.5);
+            assert_eq!(position.y, 0.);
+            field.update(&loader, 1., false);
+            assert_eq!(
+                field.get_role_pos(1).unwrap().z,
+                if game == GameType::SWD5 { 1.5 } else { 0.5 }
+            );
+            field.update(&loader, 1., true);
+            assert_eq!(
+                field.get_role_pos(1).unwrap().z,
+                if game == GameType::SWD5 { 2. } else { 1.5 }
+            );
+        }
+    }
+
     #[cfg(not(target_os = "vita"))]
     #[test]
     #[ignore = "requires retail SWD assets and Vulkan; set SWD5_ASSET_ROOT, SWDHC_ASSET_ROOT and SWDCF_ASSET_ROOT"]
@@ -1300,7 +1931,8 @@ mod tests {
                 game,
             );
             let make_scene = || {
-                let mut field = Swd5Scene::new(CoreScene::create(), vec![], None);
+                let mut field =
+                    Swd5Scene::new(CoreScene::create(), vec![], FieldCollision::default());
                 field.spawn_or_move_role(&loader, 1, Vec3::new(0., 0., 0.));
                 field.spawn_or_move_role(&loader, 4, Vec3::new(7., 0., 20.));
                 field.scene.load();
@@ -1333,7 +1965,7 @@ mod tests {
             let sampled = field.roles[&1].head_watch.target.unwrap();
             assert!((Vec3::sub(&target, &sampled)).norm2() < 1e-8, "{game:?}");
             for f in [&mut field, &mut reference] {
-                f.update(&loader, 1. / 60.);
+                f.update(&loader, 1. / 60., false);
                 f.scene.update(1. / 60.);
             }
             assert_eq!(field.get_role_dir(1), 0.);
@@ -1356,14 +1988,14 @@ mod tests {
             }
 
             field.set_role_watch_move(game, 1, 2);
-            field.update(&loader, 1. / 60.);
+            field.update(&loader, 1. / 60., false);
             field.scene.update(1. / 60.);
-            reference.update(&loader, 1. / 60.);
+            reference.update(&loader, 1. / 60., false);
             reference.scene.update(1. / 60.);
             field.set_role_watch_back(1);
             for _ in 0..30 {
                 for f in [&mut field, &mut reference] {
-                    f.update(&loader, 1. / 60.);
+                    f.update(&loader, 1. / 60., false);
                     f.scene.update(1. / 60.);
                 }
             }
@@ -1395,7 +2027,7 @@ mod tests {
                 Rc::new(packfs::init_virtual_fs(root, None)),
                 game,
             );
-            let mut field = Swd5Scene::new(CoreScene::create(), vec![], None);
+            let mut field = Swd5Scene::new(CoreScene::create(), vec![], FieldCollision::default());
             if game == GameType::SWD5 {
                 field.spawn_or_move_role(&loader, 46, Vec3::new(0., 0., 0.));
                 field.set_role_weapon(&loader, 46, 3021, false);
@@ -1503,7 +2135,11 @@ mod tests {
 
     #[test]
     fn trap_commands_do_not_register_missing_instances() {
-        let mut scene = Swd5Scene::new(radiance::scene::CoreScene::create(), vec![], None);
+        let mut scene = Swd5Scene::new(
+            radiance::scene::CoreScene::create(),
+            vec![],
+            FieldCollision::default(),
+        );
         scene.set_trap_pos(1, Vec3::new(10., 20., 30.));
         scene.set_trap_dir(2, 45.);
         scene.set_trap_visible(3, false);
@@ -1621,7 +2257,11 @@ mod tests {
 
     #[test]
     fn camera_position_tween_keeps_the_look_at_target_and_finishes() {
-        let mut scene = Swd5Scene::new(radiance::scene::CoreScene::create(), vec![], None);
+        let mut scene = Swd5Scene::new(
+            radiance::scene::CoreScene::create(),
+            vec![],
+            FieldCollision::default(),
+        );
         scene.set_camera_lookat(0., 1., 0.);
         scene.set_camera_pos(0., 2., 4.);
         let target = Vec3::new(8., 4., 4.);
@@ -1640,7 +2280,11 @@ mod tests {
 
     #[test]
     fn camera_view_wait_uses_milliseconds_and_excludes_orbit_rotation() {
-        let mut scene = Swd5Scene::new(radiance::scene::CoreScene::create(), vec![], None);
+        let mut scene = Swd5Scene::new(
+            radiance::scene::CoreScene::create(),
+            vec![],
+            FieldCollision::default(),
+        );
         scene.set_camera_delta(0., 0., 10.);
         scene.start_camera_view(10., 20., 30., 250.);
         assert!(scene.is_camera_running());

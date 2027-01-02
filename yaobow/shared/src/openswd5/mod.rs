@@ -7,6 +7,7 @@ pub mod comdef {
 }
 pub mod director;
 mod head_watch;
+mod navigation;
 mod prompt_text;
 pub mod save;
 pub mod scene;

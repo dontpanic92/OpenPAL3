@@ -159,6 +159,16 @@ impl MskFile {
         self.root.segment_hits_wall(p0, p1, seg_min, seg_max)
     }
 
+    /// Test a sphere against the decoded triangles, including horizontal faces.
+    pub fn overlaps_sphere(&self, center: [f32; 3], radius: f32) -> bool {
+        self.root.overlaps_sphere(
+            center,
+            radius * radius,
+            center.map(|v| v - radius),
+            center.map(|v| v + radius),
+        )
+    }
+
     /// Resolve a player movement step from `from` by `delta_xz`.
     ///
     /// Attempts the full move first; if blocked by walkmesh bounds or a wall
@@ -212,7 +222,15 @@ impl MskFile {
             return Some([tx, y, tz]);
         }
 
-        // 2. Wall-slide candidates: X-only, Z-only, and ±45° projections.
+        Self::try_projected_slide(delta_xz, |cx, cz| try_step(from[0] + cx, from[2] + cz))
+    }
+
+    /// Approximate slide used when the full step is blocked.
+    pub fn try_projected_slide(
+        [dx, dz]: [f32; 2],
+        mut try_step: impl FnMut(f32, f32) -> Option<[f32; 3]>,
+    ) -> Option<[f32; 3]> {
+        // X-only, Z-only, and ±45° projections.
         // Pick the valid candidate with the largest positive dot product along
         // the intended movement direction.
         let diag = std::f32::consts::FRAC_1_SQRT_2;
@@ -239,7 +257,7 @@ impl MskFile {
             if progress <= 1e-4 {
                 continue;
             }
-            if let Some(pos) = try_step(from[0] + cx, from[2] + cz) {
+            if let Some(pos) = try_step(cx, cz) {
                 if best.map_or(true, |(_, p)| progress > p) {
                     best = Some((pos, progress));
                 }
@@ -282,6 +300,30 @@ impl MskNode {
             && self.bbox_max[1] >= min[1]
             && self.bbox_min[2] <= max[2]
             && self.bbox_max[2] >= min[2]
+    }
+
+    fn overlaps_sphere(
+        &self,
+        center: [f32; 3],
+        radius_sq: f32,
+        min: [f32; 3],
+        max: [f32; 3],
+    ) -> bool {
+        if !self.overlaps_aabb(min, max) {
+            return false;
+        }
+        match &self.kind {
+            MskNodeKind::Branch(children) => children
+                .iter()
+                .any(|child| child.overlaps_sphere(center, radius_sq, min, max)),
+            MskNodeKind::Leaf {
+                floor_tris,
+                wall_tris,
+            } => floor_tris
+                .iter()
+                .chain(wall_tris)
+                .any(|tri| sphere_overlaps_triangle(center, radius_sq, *tri)),
+        }
     }
 
     fn sample_ground_y(
@@ -478,13 +520,57 @@ fn read_node<R: Read>(r: &mut R) -> anyhow::Result<MskNode> {
     })
 }
 
+fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross3(u: [f32; 3], v: [f32; 3]) -> [f32; 3] {
+    [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ]
+}
+
+fn sphere_overlaps_triangle(center: [f32; 3], radius_sq: f32, [a, b, c]: [[f32; 3]; 3]) -> bool {
+    let normal = cross3(sub3(b, a), sub3(c, a));
+    let normal_sq = dot3(normal, normal);
+    let plane_dot = dot3(sub3(center, a), normal);
+    if plane_dot * plane_dot > radius_sq * normal_sq {
+        return false;
+    }
+
+    // Edge half-spaces are unaffected by projecting the center onto the plane.
+    let edges = [(a, b), (b, c), (c, a)];
+    if normal_sq > 0.0
+        && edges
+            .iter()
+            .all(|&(start, end)| dot3(cross3(sub3(end, start), sub3(center, start)), normal) >= 0.0)
+    {
+        return true;
+    }
+    edges.into_iter().any(|(start, end)| {
+        let edge = sub3(end, start);
+        let start_to_center = sub3(center, start);
+        let len_sq = dot3(edge, edge);
+        let t = if len_sq > 0.0 {
+            (dot3(start_to_center, edge) / len_sq).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let offset = sub3(start_to_center, edge.map(|v| v * t));
+        dot3(offset, offset) <= radius_sq
+    })
+}
+
 fn is_floor_triangle([a, b, c]: [[f32; 3]; 3]) -> Option<bool> {
-    let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-    let nx = u[1] * v[2] - u[2] * v[1];
-    let ny = u[2] * v[0] - u[0] * v[2];
-    let nz = u[0] * v[1] - u[1] * v[0];
-    let nlen = (nx * nx + ny * ny + nz * nz).sqrt();
+    let normal = cross3(sub3(b, a), sub3(c, a));
+    let nlen = dot3(normal, normal).sqrt();
+    let ny = normal[1];
     (nlen.is_finite() && nlen >= 1e-6).then(|| (ny / nlen).abs() >= FLOOR_MIN_NORMAL_Y)
 }
 
@@ -549,6 +635,15 @@ mod tests {
     use miniz_oxide::deflate::compress_to_vec_zlib;
 
     use super::*;
+
+    #[test]
+    fn sphere_contact_respects_triangle_edges_and_corners() {
+        let mesh = MskFile::from_triangles([[[0., 4., 0.], [4., 4., 0.], [0., 4., 4.]]]).unwrap();
+        assert!(mesh.overlaps_sphere([1., 5., 1.], 1.));
+        assert!(mesh.overlaps_sphere([2.5, 4., 2.5], 1.));
+        assert!(!mesh.overlaps_sphere([3., 4., 3.], 1.));
+        assert!(!mesh.overlaps_sphere([4.8, 4., -0.8], 1.));
+    }
 
     #[test]
     fn world_space_mask_blocks_a_wall_and_snaps_movement_to_ground() {

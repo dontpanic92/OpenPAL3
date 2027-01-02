@@ -144,6 +144,7 @@ pub struct SWD5Context {
     movie_texture: Option<VideoFrameHandle>,
     screen_fade: ScreenFade,
     anykey_down: bool,
+    anykey_waiting: bool,
 
     follow_cam_yaw: f32,
     follow_cam_pitch: f32,
@@ -208,6 +209,7 @@ impl SWD5Context {
             movie_texture: None,
             screen_fade: ScreenFade::new(),
             anykey_down: false,
+            anykey_waiting: false,
             follow_cam_yaw: 0.,
             follow_cam_pitch: 22.,
             follow_cam_dist: 45.,
@@ -349,6 +351,7 @@ impl SWD5Context {
         self.follow_cam_pitch = data.follow_cam_pitch;
         self.follow_cam_dist = data.follow_cam_dist;
         self.vm_finished = true;
+        self.anykey_waiting = false;
 
         if data.map_id > 0 {
             let mut scene = Swd5Scene::load(&self.asset_loader, data.map_id)?;
@@ -388,6 +391,7 @@ impl SWD5Context {
         self.main_menu_allowed = true;
         self.camera_mode = 0;
         self.vm_finished = false;
+        self.anykey_waiting = false;
         self.pending_script = None;
         self.fight_team = vec![1];
         self.inventory.clear();
@@ -440,6 +444,9 @@ impl SWD5Context {
 
     pub fn set_vm_finished(&mut self, finished: bool) {
         self.vm_finished = finished;
+        if finished {
+            self.anykey_waiting = false;
+        }
     }
 
     pub fn is_vm_finished(&self) -> bool {
@@ -549,7 +556,7 @@ impl SWD5Context {
         }
 
         // Read player movement, camera orbit, and interact inputs.
-        let (move_fwd, move_right, cam_orbit, sprint, interact_pressed) = {
+        let (move_fwd, move_right, cam_orbit, interact_pressed) = {
             let input = self.input_engine.borrow();
             let fwd = (input.get_key_state(Key::W).is_down()
                 || input.get_key_state(Key::Up).is_down()) as i32
@@ -561,17 +568,14 @@ impl SWD5Context {
                     || input.get_key_state(Key::Left).is_down()) as i32;
             let orbit = (input.get_key_state(Key::E).is_down()) as i32
                 - (input.get_key_state(Key::Q).is_down()) as i32;
-            let sprint = input.get_key_state(Key::Tab).is_down();
             let interact = input.get_key_state(Key::Space).pressed()
                 || input.get_key_state(Key::F).pressed()
                 || input.get_key_state(Key::Enter).pressed()
                 || input.get_key_state(Key::GamePadSouth).pressed();
-            (fwd as f32, right as f32, orbit as f32, sprint, interact)
+            (fwd as f32, right as f32, orbit as f32, interact)
         };
 
         const CAM_ORBIT_DEG_PER_SEC: f32 = 90.0;
-        const PLAYER_WALK_SPEED: f32 = 35.0;
-        const PLAYER_RUN_SPEED: f32 = 60.0;
         const NPC_INTERACT_RADIUS: f32 = 28.0;
 
         if cam_orbit != 0. {
@@ -603,25 +607,21 @@ impl SWD5Context {
             if mlen > 1e-4 && delta_sec > 0. {
                 mx /= mlen;
                 mz /= mlen;
-                let speed = if sprint {
-                    PLAYER_RUN_SPEED
-                } else {
-                    PLAYER_WALK_SPEED
-                };
-                let delta = Vec3::new(mx * speed * delta_sec, 0., mz * speed * delta_sec);
                 let yaw_deg = mx.atan2(mz).to_degrees();
-                if let Some(new_pos) = scene.move_role_player(main_role_id, delta, yaw_deg) {
+                if let Some(new_pos) = scene.move_role_player(
+                    &self.asset_loader,
+                    main_role_id,
+                    Vec3::new(mx, 0., mz),
+                    yaw_deg,
+                    delta_sec,
+                ) {
                     player_pos = new_pos;
                     self.role_locations
                         .insert(main_role_id, (current_map_id, new_pos));
                 }
-                let loco_motion = if sprint {
-                    crate::openswd5::scene::SWDHC_MOTION_RUN
-                } else {
-                    crate::openswd5::scene::SWDHC_MOTION_WALK
-                };
-                scene.set_role_locomotion_motion(&self.asset_loader, main_role_id, loco_motion);
-            } else if scene.is_role_in_locomotion(main_role_id) {
+            } else if !scene.is_role_moving(main_role_id)
+                && scene.is_role_in_locomotion(main_role_id)
+            {
                 scene.set_role_locomotion_motion(
                     &self.asset_loader,
                     main_role_id,
@@ -945,7 +945,11 @@ impl SWD5Context {
         }
 
         if let Some(scene) = self.scene.as_mut() {
-            scene.update(&self.asset_loader, delta_sec);
+            scene.update(
+                &self.asset_loader,
+                delta_sec,
+                self.player_locked || self.anykey_waiting,
+            );
         }
 
         self.screen_fade.advance(delta_sec);

@@ -23,6 +23,7 @@ use fileformats::{
         map::{Map, MapModel},
         mapsdat::{MapData, MapMusic, MapsData},
         msk::MskFile,
+        nav::NavGraph,
     },
 };
 use mini_fs::{EntryKind, MiniFs, StoreExt};
@@ -53,6 +54,34 @@ pub struct AtpMotion {
     pub keyframes: Vec<Vec<AnimKeyFrame>>,
     pub looping: bool,
     pub repeat_count: u32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Swd5BodySphere {
+    pub(super) radius: f32,
+    pub(super) center_height: f32,
+}
+
+pub(super) struct RoleModel {
+    pub(super) entity: ComRc<IEntity>,
+    pub(super) face_material: Option<DffMaterialDraw>,
+    pub(super) body_sphere: Option<Swd5BodySphere>,
+}
+
+#[derive(Default)]
+pub(super) struct FieldCollision {
+    pub(super) msk: Option<MskFile>,
+    pub(super) dff_mask: Option<MskFile>,
+}
+
+impl FieldCollision {
+    pub(super) fn primary(&self) -> Option<&MskFile> {
+        self.msk.as_ref().or(self.dff_mask.as_ref())
+    }
+
+    pub(super) fn meshes(&self) -> impl Iterator<Item = &MskFile> {
+        self.msk.iter().chain(&self.dff_mask)
+    }
 }
 
 pub struct AssetLoader {
@@ -214,8 +243,10 @@ impl AssetLoader {
         &self,
         map: &Map,
         walkmesh: Option<MskFile>,
-    ) -> (ComRc<IScene>, Option<MskFile>) {
+    ) -> (ComRc<IScene>, FieldCollision) {
         let scene = CoreScene::create();
+        let collect_dff_masks =
+            walkmesh.is_none() || matches!(self.game, GameType::SWDHC | GameType::SWDCF);
         let mut collision_triangles = Vec::new();
         for model in &map.models {
             let name = model.model_file.to_string();
@@ -229,7 +260,7 @@ impl AssetLoader {
                 }
             };
             let placement = *map_model_transform(model).matrix();
-            if walkmesh.is_none() {
+            if collect_dff_masks {
                 for chunk in &chunks {
                     if let Err(error) =
                         append_dff_masks(chunk, &placement, &mut collision_triangles)
@@ -254,7 +285,10 @@ impl AssetLoader {
         }
         (
             scene,
-            walkmesh.or_else(|| MskFile::from_triangles(collision_triangles)),
+            FieldCollision {
+                msk: walkmesh,
+                dff_mask: MskFile::from_triangles(collision_triangles),
+            },
         )
     }
 
@@ -380,17 +414,18 @@ impl AssetLoader {
             .clone()
     }
 
-    pub(super) fn load_role_dff(
-        &self,
-        role_id: i32,
-    ) -> anyhow::Result<(ComRc<IEntity>, Option<DffMaterialDraw>)> {
+    pub(super) fn load_role_dff(&self, role_id: i32) -> anyhow::Result<RoleModel> {
         let entry = self
             .atp_entry(role_id)
             .ok_or_else(|| anyhow::anyhow!("No ATP entry for role {role_id}"))?;
         let name = format!("role_{role_id}");
         let path = self.atp_dff_path(entry, &name)?;
         if self.game != GameType::SWD5 {
-            return self.load_swd_dff(&path, name).map(|entity| (entity, None));
+            return Ok(RoleModel {
+                entity: self.load_swd_dff(&path, name)?,
+                face_material: None,
+                body_sphere: None,
+            });
         }
         let chunks = self.read_swd_dff(&path)?;
         let model_path = Path::new(&path);
@@ -398,7 +433,18 @@ impl AssetLoader {
             .file_stem()
             .and_then(|stem| stem.to_str())
             .and_then(|stem| swd5_face_slot(chunks.first()?, stem));
-        let result = create_entity_with_material_draw(
+        let body_sphere = match chunks
+            .first()
+            .context("role DFF has no body clump")
+            .and_then(|chunk| swd5_body_sphere(chunk, role_id))
+        {
+            Ok(sphere) => Some(sphere),
+            Err(error) => {
+                log::warn!("Role {role_id} ({path}) has no usable collision sphere: {error:#}");
+                None
+            }
+        };
+        let (entity, face_material) = create_entity_with_material_draw(
             &self.component_factory,
             &self.vfs,
             model_path,
@@ -407,8 +453,12 @@ impl AssetLoader {
             &chunks,
             face_slot,
         );
-        self.attach_sibling_uva(&result.0, model_path);
-        Ok(result)
+        self.attach_sibling_uva(&entity, model_path);
+        Ok(RoleModel {
+            entity,
+            face_material,
+            body_sphere,
+        })
     }
 
     pub(super) fn load_role_face_texture(&self, face_id: i32) -> anyhow::Result<Arc<TextureDef>> {
@@ -804,6 +854,23 @@ impl AssetLoader {
         }
     }
 
+    pub(super) fn load_swd5_nav(&self, map_id: i32) -> Option<NavGraph> {
+        if self.game != GameType::SWD5 {
+            return None;
+        }
+        let map = self.maps.iter().find(|m| m.id as i32 == map_id)?;
+        let name = Path::new(&map.file_name).with_extension("nav");
+        let path = format!("/Map/{}", name.display());
+        let bytes = self.vfs.read_to_end(&path).ok()?;
+        match NavGraph::read(&bytes) {
+            Ok(nav) => Some(nav),
+            Err(error) => {
+                log::warn!("Failed to parse field navigation {path}: {error:#}");
+                None
+            }
+        }
+    }
+
     fn main_script_path(&self) -> &'static str {
         match self.game {
             GameType::SWD5 => "/Script/0000.C01",
@@ -1029,7 +1096,7 @@ fn append_dff_masks(
             .first()
             .and_then(|target| target.vertices.as_ref())
             .context("mask geometry has no vertices")?;
-        let world = mask_world_transform(&chunk.frames, atomic.frame as usize, placement)?;
+        let world = dff_frame_world_transform(&chunk.frames, atomic.frame as usize, placement)?;
         let vertices: Vec<[f32; 3]> = vertices
             .iter()
             .map(|v| {
@@ -1052,21 +1119,91 @@ fn append_dff_masks(
     Ok(())
 }
 
-fn mask_world_transform(
+fn swd5_body_sphere(chunk: &Clump, role_id: i32) -> anyhow::Result<Swd5BodySphere> {
+    let mut center = [0.0f32; 3];
+    let mut radius = 0.0f32;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let identity = Mat44::new_identity();
+    for atomic in chunk.atomics.iter().rev() {
+        let target = chunk
+            .geometries
+            .get(atomic.geometry as usize)
+            .and_then(|geometry| geometry.morph_targets.first())
+            .context("role atomic has no morph target")?;
+        let frame = dff_frame_world_transform(&chunk.frames, atomic.frame as usize, &identity)?;
+        let origin = Vec3::new(
+            target.bounding_sphere_x,
+            target.bounding_sphere_y,
+            target.bounding_sphere_z,
+        );
+        let origin = Vec3::crossed_mat(&origin, &frame);
+        let origin = [origin.x, origin.y, origin.z];
+        let scale = (0..3)
+            .map(|column| (0..3).map(|row| frame[row][column].powi(2)).sum::<f32>())
+            .fold(0.0f32, f32::max)
+            .sqrt();
+        let atomic_radius = target.radius * scale;
+        anyhow::ensure!(
+            atomic_radius.is_finite()
+                && atomic_radius >= 0.0
+                && origin.iter().all(|v| v.is_finite()),
+            "invalid role atomic sphere"
+        );
+        if radius <= 0.0 {
+            (center, radius) = (origin, atomic_radius);
+        } else {
+            let offset: [f32; 3] = std::array::from_fn(|i| origin[i] - center[i]);
+            let distance = offset.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if distance + atomic_radius > radius {
+                let combined = (distance + radius + atomic_radius) * 0.5;
+                if distance != 0.0 {
+                    for i in 0..3 {
+                        center[i] += offset[i] * ((combined - radius) / distance);
+                    }
+                }
+                radius = combined;
+            }
+        }
+        for v in target.vertices.iter().flatten() {
+            let [x, y, z, offset] = frame[1];
+            let height = x * v.x + y * v.y + z * v.z + offset;
+            min_y = min_y.min(height);
+            max_y = max_y.max(height);
+        }
+    }
+
+    let radius = match role_id {
+        0x1bf | 0x1c0 => 6.0,
+        0x1be | 0x1c1 => 4.5,
+        _ => radius - 2.5,
+    };
+    let center_height = ((max_y - min_y) as i32 / 2) as f32;
+    anyhow::ensure!(
+        radius.is_finite() && radius > 0.0 && min_y.is_finite() && max_y.is_finite(),
+        "invalid role body bounds"
+    );
+    Ok(Swd5BodySphere {
+        radius,
+        center_height,
+    })
+}
+
+fn dff_frame_world_transform(
     frames: &[Frame],
     mut index: usize,
     placement: &Mat44,
 ) -> anyhow::Result<Mat44> {
     let mut matrix = Mat44::new_identity();
     for _ in frames {
-        let frame = frames.get(index).context("invalid mask frame index")?;
+        let frame = frames.get(index).context("invalid DFF frame index")?;
         matrix = Mat44::multiplied(&frame_transform(frame), &matrix);
         if frame.parent < 0 {
             return Ok(Mat44::multiplied(placement, &matrix));
         }
         index = frame.parent as usize;
     }
-    anyhow::bail!("cyclic mask frame hierarchy")
+    anyhow::bail!("cyclic DFF frame hierarchy")
 }
 
 fn is_swd_non_renderable_tag(tag: &str) -> bool {
@@ -1547,8 +1684,13 @@ mod tests {
             assert!(loader.load_msk(mask_map).is_none());
             let fld = loader.load_fld(mask_map).unwrap();
             let map = loader.load_map(fld.map_file.to_string()).unwrap();
-            let (_, walkmesh) = loader.load_map_scene(&map, None);
-            assert!(walkmesh.is_some(), "missing DFF collision in {game:?}");
+            let (_, collision) = loader.load_map_scene(&map, None);
+            assert!(
+                collision.dff_mask.is_some(),
+                "missing DFF collision in {game:?}"
+            );
+            let (_, collision) = loader.load_map_scene(&map, Some(msk));
+            assert_eq!(collision.meshes().count(), 2);
         }
     }
 

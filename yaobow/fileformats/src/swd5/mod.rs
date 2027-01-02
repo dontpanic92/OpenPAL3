@@ -9,6 +9,7 @@ pub mod gui;
 pub mod map;
 pub mod mapsdat;
 pub mod msk;
+pub mod nav;
 
 pub type SizedBig5String = SizedBig5StringT<u16>;
 pub type Sized32Big5String = SizedBig5StringT<u32>;

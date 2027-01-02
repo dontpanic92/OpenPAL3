@@ -9248,9 +9248,102 @@ SWD map DFFs can contain hidden collision atomics (`#mask` or `#_mask`).
 The last `#mask_only` atomic overrides the other collision candidates in
 the native clump loader (SWD5 `0x51dbd2`, SWDHC `0x5926d6`, SWDCF `0x5753e9`).
 Yaobow uses the authored mask triangles with the DFF frame hierarchy and
-map placement for floor sampling and player movement only when a `.msk`
-could not be loaded.
+map placement. Legacy floor sampling and base SWD5
+movement prefer `.msk` and use tagged DFF masks only when it is absent.
 Collision from untagged geometry, terrain, and dynamic props is not covered.
+
+Retail SWD5, SWDHC, and SWDCF initialize the shared character movement rate
+to 30 world units/second (`0x404e38`, `0x405e4b`, `0x41501b`). Walk (motion
+103) and run (104) multiply that same rate by elapsed seconds, independently
+of clip length. Ordinary direct player movement selects run 104
+(`0x40980b` → `0x405154`, `0x40baeb` → `0x406669`,
+`0x41a444` → `0x415601`); walk 103 is selected by a separate waypoint tick
+(`0x40673e`, `0x407e9c`, `0x416b6f`). Yaobow uses run 104 for ordinary
+directional input without a Tab modifier. `Set_Walks` truncates its Lua
+argument toward zero and writes the signed rate directly (`0x413654`,
+`0x41657c`, `0x428b74`); it changes both free-roam and scripted travel.
+`Set_Role_Speed` writes a separate controller field.
+
+`Role_Goto` in all three titles enqueues mode-zero NPC requests and uses a
+direct target otherwise, including mode zero for the main role
+(`0x4128b0`, `0x415300`, `0x427960`). Waypoints are consumed in order, with
+exact consecutive duplicates suppressed and a 0.1-unit arrival tolerance.
+SWD5/SWDHC waypoint ticks select walk 103; SWDCF only substitutes walk for
+idle 100 and can retain an authored motion. The expansion waypoint segment
+from candidate Y +3.5 down to candidate Y gates the step without replacing
+the authored height (`0x408075`–`0x4080d6`, `0x416d35`–`0x416d99`).
+`Lock_Player` and a pending `AnyKey` bypass that admission check. Yaobow
+implements the check against the decoded floor meshes; SWD5 waypoints and
+explicit direct script targets still use XYZ interpolation.
+
+The retail DFF-backed field placement path passes the role record's XYZ
+to its position setter (`0x408b1a`/`0x407370`, `0x40a71a`/`0x408c10`,
+`0x418edb`/`0x417790`). Yaobow likewise keeps authored XYZ when placing or
+repositioning a role, including zero and elevated Y values, rather than
+using the free-roam walkmesh to snap the placement.
+
+The SWDHC and SWDCF direct run loops subdivide the proposed displacement
+into at most 0.5-unit probes (`0x4067bf`, `0x415741`).
+
+The retail direct run path probes vertically from 3.5 units above the
+candidate, and separately compares the returned height with the current
+height (`0x405599`/`0x405665`, `0x406a54`/`0x406b23`,
+`0x41593c`/`0x415a02`). SWDHC and SWDCF check a sphere with radius 3.5
+centered 7 units above the resulting ground point (`0x406ce6`/`0x406d2e`,
+`0x415b4b`/`0x415b9a`). SWD5 instead uses the cached role sphere radius
+(`0x405773`, `0x4058d0`). For DFF-backed roles, retail folds the
+frame-transformed atomic spheres of the body clump (`0x50bf20`,
+`0x50b9d0`, `0x5927a0`), caches the aggregate radius in the model
+(`0x4c4b55`), then subtracts 2.5 and applies role overrides (`0x407840`).
+The direct overlap query adds the candidate displacement to the cached
+wrapper center (`0x40573e`–`0x405784`). Field updates refresh the center
+at the role's current XYZ plus half the integer-truncated model box height
+(`0x407eae`–`0x407f45`, box vertices at `0x50b8d0`); it is not the
+expansions' fixed offset from the floor hit. A field overlap rejects the
+base-game step (`0x4058d0`–`0x4058d7`).
+
+Yaobow builds the base-game radius and box height from the decoded body
+DFF and uses one full candidate step with a short ground probe and the
+role sphere. It commits the probed elevation only after the overlap
+check. Missing or unusable model bounds retain the older geometric
+resolver.
+
+Base SWD5 sends a short-probe miss to waypoint recovery (`0x4055ff`,
+`0x406410`). The recovery raises both the current position and movement
+goal by 7 units and calls the field's authored `.nav` graph
+(`0x421e92`, `0x4e48e0`). The short direct-route check runs before
+anchoring to the graph (`0x52de00`, `0x4e1f00`); the graph stores XYZ nodes
+and directed, weighted links (`0x52f770`, `0x52d3c0`). The role projects
+returned points down from point Y +3.5 to point Y -1000 before queuing
+them (`0x4064d7`–`0x406562`). The field ticks the queue in walk mode
+instead of running directly (`0x409804`–`0x409817`); each waypoint step
+re-probes ground and clears the route if it cannot stay within the
+3.5-unit height change (`0x406fa0`–`0x40712c`).
+
+Yaobow now uses that sequence over its decoded field collision for base
+SWD5, rather than snapping down on the missed run tick. It uses the
+frame's proposed destination as the recovery goal and a weighted graph
+search with local endpoint visibility. Retail's exact goal dispatch,
+spatial-index ordering, field collision sources and actor checks are not
+fully reproduced. The expansions still use their existing resolver.
+
+Retail SWDHC/SWDCF query tagged map clumps separately from other field
+collision. The segment path compares hits by distance (`0x56855e`,
+`0x56516e`); the overlap path also checks the clumps (`0x5682f7`,
+`0x564f07`). Yaobow keeps MASK1 and tagged DFF masks available together
+for expansion free-roam running. Each substep takes the first eligible
+floor from either source between the raised probe origin and current
+height, then checks the raised sphere against both meshes. This models
+the queries over the mesh sources Yaobow loads, not every retail source
+or face filter.
+
+Retail can route a missed floor probe into waypoint generation and
+re-probe deeper, and calls a separate recovery routine on sphere overlap.
+Yaobow still approximates those paths with bounded descent and projected
+slides in the expansions. Base SWD5 does not project a slide after a
+decoded-mesh sphere hit; the later native model/actor collision and
+recovery paths are not implemented. Native direct-script dispatch and
+movement rate restoration from retail role records are not fully modeled.
 
 The `.fld` header also gives the count of gameplay-owned records and the
 offset of the following scenery records. The native field loader skips the
