@@ -8,6 +8,7 @@
 use anyhow::{anyhow, bail};
 use radiance::ui::UiBoundList;
 
+use super::PreparedDialog;
 use crate::openpal5::ui::xml::{LayoutVariant, PictureStates, Rect, parse_subtree};
 use crate::openpal5::ui::{ControlKind, UiEvent, UiPointer, UiSurface, UiTree};
 
@@ -284,9 +285,41 @@ impl SaveLoadDialog {
             });
     }
 
-    /// Synchronizes save-slot data, renders the generic [`UiTree`], and
-    /// returns the slot number if the user activated an occupied save card.
-    pub fn render(
+    /// Binds the outgoing cards and resolves input once, without painting.
+    pub(in crate::openpal5) fn prepare(
+        &mut self,
+        surface: &dyn UiSurface,
+        rect: Rect,
+        entries: &[SaveCardEntry<'_>],
+        scale: f32,
+        input: UiPointer,
+        controller_step: i32,
+    ) -> (PreparedDialog<'_>, Vec<UiEvent>, Option<i32>) {
+        self.sync(entries, controller_step);
+        let (frame, events) =
+            self.tree
+                .update_frame(surface, [rect.x, rect.y], [scale; 2], input, None);
+
+        let activated_slot = events.iter().find_map(|event| match event {
+            // Resolve the card bound for this frame, not the updated scrollbar.
+            UiEvent::Clicked { id, .. } => self
+                .bound_rows
+                .binding(&self.tree, *id)
+                .and_then(|slot| i32::try_from(slot).ok()),
+            _ => None,
+        });
+        (
+            PreparedDialog {
+                tree: &self.tree,
+                frame,
+            },
+            events,
+            activated_slot,
+        )
+    }
+
+    #[cfg(test)]
+    fn render(
         &mut self,
         surface: &dyn UiSurface,
         rect: Rect,
@@ -295,26 +328,11 @@ impl SaveLoadDialog {
         input: UiPointer,
         controller_step: i32,
     ) -> Option<i32> {
-        self.sync(entries, controller_step);
-        let (frame, events) =
-            self.tree
-                .update_frame(surface, [rect.x, rect.y], [scale; 2], input, None);
-
-        let mut activated_slot = None;
-        for event in events {
-            match event {
-                UiEvent::SoundRequested { sound_id } => surface.play_sound(sound_id),
-                UiEvent::Clicked { id, .. } => {
-                    // Resolve the card bound for this frame, not the updated scrollbar.
-                    if let Some(slot) = self.bound_rows.binding(&self.tree, id) {
-                        activated_slot = i32::try_from(slot).ok();
-                    }
-                }
-                _ => {}
-            }
-        }
-        self.tree.paint_frame(surface, &frame);
-        activated_slot
+        let (frame, events, slot) =
+            self.prepare(surface, rect, entries, scale, input, controller_step);
+        frame.present(surface, &mut None, (2, "Save slots", false));
+        super::play_cues(surface, &events);
+        slot
     }
 }
 
@@ -338,13 +356,16 @@ fn play_time_label(seconds: Option<f32>) -> Option<String> {
 }
 
 #[cfg(test)]
+pub(in crate::openpal5) use tests::SAMPLE_SL_XML;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::openpal5::ui::{UiNode, UiVisual};
     use radiance::ui::UiLayeredPointer;
     use radiance_scripting::services::ui_host_recording::RecordingUiHost;
 
-    const SAMPLE_SL_XML: &str = r#"
+    pub(in crate::openpal5) const SAMPLE_SL_XML: &str = r#"
     <Head><Plane ID="0" Width="1280" Height="1024" Left="0" Top="0">
       <PlaneSLContent ID="0" Left="616" Top="416" Width="635" Height="356">
         <ButtonRow1 Left="0" Top="13" Width="582" Height="78" NormalPic="2529" MouseOnPic="2530">

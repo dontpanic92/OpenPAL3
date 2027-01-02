@@ -3,8 +3,9 @@
 
 use anyhow::{anyhow, bail};
 
+use super::PreparedDialog;
 use crate::openpal5::ui::xml::{Rect, parse_subtree};
-use crate::openpal5::ui::{UiCanvas, UiEvent, UiPointer, UiTree};
+use crate::openpal5::ui::{UiEvent, UiPointer, UiSurface, UiTree};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AskBoxResult {
@@ -63,26 +64,34 @@ impl AskBoxDialog {
         self.tree.reset_pointer();
     }
 
-    pub fn render(
+    pub(in crate::openpal5) fn prepare(
         &mut self,
-        canvas: &UiCanvas,
+        surface: &dyn UiSurface,
         prompt: &str,
         fit: impl Fn(Rect) -> Rect,
         scale: f32,
         input: UiPointer,
-    ) -> Option<AskBoxResult> {
+    ) -> (PreparedDialog<'_>, Vec<UiEvent>, Option<AskBoxResult>) {
         if let Some(node) = self.tree.node_mut(self.label) {
             node.set_caption(Some(prompt.to_string()));
         }
         let root_rect = fit(self.tree.root().rect);
-        let events = self
-            .tree
-            .render(canvas, [root_rect.x, root_rect.y], scale, input);
-        events.into_iter().find_map(|event| match event {
-            UiEvent::Clicked { id, .. } if id == self.ok => Some(AskBoxResult::Confirm),
-            UiEvent::Clicked { id, .. } if id == self.cancel => Some(AskBoxResult::Cancel),
+        let (frame, events) =
+            self.tree
+                .update_frame(surface, [root_rect.x, root_rect.y], [scale; 2], input, None);
+        let result = events.iter().find_map(|event| match event {
+            UiEvent::Clicked { id, .. } if *id == self.ok => Some(AskBoxResult::Confirm),
+            UiEvent::Clicked { id, .. } if *id == self.cancel => Some(AskBoxResult::Cancel),
             _ => None,
-        })
+        });
+        (
+            PreparedDialog {
+                tree: &self.tree,
+                frame,
+            },
+            events,
+            result,
+        )
     }
 }
 

@@ -622,7 +622,15 @@ impl Pal5StartMenuDirector {
                 if self.game == GameType::PAL5Q {
                     modal_panel = Some(panel);
                 } else {
-                    self.render_panel(ui, panel, scale, offset_x, offset_y, None, None);
+                    self.render_panel(
+                        ui,
+                        panel,
+                        scale,
+                        offset_x,
+                        offset_y,
+                        None,
+                        layout.save_load.as_ref(),
+                    );
                     return;
                 }
             } else {

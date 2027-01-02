@@ -1928,7 +1928,16 @@ At 1280×720 the retail soundtrack gallery is modal, with the live harbor, title
 
 The Prequel's Load, CG Replay, History, and Info dialogs use the same backdrop. Retail retained the logo and visible root buttons with each dialog open; Escape left each dialog open, and its X closed it. Yaobow keeps that root artwork visible but non-interactive behind those dialogs. PAL5's panel behavior and the controller back shortcut are unchanged.
 
-The Prequel title Load panel embeds `PlaneSLContent` from `OptionDlg1280.xml` or `OptionDlg1440.xml` at `ButtonLoadContent` (`0x910621`–`0x91069f`). Both templates specify four 582×78 cards with an 84-unit pitch. The refresh path (`0x8ff911`–`0x8ffb2e`) switches slot zero to the automatic artwork and draws numbered slots with digit sprites. Retail shows Automatic and 01–03 first; arrows move one slot, track clicks move four, and the final page is 96–99. Empty cards highlight but do not load, and Down and the wheel do not scroll the picker. Yaobow uses the shipped card and scrollbar art, keeps D-pad scrolling, and only enables cards backed by readable Yaobow saves. An existing Yaobow slot 100 remains accessible. The picker does not import retail saves.
+The Prequel title Load panel embeds `PlaneSLContent` from `OptionDlg1280.xml` or `OptionDlg1440.xml` at `ButtonLoadContent` (`0x910621`–`0x91069f`). Both templates specify four 582×78 cards with an 84-unit pitch. The refresh path (`0x8ff911`–`0x8ffb2e`) switches slot zero to the automatic artwork and draws numbered slots with digit sprites. Retail shows Automatic and 01–03 first; arrows move one slot, track clicks move four, and the final page is 96–99. Empty cards highlight but do not load, and Down and the wheel do not scroll the picker. Yaobow uses the shipped card and scrollbar art and keeps D-pad scrolling. Only cards backed by readable Yaobow saves can activate a load. An existing Yaobow slot 100 remains accessible. The picker does not import retail saves.
+
+The title Load panel, embedded cards, and Prequel confirmation replay in
+that order before the director applies the selected action. With
+`YAOBOW_UI_INSPECTOR=1`, the Load panel exposes those layers for inspection.
+Rebinding a card invalidates its old slot highlight, and an active
+confirmation blocks picks and pointer gestures on the picker underneath.
+PAL5 uses the shared card list when the authored panel defines
+`ButtonLoadContent` and its `PlaneSLContent` template loads; it does not
+gain the Prequel confirmation.
 
 Both games queue the no-argument `player.AutoSave()` as opcode `0x1b`
 (PAL5 `0x870bd0` → `0x7dda84`; PAL5Q `0x8ad170` → `0x807644`).

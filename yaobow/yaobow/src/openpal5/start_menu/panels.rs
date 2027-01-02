@@ -1,11 +1,16 @@
 use super::*;
 use crate::openpal5::dialogs::ask_box::{AskBoxDialog, AskBoxResult};
 use crate::openpal5::dialogs::save_load::{SaveCardEntry, SaveLoadDialog};
+use crate::openpal5::dialogs::{PreparedDialog, play_cues};
 use crate::openpal5::ui::{
     ControlKind, ScrollTextMetrics, UiCanvas, UiEvent, UiNode, UiPointer, UiTree, UiVisual,
 };
 use layout::{MenuPanel, PictureStates};
-use radiance::ui::{UiInputFrame, UiLayeredPointer, UiModalInput, UiModalRoute};
+use radiance::ui::{
+    UiInputFrame, UiInspectionCollector, UiInspectionSpace, UiInspector, UiLayeredPointer,
+    UiModalInput, UiModalRoute, UiScreenId,
+};
+use radiance_scripting::services::ui_host::{ui_framebuffer_scale, with_ui_frame};
 use shared::openpal5::script::ScriptIndex;
 
 pub(super) mod music;
@@ -116,6 +121,40 @@ pub(super) struct PanelState {
     confirming_slot: Option<i32>,
     modal_input: UiModalInput,
     load_pointer: UiLayeredPointer,
+    load_inspector: Option<UiInspector>,
+    load_inspection_frame: u64,
+    inspected_press: bool,
+}
+
+impl PanelState {
+    fn route_load_pointer(&mut self, pointer: UiPointer, inspector_blocks: bool) -> UiPointer {
+        let suppressed = self.inspected_press || inspector_blocks;
+        self.inspected_press = suppressed && pointer.down;
+        if suppressed {
+            self.load_pointer = UiLayeredPointer::default();
+            UiPointer::disabled()
+        } else {
+            pointer
+        }
+    }
+}
+
+fn present_load_frame(
+    surface: &dyn radiance::ui::UiSurface,
+    inspection: &mut Option<UiInspectionCollector>,
+    panel: Option<&PreparedDialog<'_>>,
+    cards: Option<&PreparedDialog<'_>>,
+    confirmation: Option<&PreparedDialog<'_>>,
+) {
+    for (frame, layer) in [
+        (panel, (1, "Load panel", true)),
+        (cards, (2, "Save slots", false)),
+        (confirmation, (3, "Load confirmation", true)),
+    ] {
+        if let Some(frame) = frame {
+            frame.present(surface, inspection, layer);
+        }
+    }
 }
 
 fn first_scroll_text_node(node: &UiNode) -> Option<u32> {
@@ -145,11 +184,25 @@ impl Pal5StartMenuDirector {
     ) {
         let fit = |rect: Rect| rect.scaled([offset_x, offset_y], scale);
         let mut state = self.panel_state.borrow_mut();
+        let load_panel = panel.kind == PanelKind::Load;
+        let mut pointer = UiPointer::sample_host(ui);
+        if load_panel {
+            if state.load_inspector.is_none()
+                && std::env::var_os("YAOBOW_UI_INSPECTOR").is_some_and(|value| value == "1")
+            {
+                state.load_inspector = Some(UiInspector::default());
+            }
+            let blocked = state.load_inspector.as_ref().is_some_and(|inspector| {
+                inspector.blocks_pointer()
+                    || with_ui_frame(|imgui, _| imgui.io().want_capture_mouse) == Some(true)
+            });
+            pointer = state.route_load_pointer(pointer, blocked);
+        }
         let confirming_slot = state.confirming_slot.is_some();
         let (panel_pointer, confirm_pointer) = match state.modal_input.route(
             confirming_slot,
             UiInputFrame {
-                pointer: UiPointer::sample_host(ui),
+                pointer,
                 ..Default::default()
             },
         ) {
@@ -374,62 +427,128 @@ impl Pal5StartMenuDirector {
         } else {
             (panel_pointer, UiPointer::disabled())
         };
-        let events = if let Some((_, tree)) = state.panel_tree.as_mut() {
-            tree.render(&canvas, origin, scale, tree_pointer)
-        } else {
-            Vec::new()
-        };
-
-        // Render embedded save-slot list inside ButtonLoadContent.
         let mut activated_load_slot = None;
-        if let Some((template, rect)) = embedded_save {
-            let slots = self.save_slots.borrow();
-            let entries: Vec<SaveCardEntry<'_>> = slots
-                .iter()
-                .map(|entry| SaveCardEntry {
-                    slot: entry.slot,
-                    summary: &entry.summary,
-                    play_time_seconds: entry.play_time_seconds,
-                    portraits: entry.portraits,
-                    thumbnail_com_id: entry.thumbnail.as_ref().map(|t| t.com_id()),
-                })
-                .collect();
-            let key = template as *const SaveLoadDialog as usize;
-            if !matches!(state.save_load, Some((saved_key, _)) if saved_key == key) {
-                state.save_load = Some((key, template.clone()));
+        let mut confirmation_result = None;
+        let events = if load_panel {
+            let confirmation = confirm_pointer.zip(ask_box_template);
+            if let Some((template, _)) = embedded_save {
+                let key = template as *const SaveLoadDialog as usize;
+                if !matches!(state.save_load, Some((saved_key, _)) if saved_key == key) {
+                    state.save_load = Some((key, template.clone()));
+                }
             }
-            if let Some((_, dialog)) = state.save_load.as_mut() {
-                activated_load_slot = dialog.render(
+            if let Some((_, template)) = confirmation {
+                let key = template as *const AskBoxDialog as usize;
+                if !matches!(state.ask_box, Some((saved_key, _)) if saved_key == key) {
+                    state.ask_box = Some((key, template.clone()));
+                }
+            }
+            let mut inspection = None;
+            if state.load_inspector.is_some() {
+                state.load_inspection_frame += 1;
+                inspection = Some(UiInspectionCollector::new(
+                    UiScreenId(2),
+                    state.load_inspection_frame,
+                    Rect::new(
+                        0.,
+                        0.,
+                        ui.display_size_x() as f32,
+                        ui.display_size_y() as f32,
+                    ),
+                    ui_framebuffer_scale().unwrap_or([1.; 2]),
+                ));
+            }
+            let PanelState {
+                panel_tree,
+                save_load,
+                ask_box,
+                ..
+            } = &mut *state;
+            let (panel_frame, events) = if let Some((_, tree)) = panel_tree {
+                let (frame, events) =
+                    tree.update_frame(&canvas, origin, [scale; 2], tree_pointer, None);
+                (Some(PreparedDialog { tree, frame }), events)
+            } else {
+                (None, Vec::new())
+            };
+            let cards = if let (Some((_, rect)), Some((_, dialog))) = (embedded_save, save_load) {
+                let slots = self.save_slots.borrow();
+                let entries: Vec<_> = slots
+                    .iter()
+                    .map(|entry| SaveCardEntry {
+                        slot: entry.slot,
+                        summary: &entry.summary,
+                        play_time_seconds: entry.play_time_seconds,
+                        portraits: entry.portraits,
+                        thumbnail_com_id: entry.thumbnail.as_ref().map(|t| t.com_id()),
+                    })
+                    .collect();
+                Some(dialog.prepare(
                     &canvas,
                     rect,
                     &entries,
                     scale,
                     list_pointer,
                     i32::from(pad_down) - i32::from(pad_up),
-                );
+                ))
+            } else {
+                None
+            };
+            let ask = if let (Some((pointer, _)), Some((_, dialog))) = (confirmation, ask_box) {
+                let prompt = self
+                    .music_gallery
+                    .as_ref()
+                    .and_then(|gallery| gallery.system_label(33))
+                    .unwrap_or("你确定要\\1\\2c35f3ff|读取\\1\\2cffffff|吗?");
+                Some(dialog.prepare(&canvas, prompt, fit, scale, pointer))
+            } else {
+                None
+            };
+            present_load_frame(
+                &canvas,
+                &mut inspection,
+                panel_frame.as_ref(),
+                cards.as_ref().map(|(frame, ..)| frame),
+                ask.as_ref().map(|(frame, ..)| frame),
+            );
+            play_cues(&canvas, &events);
+            if let Some((_, cues, slot)) = cards {
+                play_cues(&canvas, &cues);
+                activated_load_slot = slot;
             }
-        }
+            if let Some((_, cues, result)) = ask {
+                play_cues(&canvas, &cues);
+                confirmation_result = result;
+            }
+            if let (Some(snapshot), Some(inspector)) = (
+                inspection.map(UiInspectionCollector::finish),
+                state.load_inspector.as_mut(),
+            ) {
+                with_ui_frame(|imgui, _| {
+                    inspector.draw_in_space(
+                        imgui,
+                        Some(&snapshot),
+                        UiInspectionSpace::Local {
+                            origin: [0.; 2],
+                            scale: [ui.dpi_scale(); 2],
+                        },
+                    );
+                });
+            }
+            events
+        } else if let Some((_, tree)) = state.panel_tree.as_mut() {
+            tree.render(&canvas, origin, scale, tree_pointer)
+        } else {
+            Vec::new()
+        };
 
-        if let (Some(pointer), Some(template)) = (confirm_pointer, ask_box_template) {
-            let prompt = self
-                .music_gallery
-                .as_ref()
-                .and_then(|gallery| gallery.system_label(33))
-                .unwrap_or("你确定要\\1\\2c35f3ff|读取\\1\\2cffffff|吗?");
-            let key = template as *const AskBoxDialog as usize;
-            if !matches!(state.ask_box, Some((saved_key, _)) if saved_key == key) {
-                state.ask_box = Some((key, template.clone()));
-            }
-            let result = state
-                .ask_box
-                .as_mut()
-                .and_then(|(_, dialog)| dialog.render(&canvas, prompt, fit, scale, pointer));
-            if back || result == Some(AskBoxResult::Cancel) {
+        if confirm_pointer.is_some() && ask_box_template.is_some() {
+            if back || confirmation_result == Some(AskBoxResult::Cancel) {
                 state.confirming_slot = None;
                 if let Some((_, dialog)) = state.ask_box.as_mut() {
                     dialog.reset_pointer();
                 }
-            } else if accept || result == Some(AskBoxResult::Confirm) {
+            } else if accept || confirmation_result == Some(AskBoxResult::Confirm) {
                 self.pending_load_slot.set(state.confirming_slot.take());
                 if let Some((_, dialog)) = state.ask_box.as_mut() {
                     dialog.reset_pointer();
@@ -535,6 +654,181 @@ fn next_movie(available: &[bool; 10], focus: Option<i32>, step: i32) -> Option<i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_ui_acceptance_pal5_load_inspector_owns_the_entire_press() {
+        let mut state = PanelState::default();
+        let card = [10., 30.];
+        let press = UiPointer::new(card, true, true);
+        let release = UiPointer {
+            released: true,
+            ..UiPointer::new(card, false, false)
+        };
+        assert!(!state.route_load_pointer(press, true).clicked);
+        let blocked_release = state.route_load_pointer(release, false);
+        assert!(!blocked_release.released);
+        assert!(!blocked_release.x.is_finite());
+        assert!(state.route_load_pointer(press, false).clicked);
+        assert!(state.route_load_pointer(release, false).released);
+    }
+
+    #[test]
+    fn retained_ui_acceptance_pal5_load_replays_and_shields_the_outgoing_confirmation() {
+        use crate::openpal5::dialogs::save_load::SAMPLE_SL_XML;
+        use radiance::ui::UiInspectionHighlight;
+        use radiance_scripting::services::ui_host_recording::{RecordingUiHost, UiCall};
+
+        let (recording, surface) = RecordingUiHost::create();
+        let mut picker = SaveLoadDialog::parse(SAMPLE_SL_XML.as_bytes()).unwrap();
+        let mut ask = AskBoxDialog::parse(
+            br#"<Head><Plane Left="280" Top="130" Width="230" Height="140" NormalPic="100">
+                <LabelInfo Left="10" Top="10" Width="210" Height="40" CapFontSize="20"/>
+                <ButtonOK Left="10" Top="80" Width="80" Height="40" NormalPic="101" DownSound="1002"/>
+                <ButtonCancel Left="110" Top="80" Width="80" Height="40" NormalPic="102"/>
+                </Plane></Head>"#,
+        )
+        .unwrap();
+        let panel = UiTree::from_roots(vec![UiNode::new(
+            1,
+            "Panel close",
+            Rect::new(660., 0., 40., 40.),
+            ControlKind::Button {
+                selected: false,
+                hover_sound: None,
+                click_sound: None,
+            },
+        )]);
+        let panel_frame = PreparedDialog {
+            tree: &panel,
+            frame: panel.artwork_frame([0.; 2], 1., None, None),
+        };
+        let slots = [0, 1].map(|slot| SaveCardEntry {
+            slot,
+            summary: "Occupied",
+            play_time_seconds: Some(60.),
+            portraits: [None; 4],
+            thumbnail_com_id: Some(42 + slot),
+        });
+        let list = Rect::new(0., 0., 635., 356.);
+        let viewport = Rect::new(0., 0., 800., 600.);
+        let card_point = [10., 30.];
+        let close_point = [670., 20.];
+        let space = UiInspectionSpace::Screen;
+        let capture = |frame| {
+            Some(UiInspectionCollector::new(
+                UiScreenId(2),
+                frame,
+                viewport,
+                [1.; 2],
+            ))
+        };
+        let (cards, _, slot) = picker.prepare(
+            &surface,
+            list,
+            &slots,
+            1.,
+            UiPointer::new(card_point, true, true),
+            0,
+        );
+        assert!(slot.is_none());
+        let mut inspection = capture(1);
+        present_load_frame(
+            &surface,
+            &mut inspection,
+            Some(&panel_frame),
+            Some(&cards),
+            None,
+        );
+        let outgoing = inspection.unwrap().finish();
+        let card = outgoing.pick(card_point, space).unwrap();
+        assert_eq!(card.binding, Some(0));
+        assert!(outgoing.pick(close_point, space).is_some());
+        let mut highlight = UiInspectionHighlight::default();
+        assert!(highlight.select(&outgoing, card));
+
+        let (cards, _, slot) = picker.prepare(
+            &surface,
+            list,
+            &slots,
+            1.,
+            UiPointer::new(card_point, false, false),
+            1,
+        );
+        assert!(
+            slot.is_none(),
+            "the old release cannot activate the rebound card"
+        );
+        let mut inspection = capture(2);
+        present_load_frame(
+            &surface,
+            &mut inspection,
+            Some(&panel_frame),
+            Some(&cards),
+            None,
+        );
+        let rebound = inspection.unwrap().finish();
+        assert_eq!(rebound.pick(card_point, space).unwrap().binding, Some(1));
+        assert!(highlight.update(&rebound).is_none());
+
+        let point = [300., 220.];
+        ask.prepare(
+            &surface,
+            "Load this save?",
+            |rect| rect,
+            1.,
+            UiPointer::new(point, true, true),
+        );
+        let (confirmation, _, command) = ask.prepare(
+            &surface,
+            "Load this save?",
+            |rect| rect,
+            1.,
+            UiPointer::new(point, false, false),
+        );
+        recording.calls.borrow_mut().clear();
+        let mut inspection = capture(3);
+        present_load_frame(
+            &surface,
+            &mut inspection,
+            Some(&panel_frame),
+            Some(&cards),
+            Some(&confirmation),
+        );
+        let inspected = std::mem::take(&mut *recording.calls.borrow_mut());
+        present_load_frame(
+            &surface,
+            &mut None,
+            Some(&panel_frame),
+            Some(&cards),
+            Some(&confirmation),
+        );
+        assert_eq!(inspected, *recording.calls.borrow());
+        assert!(inspected.iter().any(|call| matches!(
+            call,
+            UiCall::ImageRect {
+                texture_com_id: 43,
+                ..
+            }
+        )));
+        assert!(
+            inspected
+                .iter()
+                .any(|call| matches!(call, UiCall::TextAt { s, .. } if s == "Load this save?"))
+        );
+        let outgoing = inspection.unwrap().finish();
+        assert!(outgoing.pick(card_point, space).is_none());
+        assert!(outgoing.pick(close_point, space).is_none());
+        assert!(outgoing.pick(point, space).is_some());
+        assert_eq!(command, Some(AskBoxResult::Confirm));
+        let (_, _, command) = ask.prepare(
+            &surface,
+            "Load this save?",
+            |rect| rect,
+            1.,
+            UiPointer::new(point, false, false),
+        );
+        assert_eq!(command, None);
+    }
 
     #[test]
     fn dlc_pages_are_bounded_by_available_cards() {
